@@ -1,0 +1,6951 @@
+[
+  {
+    "name": "private-names",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check no file names the private deployment repository, company or internal host",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "targets",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Refuse a run no route admits",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Record dispatch inputs",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep dispatch inputs",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Find the commit this run's change is measured against",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn about added changelog fragments",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel and bazel-diff",
+        "conclusion": "success"
+      },
+      {
+        "name": "Select each leg's tests from the graph",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the selection for the legs and ci-ok",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel and bazel-diff",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "gate",
+    "conclusion": "skipped",
+    "steps": []
+  },
+  {
+    "name": "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title'",
+    "conclusion": "skipped",
+    "steps": []
+  },
+  {
+    "name": "test-browser (6)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (1)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (3)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (5)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (4)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (2)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-browser (7)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (4)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (12)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (7)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (2)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (10)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (3)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (11)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (1)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (9)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (6)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (8)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "success"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (8)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (4)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (2)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (15)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "success"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "success"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (13)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (6)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (14)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (7)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-arm64 (5)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-race restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-zsh",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-crane",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-elan",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-model-tools",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Go for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Set up Bazel for the graph checks",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Check the graph, its inputs, the image triggers and the Go test name lists",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (1)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (9)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (11)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (10)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (12)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (5)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "test-x86_64 (3)",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Initialize containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop when the queue no longer holds this run's group",
+        "conclusion": "success"
+      },
+      {
+        "name": "Fetch HEAD's and main's history, without their files",
+        "conclusion": "success"
+      },
+      {
+        "name": "Download this run's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Read what this leg's part needs",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-test restore",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Make the module cache writable for the go-envoy-infra restore",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Point the darwin vet at its build cache",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Resolve the earlier Dispatch builds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the restored rollback build apart from the previous release",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-jj",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-tmux",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-uv",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run ./.github/actions/install-changie",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-helm",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-pulumi",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/install-docker-plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Hand the live tests the docker provider plugin",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Generate en_US.UTF-8 where the runner lacks it",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Pull the test container images",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install the prepush strace recorder",
+        "conclusion": "success"
+      },
+      {
+        "name": "Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the test Docker's contract",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Read the service's settings back",
+        "conclusion": "success"
+      },
+      {
+        "name": "Check the service allows the tests' Dispatch processes",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate this leg's selection",
+        "conclusion": "success"
+      },
+      {
+        "name": "Prepare this leg's tests",
+        "conclusion": "success"
+      },
+      {
+        "name": "Write and freeze this leg's runtime.bazelrc",
+        "conclusion": "success"
+      },
+      {
+        "name": "Start no tests for a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run this leg's ordinary bazel test",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the ordinary run's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run the daily pair from nothing and compare it",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Keep this leg's evidence",
+        "conclusion": "success"
+      },
+      {
+        "name": "Warn that this leg's evidence was not kept",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Judge this leg",
+        "conclusion": "success"
+      },
+      {
+        "name": "Keep the failed targets",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Post Set up Bazel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Stop containers",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "ci-ok",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Refuse a re-run attempt of a merge-group run",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Account for every browser target's rows",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge the failed test legs against the group's change",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Withhold the verdict of a group the queue no longer holds",
+        "conclusion": "success"
+      },
+      {
+        "name": "Judge every job of this run",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bun",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "daily-report",
+    "conclusion": "skipped",
+    "steps": []
+  }
+]
