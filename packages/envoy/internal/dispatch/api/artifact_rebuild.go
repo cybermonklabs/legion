@@ -81,6 +81,13 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.DocumentLoads, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentDeleted) {
+		// A delete marked the document after the read above, under the owner's lock the rebuild
+		// holds in tx: its mark is read there and answered as that read answers it.
+		if refusal := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+			err = refusal
+		}
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

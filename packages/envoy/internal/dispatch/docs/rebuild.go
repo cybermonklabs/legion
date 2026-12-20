@@ -129,13 +129,19 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// does (lockDocumentRoom). Held, it also keeps the open asks the replacement must keep, and
 	// the approval request the version moves, from changing under this transaction. A retired
 	// document, which takes no new text, read beside that lock, is refused (retiredWriteRefusal):
-	// its history is not replaced and no version is written.
+	// its history is not replaced and no version is written. So is a document a delete marked
+	// since the caller's first read (ErrDocumentDeleted): the delete takes the same lock before it
+	// marks the document, and a write to a document still deleted is told so before the count's
+	// check below, which would tell it the document was deleted since its read.
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
+	}
+	if owner.Removed {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s", ErrDocumentDeleted, artifactID)
 	}
 	// The rebuild replaces the whole history rather than forking the document, so it reaches no
 	// fork that judges the count supplied markdown was made at (forkLive): the count of deletes

@@ -2493,6 +2493,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A delete marks the document under the same lock, so one committed since the first read is
+	// read here and answered 410 before the count's check, which would answer it 409.
+	if err := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if personScoped {
@@ -3734,6 +3740,19 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 		return nil
 	}
 	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
+}
+
+// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
+// where its row reads marked deleted in tx: 410 ARTIFACT_DELETED (artifactDeletedError), and nil
+// where it is live. tx holds the lock of the document's owner, which a delete takes before it
+// marks the document and raises its count of deletes, so a delete committed since the write's
+// first read (loadArtifactForRequest) is read here, and the write is told the document is deleted,
+// as a write sent after the delete is, before its count is judged: the count it names is below the
+// one that delete raised, and that check's 409 would tell it the document was deleted since its
+// read, as though it had been restored.
+func refuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	_, err := liveArtifact(loadArtifactRowByID(ctx, tx, artifactID))
+	return err
 }
 
 // documentRetiredRefusal is the 409 refusing a write of new text to artifact, a retired document

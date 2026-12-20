@@ -88,13 +88,20 @@ func readPageWriteState(t *testing.T, database *store.Store, artifactID string) 
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
 	t.Helper()
 	for _, action := range []string{"mark", "clear"} {
-		path := "/api/v1/artifacts/" + artifactID + "/_test/delete-mark"
-		if answer := dispatchRequest(t, handler, http.MethodPost, path, map[string]string{"action": action}, "alice"); answer.Code != http.StatusNoContent {
-			t.Fatalf("the delete hook's %s of %s answered %d %s, want 204", action, artifactID, answer.Code, answer.Body.String())
-		}
+		writeDeleteMark(t, handler, artifactID, action)
 	}
 	if mark := readDeleteMark(t, database, artifactID); mark.count != want || mark.deletedAt != "" {
 		t.Fatalf("after the delete and the restore %s's mark is %+v, want the live document at %d deletes", artifactID, mark, want)
+	}
+}
+
+// writeDeleteMark sends the safe delete's hook action, "mark" (the delete, which raises the count
+// by one) or "clear" (the restore), for the document.
+func writeDeleteMark(t *testing.T, handler http.Handler, artifactID, action string) {
+	t.Helper()
+	path := "/api/v1/artifacts/" + artifactID + "/_test/delete-mark"
+	if answer := dispatchRequest(t, handler, http.MethodPost, path, map[string]string{"action": action}, "alice"); answer.Code != http.StatusNoContent {
+		t.Fatalf("the delete hook's %s of %s answered %d %s, want 204", action, artifactID, answer.Code, answer.Body.String())
 	}
 }
 
@@ -448,6 +455,61 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		}
 		if text := f.text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
 			t.Fatalf("after the accept from %s the spec reads %q, want the accepted text", caller.name, text)
+		}
+	}
+}
+
+// A write of a caller's content whose document a delete marks while the write waits after its
+// first read (docs.WritePauseAfterRead) meets a document still deleted: every route of caller
+// content answers 410 ARTIFACT_DELETED, as it answers a write sent after the delete, from every
+// caller, and not the 409 its count's check would answer, since the count the write names is below
+// the one the delete raised. Nothing of the write is in doc_updates, in a room loaded from Postgres
+// once the document is restored, or in the newest version. The delete takes the document owner's
+// lock (writeDeleteMarkHook), so each route reads the mark under the lock it writes under, before
+// the count's check.
+func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T) {
+	t.Parallel()
+	f := newContentWriteFixture(t)
+	for _, route := range f.routes() {
+		for _, caller := range staleContentCallers {
+			pause := "/api/v1/artifacts/" + route.document + "/_test/write-pauses/after-read"
+			if armed := dispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
+				t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
+			}
+			current := f.counts[route.document]
+			words, before := f.words(), readPageWriteState(t, f.database, route.document)
+			request := f.request(route, caller, words, &current)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				f.handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			if parked := dispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !decodeBody[writePauseState](t, parked).Parked {
+				t.Fatalf("%s from %s did not park at after-read: %d %s", route.name, caller.name, parked.Code, parked.Body.String())
+			}
+			writeDeleteMark(t, f.handler, route.document, "mark")
+			if released := dispatchRequest(t, f.handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
+				t.Fatalf("release the write pause of %s: %d %s", route.name, released.Code, released.Body.String())
+			}
+			response := testwait.Receive(t, "the paused "+route.name, answered)
+			after := readPageWriteState(t, f.database, route.document)
+			writeDeleteMark(t, f.handler, route.document, "clear")
+			f.counts[route.document]++
+			if after != before {
+				t.Fatalf("%s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
+					route.name, caller.name, response.Code, after, before)
+			}
+			if text := f.text(route.document); strings.Contains(text, words) {
+				t.Fatalf("a room loaded from Postgres after %s from %s reads %q, holding the write", route.name, caller.name, text)
+			}
+			if version := f.newestVersion(route.document); strings.Contains(version, words) {
+				t.Fatalf("the newest version after %s from %s holds the write: %q", route.name, caller.name, version)
+			}
+			if code, _ := refusalOf(t, response); response.Code != http.StatusGone || code != "ARTIFACT_DELETED" {
+				t.Errorf("%s made at %d from %s, whose document a delete marked while it waited, answered %d %s, want 410 ARTIFACT_DELETED",
+					route.name, current, caller.name, response.Code, response.Body.String())
+			}
 		}
 	}
 }
