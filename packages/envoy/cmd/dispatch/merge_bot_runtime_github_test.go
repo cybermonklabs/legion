@@ -83,9 +83,6 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		// jobs.json holds the verdict jobs as ci.yaml names them on the merge bot's push run
 		// (workflow-expressions.test.sh holds the two equal).
 		if run.Push > 0 {
-			if h.scenario.HoldStaging && !h.ciComplete {
-				status, conclusion = "in_progress", ""
-			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
 				if name == mergebot.CIOKCheck || name == runtimeFailedLeg {
 					conclusion = "failure"
@@ -176,9 +173,7 @@ func (h *mergeBotRuntime) startPushRuns() {
 		run := runtimeRun{ID: int64(800 + h.pushRuns), SHA: sha, Branch: branch, Event: "push", Title: "merge bot staging", Status: "completed", Conclusion: "success", Attempt: 1}
 		parts := strings.Split(branch, "/")
 		run.Push, _ = strconv.Atoi(parts[len(parts)-1])
-		if h.scenario.HoldStaging && !h.ciComplete {
-			run.Status, run.Conclusion = "in_progress", ""
-		} else if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
+		if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
 			run.Conclusion = "failure"
 		}
 		if h.scenario.ReRun {
@@ -599,17 +594,15 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 }
 
 // mergeRefusal is GitHub's refusal of a merge of p pinned to sha, or 0 where it merges: p must be
-// open at sha, and the ruleset's checks must pass at its head. The stand-in holds ci-ok as passed,
-// pr-title as the scenario sets it (FailedTitle), and merge-bot as the App's check runs say: the
-// latest one on the head must be a success.
+// open at sha, and the ruleset's checks must pass at its head. The stand-in holds ci-ok and
+// pr-title as passed, and merge-bot as the App's check runs say: the latest one on the head must be
+// a success.
 func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) {
 	switch {
 	case p.Merged:
 		return http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	case sha != p.Head:
 		return http.StatusConflict, "Head branch was modified. Review and try the merge again."
-	case p.Number == h.scenario.FailedTitle:
-		return http.StatusMethodNotAllowed, "Repository rule violations found\n\nRequired status check \"pr-title\" is failing."
 	case h.botCheck(p.Head) != "success":
 		return http.StatusMethodNotAllowed, "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected."
 	}

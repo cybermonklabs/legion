@@ -23,7 +23,7 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	if err := json.Unmarshal(b, &names); err != nil {
 		t.Fatal(err)
 	}
-	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", ciComplete: true}
+	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test"}
 	named := func(run runtimeRun) map[string]bool {
 		seen := map[string]bool{}
 		for _, raw := range h.jobs(run) {

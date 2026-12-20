@@ -36,18 +36,16 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process merge bot proofs (merge_bot_runtime_test.go, merge_bot_results_runtime_test.go,
-# and the person-order proof that runs the staging harness, merge_bot_person_order_runtime_test.go):
-# each builds the server and the merge window worker with -overlay in the checkout, stamps the
-# server with the checkout's HEAD, and runs the checkout's dispatch command under bun; the staging
-# proof's next-poll recovery case runs the same harness alone (not parallel).
-# dispatch_merge_bot_runtime_test runs them all.
+# The whole-process merge bot proofs (merge_bot_runtime_test.go and
+# merge_bot_results_runtime_test.go): each builds the server and the merge window worker with
+# -overlay in the checkout, stamps the server with the checkout's HEAD, and runs the checkout's
+# dispatch command under bun; the staging proof's next-poll recovery case runs the same harness
+# alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
-    "TestMergeBotPersonOrderRuntime",
 ]
 
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
@@ -150,7 +148,6 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
-        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cipher",
@@ -330,7 +327,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
-    "//packages/envoy/internal/dispatch/asks:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",

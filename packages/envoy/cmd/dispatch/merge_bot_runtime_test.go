@@ -63,27 +63,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-stack-merge":      runtimeInactiveFault("stack-merge", false),
 	"inactive-check":            runtimeInactiveFault("check", false),
 	"inactive-push":             runtimeInactiveFault("push", false),
-	// c-person-order's planted faults, each run alone against its named TestMergeBotPersonOrderRuntime case.
-	"order-ignored":          {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "placements[o.Number] = PersonOrderPlacement{", "_ = PersonOrderPlacement{"}}},
-	"order-recheck-end":      {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
-	"order-recheck-merge":    {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "land.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
-	"order-base-merge":       {"person-order", "base-merge-only", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return false, nil"}}},
-	"order-any-change":       {"person-order", "new-change", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return true, nil"}}},
-	"order-no-scope":         {"person-order", "no-approve-scope", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/asks/order_answers.go", "given.Act.Holds(model.ScopeApprove)", "(given.Act.Holds(model.ScopeApprove) || true)"}}},
-	"order-text":             {"person-order", "answer-text", "server", []runtimeMutation{{runtimeBot + "person_order.go", `if candidate.Text != nil && *candidate.Text != "" {`, `if false && candidate.Text != nil && *candidate.Text != "" {`}}},
-	"order-failed-title":     {"person-order", "failed-pr-title", "server", []runtimeMutation{{runtimeBot + "group.go", "readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)", "readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)\n\t\tif _, ordered := in.PersonOrders[number]; ordered {\n\t\t\treadiness = Readiness{Ready: true}\n\t\t}"}}},
-	"order-cancels-inflight": {"person-order", "next-keeps-inflight-staging", "server", []runtimeMutation{{runtimeBot + "staging.go", "if len(held) > 0 {", `if len(held) > 0 || slices.ContainsFunc(group.Members, func(m Member) bool { return m.OrderLink != "" }) {`}}},
-	"order-holder-stays":     {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_placement.go", "ok && order.Next {", "ok && order.Next && false {"}}},
-	"order-comment-unnamed":  {"person-order", "next", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", `if left.Detail != "" {`, `if false && left.Detail != "" {`}}},
-	"order-kept-hold":        {"person-order", "withdrawn", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "if o.Decision == PersonOrderKeepHold {", "if false && o.Decision == PersonOrderKeepHold {"}}},
-	"order-in-stage": {"person-order", "stage-mode", "server", []runtimeMutation{
-		{runtimeBot + "person_order_decision.go", `if b.Modes.Of(repo) != ModeLand || repo != "cybermonklabs/legion" || !ok {`, `if repo != "cybermonklabs/legion" || !ok {`},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tadmissions = liftedAdmissions(", "if true {\n\t\tadmissions = liftedAdmissions("},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tordered = placePersonOrders(", "if true {\n\t\tordered = placePersonOrders("},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\t\tif order, ok := in.PersonOrders[number]", "if true {\n\t\t\tif order, ok := in.PersonOrders[number]"},
-		{runtimeBot + "group.go", "ok && order.Head == pr.Head && in.Mode == ModeLand {", "ok && order.Head == pr.Head {"},
-	}},
-	"inactive-held-step": {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
+	"inactive-held-step":        {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
 	// A completion line the test reads only after it has seen the group recorded, while the step
 	// that recorded the group is still held: the order a reviewer's probe found, where an earlier
 	// step's completion arrives late. The held step's own completion and record line never come.

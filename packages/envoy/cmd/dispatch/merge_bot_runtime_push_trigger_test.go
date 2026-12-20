@@ -10,7 +10,7 @@ import (
 // branch the trigger at the head names, the merge bot's, and models no workflow dispatch, so a bot
 // that dispatched a run would meet an unmodeled request.
 func TestRuntimeGithubStartsPushRunsOnlyOnTheTriggersBranches(t *testing.T) {
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), runs: map[int64]runtimeRun{}, ciComplete: true}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), runs: map[int64]runtimeRun{}}
 	h.pushBranches = h.ciPushBranches()
 	for branch, want := range map[string]bool{
 		"automation/merge-bot/019404f0-0000-7000-8000-000000000001/1": true,

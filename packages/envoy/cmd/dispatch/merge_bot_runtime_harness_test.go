@@ -131,14 +131,9 @@ type runtimeScenario struct {
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
 	NoRetrySetting            bool
-	HoldCI                    bool
-	HoldStaging               bool
 	Members                   int
-	FailedTitle               int
 	Stacked                   bool
 	Repo                      string
-	BeforeChecks              func(*mergeBotRuntime)
-	BeforePublish             func(*mergeBotRuntime)
 	// Gates is the open verdict published for a member's issue, by pull-request number; every other
 	// member's issue publishes an open gate, as its Legion daemon would.
 	Gates map[int]bool
@@ -180,7 +175,6 @@ type mergeBotRuntime struct {
 	pushRuns                                                               int               // push runs started, which number them
 	pushed                                                                 map[string]string // each bot branch's commit a push run started at
 	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
-	ciComplete                                                             bool
 	sequence                                                               int
 	lastPublished                                                          uint64
 	ready                                                                  chan struct{}
@@ -267,7 +261,7 @@ func runtimeZip(name string, data []byte) []byte {
 
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ready: make(chan struct{})}
 	pulls := scenario.Pulls
 	if pulls == 0 {
 		pulls = 3
@@ -339,9 +333,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
 	}
-	if scenario.BeforeChecks != nil {
-		scenario.BeforeChecks(h)
-	}
 	h.database = storetest.Open(t)
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
@@ -380,9 +371,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		}
 		for i, check := range checks {
 			conclusion := "success"
-			if check == "pr-title" && p.Number == scenario.FailedTitle {
-				conclusion = "failure"
-			}
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
@@ -472,9 +460,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.startServer()
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
-	}
-	if scenario.BeforePublish != nil {
-		scenario.BeforePublish(h)
 	}
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
