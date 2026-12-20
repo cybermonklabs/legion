@@ -22,9 +22,10 @@ import (
 // pod: vwsd mounts a commit of the default branch, F, at <request.WorkspaceRoot>/<owner>/<name>/<issue>
 // (LocationIn, VirtualRoot by default), and jj's vws working copy writes into that mount only what
 // the issue's commit changes from F, so a new issue writes no file and no checkout walks the tree.
-// The clone beside it is shallow and blob-less, filled from GitHub with git (`git fetch` cannot be
-// expressed through jj's command line, which takes no filter). It begins each step on
-// request.Steps where it starts:
+// The clone beside it is blob-less, filled from GitHub with git (`git fetch` cannot be expressed
+// through jj's command line, which takes no filter): it holds every commit of the default branch
+// and the issue's branch, but the trees of only the commits the workspace reads. It begins each
+// step on request.Steps where it starts:
 //
 //   - vws-status: the sidecar's state (vwsclient.Client.Status);
 //   - shallow-history: the default branch's head and the issue branch's own commits (shallowHistory);
@@ -34,6 +35,7 @@ import (
 //   - vws-mount: F's tree at the workspace (vwsclient.Client.Mount), with request.Listing;
 //   - workspace-registration: `jj workspace add --working-copy vws` (addWorkspace), with no
 //     sparse patterns, no git worktree entry and no worktree lock;
+//   - commit-history: the commits behind the depth-one fetches, with no tree (completeHistory);
 //   - configuration: Provision's, but for the worktree lock and a file monitor, which a virtual
 //     workspace runs none of.
 //
@@ -292,6 +294,11 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
 			return "", err
 		}
+	}
+
+	steps.Begin("commit-history")
+	if err := completeHistory(ctx, run, fetch, workspace.Clone); err != nil {
+		return "", err
 	}
 
 	steps.Begin("configuration")

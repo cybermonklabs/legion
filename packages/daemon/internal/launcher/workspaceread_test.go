@@ -400,6 +400,21 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	f := newReadFixture(t, root, home)
 	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
 	link := linkFallback(t, f.ws, f.ws)
+	// ReadWork asks Git about the work in the clone the told workspace's place in the layout
+	// derives, which in a pod is /legion's clone of a workspace under /vws/workspaces. This test's
+	// virtual root is its own directory, from which the layout derives a clone beside it, so that
+	// path is made to name the fixture's clone.
+	rel, err := filepath.Rel(virtualStateDir, f.clone)
+	if err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("the fixture's clone %s is not under %s: %v", f.clone, virtualStateDir, err)
+	}
+	derived := filepath.Join(filepath.Dir(virtualRoot), rel)
+	if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.clone, derived); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(f.ws, "work.txt"), []byte("work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

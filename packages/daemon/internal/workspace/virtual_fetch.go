@@ -233,6 +233,31 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 	return f.transfer(ctx, run, gitDir, dir, append(args, f.url, commit)...)
 }
 
+// completeHistory is step commit-history of a virtual provision: every commit behind the shallow
+// boundary of the clone whose directory is dir that origin's default branch and the issue's branch
+// reach in it, with no tree and no blob, so the clone holds every commit those refs reach and has
+// no .git/shallow. The work read walks that history in Git, and fails a shallow clone that lacks
+// part of it (ReadWork, historyWhole). The trees the workspace reads came with shallowHistory's and
+// fetchCommit's fetches; this adds commits alone, about 1.1 KB each (Legion's 7,464 commits of
+// origin/main measured 8.0 MB). It asks for the commits those two refs name, not for the refs, so
+// no ref moves past what jj imported. A clone with no .git/shallow holds that history already.
+func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
+	gitDir := filepath.Join(dir, ".git")
+	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
+		return err
+	}
+	listed, err := CacheGit(ctx, run, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+f.defaultBranch, "refs/remotes/origin/"+f.bookmark)
+	if err != nil {
+		return err
+	}
+	tips := OutputLines(listed.Stdout)
+	if len(tips) == 0 {
+		return fmt.Errorf("the shallow clone %s holds neither origin's %s nor its %s, whose history it would complete", dir, f.defaultBranch, f.bookmark)
+	}
+	slices.Sort(tips)
+	return f.transfer(ctx, run, gitDir, dir, slices.Concat([]string{"--unshallow", "--filter=tree:0", f.url}, slices.Compact(tips))...)
+}
+
 // uncachedCommit is the cache's answer that it holds no commit commit: it holds the default branch
 // alone.
 type uncachedCommit struct{ commit string }

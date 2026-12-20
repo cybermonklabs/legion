@@ -1013,7 +1013,11 @@ func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 
 // The release's read of the workspace (the shim's: SnapshotTaskWorkingCopies, then ReadWork with
 // the issue's merged heads) finds a change no branch on origin holds in a virtual workspace, and
-// finds none in a virtual workspace that holds no change, its control.
+// finds none in a virtual workspace that holds no change, on either cache, for a new issue and for
+// an issue branch with commits of its own. In every row but the first, origin's refs reach commits
+// behind those the provision fetched at depth one, which the read walks in Git (historyWhole): the
+// provision leaves the clone with every such commit, and with no tree of one. The first row, a
+// default branch of one commit, has nothing behind its depth-one fetch.
 func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -1043,29 +1047,81 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		}
 		return head, changed, work
 	}
-
-	r := newVirtualRig(t)
-	working := r.provision()
-	// ReadWork asks Git about the work in the clone the workspace's place in the layout derives
-	// (layoutWorkspace), which in a pod is /legion's clone of a workspace under VirtualRoot. This
-	// rig's workspace root is a temporary directory, from which the layout derives a clone beside it,
-	// so that path is made to name the clone ProvisionVirtual filled.
-	derived, err := layoutWorkspace(working.Dir)
-	if err != nil {
-		t.Fatal(err)
+	// Each seed answers a commit of main behind the commits the provision fetches at depth one,
+	// whose tree is not the empty tree of the rig's first commit, which every Git holds.
+	moved := func(r *virtualRig) string {
+		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
+		r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+		r.history.push("main")
+		return behind
 	}
-	if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
-		t.Fatal(err)
+	branched := func(r *virtualRig) string {
+		base := r.history.git("rev-parse", "HEAD")
+		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
+		r.history.on("legion/WIDGETS-42", base)
+		r.history.write(map[string]*string{"issue.txt": new("issue work\n")}, "issue work")
+		r.history.on("main", "")
+		r.history.write(map[string]*string{"m2.txt": new("m2\n")}, "m2")
+		r.history.push("main", "legion/WIDGETS-42")
+		return behind
 	}
-	if err := os.Symlink(working.Clone, derived.Clone); err != nil {
-		t.Fatal(err)
-	}
-	if head, changed, work := read(t, working.Dir); changed || len(work) != 0 {
-		t.Fatalf("control: the read of a virtual workspace with no change found %s changed=%v, work %v", head, changed, work)
-	}
-	runSetup(t, working.Dir, "jj", "describe", "-m", "work not pushed", "-R", working.Dir)
-	at := commitOf(t, working.Dir, "@")
-	if head, _, work := read(t, working.Dir); head != at || !slices.Contains(work, at) {
-		t.Fatalf("the read found head %s and work %v, want %s, the virtual workspace's unpushed change", head, work, at)
+	for _, tc := range []struct {
+		name string
+		rig  func(*testing.T) *virtualRig
+		seed func(*virtualRig) string
+	}{
+		{"a new issue on a default branch of one commit", newVirtualRig, nil},
+		{"a new issue on a default branch of several commits", newVirtualRig, moved},
+		{"an issue branch with commits of its own", newVirtualRig, branched},
+		{"a new issue on a default branch of several commits, from a git cache", newVirtualRigOnGitCache, moved},
+		{"an issue branch with commits of its own, from a git cache", newVirtualRigOnGitCache, branched},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := tc.rig(t)
+			// GitHub applies a fetch's filter; the rig's stand-in for it applies none unless told to,
+			// and would then send the trees the last check counts.
+			r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
+			behind := ""
+			if tc.seed != nil {
+				behind = tc.seed(r)
+			}
+			working := r.provision()
+			// ReadWork asks Git about the work in the clone the workspace's place in the layout
+			// derives (layoutWorkspace), which in a pod is /legion's clone of a workspace under
+			// VirtualRoot. This rig's workspace root is a temporary directory, from which the layout
+			// derives a clone beside it, so that path is made to name the clone ProvisionVirtual
+			// filled.
+			derived, err := layoutWorkspace(working.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(working.Clone, derived.Clone); err != nil {
+				t.Fatal(err)
+			}
+			if head, changed, work := read(t, working.Dir); changed || len(work) != 0 {
+				t.Fatalf("control: the read of a virtual workspace with no change found %s changed=%v, work %v", head, changed, work)
+			}
+			runSetup(t, working.Dir, "jj", "describe", "-m", "work not pushed", "-R", working.Dir)
+			at := commitOf(t, working.Dir, "@")
+			if head, _, work := read(t, working.Dir); head != at || !slices.Contains(work, at) {
+				t.Fatalf("the read found head %s and work %v, want %s, the virtual workspace's unpushed change", head, work, at)
+			}
+			if behind == "" {
+				return
+			}
+			gitDir := filepath.Join(working.Clone, ".git")
+			if _, err := os.Lstat(filepath.Join(gitDir, "shallow")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the clone has a .git/shallow (%v), want every commit origin's refs reach", err)
+			}
+			probe := exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", behind+"^{tree}")
+			probe.Env = append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
+			if probe.Run() == nil {
+				t.Errorf("the clone holds the tree of %s, a commit behind the ones the workspace reads, want its commit alone", behind)
+			}
+		})
 	}
 }
