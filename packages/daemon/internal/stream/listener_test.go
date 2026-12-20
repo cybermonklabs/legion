@@ -864,6 +864,10 @@ func TestEachRefusedHelloLineNamesWhatTheDaemonKnowsOfItsClaim(t *testing.T) {
 			}
 			p.awaitHangUp()
 			message := "worker-stream: rejected hello (" + row.reason + ")"
+			// A hello_ack write that fails closes the connection inside the write
+			// (connWriter.closeOnError), before serve logs the refusal, so the hang-up can come
+			// ahead of the line.
+			awaitRecord(t, h.logs, message)
 			records := matchingRecords(h.logs, message)
 			if len(records) != 1 || records[0].Level != slog.LevelWarn {
 				t.Fatalf("refusal records = %#v; log = %q", records, h.logs.Lines())
