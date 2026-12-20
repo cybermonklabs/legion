@@ -1180,6 +1180,7 @@ filegroup(
         "//packages/envoy/internal/lint/eventtypes:all_files",
         "//packages/envoy/internal/lint/expectsreply:all_files",
         "//packages/envoy/internal/lint/fixtureimports:all_files",
+        "//packages/envoy/internal/lint/floorwriters:all_files",
         "//packages/envoy/internal/lint/formgate:all_files",
         "//packages/envoy/internal/lint/gatenames:all_files",
         "//packages/envoy/internal/lint/goingauthorrule:all_files",
