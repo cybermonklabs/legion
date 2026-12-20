@@ -1,19 +1,18 @@
 package delivery
 
-// The merge window's reconcile: at Run's interval it reads from GitHub the facts the intake
-// records from events (window_facts.go), so a lost event is repaired at the next pass. A zero
-// interval uses WindowReconcileInterval. A pass reads each repository's merge queue, its branch
-// rules and GitHub's list of open pull requests, records each that holds an approval at any
-// commit, and reads directly each retained pull request the list did not record. In a
-// repository whose merge bot is on (WithEveryPullRequest), it records every pull request the list
-// answers, and also reads directly each open head row the list did not answer. The list is
-// GitHub's own record of open pull requests and their reviews: its search index can trail an
-// approval, omitting a pull request whose reviewDecision reads APPROVED. Every read of a pull
-// request's current opinions asks GitHub for the reviews of accounts that can write to the
-// repository alone (writersOnly), the one source of an approval that counts. For approved pull
-// requests, and those with a run of the approval check read at their head, it reads the checks
-// from the listener's CI record, not GitHub's check rollup. An open pull request with no head row
-// gets one through
+// The merge window's reconcile: every WindowReconcileInterval it reads from GitHub the facts the
+// intake records from events (window_facts.go), so a lost event is repaired at the next pass. A
+// pass reads each repository's merge queue, its branch rules and GitHub's list of open pull
+// requests, records each that holds an approval at any commit, and reads directly each retained
+// pull request the list did not record. In a repository whose merge bot is on
+// (WithEveryPullRequest), it records every pull request the list answers, and also reads directly
+// each open head row the list did not answer. The list is GitHub's own record of open pull
+// requests and their reviews: its search index can trail an approval, omitting a pull request
+// whose reviewDecision reads APPROVED. Every read of a pull request's current opinions asks
+// GitHub for the reviews of accounts that can write to the repository alone (writersOnly), the
+// one source of an approval that counts. For approved pull requests, and those with a run of the
+// approval check read at their head, it reads the checks from the listener's CI record, not
+// GitHub's check rollup. An open pull request with no head row gets one through
 // Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
 // head, head branch or base than the read answered, a pull request the read answered closed or
 // merged over an open head row (headRow), and an open pull request an issue link changed
@@ -332,7 +331,8 @@ const (
 // Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
 // the one lease connection leases reserves for it, so the complete passes and the refreshes share
 // one connection, one lease and one GraphQL pace (query, githubapp.GraphQLWait), and never run at
-// once. A nonzero interval sets both the complete-pass period and the minimum attempt gap.
+// once. A nonzero interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL),
+// sets both the complete-pass period and the minimum attempt gap, but neither bound of a pass.
 // Zero uses WindowReconcileInterval for the period and windowWakeGap for the gap. Its due times,
 // its retries and the loop's timer and gaps run on the reconcile's clock.
 //
@@ -1739,11 +1739,10 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // A read an event fenced off writes nothing, so an approval no writers-only read has answered
 // would count for nothing until the next complete pass. While the pull request holds such an
 // approval (notifyFencedReviewRead), and its reviews are read, the read asks for another refresh
-// (MergeWindowRefreshChannel), which reads it again at Run's minimum gap: windowWakeGap with a
-// zero interval, that interval otherwise. An event that touches the row again fences that read
-// too, so the reads go on only while events do. So does a fenced read of a pull request a
-// settlement asked a read of the approval check for (askFencedApprovalCheckRead), whose ask the
-// refresh that took it would otherwise end.
+// (MergeWindowRefreshChannel), which reads it again at Run's minimum gap. An event that touches
+// the row again fences that read too, so the reads go on only while events do. So does a fenced
+// read of a pull request a settlement asked a read of the approval check for
+// (askFencedApprovalCheckRead), whose ask the refresh that took it would otherwise end.
 //
 // A read that did not reach the end of an open pull request's reviews (ReviewsUnread) leaves its
 // review rows as they were and marks its reviews unread, and writes its head and facts as any
@@ -2181,7 +2180,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // (MergeWindowRefreshChannel) while a read that was due when it began is still owed and due: one
 // issue write can change more links than one read takes, and its one wake would otherwise leave
 // the rest to the next complete pass. The runner holds the next refresh to Run's minimum gap
-// after this one began: windowWakeGap with a zero interval, that interval otherwise.
+// after this one began.
 // Each read takes the oldest due reads, and ends each one it takes, puts it ahead or leaves it
 // to a later link's own wake, so every read owed and due when the first began is taken within
 // ceil(n / windowHeadReads) refreshes, and none is taken twice by them.
