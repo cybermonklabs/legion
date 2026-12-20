@@ -5,8 +5,7 @@
  * `DeploymentResilience.test.tsx`'s kept rows hold that a retired build leaves every draft entry
  * in the tab as it was, whichever way the page goes; that is the tab's storage alone. These rows
  * hold the other half: once the page that loads signs the same reader in, each store's entry comes
- * back in the field of the box that reads that store. `BOXES` names that box for each store it
- * holds.
+ * back in the field of the box that reads that store.
  *
  * Each row writes its draft through the store's own API, as the store's field would, and draws no
  * box on that page: the docked composer drawn there, its own field empty, would forget the draft

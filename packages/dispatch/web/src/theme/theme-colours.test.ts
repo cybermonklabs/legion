@@ -809,7 +809,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
 };
 
 // ------------------------------------------------------------------------------------------
-// Reading `styles.css`'s token declarations and its rules.
+// Reading `styles.css`'s token declarations.
 // ------------------------------------------------------------------------------------------
 
 /** The issue page's tokens, which `page-colours.test.ts` holds. */

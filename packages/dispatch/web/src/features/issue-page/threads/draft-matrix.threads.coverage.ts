@@ -13,6 +13,7 @@ const REASONS = {
   4: "4. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
   5: "5. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
   6: "6. `addressActs` only stops a delayed record landing from focusing or scrolling after the reader acts (`OpenedRecord`); passing it through the slot and the view changes no composer's address, draft or mount.",
+  7: "7. A reply box is keyed by the entry it answers, so a box drawn for another entry is a new box with no draft of the first: `ThreadRecord.test.tsx` holds it in `a reply control pressed while another reply box is open closes the first, whose draft comes back with it`.",
 } as const;
 
 const oneIssue = { reason: REASONS[1] };
@@ -54,7 +55,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the census key contains the JSX key's source text.
     "OpenedRecord | CommentBox | key | <li key={`box-${post.id}`}>",
-    leaves
+    { reason: REASONS[7] }
   ),
   ...answers(
     'OpenedRecord | CommentBox | conditional | (open?.kind === "reply" && open.id === post.id) ? …',

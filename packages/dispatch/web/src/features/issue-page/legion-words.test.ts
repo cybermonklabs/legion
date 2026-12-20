@@ -13,16 +13,12 @@ import {
   wordsIn,
 } from "./page-words";
 
-function entriesIn(value: unknown, path: string): readonly (readonly [string, string])[] {
-  if (typeof value === "string") return [[path, value]];
+function phrasesOf(value: unknown): readonly string[] {
+  if (typeof value === "string") return [value];
   if (typeof value === "object" && value !== null) {
-    return Object.entries(value).flatMap(([key, held]) => entriesIn(held, `${path}.${key}`));
+    return Object.values(value).flatMap(phrasesOf);
   }
   return [];
-}
-
-function phrasesOf(value: unknown): readonly string[] {
-  return entriesIn(value, "").map(([, phrase]) => phrase);
 }
 
 function undeclared(phrase: string): readonly string[] {
