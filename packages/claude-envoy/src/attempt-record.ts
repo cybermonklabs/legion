@@ -1,8 +1,10 @@
 // One record per attempt of a person's Send, for a terminal session and a pane whose Legion bridge
 // takes no receipts, and the one decision every caller reads from it (`decide`). A frame, a
-// recovery pass, a Stop, a give-up, the live write's row sync and the live view's tag each read
-// their answer from `decide`, so no caller decides from facts of its own and two callers never
-// disagree about one attempt.
+// recovery pass, a Stop and a give-up each read their answer from `decide`, so in those sessions
+// no caller decides from facts of its own and two callers never disagree about one attempt. A
+// session whose bridge takes receipts keeps no records and never reaches `decide`: that bridge's
+// journal decides what reached Claude Code (`receiptTurnState` in `./user-turn-state`).
+import type { InboxDrop } from "./legion-inbox"
 
 /** What an attempt came to, as its record saves it. Each state is saved before the act it permits:
  *  `handed` before the hand-over, `prompt-taken` before the frame's acknowledgement, `written`
@@ -16,10 +18,12 @@
  *  - `written`: a sync found the record's row durable; the receipt posts next.
  *  - `confirmed`: the receipt posted.
  *  - `cannot-tell`: whether Claude Code has the Send cannot be told. It is held and provisional:
- *    only a written receipt of this attempt's own synced row supersedes it, or of a row its message
- *    alone names once Dispatch's thread, unread when the answer was given, proves this attempt
+ *    only a written receipt of this attempt's own synced row supersedes it
  *    (`supersedesCannotTell`).
- *  - `refused`: the write was refused with a reply. */
+ *  - `refused`: the write was refused with a reply.
+ *  - `withdrawn`: a Stop withdrew the Send (`withdrawal`); its reply is owed until posted.
+ *  - `given-up`: the bridge gave the Send up for a lasting drop (`drop`); its reply is owed until
+ *    posted. */
 export const ATTEMPT_STATES = [
   "reserved",
   "handed",
@@ -30,32 +34,58 @@ export const ATTEMPT_STATES = [
   "confirmed",
   "cannot-tell",
   "refused",
+  "withdrawn",
+  "given-up",
 ] as const
 export type AttemptState = (typeof ATTEMPT_STATES)[number]
 
 /** How a record's row names its attempt: by the attempt itself (its own row id, or its writer's
- *  word for this attempt), by the message alone (a row with no attempt, a mod's stamp of the
- *  message, an old pane's tag), which only Dispatch's thread can tie to this attempt, or by its
- *  words alone, which can be another input that said the same and never shows a take. */
-export const ROW_NAMINGS = ["attempt", "message", "words"] as const
+ *  word for this attempt), or by its words alone, which can be another input that said the same
+ *  and never shows a take. */
+export const ROW_NAMINGS = ["attempt", "words"] as const
 export type RowNaming = (typeof ROW_NAMINGS)[number]
 
 /** Why an attempt cannot be told. The frame waits on the three a recovery pass answers (`unsynced`,
- *  `conflict`, `unknown`) and posts the reply itself on the others. `thread-unread` is a row its
- *  message alone names whose thread could not be read: a later read that proves this attempt
- *  moves it to written. */
+ *  `conflict`, `unknown`) and posts the reply itself on the others. `unguarded` is a Send handed
+ *  over before a restart in a pane whose bridge takes no receipts: such a bridge writes no row
+ *  under the attempt's own id, so no row can ever move it to written, and the answer is final in
+ *  practice. `same-words` is a Send of a group of Sends of the same words in flight whose rows did
+ *  not all come by the group's end: no row can say whose it is, so the answer is final, and a row
+ *  that comes after it gives no receipt. */
 export const CANNOT_TELL_CAUSES = [
   "link",
   "prompt",
   "words",
   "missing",
-  "threads",
-  "thread-unread",
+  "unguarded",
   "unsynced",
   "conflict",
   "unknown",
+  "same-words",
 ] as const
 export type CannotTellCause = (typeof CANNOT_TELL_CAUSES)[number]
+
+/** The causes whose frame waits for a recovery pass, which posts the reply a write the bridge's
+ *  evidence cannot tie to its attempt gets. */
+const WAIT_CAUSES: Readonly<Partial<Record<CannotTellCause, true>>> = {
+  unsynced: true,
+  conflict: true,
+  unknown: true,
+}
+
+/** A Stop's withdrawal of an attempt: the reason it gave, when it was first recorded, on the
+ *  state's clock, by this process or one before it, whether no answer of the Stop names it
+ *  (`unnamed`), whether the restore read it back from the file (`restored`), and whether the
+ *  attempt's native write is recorded, before the withdrawal or after it, which owes its Stop's
+ *  answer apart from that receipt until Dispatch is seen holding the answer (`afterWrite`). One no
+ *  answer of its Stop names is read back with no time. */
+export interface Withdrawal {
+  readonly reason: string
+  readonly recordedAt?: number
+  readonly unnamed?: true
+  readonly restored?: true
+  readonly afterWrite?: true
+}
 
 export interface AttemptRecord {
   readonly state: AttemptState
@@ -63,19 +93,18 @@ export interface AttemptRecord {
   readonly row?: string
   readonly named?: RowNaming
   /** Rows held while this Send writes, linked to it by their words: no take, never drawn, and
-   *  never the record's row. */
+   *  never the record's row. An owed cannot-tell answer keeps them until its reply posts. */
   readonly links?: readonly string[]
-  /** For `cannot-tell` and `refused`: the reply is posted (true) or owed (false). */
+  /** For an answer state: its reply is posted (true) or owed (false). */
   readonly posted?: boolean
   readonly cause?: CannotTellCause
-}
-
-/** What the attempt came to, as `decide` reads it: the record's state, or a Stop's withdrawal or an
- *  owed give-up, which their own saved lists hold beside the record. */
-export type AttemptViewState = AttemptState | "withdrawn" | "given-up"
-
-export interface AttemptView extends Omit<AttemptRecord, "state">, ViewSource {
-  readonly state: AttemptViewState
+  /** For `withdrawn`: the Stop's withdrawal. */
+  readonly withdrawal?: Withdrawal
+  /** For `withdrawn`: the write's receipt, where a write is recorded: `written` once a sync found
+   *  its row durable, `confirmed` once the receipt posted. */
+  readonly receipt?: "written" | "confirmed"
+  /** For `given-up`: the lasting drop its reply names. */
+  readonly drop?: InboxDrop
 }
 
 /** What this process holds of the attempt, never saved: a restart begins with none of it. */
@@ -91,19 +120,6 @@ export interface Live {
 
 export const NOT_LIVE: Live = { holds: false, syncing: false, restoreReadPending: false }
 
-/** An attempt view's extra facts: the saved record's own state, where the view shows a row its
- *  message holds that no record names (`fromMessage`), and whether its row is the message's tag
- *  row an earlier release's bridge wrote (`tagRow`), whose frame leaves the thread to a pass. */
-export interface ViewSource {
-  readonly recordState?: AttemptState
-  readonly fromMessage?: boolean
-  readonly tagRow?: boolean
-}
-
-/** Dispatch's thread of the message: it holds this attempt alone, it holds another too, or it
- *  could not be read. */
-export type ThreadAnswer = "only" | "other" | "unread"
-
 export interface CommandInput {
   readonly state: "none" | "queued" | "started" | "answered" | "interrupted"
   readonly replyPending: boolean
@@ -116,16 +132,27 @@ export const NO_COMMAND: CommandInput = { state: "none", replyPending: false }
 export type CardInput = "none" | "kept" | "answer-owed"
 
 export interface DecideInput {
-  readonly attempt?: AttemptView
-  /** The attempt's own row id (`inboxAttemptUUID`), where it has one. */
-  readonly ownId?: string
+  /** The attempt's record: undefined for an attempt that holds no reservation. */
+  readonly record?: AttemptRecord
   readonly live: Live
-  readonly thread?: ThreadAnswer
   readonly command: CommandInput
   readonly card: CardInput
   /** For a card: a row its message holds by identity that no record rests on stands, as the
    *  card's own row the mod stamped as the message. */
   readonly cardRow?: boolean
+  /** A guarded bridge held the attempt's line back for a row or line of its message. */
+  readonly conflict?: boolean
+  /** The restore's read, or a live row after it, found the attempt's own row (its own id or the id
+   *  the bridge handed its line over again under), for an attempt that has an own id. */
+  readonly ownRowRead?: boolean
+  /** A Stop's withdrawal of an attempt with no record. `posted` once its Stop's answer is owed no
+   *  more. */
+  readonly withdrawal?: { readonly posted: boolean }
+  /** The session is a Legion pane whose bridge takes no receipts and names a line by the message's
+   *  tag (`InboxRows` `message`): a released bridge, which writes each line under a fresh uuid and
+   *  keeps no journal, so nothing keeps a Send handed over again from being written twice (the
+   *  router's `inbox`). A bridge that writes under the attempt's own id is guarded by that id. */
+  readonly unguardedPane?: boolean
 }
 
 /** - `hand-over`: hand the Send to Claude Code, saving `handed` first.
@@ -136,7 +163,6 @@ export interface DecideInput {
  *  - `cannot-tell`: hand nothing over and post the cannot-tell reply, once.
  *  - `wait`: return the frame to the listener undecided; a later frame or pass decides it.
  *  - `refuse`: hand nothing over; a refusal, a withdrawal or a give-up answers the attempt.
- *  - `read-thread`: read Dispatch's thread and decide again with its answer.
  *  - `command`: the command path decides.
  *  - `card`: the card path decides. */
 export type FrameAnswer =
@@ -146,203 +172,193 @@ export type FrameAnswer =
   | "cannot-tell"
   | "wait"
   | "refuse"
-  | "read-thread"
   | "command"
   | "card"
 
-/** What a recovery pass does: settle the write, post the cannot-tell reply, post the reply a Stop,
- *  a refusal, a give-up or a card owes, read the thread first, leave the attempt to the command
- *  path, or nothing. */
-export type PassAnswer =
-  | "take"
-  | "cannot-tell"
-  | "stop-reply"
-  | "refusal-reply"
-  | "give-up-reply"
-  | "card-reply"
-  | "read-thread"
-  | "command"
-  | "nothing"
-
-export type TagAnswer = "identity" | "words" | "none"
+/** What a recovery pass does: settle the write, post the cannot-tell reply, post the reply a
+ *  refusal or a give-up owes, or nothing. */
+export type PassAnswer = "take" | "cannot-tell" | "refusal-reply" | "give-up-reply" | "nothing"
 
 export interface Decision {
   readonly frame: FrameAnswer
   readonly pass: PassAnswer
   readonly canWithdraw: boolean
   readonly answerGivenUp: boolean
-  /** The rows a sync of this attempt's write reads, its own and no other attempt's. */
-  readonly sync: readonly string[]
-  readonly tag: TagAnswer
+  /** On every answer whose frame or pass is `cannot-tell`: the cause its owed answer saves. */
+  readonly cannotTell?: CannotTellCause
+  /** On the same answers: the cannot-tell reply, or the reply a write the bridge's evidence cannot
+   *  tie to its attempt gets (`unknown-write`). */
+  readonly reply?: "cannot-tell" | "unknown-write"
 }
 
-const tagOf = (attempt: AttemptView | undefined): TagAnswer => {
-  if (attempt?.row === undefined) return "none"
-  return attempt.named === "words" ? "words" : "identity"
-}
+type Extra = Partial<Omit<Decision, "frame" | "pass">>
 
-const answer = (
-  frame: FrameAnswer,
-  pass: PassAnswer,
-  attempt: AttemptView | undefined,
-  more: Partial<Pick<Decision, "canWithdraw" | "answerGivenUp" | "sync">> = {},
-): Decision => ({
+const answer = (frame: FrameAnswer, pass: PassAnswer, more: Extra = {}): Decision => ({
   frame,
   pass,
   canWithdraw: more.canWithdraw ?? false,
   answerGivenUp: more.answerGivenUp ?? false,
-  sync: more.sync ?? [],
-  tag: tagOf(attempt),
+  ...(more.cannotTell === undefined ? {} : { cannotTell: more.cannotTell }),
+  ...(more.reply === undefined ? {} : { reply: more.reply }),
 })
 
-/** The answer every caller reads for one attempt. Pure: it reads only its input. The command and
- *  card inputs are read first, so a command or a card takes its own answer whatever record it,
- *  or another attempt of its message, holds. A card a Stop finds waiting in this process's queue
- *  is withdrawn where this process holds nothing of it; a frame of a card that comes back is
- *  never a Stop's candidate (`UserTurnRouter.withdrawalCandidate`). */
+/** The states a restore's transcript read can still find a row of: the restore read pending
+ *  leaves each to wait. */
+const READ_STATES: Readonly<Partial<Record<AttemptState, true>>> = {
+  reserved: true,
+  handed: true,
+  "prompt-taken": true,
+  "row-by-words": true,
+  "row-by-identity": true,
+}
+
+/** The answer every caller in a session that keeps records reads for one attempt. Pure: it reads
+ *  only its input. The command and card inputs are read first, so a command or a card takes its
+ *  own answer whatever record it, or another attempt of its message, holds. A card a Stop finds
+ *  waiting in this process's queue is withdrawn where this process holds nothing of it; a frame of
+ *  a card that comes back is never a Stop's candidate (`UserTurnRouter.withdrawalCandidate`). */
 export function decide(input: DecideInput): Decision {
-  const { command, card } = input
+  const { command, card, live } = input
   if (command.state !== "none") {
+    const own = standing(input)
     const queued = command.state === "queued" && !command.replyPending
-    const own = ownView(input)
-    return {
-      frame: "command",
-      pass: "command",
-      canWithdraw: queued && stopMayWithdraw(own),
-      answerGivenUp: inForce(own),
-      sync: [],
-      tag: "none",
-    }
+    return answer("command", "nothing", {
+      canWithdraw: queued && stopMayWithdraw(own, live),
+      answerGivenUp: inForce(own, live),
+    })
   }
-  const cardWithdraw = !input.live.holds && !input.live.restoreReadPending
   if (card === "kept") {
-    return answer("card", "nothing", undefined, {
+    return answer("card", "nothing", {
       answerGivenUp: true,
-      canWithdraw: cardWithdraw && input.cardRow !== true,
+      canWithdraw: !live.holds && !live.restoreReadPending && input.cardRow !== true,
     })
   }
   // An owed card reply is the attempt's one answer, which a Stop's withdrawal would contradict.
-  if (card === "answer-owed") return answer("card", "card-reply", undefined)
-  return decideAttempt(input)
+  if (card === "answer-owed") return answer("card", "nothing")
+  return decideAttempt(input, standing(input))
 }
 
-/** The input as the attempt's own record shows it, leaving out a row its message holds that no
- *  record names: a command attempt records and writes no row of its own, so such a row is another
- *  attempt's, which decides nothing for this one. */
-function ownView(input: DecideInput): DecideInput {
-  const { attempt } = input
-  if (attempt?.fromMessage !== true || attempt.recordState === undefined) return input
-  return {
-    ...input,
-    attempt: { state: attempt.recordState, ...(attempt.links ? { links: attempt.links } : {}) },
+/** The record with the evidence beside it placed, in the order no two pieces of it can contradict:
+ *  a withdrawal over every state; an owed answer kept; the attempt's own row over a guarded
+ *  bridge's hold and a Stop's unknown mark; the hold over the mark. */
+function standing(input: DecideInput): AttemptRecord | undefined {
+  const { record, withdrawal } = input
+  if (withdrawal !== undefined) {
+    return {
+      ...(record?.row === undefined ? {} : { row: record.row }),
+      state: "withdrawn",
+      posted: withdrawal.posted,
+    }
   }
+  if (record === undefined) return undefined
+  const ownRow = input.ownRowRead === true && record.row === undefined
+  const owed = record.posted !== true
+  if (record.state === "given-up") {
+    if (!owed) return record
+    return ownRow ? { state: "row-by-identity", named: "attempt" } : record
+  }
+  const unknownMark = record.state === "cannot-tell" && record.cause === "unknown" && owed
+  if (READ_STATES[record.state] !== true && !unknownMark) return record
+  if (ownRow) return { state: "row-by-identity", named: "attempt" }
+  if (input.conflict === true) {
+    return { ...record, state: "cannot-tell", posted: false, cause: "conflict" }
+  }
+  return record
 }
+
+/** Whether nothing of the attempt is live in this process. */
+const idle = (live: Live): boolean => !live.holds && !live.syncing && !live.restoreReadPending
 
 /** Whether a give-up may answer the attempt: a reservation in force, neither written nor unknown,
  *  that no Stop withdrew and this process holds nothing of. */
-function inForce({ attempt, live }: DecideInput): boolean {
+function inForce(attempt: AttemptRecord | undefined, live: Live): boolean {
   if (attempt === undefined || live.holds || live.restoreReadPending) return false
   return attempt.state === "reserved" || attempt.state === "handed"
 }
 
 /** Whether a Stop may withdraw the attempt: nothing shows Claude Code may have it. Its record,
  *  where it has one, is reserved or handed with no held row's link, no row or mark stands, and
- *  this process holds nothing of it. */
-function stopMayWithdraw({ attempt, live }: DecideInput): boolean {
+ *  this process holds nothing of it; or a Stop withdrew it and its reply is still owed, since the
+ *  Stop that recorded the withdrawal reads this again for each frame it captured, and must keep
+ *  naming them until its reply is posted. */
+function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolean {
   if (live.holds || live.restoreReadPending) return false
-  if (attempt === undefined) return true
-  if (attempt.state === "reserved") return true
+  if (attempt === undefined || attempt.state === "reserved") return true
+  if (attempt.state === "withdrawn") return attempt.posted !== true && idle(live)
   return attempt.state === "handed" && (attempt.links?.length ?? 0) === 0
 }
 
-function decideAttempt(input: DecideInput): Decision {
-  const { attempt, live, thread, ownId } = input
+/** The cannot-tell answer for `cause`, with the reply it gets. */
+function untold(cause: CannotTellCause): Decision {
+  return answer("cannot-tell", "cannot-tell", {
+    cannotTell: cause,
+    reply: WAIT_CAUSES[cause] === true ? "unknown-write" : "cannot-tell",
+  })
+}
+
+/** Settle the write on the record's row. */
+const take = (): Decision => answer("take", "take")
+
+function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): Decision {
+  const { live } = input
   if (attempt === undefined) {
-    return answer("hand-over", "nothing", undefined, { canWithdraw: stopMayWithdraw(input) })
+    return answer("hand-over", "nothing", { canWithdraw: stopMayWithdraw(undefined, live) })
   }
-  const ownSync = (row: string): readonly string[] =>
-    ownId === undefined || ownId === row ? [row] : [row, ownId]
+  if (READ_STATES[attempt.state] === true && live.restoreReadPending)
+    return answer("wait", "nothing")
   switch (attempt.state) {
     case "withdrawn":
-      return answer("refuse", attempt.posted === true ? "nothing" : "stop-reply", attempt)
+      return answer("refuse", "nothing", { canWithdraw: stopMayWithdraw(attempt, live) })
     case "given-up":
-      return answer("refuse", "give-up-reply", attempt)
+      return answer("refuse", attempt.posted === true ? "nothing" : "give-up-reply")
     case "refused":
-      return answer("refuse", attempt.posted === true ? "nothing" : "refusal-reply", attempt)
+      return answer("refuse", attempt.posted === true ? "nothing" : "refusal-reply")
     case "confirmed":
-      return answer("taken", "nothing", attempt)
-    case "cannot-tell":
-      // Only a pass reads the thread again for an answer given for want of a readable one; a
-      // frame answers from the record as it stands.
-      if (attempt.cause === "thread-unread" && attempt.row !== undefined && thread !== "unread") {
-        if (thread === "only") return answer("take", "take", attempt, { sync: [attempt.row] })
-        if (thread === undefined) {
-          return answer(attempt.posted === true ? "taken" : "cannot-tell", "read-thread", attempt)
-        }
-      }
-      if (attempt.posted === true) return answer("taken", "nothing", attempt)
-      return attempt.cause === "unsynced" ||
-        attempt.cause === "conflict" ||
-        attempt.cause === "unknown"
-        ? answer("wait", "cannot-tell", attempt)
-        : answer("cannot-tell", "cannot-tell", attempt)
+      return answer("taken", "nothing")
     case "written":
-      return answer("take", "take", attempt)
-    case "row-by-identity": {
-      if (live.restoreReadPending) return answer("wait", "nothing", attempt)
-      const row = attempt.row
-      if (row === undefined) return answer("cannot-tell", "cannot-tell", attempt)
-      if (attempt.named === "attempt" || live.syncing) {
-        return answer("take", "take", attempt, { sync: ownSync(row) })
-      }
-      // A frame of an earlier release's tag row returns to the listener, and a pass reads the
-      // thread and answers it.
-      if (thread === undefined) {
-        return answer(attempt.tagRow === true ? "wait" : "read-thread", "read-thread", attempt)
-      }
-      if (thread === "only") return answer("take", "take", attempt, { sync: [row] })
-      // A thread that holds another attempt, or that cannot be read, leaves it untold.
-      return answer("cannot-tell", "cannot-tell", attempt)
-    }
+      return take()
+    case "cannot-tell":
+      return cannotTell(attempt)
+    case "row-by-identity":
+      return attempt.named === "attempt" || live.syncing ? take() : untold("missing")
     case "row-by-words":
-      if (live.syncing || live.holds) {
-        return answer(
-          "take",
-          "take",
-          attempt,
-          attempt.row === undefined ? {} : { sync: [attempt.row] },
-        )
-      }
-      return answer("cannot-tell", "cannot-tell", attempt)
+      return live.syncing || live.holds ? take() : untold("words")
     case "prompt-taken":
-      return live.holds
-        ? answer("taken", "nothing", attempt)
-        : answer("cannot-tell", "cannot-tell", attempt)
+      return live.holds ? answer("taken", "nothing") : untold("prompt")
     case "handed":
-      if (live.holds) {
-        return answer("taken", "nothing", attempt, ownId === undefined ? {} : { sync: [ownId] })
-      }
-      if ((attempt.links?.length ?? 0) > 0) return answer("cannot-tell", "cannot-tell", attempt)
-      if (live.restoreReadPending) return answer("wait", "nothing", attempt)
-      return answer("hand-over", "nothing", attempt, {
-        canWithdraw: stopMayWithdraw(input),
-        answerGivenUp: inForce(input),
+      if (live.holds) return answer("taken", "nothing")
+      if ((attempt.links?.length ?? 0) > 0) return untold("link")
+      // A Send handed over that no process holds was handed over before a restart; where nothing
+      // guards its second write, whether Claude Code has it cannot be told.
+      if (input.unguardedPane === true) return untold("unguarded")
+      return answer("hand-over", "nothing", {
+        canWithdraw: stopMayWithdraw(attempt, live),
+        answerGivenUp: inForce(attempt, live),
       })
     case "reserved":
-      if (live.holds) return answer("taken", "nothing", attempt)
-      if (live.restoreReadPending) return answer("wait", "nothing", attempt)
-      return answer("hand-over", "nothing", attempt, {
-        canWithdraw: stopMayWithdraw(input),
-        answerGivenUp: inForce(input),
+      if (live.holds) return answer("taken", "nothing")
+      return answer("hand-over", "nothing", {
+        canWithdraw: stopMayWithdraw(attempt, live),
+        answerGivenUp: inForce(attempt, live),
       })
   }
 }
 
+/** A cannot-tell answer's cell: posted, it is answered; owed, the frame posts it itself, except on
+ *  the causes a recovery pass answers (`WAIT_CAUSES`). */
+function cannotTell(attempt: AttemptRecord): Decision {
+  if (attempt.posted === true) return answer("taken", "nothing")
+  const cause = attempt.cause ?? "missing"
+  if (WAIT_CAUSES[cause] !== true) return untold(cause)
+  return answer("wait", "cannot-tell", { cannotTell: cause, reply: "unknown-write" })
+}
+
 /** Whether a sync that found `row` durable for an attempt now `cannot-tell` supersedes that answer
- *  with a written receipt: this attempt's own row, or a row its message alone names that the
- *  answer rests on for want of a readable thread, once a read of the thread `proven` this attempt
- *  alone; never a words row. */
-export function supersedesCannotTell(record: AttemptRecord, row: string, proven = false): boolean {
-  if (record.state !== "cannot-tell" || record.row !== row) return false
-  return record.named === "attempt" || (proven && record.cause === "thread-unread")
+ *  with a written receipt: this attempt's own row alone, never a words row, nor a row a failed
+ *  fsync may have dropped. */
+export function supersedesCannotTell(record: AttemptRecord, row: string): boolean {
+  if (record.state !== "cannot-tell" || record.row !== row || record.cause === "unsynced") {
+    return false
+  }
+  return record.named === "attempt"
 }

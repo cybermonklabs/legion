@@ -8,7 +8,6 @@ import { readFileSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import { bearerCredential } from "@legion/envoy-client/bearer"
 import {
   type DeliveryReplyArgs,
   type DeliveryReplyTarget,
@@ -16,7 +15,7 @@ import {
   renderInbound,
 } from "@legion/envoy-client/delivery"
 import {
-  DispatchClient,
+  type DispatchClient,
   DispatchGatewayError,
   DispatchProxyRefusalError,
   DispatchServiceError,
@@ -25,7 +24,6 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import {
   actOnAttempt,
   resetUserTurnAcceptsForTests,
@@ -38,7 +36,6 @@ import {
   MOVED_COMMAND_REFUSAL,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
@@ -58,7 +55,9 @@ import {
 import {
   claudeTranscriptRowSync,
   type NativeRowSync,
+  ROW_SYNC_WAIT_MS,
   type TranscriptClock,
+  TranscriptRowMissingError,
 } from "../src/claude-transcript"
 import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
@@ -78,6 +77,7 @@ import {
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
+  GIVEN_UP_REPLIES,
   modelNotSet,
   modelPicked,
   NATIVE_WRITE_UNKNOWN_REPLY,
@@ -1206,63 +1206,45 @@ interface SameWordsSession {
  *  it" and a write receipt still to post, and `receipts` lists the messages whose receipt posted,
  *  in order. `send` routes a Send of those words as the message it names, and `append` reports a
  *  user row of them. A session on the `directory` of an earlier one is that one restarted. Every
- *  reply ends in `repliesFail` where it is given, `rowSync` is the sync of a Send's transcript
- *  row its turn state saves a write behind (`harness`), and `thread` answers each read of a
- *  message's thread (`getMessageThread`) where it is given. While `provisional` says so, the
- *  accept and the recovery answer each attempt as this session's own cannot-tell reply left it,
- *  which Dispatch marks answered (`acceptAnswered`), read through Dispatch's own client. */
+ *  reply ends in `repliesFail` where it is given, and `rowSync` is the sync of a Send's transcript
+ *  row its turn state saves a write behind (`harness`). While `receiptFails` says so, each write
+ *  receipt's post fails. `now` is the turn state's clock where it is given. */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   options: {
     readonly directory?: string
     readonly repliesFail?: Error
     readonly rowSync?: NativeRowSync
-    readonly thread?: (id: string) => Promise<unknown>
-    readonly provisional?: () => boolean
+    readonly receiptFails?: () => boolean
+    readonly now?: () => number
   } = {},
 ): Promise<SameWordsSession> {
-  const { directory, repliesFail, rowSync, thread, provisional } = options
+  const { directory, repliesFail, rowSync, receiptFails, now } = options
   let writes = 0
   const receipts: string[] = []
   const mod = fakeMod({
     "session.message": (args) => answers[writes++]?.(args) ?? { as: "prompt" },
   })
   const stored = (id: string) => ({ message_id: id, body: "ship it", delivery: "steer" })
-  const accepted = async (id: string): Promise<unknown> => {
-    if (provisional?.() !== true) return { ...stored(id), write_receipt: "pending" }
-    const answer = {
-      ...stored(id),
-      attempt: 1,
-      state: "accepted",
-      write_receipt: "pending",
-      answered: true,
-      reply_id: null,
-      reply_reason: "transcript_unread",
-    }
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential(fixtureSecret("words")),
-      Object.assign(
-        keyedLayer(async () => Response.json(answer)),
-        { preconnect: globalThis.fetch.preconnect },
-      ),
-    )
-    return client.recoverMessageDelivery(id, 1, { actor: { kind: "session", id: SESSION } })
-  }
+  const accepted = async (id: string): Promise<unknown> => ({
+    ...stored(id),
+    write_receipt: "pending",
+  })
   const session = await harness({
     link: mod.link,
     ...(directory === undefined ? {} : { directory }),
     ...(repliesFail === undefined ? {} : { repliesFail }),
     ...(rowSync === undefined ? {} : { rowSync }),
+    ...(now === undefined ? {} : { now }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: accepted,
         recoverMessageDelivery: accepted,
         confirmMessageDeliveryWritten: async (id: string) => {
+          if (receiptFails?.() === true) throw new Error("Dispatch is unreachable")
           receipts.push(id)
           return { ...stored(id), write_receipt: "written" }
         },
-        ...(thread === undefined ? {} : { getMessageThread: thread }),
       }) as unknown as DispatchClient,
   })
   const send = (messageId: string) =>
@@ -1732,11 +1714,11 @@ test("in a terminal session, a recovery pass after a restart answers cannot-tell
     ])
     expect(restarted.session.replies).toHaveLength(2)
     expect(restarted.receipts).toEqual([])
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
+    expect(restarted.session.state.record(`${MESSAGE}#1`)).toMatchObject({
       state: "cannot-tell",
       posted: true,
     })
-    expect(restarted.session.state.view(`${MESSAGE}#1`)?.links).toBeUndefined()
+    expect(restarted.session.state.record(`${MESSAGE}#1`)?.links).toBeUndefined()
     expect((await readUserTurnState(restarted.session.stateFile)).held_links).toBeUndefined()
   } finally {
     await restarted.session.close()
@@ -1790,7 +1772,7 @@ test("in a terminal session, a held row's link whose cannot-tell reply fails to 
   })
   await failing.session.recover()
   await failing.session.close()
-  const kept = failing.session.state.view(`${MESSAGE}#1`)
+  const kept = failing.session.state.record(`${MESSAGE}#1`)
   resetUserTurnAcceptsForTests()
   const restarted = await sameWordsSession([], { directory })
   try {
@@ -1799,7 +1781,7 @@ test("in a terminal session, a held row's link whose cannot-tell reply fails to 
     expect(kept).toMatchObject({ state: "cannot-tell", posted: false, cause: "link" })
     expect(handedOver(restarted)).toEqual([])
     expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
+    expect(restarted.session.state.record(`${MESSAGE}#1`)).toMatchObject({
       state: "cannot-tell",
       posted: true,
     })
@@ -1820,7 +1802,7 @@ test("in a terminal session, a Stop after a recovery pass answered a held row's 
   try {
     await restarted.session.recover()
     expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.session.state.view(`${MESSAGE}#1`)?.links).toBeUndefined()
+    expect(restarted.session.state.record(`${MESSAGE}#1`)?.links).toBeUndefined()
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([])
     expect(await stop.finish([])).toEqual([])
@@ -1834,9 +1816,10 @@ test("in a terminal session, a Stop after a recovery pass answered a held row's 
 // the first as a prompt while the second still writes, so the first's frame settles and it stays
 // linked to the held row, waiting for a row of its words. A recovery pass in the same process, as
 // a heartbeat starts, leaves that link alone: the pass answers only links a restore read, and the
-// first Send's wait for its row is an outcome saved for it, which a frame's answer reads too. The
-// row then goes to the first Send once the second's write ends, and nothing posts a reply.
-// Control: a pass that reads every standing link and no Send's wait for its row.
+// first Send's wait for its row is an outcome saved for it, which a frame's answer reads too. Once
+// the mod takes the second as a prompt too, both are in flight and one row came, so it stays held
+// (369), and before the group's end nothing posts a receipt or a reply. Control: a pass that reads
+// every standing link and no Send's wait for its row.
 test("in a terminal session, a recovery pass in the process that holds a row leaves the link of a Send the mod took as a prompt while another Send of its words writes", async () => {
   const directory = turnDirectory()
   const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
@@ -1848,12 +1831,9 @@ test("in a terminal session, a recovery pass in the process that holds a row lea
     expect(session.session.state.deliveredRowLink(MESSAGE)).toBe("words")
     second.settle({ as: "prompt" })
     expect(await secondSend).toBe(true)
-    await waitFor(
-      async () => session.session.state.receiptConfirmed(`${MESSAGE}#1`),
-      "the first Send's receipt",
-    )
-    await session.session.close()
-    expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+    await session.session.recover()
+    expect(session.session.state.messageOf("row-first")).toBeUndefined()
+    expect(session.receipts).toEqual([])
     expect(session.session.replies).toEqual([])
   } finally {
     await session.session.close()
@@ -1875,7 +1855,7 @@ test("in a terminal session, a recovery pass leaves a link made in its own proce
       expect(await session.send(later)).toBe(true)
     }
     expect(session.session.nativeRouter.holdsAttempt(`${MESSAGE}#1`)).toBe(false)
-    expect(session.session.state.view(`${MESSAGE}#1`)?.links).toEqual(["row-first"])
+    expect(session.session.state.record(`${MESSAGE}#1`)?.links).toEqual(["row-first"])
     await session.session.recover()
     expect(session.session.replies).toEqual([])
   } finally {
@@ -2020,6 +2000,107 @@ async function transcriptWithoutTheRow(directory: string): Promise<NativeRowSync
   return claudeTranscriptRowSync(async () => transcript, undefined, clock)
 }
 
+/** A transcript of Claude Code's under `directory` that holds the user row `row`, and a real row
+ *  sync of it (`claudeTranscriptRowSync`). */
+async function transcriptWithRow(directory: string, row: string): Promise<NativeRowSync> {
+  const transcript = join(directory, "transcript.jsonl")
+  await writeFile(
+    transcript,
+    `${JSON.stringify({ type: "user", uuid: row, message: { role: "user" } })}\n`,
+  )
+  return claudeTranscriptRowSync(async () => transcript)
+}
+
+// The mod answered a Send's write with a row under Claude Code's own id, which no attempt id names,
+// and the sync found it durable, so the Send is written; its receipt's post failed, and the session
+// restarted. The record's own row is in the restarted session's sync, which finds it durable: the
+// receipt posts once, and nothing is handed over or replied. Control: a sync that leaves a written
+// record's row out, which finds no row (`written-row-unsynced`).
+test("in a terminal session, a written Send whose receipt did not post before a restart posts it once after, on a row with Claude Code's own id, and hands nothing over", async () => {
+  const directory = turnDirectory()
+  const row = randomUUID()
+  const sync = await transcriptWithRow(directory, row)
+  let failing = true
+  const first = await sameWordsSession([() => ({ as: "row", uuid: row })], {
+    directory,
+    rowSync: sync,
+    receiptFails: () => failing,
+  })
+  await first.send(MESSAGE).catch(() => undefined)
+  await first.session.router.idle()
+  expect(first.session.state.record(`${MESSAGE}#1`)).toMatchObject({ state: "written", row })
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  failing = false
+  const restarted = await sameWordsSession([], { directory, rowSync: sync })
+  try {
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([MESSAGE])
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.session.replies).toEqual([])
+  } finally {
+    await restarted.session.close()
+    await sync.close()
+  }
+})
+
+// A turn file that holds receipt states and no records (`receipt_states`, no `attempts`) restores
+// in a terminal session with no row of either Send in the transcript. A reserved attempt may have
+// been handed over, so it cannot be told: it gets the cannot-tell reply once and is handed over
+// neither then nor after a second restart. A written attempt's row was synced before it was saved
+// written, so its write receipt posts once, with no sync of a row the record never held.
+// Controls: the reservation restored as reserved (`unrecorded-reservation-hands-over`); a written
+// record's settle that syncs its rows again, which finds none (`restored-written-synced`).
+test("in a terminal session, a turn file with receipt states and no records answers a reservation cannot-tell once with nothing handed over, and posts a written attempt's receipt once", async () => {
+  const directory = turnDirectory()
+  const reserved = `${MESSAGE}#1`
+  const written = `${SAME_WORDS_SECOND}#1`
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(join(file, ".."), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [reserved, written],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+      receipt_states: [
+        [reserved, "reserved"],
+        [written, "written"],
+      ],
+    })}\n`,
+  )
+  const sync = await transcriptWithoutTheRow(directory)
+  const restarted = await sameWordsSession([], { directory, rowSync: sync })
+  try {
+    await restarted.session.recover()
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    expect(await restarted.send(SAME_WORDS_SECOND)).toBe(true)
+    await restarted.session.router.idle()
+    expect(handedOver(restarted)).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(restarted.receipts).toEqual([SAME_WORDS_SECOND])
+  } finally {
+    await restarted.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const again = await sameWordsSession([], { directory, rowSync: sync })
+  try {
+    await again.session.recover()
+    await again.send(MESSAGE)
+    await again.send(SAME_WORDS_SECOND)
+    await again.session.router.idle()
+    expect(handedOver(again)).toEqual([])
+    expect(again.session.replies).toEqual([])
+    expect(again.receipts).toEqual([])
+  } finally {
+    await again.session.close()
+    await sync.close()
+  }
+})
+
 // The machine crashed after the turn file recorded a Send's row by identity and before the
 // transcript's fsync, so the restarted session's row sync finds no row of the Send in the
 // transcript: the take of that row undoes the write it recorded in memory, the Send gets the
@@ -2057,6 +2138,38 @@ test("in a terminal session, a Send whose row the turn file holds by identity an
   }
 })
 
+// A live write whose row the sync does not find in the transcript within its wait, as a row Claude
+// Code writes late, is undone: no write receipt posts, and the next settle of the Send, here a
+// recovery pass, gives the cannot-tell reply once and hands nothing over again. Control: a
+// missing sync that keeps the write recorded (`live-missing-kept`).
+test("in a terminal session, a live write whose sync finds its row missing gets the cannot-tell reply once at the next pass, with nothing handed over again", async () => {
+  const directory = turnDirectory()
+  const sync = await transcriptWithoutTheRow(directory)
+  const live = await sameWordsSession([() => ({ as: "row", uuid: "row-own" })], {
+    directory,
+    rowSync: sync,
+  })
+  try {
+    await expect(live.send(MESSAGE)).rejects.toThrow(TranscriptRowMissingError)
+    expect(live.session.state.record(`${MESSAGE}#1`)).toEqual({
+      state: "row-by-identity",
+      row: "row-own",
+      named: "attempt",
+    })
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([])
+    expect(live.session.state.nativeWritten(`${MESSAGE}#1`)).toBe(false)
+    await live.session.recover()
+    await live.session.recover()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(live.receipts).toEqual([])
+    expect(handedOver(live)).toEqual([MESSAGE])
+  } finally {
+    await live.session.close()
+    await sync.close()
+  }
+})
+
 // The turn file holds both a Send's own row by identity and a row held while it wrote, linked to
 // it, as a restart between that row's record and the write's leaves it. A recovery pass and the
 // Send's frame decide it alike, whichever comes first: its own row first, so it is taken and its
@@ -2090,381 +2203,79 @@ test.each([["pass"], ["frame"]] as const)(
   },
 )
 
-/** Dispatch's read of the message `messageId`'s thread (`threadRead`) holding each attempt of
- *  `attempts`. */
-function threadOfAttempts(messageId: string, attempts: readonly number[]) {
-  const thread = threadRead(messageId, null)
-  return {
-    ...thread,
-    message: {
-      ...thread.message,
-      deliveries: attempts.flatMap(
-        (attempt) => threadRead(messageId, null, { attempt }).message.deliveries,
-      ),
-    },
+// A card's row the mod stamped as its message names the message, never an attempt. A retry of the
+// message is a fresh attempt whose record rests on no row, since no decision of a record reads the
+// rows its message names: the retry is handed over once, and its own row posts its receipt.
+// Control: a fresh record that reads the message's row as its own (`unkeyed-row-decides`).
+test("in a terminal session, a retry after a card whose row the mod stamped by message is handed over once", async () => {
+  const { session, mod, receipts } = await sameWordsSession([
+    () => ({ as: "row", uuid: "row-retry" }),
+  ])
+  try {
+    await session.state.delivered("row-card", MESSAGE, "identity")
+    const retry = frame(personSends("ship it", { attempt: 2, eventId: "evt-retry" }))
+    expect(await session.router.route(retry)).toBe(true)
+    await session.router.idle()
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    expect(session.state.record(`${MESSAGE}#2`)).toMatchObject({ row: "row-retry" })
+    expect(receipts).toEqual([MESSAGE])
+  } finally {
+    await session.close()
   }
-}
+})
 
-/** The ways a terminal session records a row of its writing Send of MESSAGE by identity with no
- *  attempt: a release before rows kept their attempt recorded so the row the mod answered a
- *  Send's write with (`UserTurnState.delivered` with no key), and the mod stamps a composer row as
- *  the message alone (`observe`). */
-const UNKEYED_ROWS = [
-  [
-    "an earlier release's exact row",
-    (session: SameWordsSession) => session.session.state.delivered("row-own", MESSAGE, "identity"),
-  ],
-  [
-    "a row the mod stamped as the message",
-    async (session: SameWordsSession) => {
-      session.session.observe({
-        kind: "append",
-        uuid: "row-own",
-        door: "prompt",
-        origin: { kind: "composer" },
-        dispatchMessageId: MESSAGE,
-        message: { type: "user", content: [{ type: "text", text: "ship it" }] },
-      })
-      await session.session.router.idle()
-    },
-  ],
-] as const
-
-/** Stops a terminal session on `directory` while its Send of MESSAGE writes, once `record` has
- *  recorded a row of it, so that the next session on `directory` is that one restarted. */
-async function unkeyedRowCut(
-  directory: string,
-  record: (session: SameWordsSession) => Promise<void>,
-): Promise<void> {
+// A give-up is saved before its reply posts. Where that save fails nothing posts, the owed give-up
+// stays in memory, and the next pass posts its reply once, which then saves. Control: a give-up
+// that posts its reply before its save (`giveup-posts-unsaved`).
+test("a give-up reply whose save fails posts nothing, and the next pass posts it once", async () => {
+  const directory = turnDirectory()
   const first = await writingSession(directory)
-  await record(first)
   await first.session.close()
   resetUserTurnAcceptsForTests()
-}
-
-// A restart after an upgrade finds a row of a Send that the turn file holds by identity with no
-// attempt, recorded before the Send's write: an exact row an earlier release wrote, or a row the
-// mod stamped as the message. That row is most likely the Send's own, so where Dispatch's thread
-// of the message holds this one attempt it decides as the attempt's own row does: the frame takes
-// the Send, its write receipt posts, and no reply posts and nothing is handed over, nor after a
-// second restart. Control: a row with no attempt decides nothing.
-test.each(UNKEYED_ROWS)(
-  "in a terminal session, a Send whose row the turn file holds with no attempt, %s, is taken after a restart where Dispatch's thread holds that one attempt",
-  async (_name, record) => {
-    const directory = turnDirectory()
-    await unkeyedRowCut(directory, record)
-    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).rows).toEqual([
-      { row: "row-own", message_id: MESSAGE, exact: true },
-    ])
-    const thread = async (id: string) => threadOfAttempts(id, [1])
-    const restarted = await sameWordsSession([], { directory, thread })
+  const restarted = await sameWordsSession([], { directory })
+  const file = restarted.session.stateFile
+  const givenUp = () =>
+    restarted.session.replies.filter((reply) => reply.error === GIVEN_UP_REPLIES.hook).length
+  try {
+    const { delivery } = frame(personSends("ship it", { eventId: `evt-${MESSAGE}` }))
+    if (delivery === undefined) throw new Error("the frame names no delivery")
+    await rename(file, `${file}.saved`)
+    await mkdir(file)
     try {
-      expect(await restarted.send(MESSAGE)).toBe(true)
-      await restarted.session.close()
-      expect(handedOver(restarted)).toEqual([])
-      expect(restarted.receipts).toEqual([MESSAGE])
+      expect(await restarted.session.nativeRouter.answerGivenUp?.(delivery, "hook")).toBe(false)
       expect(restarted.session.replies).toEqual([])
     } finally {
-      await restarted.session.close()
+      await rm(file, { recursive: true })
+      await rename(`${file}.saved`, file)
     }
-    resetUserTurnAcceptsForTests()
-    const again = await sameWordsSession([], { directory, thread })
-    try {
-      await again.send(MESSAGE)
-      await again.session.recover()
-      expect(handedOver(again)).toEqual([])
-      expect(again.session.replies).toEqual([])
-    } finally {
-      await again.session.close()
-    }
-  },
-)
-
-// The same row where a recovery pass comes before the Send's frame: the pass reads the thread as
-// the frame does and takes the Send, so its write receipt posts once, and the frame after the pass
-// hands nothing over and posts no reply. Control: a row with no attempt decides nothing.
-test("in a terminal session, a Send whose row the turn file holds with no attempt, an earlier release's exact row, is taken after a restart by a recovery pass before its frame where Dispatch's thread holds that one attempt", async () => {
-  const directory = turnDirectory()
-  await unkeyedRowCut(directory, (session) =>
-    session.session.state.delivered("row-own", MESSAGE, "identity"),
-  )
-  const thread = async (id: string) => threadOfAttempts(id, [1])
-  const restarted = await sameWordsSession([], { directory, thread })
-  try {
     await restarted.session.recover()
-    await restarted.session.router.idle()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    await restarted.send(MESSAGE)
-    await restarted.session.close()
+    await restarted.session.recover()
+    expect(givenUp()).toBe(1)
+    expect(restarted.session.state.record(`${MESSAGE}#1`)).toMatchObject({
+      state: "given-up",
+      posted: true,
+    })
+    expect(
+      (await readUserTurnState(file)).attempts?.find(({ key }) => key === `${MESSAGE}#1`),
+    ).toMatchObject({ state: "given-up", posted: true })
     expect(handedOver(restarted)).toEqual([])
-    expect(restarted.receipts).toEqual([MESSAGE])
-    expect(restarted.session.replies).toEqual([])
   } finally {
     await restarted.session.close()
   }
 })
 
-// The same row where the machine crashed before the transcript's fsync, so the restarted
-// session's row sync finds no row of the Send: the take undoes the write it recorded in memory, and
-// the Send gets the cannot-tell reply once, recorded, with nothing handed over, as a Send whose own
-// row the transcript lost does. A restart after that reply posts nothing more and hands nothing
-// over. Control: a row with no attempt decides nothing.
-test("in a terminal session, a Send whose row the turn file holds with no attempt, an earlier release's exact row, gets the cannot-tell reply once where Dispatch's thread holds that one attempt and the transcript lost the row", async () => {
+// A give-up comes from a bridge's lasting drop of a Send's line. Where the turn file holds the
+// Send's own row by identity, recorded before a restart, Claude Code has the Send, so the give-up
+// posts no reply saying it did not run, and the next pass gives the row's answer: the write
+// receipt, once, with nothing handed over. Control: the give-up reads no row of the Send
+// (`giveup-ignores-evidence`).
+test("a give-up of a Send whose own row the turn file holds posts no give-up reply, and the next pass posts its write receipt", async () => {
   const directory = turnDirectory()
-  await unkeyedRowCut(directory, (session) =>
-    session.session.state.delivered("row-own", MESSAGE, "identity"),
-  )
-  const sync = await transcriptWithoutTheRow(directory)
-  const thread = async (id: string) => threadOfAttempts(id, [1])
-  const restarted = await sameWordsSession([], { directory, rowSync: sync, thread })
-  try {
-    expect(await restarted.send(MESSAGE)).toBe("refused")
-    expect(handedOver(restarted)).toEqual([])
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-    expect(restarted.session.state.nativeWritten(`${MESSAGE}#1`)).toBe(false)
-    expect(restarted.session.state.receiptConfirmed(`${MESSAGE}#1`)).toBe(true)
-  } finally {
-    await restarted.session.close()
-  }
+  const first = await writingSession(directory)
+  await first.session.state.delivered("row-own", MESSAGE, "identity", `${MESSAGE}#1`)
+  await first.session.close()
   resetUserTurnAcceptsForTests()
-  const again = await sameWordsSession([], { directory, rowSync: sync, thread })
-  try {
-    await again.send(MESSAGE)
-    await again.session.recover()
-    expect(handedOver(again)).toEqual([])
-    expect(again.session.replies).toEqual([])
-  } finally {
-    await again.session.close()
-    await sync.close()
-  }
-})
-
-// The same row where Dispatch's thread of the message holds another attempt too, as a retry
-// leaves it: the row may be either attempt's, so whether Claude Code has this one cannot be told.
-// Its frame hands nothing over and the Send gets the cannot-tell reply once, recorded, so a
-// restart after it posts nothing more and hands nothing over. Control: a row with no attempt
-// decides nothing.
-test.each(UNKEYED_ROWS)(
-  "in a terminal session, a Send whose row the turn file holds with no attempt, %s, gets the cannot-tell reply once after a restart, and is never handed over, where Dispatch's thread holds another attempt too",
-  async (_name, record) => {
-    const directory = turnDirectory()
-    await unkeyedRowCut(directory, record)
-    const thread = async (id: string) => threadOfAttempts(id, [1, 2])
-    const restarted = await sameWordsSession([], { directory, thread })
-    try {
-      expect(await restarted.send(MESSAGE)).toBe("refused")
-      expect(handedOver(restarted)).toEqual([])
-      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-      expect(restarted.receipts).toEqual([])
-      expect(restarted.session.state.receiptConfirmed(`${MESSAGE}#1`)).toBe(true)
-    } finally {
-      await restarted.session.close()
-    }
-    resetUserTurnAcceptsForTests()
-    const again = await sameWordsSession([], { directory, thread })
-    try {
-      await again.send(MESSAGE)
-      await again.session.recover()
-      expect(handedOver(again)).toEqual([])
-      expect(again.session.replies).toEqual([])
-    } finally {
-      await again.session.close()
-    }
-  },
-)
-
-// The same row where Dispatch's thread of the message cannot be read: whether the row is this
-// attempt's cannot be told, so the Send gets the cannot-tell reply once, with nothing handed over,
-// as a thread that holds another attempt too gives. That answer stays open: once the thread reads
-// and holds this one attempt, a recovery pass that runs after the reply was posted takes the row,
-// moves the answer to written and posts the write receipt once. Control: an unreadable thread
-// that takes the Send or hands it over (unread-thread-answered).
-test("in a terminal session, a Send whose row the turn file holds with no attempt, an earlier release's exact row, gets the cannot-tell reply once after a restart while Dispatch's thread cannot be read, and its write receipt once a later pass reads a thread that holds that one attempt", async () => {
-  const directory = turnDirectory()
-  await unkeyedRowCut(directory, (session) =>
-    session.session.state.delivered("row-own", MESSAGE, "identity"),
-  )
-  let readable = false
-  const thread = async (id: string) => {
-    if (!readable) throw new Error("Dispatch is unreachable")
-    return threadOfAttempts(id, [1])
-  }
-  const restarted = await sameWordsSession([], { directory, thread })
-  try {
-    expect(await restarted.send(MESSAGE)).toBe("refused")
-    expect(handedOver(restarted)).toEqual([])
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
-      state: "cannot-tell",
-      cause: "thread-unread",
-      posted: true,
-    })
-    await restarted.session.recover()
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-    readable = true
-    await restarted.session.recover()
-    await restarted.session.router.idle()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    await restarted.session.recover()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    expect(handedOver(restarted)).toEqual([])
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-  } finally {
-    await restarted.session.close()
-  }
-})
-
-/** A terminal session restarted after a Send of MESSAGE whose row the turn file holds with no
- *  attempt, an earlier release's exact row, and whose frame got the cannot-tell reply while
- *  Dispatch's thread could not be read, which leaves that answer open. Once `reads.readable`, the
- *  thread holds the attempts `holds`; `reads.count` counts every read. With `provisional`, the
- *  accept and the recovery answer the attempt as that reply left it, as Dispatch does. */
-async function openThreadUnread(input: {
-  readonly holds: readonly number[]
-  readonly rowSync?: (directory: string) => Promise<NativeRowSync>
-  readonly provisional?: true
-}) {
-  const directory = turnDirectory()
-  await unkeyedRowCut(directory, (session) =>
-    session.session.state.delivered("row-own", MESSAGE, "identity"),
-  )
-  const reads = { count: 0, readable: false, replied: false }
-  const thread = async (id: string) => {
-    reads.count += 1
-    if (!reads.readable) throw new Error("Dispatch is unreachable")
-    return threadOfAttempts(id, input.holds)
-  }
-  const rowSync = await input.rowSync?.(directory)
-  const restarted = await sameWordsSession([], {
-    directory,
-    thread,
-    ...(rowSync === undefined ? {} : { rowSync }),
-    ...(input.provisional === undefined ? {} : { provisional: () => reads.replied }),
-  })
-  expect(await restarted.send(MESSAGE)).toBe("refused")
-  expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-  reads.replied = true
-  return { restarted, reads, rowSync }
-}
-
-// An open cannot-tell answer whose thread, read again by a pass, holds another attempt too ends as
-// the final cannot-tell a thread of two attempts gives: answered, with no second reply, and no pass
-// reads its thread again. Control: the record stays open (other-attempt-stays-open).
-test("in a terminal session, an open cannot-tell answer ends final, and its thread is read no more, once a pass reads a thread that holds another attempt too", async () => {
-  const { restarted, reads } = await openThreadUnread({ holds: [1, 2] })
-  try {
-    reads.readable = true
-    await restarted.session.recover()
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
-      state: "cannot-tell",
-      cause: "threads",
-      posted: true,
-    })
-    const read = reads.count
-    await restarted.session.recover()
-    expect(reads.count).toBe(read)
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-    expect(handedOver(restarted)).toEqual([])
-  } finally {
-    await restarted.session.close()
-  }
-})
-
-// An open cannot-tell answer whose thread, read again by a pass, holds this attempt alone, but
-// whose row the sync finds missing from the transcript, ends as the final cannot-tell a missing row
-// gives: answered, with no second reply and no write receipt, and no pass reads its thread again.
-// Control: the record stays open (missing-stays-open).
-test("in a terminal session, an open cannot-tell answer ends final, with no second reply, once a pass's thread proves the attempt and the sync finds its row missing", async () => {
-  const { restarted, reads, rowSync } = await openThreadUnread({
-    holds: [1],
-    rowSync: transcriptWithoutTheRow,
-  })
-  try {
-    reads.readable = true
-    await restarted.session.recover()
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
-      state: "cannot-tell",
-      cause: "missing",
-      posted: true,
-    })
-    const read = reads.count
-    await restarted.session.recover()
-    expect(reads.count).toBe(read)
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-  } finally {
-    await restarted.session.close()
-    await rowSync?.close()
-  }
-})
-
-// Dispatch marks an attempt answered once this session's own cannot-tell reply gave its reason
-// (`acceptAnswered`), and the accept and the recovery say so. That answer is this record's own
-// provisional reply, which keeps the record open: a pass that reads a thread holding this attempt
-// alone moves it to written, and the write receipt posts once. Controls: Dispatch's client drops
-// the reply's reason from the answer, and the session reads no answer as its own reply.
-test("in a terminal session, an open cannot-tell answer stays open where Dispatch marks the attempt answered by that reply alone, and a later pass posts its write receipt once", async () => {
-  const { restarted, reads } = await openThreadUnread({ holds: [1], provisional: true })
-  try {
-    await restarted.session.recover()
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
-      state: "cannot-tell",
-      cause: "thread-unread",
-    })
-    reads.readable = true
-    await restarted.session.recover()
-    await restarted.session.router.idle()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    await restarted.session.recover()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(handedOver(restarted)).toEqual([])
-  } finally {
-    await restarted.session.close()
-  }
-})
-
-// A frame of the Send that comes while its cannot-tell answer is open, which Dispatch answers as
-// that reply left the attempt, is decided by the record: it hands nothing over and posts nothing
-// more, and only a pass's reading of a thread that proves the attempt moves the answer. Control:
-// the frame hands such an attempt over as a fresh one.
-test("in a terminal session, a frame of a Send whose cannot-tell answer is open hands nothing over and posts nothing more", async () => {
-  const { restarted, reads } = await openThreadUnread({ holds: [1], provisional: true })
-  try {
-    expect(await restarted.send(MESSAGE)).toBe(true)
-    expect(handedOver(restarted)).toEqual([])
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(restarted.receipts).toEqual([])
-    expect(restarted.session.state.view(`${MESSAGE}#1`)).toMatchObject({
-      state: "cannot-tell",
-      cause: "thread-unread",
-    })
-    reads.readable = true
-    await restarted.session.recover()
-    await restarted.session.router.idle()
-    expect(restarted.receipts).toEqual([MESSAGE])
-    expect(handedOver(restarted)).toEqual([])
-  } finally {
-    await restarted.session.close()
-  }
-})
-
-// A give-up comes from a bridge's lasting drop of a Send's line. Where the Send's message holds a
-// row the turn file holds by identity with no attempt, as an earlier card's stamped row, Claude
-// Code may have the Send, so the give-up posts no reply saying it did not run, and the row's own
-// answer comes from the next pass: here the write receipt, as Dispatch's thread holds that one
-// attempt. Control: the give-up reads no row of the message (giveup-ignores-evidence).
-test("a give-up of a Send whose message holds a row with no attempt posts no give-up reply, and the next pass gives the row's answer", async () => {
-  const directory = turnDirectory()
-  await unkeyedRowCut(directory, (session) =>
-    session.session.state.delivered("row-own", MESSAGE, "identity"),
-  )
-  const thread = async (id: string) => threadOfAttempts(id, [1])
-  const restarted = await sameWordsSession([], { directory, thread })
+  const restarted = await sameWordsSession([], { directory })
   try {
     const { delivery } = frame(personSends("ship it", { eventId: `evt-${MESSAGE}` }))
     if (delivery === undefined) throw new Error("the frame names no delivery")
@@ -2481,29 +2292,170 @@ test("a give-up of a Send whose message holds a row with no attempt posts no giv
 })
 
 // Of two Sends of the same words writing at once when a row of their words comes, the mod takes
-// both as prompts: the row goes to the older one, and its record ends every link of the row, so
-// the other Send, which still awaits its own row, keeps no link to a row decided as another's,
-// also across a restart. Control: a row's record that keeps the row's links.
-test("in a terminal session, a held row's take by one of two Sends of its words the mod took as prompts ends the other's link to it across a restart", async () => {
+// both as prompts. Both are in flight and one row came, so it can be either's (369): it stays
+// held, linked to both in the turn file, and no receipt posts. A restart then answers each the
+// way a Send with no live hold is answered: the cannot-tell reply once each, and neither is
+// handed over again. Control: the first awaited Send takes the row at once, as before 369
+// (`same-words-first-match`).
+test("in a terminal session, a restart while a row of two Sends of its words the mod took as prompts is held answers each cannot-tell once and hands neither over", async () => {
   const directory = turnDirectory()
   const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
   first.settle({ as: "prompt" })
   second.settle({ as: "prompt" })
   expect([await firstSend, await secondSend]).toEqual([true, true])
-  await waitFor(
-    async () => session.session.state.receiptConfirmed(`${MESSAGE}#1`),
-    "the taking Send's receipt",
-  )
+  await session.session.router.idle()
   await session.session.close()
-  expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+  expect(session.receipts).toEqual([])
+  expect(session.session.state.messageOf("row-first")).toBeUndefined()
   const saved = await readUserTurnState(session.session.stateFile)
+  expect(saved.held_links).toEqual([
+    [`${MESSAGE}#1`, "row-first"],
+    [`${SAME_WORDS_SECOND}#1`, "row-first"],
+  ])
   resetUserTurnAcceptsForTests()
   const restarted = await sameWordsSession([], { directory })
   try {
-    expect(restarted.session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBeUndefined()
-    expect(saved.held_links).toBeUndefined()
+    await restarted.session.recover()
+    await restarted.session.recover()
+    expect([await restarted.send(MESSAGE), await restarted.send(SAME_WORDS_SECOND)]).toEqual([
+      true,
+      true,
+    ])
+    expect(handedOver(restarted)).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(cannotTellOn(restarted, SAME_WORDS_SECOND)).toBe(1)
+    expect(restarted.receipts).toEqual([])
   } finally {
     await restarted.session.close()
+  }
+})
+
+/** Two Sends of the same words, `MESSAGE` and then `SAME_WORDS_SECOND`, in a terminal session
+ *  whose turn state reads its time from `clock.at`, each taken by the mod as a prompt; the second
+ *  is handed over `apart` ms after the first's answer. */
+async function twoPrompted(clock: { at: number }, apart = 0) {
+  const session = await sameWordsSession([], { now: () => clock.at })
+  expect(await session.send(MESSAGE)).toBe(true)
+  clock.at += apart
+  expect(await session.send(SAME_WORDS_SECOND)).toBe(true)
+  return session
+}
+
+/** Reports the user row `row` of the words of `twoPrompted`'s Sends, and waits for what it set
+ *  going: the records and takes it made, and the receipts those posted. */
+async function rowOfTheWords(session: SameWordsSession, row: string): Promise<void> {
+  session.append(row)
+  await session.session.router.idle()
+  await settled()
+}
+
+// Two Sends of the same words the mod took as prompts are both in flight, so a row of their words
+// can be either's (369). The first row is held, linked to both, and no receipt posts. The second
+// row makes as many rows as there are Sends, and the rows go, on that row's event, oldest first to
+// the Sends, oldest first: a receipt each, once. Control: the first awaited Send takes each row at
+// once (`same-words-first-match`).
+test("in a terminal session, two Sends of the same words the mod took as prompts each get their own row and receipt, once, when both rows came, and none before", async () => {
+  const session = await twoPrompted({ at: 1_000_000 })
+  try {
+    await rowOfTheWords(session, "row-first")
+    expect(session.receipts).toEqual([])
+    await rowOfTheWords(session, "row-second")
+    await waitFor(async () => session.receipts.length === 2, "both receipts")
+    await session.session.recover()
+    expect(session.receipts).toEqual([MESSAGE, SAME_WORDS_SECOND])
+    expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+    expect(session.session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
+    expect(session.session.replies).toEqual([])
+  } finally {
+    await session.session.close()
+  }
+})
+
+// The group of two Sends of the same words resolves on the event of the row that makes its rows
+// as many as its Sends, with no recovery pass: both receipts post before any pass runs. Control:
+// a group that resolves only at a pass (`same-words-at-pass`).
+test("in a terminal session, the second row of two Sends of the same words posts both receipts before any recovery pass runs", async () => {
+  const session = await twoPrompted({ at: 1_000_000 })
+  try {
+    await rowOfTheWords(session, "row-first")
+    await rowOfTheWords(session, "row-second")
+    await waitFor(async () => session.receipts.length === 2, "both receipts with no pass")
+    expect(session.receipts).toEqual([MESSAGE, SAME_WORDS_SECOND])
+  } finally {
+    await session.session.close()
+  }
+})
+
+// Of two Sends of the same words the mod took as prompts, the older's row never comes: Claude Code
+// dropped it unrun. The newer's row comes, but with two Sends in flight it can be either's, so it
+// stays held. A pass before the group's end posts nothing; the first pass after it saves each
+// Send's cannot-tell, cause `same-words`, and posts it once each, with no receipt; the answer is
+// final, so a row of the words that comes after gives no receipt. Control: the first awaited Send
+// takes the row at once, and the older gets the newer's receipt (`same-words-first-match`).
+test("in a terminal session, two Sends of the same words whose rows did not both come by the group's end each get the cannot-tell reply once and no receipt, also after a later row", async () => {
+  const clock = { at: 1_000_000 }
+  const session = await twoPrompted(clock)
+  try {
+    await rowOfTheWords(session, "row-second")
+    expect(session.receipts).toEqual([])
+    await session.session.recover()
+    expect(session.session.replies).toEqual([])
+    clock.at += ROW_SYNC_WAIT_MS
+    await session.session.recover()
+    expect(cannotTellOn(session, MESSAGE)).toBe(1)
+    expect(cannotTellOn(session, SAME_WORDS_SECOND)).toBe(1)
+    for (const key of [`${MESSAGE}#1`, `${SAME_WORDS_SECOND}#1`]) {
+      expect(session.session.state.record(key)).toMatchObject({
+        state: "cannot-tell",
+        cause: "same-words",
+        posted: true,
+      })
+    }
+    await rowOfTheWords(session, "row-late")
+    await session.session.recover()
+    expect(session.receipts).toEqual([])
+    expect(session.session.replies).toHaveLength(2)
+  } finally {
+    await session.session.close()
+  }
+})
+
+// A Send of its words with no other in flight takes its row at once, as before 369. Control: a
+// group of one that holds its row (`same-words-lone-held`).
+test("in a terminal session, a lone Send the mod took as a prompt takes a row of its words at once", async () => {
+  const session = await sameWordsSession([])
+  try {
+    expect(await session.send(MESSAGE)).toBe(true)
+    await rowOfTheWords(session, "row-first")
+    await waitFor(async () => session.receipts.length === 1, "the lone Send's receipt")
+    expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+  } finally {
+    await session.session.close()
+  }
+})
+
+// Each Send of a group waits for its row `ROW_SYNC_WAIT_MS` from its own answer (370): the newer
+// Send's answer comes 9.9 s after the older's, a pass runs 10.1 s after the older's, and both rows
+// come at 10.2 s. The group ends at the newer's answer plus the wait, so the pass leaves it, and
+// the rows go a receipt each. Rows that come after a group's end but before a pass would resolve
+// it the same way, by count on their event, since nothing is saved before the pass. Control: a
+// group that ends at its oldest Send's answer plus the wait, whose pass at 10.1 s answers both
+// cannot-tell (`same-words-oldest-bound`).
+test("in a terminal session, a Send that joins a group of its words 9.9 s after the first gets its full wait, so rows that come at 10.2 s get a receipt each", async () => {
+  const clock = { at: 1_000_000 }
+  const session = await twoPrompted(clock, 9_900)
+  try {
+    clock.at = 1_000_000 + 10_100
+    await session.session.recover()
+    expect(session.session.replies).toEqual([])
+    clock.at = 1_000_000 + 10_200
+    await rowOfTheWords(session, "row-first")
+    await rowOfTheWords(session, "row-second")
+    await waitFor(async () => session.receipts.length === 2, "both receipts")
+    expect(session.receipts).toEqual([MESSAGE, SAME_WORDS_SECOND])
+    expect(session.session.replies).toEqual([])
+  } finally {
+    await session.session.close()
   }
 })
 

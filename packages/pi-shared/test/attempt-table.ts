@@ -2197,9 +2197,9 @@ function acceptAnswer(
     return;
   }
   if (attempt.cannotTell) {
-    // Claude Code finds the held row's link, in a frame (`sendWords`' "row") and in a pass, whose
-    // Send's frame may never come back (`answerRestoredLink`): either posts the cannot-tell reply
-    // inside its own owned action and hands nothing over.
+    // Claude Code's record of the attempt holds the held row's link, which `decide` answers
+    // cannot-tell for its frame and for a pass alike, since its frame may never come back: either
+    // posts the cannot-tell reply inside its own owned action and hands nothing over.
     addRequest(state, attempt, "reply", "receipt", "cannot-tell");
     return;
   }
@@ -2648,9 +2648,9 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
   attempt.frameOwns = false;
   attempt.frameWaits = false;
   attempt.frameFlushes = false;
-  // Claude Code's turn file kept the held row's link, which the restored process reads
-  // (`deliveredRowLink`); the remaining window, a death before that link's save, is the
-  // terminal prompt's unsaved write that `nextOrderSteps` bounds.
+  // Claude Code's turn file kept the held row's link in the attempt's record, which the restored
+  // process decides from (`decide`); the remaining window, a death before that link's save, is
+  // the terminal prompt's unsaved write that `nextOrderSteps` bounds.
   if (attempt.rowHeld || promptWithoutRow) attempt.cannotTell = true;
   attempt.rowHeld = false;
   // A withdrawal's Stop answer is owed once Dispatch can no longer record that answer. Claude Code
@@ -3188,6 +3188,7 @@ const modelStateEvents = {
     "retry",
     "stop",
     "stop-answer",
+    "write",
   ],
   "command-interrupted": ["pass", "redeliver", "reply", "retry", "stop", "stop-answer"],
   "command-not-started-at-restart": [
@@ -3276,6 +3277,7 @@ const modelStateEvents = {
     "reply",
     "redeliver",
     "stop",
+    "stop-answer",
     "write",
   ],
   "retried-turn": [
@@ -3421,8 +3423,13 @@ const orderCellHosts: Readonly<Partial<Record<OrderCellKey, readonly AttemptHost
   "accept-open/reply": codex,
   "accepted/stop-answer": claude,
   "accepted/unsaved-write": ["claude", "pi"],
-  "restored-unwritten-no-live-hold/reply": codex,
+  "answered/recover": claude,
+  "answered/write": claude,
+  "restored-unwritten-no-live-hold/reply": ["claude", "codex"],
+  "restored-unwritten-no-live-hold/stop-answer": claude,
   "retried-card/unsaved-write": ["claude", "pi"],
+  "retried-restored-older/reply": claude,
+  "retried-restored-older/stop-answer": claude,
   "retried-turn/unsaved-write": ["claude", "pi"],
   "withdrawn-stop-answer-lost/reply": pi,
   "withdrawn-stop-answer-lost/reply-answer": pi,
@@ -3598,11 +3605,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
           "a redelivered frame of the refused Send is handed to the bridge under its own attempt's id, which the retry card's row does not answer as taken",
       },
       {
-        file: claudeAttemptRowTests,
-        title:
-          "the live view maps a restored exact row and a late exact append with no awaited handoff to their messages, without taking another attempt's row as proof",
-      },
-      {
         file: claudeInboxTests,
         title:
           "on a guarded bridge a native Send and a card of its own attempt carry one UUID despite different envelope ids and text, another attempt's card carries its own, and each names its message's tag",
@@ -3644,37 +3646,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
       {
         file: claudeAttemptRowTests,
         title:
-          "an earlier release's row of a message whose thread holds two attempts marks no attempt written, and a Stop neither withdraws nor names the reserved attempt, also where the bridge names the message",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "rows under the message's id alone leave one turn file and transcript in history A, where Z/1 was written and its retry card deduplicated, and history B, where the inbox refused Z/1 and the card was written: a Stop withdraws neither attempt, and Z/1 gets recovery's error reply with no handoff",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
           "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a bridge without the guard a Send's taken answer, which another attempt's row of its message earns, counts no write of it: no write receipt, no Stop entry, and recovery's error reply",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a miss on the attempt's own row id beside an ambiguous earlier release's row hands nothing to the bridge",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an earlier release's row appended after the restore's read holds the restored Send before any handoff",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an earlier release's row appended while a frame of the restored Send waits on Dispatch stops its handoff",
       },
       {
         file: claudeAttemptRowTests,
@@ -3718,37 +3690,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
       {
         file: claudeAttemptRowTests,
         title:
-          "an earlier release's row beside a lone reserved Send and a retired retry card does not count the Send written: no handoff, no write receipt, and an error reply that its write cannot be told",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "rows under the message's id alone leave one turn file and transcript in history A, where Z/1 was written and its retry card deduplicated, and history B, where the inbox refused Z/1 and the card was written: a Stop withdraws neither attempt, and Z/1 gets recovery's error reply with no handoff",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an earlier release's row of an accepted retry does not protect the earlier attempt whose accept never committed",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an unavailable thread read leaves a lone attempt under an earlier release's row unknown: no write receipt, no handoff, and an error reply that its write cannot be told",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an earlier release's row appended after the restore's read holds the restored Send before any handoff",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
           "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a bridge without the guard a Send's taken answer, which another attempt's row of its message earns, counts no write of it: no write receipt, no Stop entry, and recovery's error reply",
       },
       {
         file: claudeAttemptRowTests,
@@ -3773,41 +3715,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
       {
         file: claudeAttemptRowTests,
         title:
-          "an earlier release's row of a message whose thread holds one attempt is that attempt's write: no handoff under the new id, and its receipt is confirmed",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an earlier release's row of a message whose thread holds only another attempt proves no write of the restored attempt: no handoff, no write receipt, and an error reply",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "an unavailable thread read leaves a lone attempt under an earlier release's row unknown: no write receipt, no handoff, and an error reply that its write cannot be told",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
           "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a guarded bridge a held-back Send whose earlier release's line is then written counts written once its row appears and Dispatch's thread holds that one attempt",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a bridge without the guard a Send behind an earlier release's queued line of its message is written once, and counts its write once Dispatch's thread holds that one attempt",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a bridge without the guard a Send's taken answer counts its write once Dispatch's thread holds that one attempt",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title: `a thread proof for \${path} cannot confirm a write after the attempt \${race} while its read waits`,
       },
       {
         file: claudeStateTests,
@@ -4173,9 +4081,8 @@ const outcomeCells: Record<StoredOutcome, readonly string[]> = {
   "cannot-tell": ["written/restart/order"],
 };
 /** One settled attempt of a retried order: what Dispatch stored, whether it accepted it, and
- *  `cannot-tell` where its write cannot be told (`cannotTell`) and another answer settled it, or
- *  `unwritten` where its write cannot be told and no row of it was ever written. */
-type SettledAttempt = readonly [StoredOutcome, boolean, ("cannot-tell" | "unwritten")?];
+ *  `cannot-tell` where its write cannot be told (`cannotTell`) and another answer settled it. */
+type SettledAttempt = readonly [StoredOutcome, boolean, "cannot-tell"?];
 /** A retried order's settled outcomes: attempt 1, attempt 2, and each pair of the number of
  *  attempts shown as a card and of reply posts the orders settle with beside them. */
 type RetryOutcomes = readonly [
@@ -4240,7 +4147,6 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
   ],
   "claude/plain/mod-prompt": [
     [["cannot-tell", true], ["none", false], [[1, 1]]],
-    [["cannot-tell", true, "unwritten"], ["none", false], [[1, 1]]],
     [["cannot-tell", true], ["stop-error", false], [[0, 2]]],
     [["cannot-tell", true], ["withdrawn", false], [[0, 1]]],
     [
@@ -4295,6 +4201,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
       ],
     ],
     [["stop-error", true], ["stop-error", false], [[0, 2]]],
+    [["stop-error", true], ["withdrawn", false], [[0, 1]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
     [
       ["withdrawn", false],
@@ -4309,6 +4216,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     ],
     [["withdrawn", false], ["cannot-tell", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
+    [["withdrawn", false], ["stop-error", true], [[0, 1]]],
     [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["answered", false], [[1, 1]]],
@@ -4562,8 +4470,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
 };
 /** A settled sample of `stored`, `accepted` for a variant's attempt, for an outcome row's
  *  expectation: an accepted plain attempt with no withdrawal or error is written, and so is one
- *  whose write cannot be told, whose write receipt never posts, unless no row of it was ever
- *  written (`unwritten`). */
+ *  whose write cannot be told, whose write receipt never posts. */
 function settledSample(
   attempt: AttemptModel,
   kind: AttemptKind,
@@ -4575,9 +4482,19 @@ function settledSample(
   attempt.written =
     kind === "plain" &&
     accepted &&
-    untold !== "unwritten" &&
     (stored === "none" || stored === "answered" || stored === "cannot-tell");
   attempt.receipt = attempt.written && !attempt.cannotTell;
+}
+/** What an outcome row reads of a settled attempt: a write that cannot be told, of which no row
+ *  was ever written, is what Dispatch stores of it, a stop error with nothing written, so the
+ *  row of a cannot-tell with a write is never that of one without. */
+function settledOutcome(attempt: Pick<AttemptModel, "stored" | "written" | "cannotTell">): {
+  readonly stored: StoredOutcome;
+  readonly cannotTell: boolean;
+} {
+  return attempt.stored === "cannot-tell" && !attempt.written
+    ? { stored: "stop-error", cannotTell: false }
+    : { stored: attempt.stored, cannotTell: attempt.cannotTell };
 }
 /** One stored outcome and exact post count per row; no first-match/default escape hatch. */
 export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((host) =>
@@ -4604,36 +4521,30 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
               : !["none", "refused", "cannot-tell"].includes(stored)
         )
         .flatMap((stored) =>
-          // A write that cannot be told settles with its row written, or with none ever written.
-          (stored === "cannot-tell" ? [undefined, "unwritten" as const] : [undefined]).flatMap(
-            (untold) =>
-              Array.from(
-                { length: stored === "none" || stored === "withdrawn" ? 1 : 2 },
-                (_, index) => {
-                  const replyPosts = stored === "none" || stored === "withdrawn" ? 0 : index + 1;
-                  const sample = initialOrderState();
-                  settledSample(
-                    sample,
-                    kind,
-                    untold === undefined ? [stored, true] : [stored, true, untold]
-                  );
-                  sample.replyPosts = replyPosts;
-                  sample.commandRuns = stored === "ran" || stored === "unknown" ? 1 : 0;
-                  return {
-                    key: `${host}/${kind}/${mode}/${stored}${untold === undefined ? "" : `-${untold}`}/${replyPosts}`,
-                    cells: outcomeCells[stored],
-                    hosts: [host],
-                    kinds: [kind],
-                    modes: [mode],
-                    when: (final: OrderModelState) =>
-                      final.retry === null &&
-                      final.stored === stored &&
-                      (stored !== "cannot-tell" || final.written === sample.written) &&
-                      final.replyPosts === replyPosts,
-                    expect: modelExpectation(sample, kind),
-                  };
-                }
-              )
+          Array.from(
+            { length: stored === "none" || stored === "withdrawn" ? 1 : 2 },
+            (_, index) => {
+              const replyPosts = stored === "none" || stored === "withdrawn" ? 0 : index + 1;
+              const sample = initialOrderState();
+              settledSample(sample, kind, [stored, true]);
+              sample.replyPosts = replyPosts;
+              sample.commandRuns = stored === "ran" || stored === "unknown" ? 1 : 0;
+              return {
+                key: `${host}/${kind}/${mode}/${stored}/${replyPosts}`,
+                cells:
+                  stored === "stop-error" && host === "claude" && mode === "mod-prompt"
+                    ? [...outcomeCells[stored], ...outcomeCells["cannot-tell"]]
+                    : outcomeCells[stored],
+                hosts: [host],
+                kinds: [kind],
+                modes: [mode],
+                when: (final: OrderModelState) =>
+                  final.retry === null &&
+                  settledOutcome(final).stored === stored &&
+                  final.replyPosts === replyPosts,
+                expect: modelExpectation(sample, kind),
+              };
+            }
           )
         ),
       ...RETRY_OUTCOMES[attemptVariantKey(host, kind, mode)].flatMap(([first, second, counts]) =>
@@ -4658,26 +4569,26 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
             ? 1
             : 0;
           const untold = [sample.cannotTell, sample.retry.cannotTell] as const;
-          // A write that cannot be told settles with its row written, or with none ever written.
-          const written = [sample.written, sample.retry.written] as const;
           return {
             key: `${host}/${kind}/${mode}/retry/${first.join("-")}/${second.join("-")}/${cards}/${replyPosts}`,
             cells: [...outcomeCells[first[0]], ...outcomeCells[second[0]]],
             hosts: [host],
             kinds: [kind],
             modes: [mode],
-            when: (final: OrderModelState) =>
-              final.retry !== null &&
-              final.stored === first[0] &&
-              final.accepted === first[1] &&
-              final.cannotTell === untold[0] &&
-              (first[0] !== "cannot-tell" || final.written === written[0]) &&
-              final.retry.stored === second[0] &&
-              final.retry.accepted === second[1] &&
-              final.retry.cannotTell === untold[1] &&
-              (second[0] !== "cannot-tell" || final.retry.written === written[1]) &&
-              [final.card, final.retry.card].filter(Boolean).length === cards &&
-              final.replyPosts === replyPosts,
+            when: (final: OrderModelState) => {
+              if (final.retry === null) return false;
+              const settled = [settledOutcome(final), settledOutcome(final.retry)] as const;
+              return (
+                settled[0].stored === first[0] &&
+                final.accepted === first[1] &&
+                settled[0].cannotTell === untold[0] &&
+                settled[1].stored === second[0] &&
+                final.retry.accepted === second[1] &&
+                settled[1].cannotTell === untold[1] &&
+                [final.card, final.retry.card].filter(Boolean).length === cards &&
+                final.replyPosts === replyPosts
+              );
+            },
             expect: modelExpectation(sample, kind),
           };
         })

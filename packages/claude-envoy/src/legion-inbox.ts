@@ -53,9 +53,10 @@ export const INBOX_WAITING_VARIABLE = "LEGION_CLAUDE_INBOX_WAITING"
  * The row ids the bridge's line of a person's Send, and of a card of that Send's attempt, carry.
  * On a bridge that guards them (`INBOX_ATTEMPT_ROWS_VARIABLE`), `attempt`: the attempt's own id
  * (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`. On any other bridge,
- * `message`: the message's tag alone (`inboxUserUUID`), as an earlier release wrote it, which that
- * bridge matches against an earlier release's row or queued line of the message and so writes
- * once. A row or answer under that tag can be any attempt's of the message.
+ * `message`: the line names the message's tag alone (`inboxUserUUID`), but a released bridge of
+ * that kind ignores the tag and writes each line under a fresh uuid, so the tag guards nothing
+ * against a second write of the Send. A row or answer under that tag can be any attempt's of the
+ * message.
  */
 export type InboxRows = "attempt" | "message"
 

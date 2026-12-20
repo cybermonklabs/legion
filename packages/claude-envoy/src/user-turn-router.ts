@@ -28,7 +28,6 @@ import {
   type RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import {
-  type AcceptedDeliveryAnswer,
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
@@ -50,6 +49,8 @@ import {
   type QueuedRecovery,
   recoverOnAttempt,
   recoverReservations,
+  type SavedSendOutcome,
+  savedSendOutcome,
   stopAnswerOwed,
   UserTurnAcceptanceUnresolvedError,
   type UserTurnAcceptFrame,
@@ -71,17 +72,20 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import {
-  type AttemptView,
   type CannotTellCause,
   type CardInput,
   type CommandInput,
   type Decision,
   decide,
   type Live,
-  type ThreadAnswer,
+  type PassAnswer,
 } from "./attempt-record"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { type NativeSendText, TranscriptRowMissingError } from "./claude-transcript"
+import {
+  type NativeSendText,
+  ROW_SYNC_WAIT_MS,
+  TranscriptRowMissingError,
+} from "./claude-transcript"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import { attemptOfInboxRow } from "./inbox-uuid"
 import {
@@ -652,13 +656,17 @@ interface AwaitedRow {
   /** Its place among the rows this router expected (`expectRow`): a row held while a Send of its
    *  words wrote goes only to a Send expected before that row came (`endWrite`). */
   readonly order: number
+  /** When its write's answer named no row (`endWrite`), on the turn state's clock: from then on it
+   *  awaits a row of its words, and its own wait in a group of Sends of the same words runs from
+   *  then (`sameWordsDeadline`). */
+  answeredAt?: number
 }
 
-/** A row of a terminal session that came while Sends of its words wrote (`takeByWords`): its
- *  words, how many rows had been expected when it came (`expectRow`), and the end of its hold,
- *  once the router has decided which Send's the row is, if any, which the live view waits for
- *  before it draws the row (`UserTurnRouter.heldRow`). The turn file keeps which of those Sends
- *  the row may be (`UserTurnState.linkRow`). */
+/** A row that came while Sends of its words were in flight (`takeByWords`): its words, how many
+ *  rows had been expected when it came (`expectRow`), and the end of its hold, once the router has
+ *  decided which Send's the row is, if any, which the live view waits for before it draws the row
+ *  (`UserTurnRouter.heldRow`). The turn file keeps which of those Sends the row may be
+ *  (`UserTurnState.linkRow`). */
 interface HeldRow {
   readonly row: string
   readonly words: string
@@ -1006,22 +1014,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  waits for that take (`UserTurnState.handleAwaitingTake`). */
   const receiptBridge = options.inbox?.receipts !== undefined
   if (receiptBridge) state.leaveRowSyncToBridge()
+  /** Whether only its words tie a Send's row to the Send in this pane: its bridge takes no
+   *  receipts and names a line by its message (rows `message`), as a released bridge does, which
+   *  writes each line's row under an id of its own, so no row under a line's own id ever comes. */
+  const paneWordsTake = inPane && !receiptBridge && inboxRows === "message"
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
   /** How many rows this router has expected (`expectRow`), which orders each `AwaitedRow`. */
   let expectations = 0
-  /** The Sends of a terminal session whose write has not ended (`endWrite`): from the hand-over
+  /** The Sends whose write has not ended (`endWrite`): in a terminal session from the hand-over
    *  until the mod answers, and for a prompt the mod denied `HOST_STOPPED`, on through the
-   *  composer's recovery of it until that recovery ends (`ModSession.deliver`). A row the mod wrote
-   *  carries no line's id, so only its words tie it to a Send, and while a Send of those words
-   *  writes, the row may be that Send's own, which only the write's answer can tell: an answer
-   *  that names a row makes the row that Send's, and an answer of "prompt", which names none, lets
+   *  composer's recovery of it until that recovery ends (`ModSession.deliver`); in a pane whose
+   *  Send rows only their words tie to a Send (`paneWordsTake`), from the hand-over until the
+   *  bridge answers the line. A row the mod or such a bridge wrote carries no line's id, so only
+   *  its words tie it to a Send, and while a Send of those words writes, the row may be that
+   *  Send's own, which only the write's answer can tell: an answer that names a row makes the row
+   *  that Send's, and the mod's answer "prompt" or the bridge's answer taken, which name none, let
    *  the Send take a row by its words from then on. */
   const writingSends = new Set<AwaitedRow>()
-  /** The rows of a terminal session that came while a Send of their words wrote, oldest first
-   *  (`AWAITED_ROWS_MAX`, `endWrite`). */
+  /** The rows that came while a Send of their words wrote, oldest first (`AWAITED_ROWS_MAX`,
+   *  `endWrite`). */
   const held: HeldRow[] = []
   /** The user rows this session saw that matched no message, each with when it came, oldest first
    *  (`UNMATCHED_ROWS_MAX`, `UNMATCHED_ROW_MS`). */
@@ -1213,9 +1227,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       })
       await persistLateWrites()
     }
-    const actorId = options.sessionId()
-    const unknown = state.receiptAttempts().filter((attempt) => state.writeUnknown(attempt))
-    await recoverUnknownWrites(actorId, await readThreads(actorId, unknown))
+    await recoverUnknownWrites(options.sessionId())
     if (state.receiptAttempts().includes(key)) {
       throw new Error(`the cannot-tell reply of attempt ${key} is not recorded yet`)
     }
@@ -1396,31 +1408,37 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Takes `row` as the row of the awaited Send at `index` (`expectRow`): tagged as its message,
-   *  and the bridge's evidence of its write, which `written` weighs. A Send awaited by its line's
-   *  row id is tied to `row` by identity, and one awaited by its words alone by those words. */
-  const takeAwaited = (index: number, row: string): void => {
+   *  and the bridge's evidence of its write, which `written` weighs. `link` says how `row` is tied
+   *  to the Send: by the id of its line (`identity`), or by its words alone (`words`). */
+  const takeAwaited = (index: number, row: string, link: RowLink): void => {
     const [taken] = awaited.splice(index, 1)
     if (taken === undefined) return
-    record(row, taken.messageId, taken.uuid === undefined ? "words" : "identity", taken.key)
+    record(row, taken.messageId, link, taken.key)
     void taken
       .written?.()
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
   }
 
-  /** The terminal Sends of the words `words` that write (`writingSends`, `wordsKey`). */
+  /** The Sends of the words `words` that write (`writingSends`, `wordsKey`). */
   const writersOf = (words: string): AwaitedRow[] =>
     [...writingSends].filter((send) => wordsKey(send.body) === words)
 
-  /** Takes the row `row` of the words `words` as the first awaited terminal Send of those words
-   *  that was expected no later than `expected` (`expectRow`), and answers whether one took it.
-   *  Its callers ask only where no Send of those words writes, so each such Send is one the mod
-   *  answered "prompt". */
+  /** Whether the awaited Send `send` takes a row by its words: one awaited by no line's id, as the
+   *  mod's write of a terminal Send is, and each in a pane whose Send rows only their words tie to
+   *  a Send (`paneWordsTake`). */
+  const awaitedByWords = (send: AwaitedRow): boolean => send.uuid === undefined || paneWordsTake
+
+  /** Takes the row `row` of the words `words` as the first awaited Send of those words that takes
+   *  a row by its words (`awaitedByWords`) and was expected no later than `expected`
+   *  (`expectRow`), and answers whether one took it. Its callers ask only where no Send of those
+   *  words writes, so each such Send is one the mod answered "prompt" or the bridge answered
+   *  taken. */
   const takePrompted = (row: string, words: string, expected: number): boolean => {
     const index = awaited.findIndex(
-      (send) => send.uuid === undefined && send.order <= expected && wordsKey(send.body) === words,
+      (send) => awaitedByWords(send) && send.order <= expected && wordsKey(send.body) === words,
     )
     if (index < 0) return false
-    takeAwaited(index, row)
+    takeAwaited(index, row, "words")
     return true
   }
 
@@ -1432,21 +1450,38 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
-  /** Takes a row the mod wrote in a terminal session, whose words `said` gives, read only where a
-   *  terminal Send waits or writes: the row is held while Sends of those words write
-   *  (`writingSends`), linked in the turn file to each of them by its words before anything acts
-   *  on it (`UserTurnState.linkRow`), and otherwise the first awaited Send of those words that the
-   *  mod answered "prompt" takes it. Past `AWAITED_ROWS_MAX` held rows, the oldest is no Send's,
+  /** The Sends of the words `words` in flight, oldest first: each still writing (`writingSends`),
+   *  and each awaited by its words (`awaitedByWords`). A Send leaves when its write ends with no
+   *  take, when it takes a row, when a Stop withdraws it, or when its answer is saved
+   *  (`endSameWords`). */
+  const inFlight = (words: string): AwaitedRow[] =>
+    [
+      ...new Set([
+        ...awaited.filter((send) => awaitedByWords(send) && wordsKey(send.body) === words),
+        ...writersOf(words),
+      ]),
+    ]
+      .filter((send) => state.withdrawal(send.key) === undefined)
+      .sort((a, b) => a.order - b.order)
+
+  /** Takes a row the mod wrote in a terminal session, or the bridge in a pane whose Send rows only
+   *  their words tie to a Send (`paneWordsTake`), whose words `said` gives, read only where such a
+   *  Send waits or writes. The one Send of those words in flight takes it at once where it no
+   *  longer writes. Otherwise the row is held, linked in the turn file to each Send of those words
+   *  in flight before anything acts on it (`UserTurnState.linkRow`), until the rows held for those
+   *  words are decided (`settleHeld`). Past `AWAITED_ROWS_MAX` held rows, the oldest is no Send's,
    *  and its hold and its links end. */
   const takeByWords = (row: string, said: () => string): void => {
-    if (writingSends.size === 0 && !awaited.some((send) => send.uuid === undefined)) return
+    if (writingSends.size === 0 && !awaited.some(awaitedByWords)) return
     const words = said()
-    const writers = writersOf(words)
-    if (writers.length === 0) {
-      takePrompted(row, words, expectations)
+    const members = inFlight(words)
+    if (members.length <= 1 && writersOf(words).length === 0) {
+      const [lone] = members
+      if (lone === undefined) takePrompted(row, words, expectations)
+      else takeAwaited(awaited.indexOf(lone), row, "words")
       return
     }
-    for (const writer of writers) savingLinks(row, state.linkRow(row, writer.key))
+    for (const member of members) savingLinks(row, state.linkRow(row, member.key))
     held.push({ decided: Promise.withResolvers(), expected: expectations, row, words })
     for (const dropped of held.splice(0, Math.max(0, held.length - AWAITED_ROWS_MAX))) {
       options.log?.(
@@ -1455,24 +1490,62 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       savingLinks(dropped.row, state.endRowLinks(dropped.row))
       dropped.decided.resolve()
     }
+    settleHeld(words)
   }
 
-  /** Ends the write of the terminal Send `send` (`writingSends`), whose answer named the row
-   *  `named`, if any, which is that Send's. Each row held for its words stays linked to `send`
-   *  where the mod took it as a prompt, which awaits a row of its words and may be the row's Send,
-   *  and is no longer linked to it where its write ended any other way. While another Send of its
-   *  words writes, each such row stays held. Once none writes, each goes, oldest first, to the
-   *  first awaited Send of them that the mod answered "prompt" and that was expected before the
-   *  row came; a row recorded as a message meanwhile, or one no such Send waits for, is no Send's
-   *  by its words. The hold of each row this decides ends then (`heldRow`), and so do its links in
-   *  the turn file, which the row's record ends (`UserTurnState.delivered`). */
+  /** Decides the rows held for the words `words` (`held`) once no Send of them writes. A row
+   *  recorded as a message meanwhile is no Send's by its words. With one Send of them in flight,
+   *  the first row that came after its write began goes to it and the rest to none; with none,
+   *  each goes as `takePrompted` gives it. With more, no row can say whose it is until as many rows
+   *  came as there are Sends, each after its Send's write began: then they go oldest first to
+   *  those Sends, oldest first; until then, or the group's end (`endSameWords`), they stay held.
+   *  Each row this decides ends its hold (`heldRow`), and its links, which the row's record ends
+   *  (`UserTurnState.delivered`). */
+  const settleHeld = (words: string): void => {
+    if (writersOf(words).length > 0) return
+    const release = (entry: HeldRow): void => {
+      held.splice(held.indexOf(entry), 1)
+      entry.decided.resolve()
+    }
+    for (const entry of held.filter((each) => each.words === words)) {
+      if (state.messageOf(entry.row) !== undefined) release(entry)
+    }
+    const rows = held.filter((entry) => entry.words === words)
+    const members = inFlight(words)
+    if (members.length <= 1) {
+      const [lone] = members
+      for (const entry of rows) {
+        const takes =
+          lone === undefined
+            ? takePrompted(entry.row, words, entry.expected)
+            : awaited.includes(lone) && lone.order <= entry.expected
+        if (takes && lone !== undefined) takeAwaited(awaited.indexOf(lone), entry.row, "words")
+        if (!takes) savingLinks(entry.row, state.endRowLinks(entry.row))
+        release(entry)
+      }
+      return
+    }
+    if (rows.length !== members.length) return
+    if (rows.some((entry, index) => entry.expected < (members[index]?.order ?? Infinity))) return
+    rows.forEach((entry, index) => {
+      const member = members[index]
+      if (member !== undefined) takeAwaited(awaited.indexOf(member), entry.row, "words")
+      release(entry)
+    })
+  }
+
+  /** Ends the write of the Send `send` (`writingSends`), whose answer named the row `named`, if
+   *  any, which is that Send's. A Send the mod took as a prompt, or the bridge answered taken,
+   *  awaits a row of its words from then on (`answeredAt`), and each row held for those words
+   *  stays linked to it; a Send whose write ended any other way is no longer linked to them. The
+   *  rows held for its words are then decided as they stand (`settleHeld`). */
   const endWrite = (send: AwaitedRow, named?: string): void => {
     writingSends.delete(send)
+    if (named === undefined && awaited.includes(send)) send.answeredAt = state.now()
     const words = wordsKey(send.body)
-    const open = writersOf(words).length > 0
     for (const entry of held.filter((entry) => entry.row === named || entry.words === words)) {
       if (!awaited.includes(send)) savingLinks(entry.row, state.unlinkRow(entry.row, send.key))
-      if (entry.row !== named && open) continue
+      if (entry.row !== named) continue
       held.splice(held.indexOf(entry), 1)
       if (
         state.messageOf(entry.row) === undefined &&
@@ -1481,6 +1554,52 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         savingLinks(entry.row, state.endRowLinks(entry.row))
       }
       entry.decided.resolve()
+    }
+    settleHeld(words)
+  }
+
+  /** When a group of Sends of the same words in flight (`inFlight`), whose rows have not all come,
+   *  ends: each member waits `ROW_SYNC_WAIT_MS` from its own write's answer, as long as the sync of
+   *  a lone Send's row waits, so the group ends at its latest member's answer plus that wait
+   *  (370); undefined while a member still writes. A recovery pass checks it with no group timer,
+   *  so the answer comes up to one heartbeat (`SESSION_HEARTBEAT_MS`, 90 s by default) after the
+   *  bound, which `ENVOY_HEARTBEAT_MS` changes. */
+  const sameWordsDeadline = (members: readonly AwaitedRow[]): number | undefined => {
+    const answers = members.map((member) => member.answeredAt)
+    if (answers.some((answeredAt) => answeredAt === undefined)) return undefined
+    return Math.max(...answers.map((answeredAt) => answeredAt ?? 0)) + ROW_SYNC_WAIT_MS
+  }
+
+  /** Ends each group of Sends of the same words in flight whose deadline passed before as many
+   *  rows came as there are Sends (`sameWordsDeadline`): no row can say whose it is, so each
+   *  member's answer is the cannot-tell of cause `same-words`, saved before the pass posts it,
+   *  and final, as no later row settles it; each row held for those words is no Send's. A member
+   *  whose answer does not save stays in the group for the next pass. */
+  const endSameWords = async (): Promise<void> => {
+    const now = state.now()
+    const groups = new Set(
+      [...awaited, ...writingSends].filter(awaitedByWords).map((send) => wordsKey(send.body)),
+    )
+    for (const words of groups) {
+      const members = inFlight(words)
+      if (members.length < 2) continue
+      const deadline = sameWordsDeadline(members)
+      if (deadline === undefined || now < deadline) continue
+      for (const entry of held.filter((each) => each.words === words)) {
+        held.splice(held.indexOf(entry), 1)
+        savingLinks(entry.row, state.endRowLinks(entry.row))
+        entry.decided.resolve()
+      }
+      for (const member of members) {
+        try {
+          await state.oweCannotTell(member.key, "same-words")
+          forgetRow(member)
+        } catch (error) {
+          warn(
+            `could not save attempt ${member.key} as one whose write cannot be told: ${messageFor(error)}`,
+          )
+        }
+      }
     }
   }
 
@@ -1512,7 +1631,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const line = hold[1]
       takeUserRow(line)
       const index = awaited.findIndex((awaitedRow) => awaitedRow.uuid === line)
-      if (index >= 0) takeAwaited(index, row)
+      if (index >= 0) takeAwaited(index, row, "identity")
     }
     await saving
   }
@@ -1569,56 +1688,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
 
-  /** Whether Dispatch's `answer` to the accept or the recovery of the attempt `key` names shows
-   *  that attempt's own provisional cannot-tell reply alone, which Dispatch marks answered
-   *  (`acceptAnswered`): the record holds a cannot-tell answer given for want of a readable thread,
-   *  and the answer shows that reply's reason with no stored reply, no failure, no withdrawal and
-   *  no written receipt. */
-  const ownProvisionalReply = (key: string, answer: AcceptedDeliveryAnswer): boolean => {
-    const attempt = state.view(key)
-    return (
-      attempt?.state === "cannot-tell" &&
-      attempt.cause === "thread-unread" &&
-      answer.answered === true &&
-      answer.reply_id == null &&
-      answer.reply_reason === "transcript_unread" &&
-      answer.state !== "failed" &&
-      answer.withdrawn_at == null &&
-      answer.write_receipt !== "written"
-    )
-  }
-
-  /** The Dispatch client the accept and the recovery passes read through: an answer that is the
-   *  attempt's own provisional reply (`ownProvisionalReply`) reads as unanswered, so the record
-   *  stays open for a pass to read the thread again, and the record decides the attempt
-   *  (`decide`): a frame of it hands nothing over and posts no second reply. Any other answered
-   *  or settled answer ends the record. While no record holds such an answer, the client is the
-   *  session's own, which a write receipt posts through without waiting on the check. */
-  const acceptDispatch = (timeoutMs: number): Promise<DispatchClient | undefined> => {
-    const pending = options.dispatch(timeoutMs)
-    const open = state.receiptAttempts().some((key) => {
-      const attempt = state.view(key)
-      return attempt?.state === "cannot-tell" && attempt.cause === "thread-unread"
-    })
-    return open ? pending.then((client) => client && providing(client)) : pending
-  }
-
-  /** `client`, with its accept and recovery answers read through `ownProvisionalReply`. */
-  const providing = (client: DispatchClient): DispatchClient =>
-    new Proxy(client, {
-      get(target, property) {
-        const value: unknown = Reflect.get(target, property, target)
-        if (typeof value !== "function") return value
-        if (property !== "acceptMessageDelivery" && property !== "recoverMessageDelivery") {
-          return value.bind(target)
-        }
-        return async (id: string, attempt: number, ...rest: unknown[]) => {
-          const answer: AcceptedDeliveryAnswer = await value.call(target, id, attempt, ...rest)
-          return ownProvisionalReply(handledAttemptKey(id, attempt), answer)
-            ? { ...answer, answered: false }
-            : answer
-        }
-      },
+  /** The outcome this session saved for the attempt `key` names (`savedSendOutcome`): its native
+   *  write, Dispatch's record of its outcome, or this session's hold of the Send. Read inside an
+   *  action on the attempt (`actOnAttempt`). */
+  const savedOutcome = (key: string): SavedSendOutcome | undefined =>
+    savedSendOutcome({
+      written: state.nativeWritten(key),
+      confirmed: state.receiptConfirmed(key),
+      held: holdsAttempt(key),
     })
 
   /** What this process holds of the attempt `key` names (`Live`, `./attempt-record`): the Send it
@@ -1628,7 +1705,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const liveOf = (key: string): Live => ({
     holds:
       holdsAttempt(key) ||
-      (state.view(key)?.links ?? []).some((row) => held.some((entry) => entry.row === row)),
+      (state.record(key)?.links ?? []).some((row) => held.some((entry) => entry.row === row)),
     syncing: state.rowSyncing(key),
     restoreReadPending: state.transcriptUnread(key),
   })
@@ -1644,23 +1721,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const cardOf = (key: string): CardInput =>
     keptAsCard(key) ? "kept" : state.cardReply(key) === undefined ? "none" : "answer-owed"
 
-  /** The answer every caller reads for the attempt `key` names (`decide`), given Dispatch's
-   *  `thread` of its message where the caller read it. Read inside an action on the attempt
-   *  (`actOnAttempt`). */
-  const decisionOf = (key: string, thread?: ThreadAnswer): Decision => {
-    const attempt = state.view(key)
-    const ownId = state.ownId(key)
+  /** The answer every caller in a session that keeps records reads for the attempt `key` names
+   *  (`decide`). Read inside an action on the attempt (`actOnAttempt`). */
+  const decisionOf = (key: string): Decision => {
     const card = cardOf(key)
     const messageId = parseAttemptKey(key)?.messageId
     return decide({
-      ...(attempt === undefined ? {} : { attempt }),
-      ...(ownId === undefined ? {} : { ownId }),
+      ...state.attemptFacts(key),
       live: liveOf(key),
-      ...(thread === undefined ? {} : { thread }),
       command: commandOf(key),
       card,
       cardRow:
         card !== "none" && messageId !== undefined && state.unkeyedRowOf(messageId) !== undefined,
+      ...(inPane && !receiptBridge && inboxRows === "message" ? { unguardedPane: true } : {}),
     })
   }
 
@@ -1668,7 +1741,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`UserTurnState.promptTaken`), before a frame of it is acknowledged: the frame that first
    *  saved it was not acknowledged where that save failed. */
   const savePromptTaken = async (key: string): Promise<void> => {
-    if (state.view(key)?.state === "prompt-taken") await state.promptTaken(key)
+    if (state.record(key)?.state === "prompt-taken") await state.promptTaken(key)
   }
 
   /** Expects the row a message is about to become, so the row is recorded as that message as soon
@@ -1743,11 +1816,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Records that a Stop withdrew the write of the attempt `key` names, for a frame of it that
-   *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way. */
-  const recordWithdrawal = (messageId: string, key: string, reason: string): Promise<void> =>
-    state.withdraw(key, reason).catch((error: unknown) => {
+   *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way.
+   *  The Send leaves any group of Sends of its words in flight, whose held rows are decided again
+   *  (`settleHeld`). */
+  const recordWithdrawal = async (
+    messageId: string,
+    key: string,
+    reason: string,
+  ): Promise<void> => {
+    await state.withdraw(key, reason).catch((error: unknown) => {
       warn(withdrawalNotRecorded(messageId, error))
     })
+    const send = awaited.find((each) => each.key === key)
+    if (send !== undefined) settleHeld(wordsKey(send.body))
+  }
 
   /** The receipt of the native write of the attempt `key` names, which `confirm` posts. The write
    *  is recorded at once, in memory and on disk, where a frame's recovery, a pass and a restart
@@ -1994,7 +2076,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         : { bridgeHeld: (from: number, to: number) => inboxReceipts.heldThrough(from, to) }),
       canRecover: state.canRecover,
       checkRecipient,
-      dispatch: () => acceptDispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       frame,
       handle: (key, _delivery, late) =>
         receiptBridge ? state.handleAwaitingTake(key, late) : state.handle(key, late),
@@ -2056,10 +2138,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     const written = confirm === undefined ? undefined : () => nativeWrite(key, confirm)
     /** Takes the bridge's evidence of this write, its answer `taken`, the settled line of its hold
-     *  or the row it wrote: on a bridge without the guard, that evidence is message-scoped
-     *  (`messageTagWrite`). */
+     *  or the row it wrote. Beside a bridge that takes receipts and names a line by its message's
+     *  tag, that evidence is message-scoped (`messageTagWrite`). A released bridge, which takes no
+     *  receipts, answers each line on its own request and writes it under a fresh uuid, so its
+     *  `taken` is this line's own write. */
     const bridgeWritten =
-      written !== undefined && inboxRows === "message"
+      written !== undefined && receiptBridge && inboxRows === "message"
         ? () => messageTagWrite(delivery, written)
         : written
     /** Settles the write this session saved for the attempt (`settleSaved` "written"): its receipt
@@ -2076,13 +2160,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  (`expectRow`). Where one stands, it starts the handoff, with no second write, and answers
      *  "written" for a Send whose write receipt is still to be posted once the attempt is free
      *  again, and "taken" for the rest. Undefined where none stands. */
-    const settleSaved = async (): Promise<"written" | "taken" | undefined> => {
+    const settleSavedByRecords = async (): Promise<"written" | "taken" | undefined> => {
       const frame = decisionOf(key).frame
       if (frame !== "take" && frame !== "taken") return undefined
       await savePromptTaken(key)
       startHandoff()
       return frame === "take" ? "written" : "taken"
     }
+    /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
+     *  the attempt (`savedSendOutcome`), which the answer from Dispatch this frame acts on may
+     *  predate: the Send's native write, whether Dispatch holds its write receipt or not, or this
+     *  session's hold of the Send an earlier frame of the attempt handed it, the row it still
+     *  waits for (`expectRow`). Where one stands, it starts the handoff, with no second write, and
+     *  answers "written" for a Send whose write receipt is still to be posted once the attempt is
+     *  free again, and "taken" for the rest. Undefined where none stands. */
+    const settleSavedByReceipts = (): "written" | "taken" | undefined => {
+      const saved = savedOutcome(key)
+      if (saved === undefined) return undefined
+      startHandoff()
+      return saved === "written" ? saved : "taken"
+    }
+    const settleSaved = receiptBridge ? settleSavedByReceipts : settleSavedByRecords
     /** Puts the record of the attempt back to reserved, its links dropped, where its write was
      *  rejected with no reply (`UserTurnState.unhand`), so a frame of the attempt hands it over
      *  again. A save that fails is a warning: the frame rejects all the same. */
@@ -2117,7 +2215,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  Send is (`UserTurnState.handOver`), and a save that fails rejects with nothing handed over.
      *  The write's answer is awaited once the attempt is free again, since the session takes the
      *  message in its own time and nothing may wait on the attempt for that. */
-    const begin = async <T>(
+    const beginByRecords = async <T>(
       start: (expected: AwaitedRow) => Promise<T>,
     ): Promise<
       { readonly expected: AwaitedRow; readonly writing: Promise<T> } | PersonWriteOutcome
@@ -2125,7 +2223,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const started = await actOnAttempt(key, async () => {
         const withdrawal = state.withdrawal(key)
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
-        const saved = await settleSaved()
+        const saved = await settleSavedByRecords()
         if (saved !== undefined) return saved
         // A card this session keeps is an attempt Dispatch accepted with no write receipt, which
         // its frame hands over as it accepted it.
@@ -2156,6 +2254,51 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       await savedWritten()
       return "taken"
     }
+    /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads this
+     *  session's record of a Stop's withdrawal (`state.withdrawal`), which keeps the Send
+     *  unwritten, then each outcome saved for the attempt while the pictures loaded
+     *  (`settleSaved`). The mod writes one Envoy event id once, so only these reads keep a frame
+     *  under another event id from writing the Send again. A Send whose write turned unknown
+     *  meanwhile (`state.nativeUnknown`), by a row or answer under its message's id alone, or by
+     *  a guarded bridge's hold of its line, is not written: the frame returns to the listener.
+     *  The write's answer is awaited once the attempt is free again, since the session takes the
+     *  message in its own time and nothing may wait on the attempt for that. */
+    const beginByReceipts = async <T>(
+      start: (expected: AwaitedRow) => Promise<T>,
+    ): Promise<
+      { readonly expected: AwaitedRow; readonly writing: Promise<T> } | PersonWriteOutcome
+    > => {
+      const started = await actOnAttempt(key, () => {
+        const withdrawal = state.withdrawal(key)
+        if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
+        const saved = settleSavedByReceipts()
+        if (saved !== undefined) return saved
+        if (state.nativeUnknown(key)) {
+          throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+        }
+        startHandoff()
+        // Set the match before handing the message over: its transcript event may arrive before
+        // the delivery answers. A Stop can still withdraw it before this callback runs. In a
+        // pane, the bridge writes it under the line's own row id, the one the inbox notifier
+        // writes the line under (`inboxLineUUID`).
+        const expected = expectRow(
+          turn.body,
+          turn.messageId,
+          key,
+          inboxRows === undefined
+            ? undefined
+            : inboxLineUUID({ messageId: delivery.id, attempt: delivery.attempt }, inboxRows),
+          bridgeWritten,
+        )
+        const writing = start(expected)
+        void writing.catch(() => undefined)
+        return { expected, writing }
+      })
+      if (started !== "written") return started
+      await savedWritten()
+      return "taken"
+    }
+    const begin = receiptBridge ? beginByReceipts : beginByRecords
     const write = async (): Promise<PersonWriteOutcome> => {
       const { inbox } = options
       if (inbox === undefined) {
@@ -2234,8 +2377,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (row !== undefined || recovered) await written?.()
         await prompted
       } else {
-        const started = await begin(() =>
-          inbox.notification({
+        const started = await begin((expected) => {
+          if (paneWordsTake) writingSends.add(expected)
+          return inbox.notification({
             content: turn.body,
             eventId: turn.messageId,
             messageId: turn.messageId,
@@ -2245,8 +2389,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               : { publishedAt: inboundTimestamp(envelope.issued_at) }),
             ...(blocks.length > 1 ? { blocks } : {}),
             ...(waitStart === undefined ? {} : { waitStart }),
-          }),
-        )
+          })
+        })
         if (typeof started !== "object" || !("writing" in started)) return started
         let outcome: ChannelNotificationOutcome
         try {
@@ -2297,7 +2441,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             }
           }
           forgetRow(started.expected)
-          if (!(error instanceof InboxLegacyConflictError)) await unhand()
+          endWrite(started.expected)
+          // Only a record was saved handed before the line went out (`beginByRecords`).
+          if (!receiptBridge && !(error instanceof InboxLegacyConflictError)) await unhand()
           throw error
         }
         if (typeof outcome === "object" && outcome.outcome === "held") {
@@ -2329,13 +2475,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (outcome !== "taken") {
           forgetRow(started.expected)
+          endWrite(started.expected)
           return outcome
         }
         void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
         // A taken answer records the take alone: the write receipt posts beside the Send's own
         // row, or at the settled line the bridge sends of the take, which the inbox watches for.
+        // Where only its words tie a row to the Send (`paneWordsTake`), the answer ends the write
+        // as the mod's answer "prompt" does: the Send takes a row of its words held for it or
+        // still to come, and the row it takes is what the sync of its write waits for.
         if (receiptBridge) await bridgeTake(key, bridgeWritten)
-        else await bridgeWritten?.()
+        else {
+          endWrite(started.expected)
+          await bridgeWritten?.()
+        }
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -2614,27 +2767,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     settleNativeWrite: state.settleNativeWrite,
   }
 
-  /** Why the attempt the view `attempt` shows cannot be told, as its owed answer saves it: the
-   *  cause it saved already, Dispatch's `thread` of its message holding another attempt, or what
-   *  its record holds. */
-  const cannotTellCause = (
-    attempt: AttemptView | undefined,
-    thread: ThreadAnswer | undefined,
-  ): CannotTellCause => {
-    if (attempt?.cause !== undefined) return attempt.cause
-    if (thread === "other") return "threads"
-    if (thread === "unread") return "thread-unread"
-    switch (attempt?.state) {
-      case "handed":
-        return "link"
-      case "prompt-taken":
-        return "prompt"
-      case "row-by-words":
-        return "words"
-      default:
-        return "missing"
-    }
-  }
+  /** Saves that this session posted the error reply that answers the attempt `key` names: its
+   *  command answered, or else its record's answer posted (`UserTurnState.replyPosted`). */
+  const recordAnswerPosted = (key: string): Promise<void> =>
+    state.command(key) === "started" ? state.confirmCommand(key) : state.replyPosted(key)
 
   /** Saves the attempt `delivery` names as cannot-tell, owed for `cause`, before its cannot-tell
    *  reply posts once and is recorded posted (`errorReplyRecorded`): a save or a post that fails
@@ -2644,103 +2780,87 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     cause: CannotTellCause,
   ): Promise<void> => {
     await state.oweCannotTell(handledAttemptKey(delivery.id, delivery.attempt), cause)
-    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply, "transcript_unread")
+    await errorReplyRecorded(
+      delivery,
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      recordAnswerPosted,
+      "transcript_unread",
+    )
   }
 
-  /** Posts the reply the attempt `delivery` names owes once a give-up or a refusal answered it,
-   *  each once and recorded posted: the give-up reply of its lasting drop (`GIVEN_UP_REPLIES`), or
-   *  the refusal reply of a write refused with one whose post did not land. */
-  const answerRefusal = async (
-    delivery: DispatchDelivery,
-    attempt: AttemptView | undefined,
-  ): Promise<"refused"> => {
-    const drop = state.givenUpReply(handledAttemptKey(delivery.id, delivery.attempt))
-    if (attempt?.state === "given-up" && drop !== undefined) {
-      await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
-    } else if (attempt?.state === "refused" && attempt.posted !== true) {
-      await errorReplyRecorded(delivery, NATIVE_WRITE_REFUSED_REPLY, recordReply)
+  /** Posts the reply a refusal or a give-up owes the attempt `delivery` names (`pass`), once and
+   *  recorded posted: the refusal reply of a write refused with one whose post did not land, or
+   *  the give-up reply of its lasting drop (`GIVEN_UP_REPLIES`). */
+  const postOwedReply = async (delivery: DispatchDelivery, pass: PassAnswer): Promise<void> => {
+    if (pass === "refusal-reply") {
+      await errorReplyRecorded(delivery, NATIVE_WRITE_REFUSED_REPLY, recordAnswerPosted)
+    } else if (pass === "give-up-reply") {
+      const drop = state.givenUpReply(handledAttemptKey(delivery.id, delivery.attempt))
+      if (drop !== undefined) {
+        await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordAnswerPosted)
+      }
     }
-    return "refused"
   }
 
-  /** The answer a frame or a recovery pass (`caller`) gives the Send of
-   *  the attempt `delivery` names, which Dispatch holds accepted with its write receipt still to
-   *  post (`confirmWrite`), from the attempt's record (`decisionOf`), read inside an action on the
-   *  attempt so that a frame and a pass reach one answer for one file:
-   *  - evidence its message alone names is decided with Dispatch's `thread` of the message, which
-   *    the caller read before, outside the action (`readThread`), so that a read that waits never
-   *    holds the attempt from its owner. A record that asks for the thread with none read leaves
-   *    the frame unresolved and the pass doing nothing, for the next read. A read that shows
-   *    another attempt ends an answer given for want of a readable thread as final
-   *    (`closeCannotTell`);
-   *  - `take` settles its write (`UserTurnState.settleNativeWrite`): its receipt posts once the
-   *    sync finds its row durable, or, where the Legion bridge takes receipts, waits for the
-   *    bridge's take (`handSeenAgain`). A thread that holds this one attempt first rests the
-   *    record on its message's row (`UserTurnState.takeRowFor`, `acceptLegacyRow`), or proves the
-   *    row a cannot-tell answer rests on for want of a readable thread (`proveThread`). A sync that
-   *    finds the row missing from the transcript, as a machine crash before the transcript's fsync
-   *    leaves it, gives the cannot-tell reply instead, or makes such a proven answer final;
-   *  - `cannot-tell` posts that reply once its answer is saved owed (`answerCannotTell`), and a
-   *    write the bridge's evidence cannot tie to its attempt gets the reply such a write gets
-   *    (`answerUnknownWrite`). An answer given for want of a readable thread rests on the row its
-   *    message holds, so that a later read that proves this attempt moves it to written;
+  /** Settles the write of the attempt `delivery` names on its record's row: its receipt posts once
+   *  the sync finds the row durable (`handSeenAgain`). A sync that finds the row missing from the
+   *  transcript, as a machine crash before the transcript's fsync leaves it, gives the cannot-tell
+   *  reply where none is posted. */
+  const takeByRecord = async (
+    delivery: DispatchDelivery,
+    confirmWrite: () => Promise<void>,
+  ): Promise<"taken" | "cannot-tell"> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    try {
+      await state.settleNativeWrite(key, confirmWrite)
+      void handSeenAgain(key, confirmWrite)
+      return "taken"
+    } catch (error) {
+      if (!(error instanceof TranscriptRowMissingError)) throw error
+    }
+    if (state.record(key)?.posted !== true) await answerCannotTell(delivery, "missing")
+    return "cannot-tell"
+  }
+
+  /** The answer a frame or a recovery pass (`caller`) gives the Send of the attempt `delivery`
+   *  names, which Dispatch holds accepted with its write receipt still to post (`confirmWrite`),
+   *  from the attempt's decision (`decisionOf`), read inside an action on the attempt so that a
+   *  frame and a pass reach one answer for one file. Each case of the decision runs as it says:
+   *  - `take` settles its write (`takeByRecord`);
+   *  - `cannot-tell` posts that reply once its answer is saved owed (`answerCannotTell`), or the
+   *    reply a write the bridge's evidence cannot tie to its attempt gets
+   *    (`answerUnknownWriteByRecords`), for the decision's cause;
    *  - `wait` rejects unresolved, for a later frame or pass;
-   *  - a refusal or a give-up owes its reply (`answerRefusal`).
+   *  - `refuse` hands nothing over, and a refusal or a give-up posts the reply it owes.
    *  Nothing is handed over here. Undefined where the caller does nothing. */
   const answerByRecord = async (
     delivery: DispatchDelivery,
-    confirmWrite: () => Promise<void>,
     caller: "frame" | "pass",
-    thread?: ThreadAnswer,
+    { confirmWrite }: { readonly confirmWrite?: () => Promise<void> },
   ): Promise<"hand-over" | "taken" | "cannot-tell" | "refused" | undefined> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    if (thread === "other") await state.closeCannotTell(key, "threads")
-    const decision = decisionOf(key, thread)
-    const attempt = state.view(key)
-    const legacy = state.legacyUnknown(key)
+    const decision = decisionOf(key)
     switch (caller === "frame" ? decision.frame : decision.pass) {
-      case "read-thread":
-        if (caller === "pass") return undefined
-        throw new UserTurnAcceptanceUnresolvedError(
-          delivery,
-          new Error(
-            "Dispatch's thread of the message is to be read before this attempt is decided",
-          ),
-        )
       case "hand-over":
         return "hand-over"
       case "taken":
         await savePromptTaken(key)
         return "taken"
       case "take":
-        if (thread === "only" && attempt?.row !== undefined) {
-          state.proveThread(key)
-          if (!legacy) state.takeRowFor(key, attempt.row)
-          else if (state.acceptLegacyRow(key)) takeWrittenEvidence()
-          else return undefined
-        }
-        try {
-          await state.settleNativeWrite(key, confirmWrite)
-          void handSeenAgain(key, confirmWrite)
-          return "taken"
-        } catch (error) {
-          if (!(error instanceof TranscriptRowMissingError)) throw error
-        }
-        if (attempt?.state === "cannot-tell") await state.closeCannotTell(key, "missing")
-        if (attempt?.posted !== true) await answerCannotTell(delivery, "missing")
+        return confirmWrite === undefined ? undefined : await takeByRecord(delivery, confirmWrite)
+      case "cannot-tell": {
+        const cause = decision.cannotTell ?? "missing"
+        if (decision.reply === "unknown-write") await answerUnknownWriteByRecords(delivery, cause)
+        else await answerCannotTell(delivery, cause)
         return "cannot-tell"
-      case "cannot-tell":
-        if (thread === "unread" && attempt?.row !== undefined) state.takeRowFor(key, attempt.row)
-        if (state.writeUnknown(key)) {
-          await answerUnknownWrite(delivery, cannotTellCause(attempt, thread))
-        } else await answerCannotTell(delivery, cannotTellCause(attempt, thread))
-        return "cannot-tell"
+      }
       case "wait":
         throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
       case "refuse":
       case "refusal-reply":
       case "give-up-reply":
-        return attempt?.state === "withdrawn" ? undefined : await answerRefusal(delivery, attempt)
+        await postOwedReply(delivery, decision.pass)
+        return "refused"
       default:
         return undefined
     }
@@ -2748,25 +2868,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
    *  hands nothing over: it confirms each native write Dispatch's answer shows still pending,
-   *  answers a Send from its record as its frame would (`answerByRecord`), with the thread answer
-   *  this pass read of it (`threads`), and leaves to its frame a Send whose recovery names a reply
-   *  on an acceptance a release before write receipts made, recorded handled by such a release
-   *  (`recordBeforeReceipts`): that frame, whose accept never decided the Send, comes back, since
-   *  the listener delivers it again until this session acknowledges it. */
-  const recoverReserved = (
+   *  answers a Send from its record as its frame would (`answerByRecord`), and leaves to its frame
+   *  a Send whose recovery names a reply on an acceptance a release before write receipts made,
+   *  recorded handled by such a release (`recordBeforeReceipts`): that frame, whose accept never
+   *  decided the Send, comes back, since the listener delivers it again until this session
+   *  acknowledges it. The walk of reservations and the walk of the Sends whose write cannot be
+   *  told are both this pass, over their own keys. */
+  const recoverReservedByRecords = (
     actorId: string,
     attempts: () => readonly string[],
-    threads: ReadonlyMap<string, ThreadAnswer>,
   ): Promise<void> =>
     recoverReservations({
       actorId,
-      dispatch: () => acceptDispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       state: { ...reconciled, receiptAttempts: attempts },
       recovery: {
         kind: "handoff",
         handoff: async ({ delivery, confirmWrite }) => {
-          const key = handledAttemptKey(delivery.id, delivery.attempt)
-          await answerByRecord(delivery, confirmWrite, "pass", threads.get(key))
+          await answerByRecord(delivery, "pass", { confirmWrite })
         },
       },
       withdrawals,
@@ -2777,9 +2896,82 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       queued: (step) => logQueuedRecovery(options.log, step),
     })
 
+  /** The answer a frame or a recovery pass gives the Send of the attempt `delivery` names, which
+   *  Dispatch holds accepted with its write receipt still to post (`confirmWrite`) and for which no
+   *  outcome is saved (`savedOutcome`), from the rows the turn file holds of it, read inside an
+   *  action on the attempt, so that a frame and a pass reach one answer for one file:
+   *  - its own row recorded by identity (`UserTurnState.identityRowOf`) shows it reached Claude
+   *    Code, so it is taken: its write is recorded once the row sync finds the row, and its receipt
+   *    posts, or, where the Legion bridge takes receipts, waits for the bridge's take
+   *    (`handSeenAgain`). Where the row sync finds the row missing from the transcript, as a
+   *    machine crash before the transcript's fsync leaves it, that write is undone and the Send
+   *    gets the cannot-tell reply;
+   *  - a row of its message recorded by identity with no attempt decides nothing: the only such
+   *    row a released writer leaves is a card's, which is always another attempt's, and the
+   *    bridge's journal guards its own lines;
+   *  - otherwise a row held while it wrote that a restart found linked to it
+   *    (`UserTurnState.restoredRowLinks`), or another row `linked` reads, leaves whether Claude
+   *    Code has it untold: it gets the cannot-tell reply, as it does where no frame of it comes
+   *    back, since the process before may have settled the frame once the mod took it as a prompt.
+   *  The cannot-tell reply posts once, then its record (`errorReplyRecorded`), which confirms the
+   *  attempt and so ends its links; a post that fails records nothing, and the links stand for a
+   *  later pass. Nothing is handed over. Undefined where none stands. */
+  const answerByRows = async (
+    delivery: DispatchDelivery,
+    confirmWrite: () => Promise<void>,
+    linked: () => boolean = () => false,
+  ): Promise<"taken" | "cannot-tell" | undefined> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    if (state.withdrawal(key) !== undefined || savedOutcome(key) !== undefined) return undefined
+    if (state.identityRowOf(key) !== undefined) {
+      try {
+        await state.settleNativeWrite(key, confirmWrite)
+        void handSeenAgain(key, confirmWrite)
+        return "taken"
+      } catch (error) {
+        if (!(error instanceof TranscriptRowMissingError)) throw error
+        state.unrecordNativeWrite(key)
+      }
+    } else if (!state.restoredRowLinks().some(([held]) => held === key) && !linked()) {
+      return undefined
+    }
+    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply, "transcript_unread")
+    return "cannot-tell"
+  }
+
+  /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
+   *  hands nothing over: it confirms each native write Dispatch's answer shows still pending,
+   *  answers a Send from the rows the turn file holds of it as its frame would (`answerByRows`),
+   *  and leaves to its frame a Send whose recovery names a reply on an acceptance a release before
+   *  write receipts made, recorded handled by such a release (`recordBeforeReceipts`): that frame,
+   *  whose accept never decided the Send, comes back, since the listener delivers it again until
+   *  this session acknowledges it. */
+  const recoverReservedByReceipts = (
+    actorId: string,
+    attempts: () => readonly string[],
+  ): Promise<void> =>
+    recoverReservations({
+      actorId,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      state: { ...reconciled, receiptAttempts: attempts },
+      recovery: {
+        kind: "handoff",
+        handoff: async ({ delivery, confirmWrite }) => {
+          await answerByRows(delivery, confirmWrite)
+        },
+      },
+      withdrawals,
+      recordsHandoff,
+      recordBeforeReceipts: state.recordBeforeReceipts,
+      commandRunning: (key) => state.command(key) === "started",
+      warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+      queued: (step) => logQueuedRecovery(options.log, step),
+    })
+
+  const recoverReserved = receiptBridge ? recoverReservedByReceipts : recoverReservedByRecords
+
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
-   *  holds `accepted` and unsettled, as the attempt's action its caller holds: its answer saved
-   *  owed for `cause` (`UserTurnState.oweCannotTell`), then one error reply,
+   *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
    *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`errorReplyRecorded`). The reply gives reason
    *  `transcript_unread`, which keeps the attempt held at Dispatch rather than failed, where the
    *  bridge answered its line so (`cannotTell`) or a failed fsync may have dropped its row
@@ -2787,18 +2979,61 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  watch of the Send whose settled line came before the reply was recorded posts its write
    *  receipt now, after the reply (`postLateWrite`). */
   const answerUnknownWrite = async (
+    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
+  ): Promise<void> => {
+    const { delivery } = accepted
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    if (!state.writeUnknown(key)) return
+    const taken = takenReports.get(key)
+    if (taken === undefined) {
+      await errorReplyRecorded(
+        delivery,
+        NATIVE_WRITE_UNKNOWN_REPLY,
+        recordReply,
+        cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
+      )
+    } else {
+      // Evidence other than the Send's row proves the take, so the person reads that the session
+      // took it, in the bridge's report, and never that it cannot be told.
+      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+      if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
+      await posted(
+        delivery,
+        dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+          actor: { kind: "session", id: options.sessionId() },
+          taken,
+        }),
+      )
+      await recordReply(key)
+      takenReports.delete(key)
+    }
+    cannotTell.delete(key)
+    for (const [uuid, late] of [...lateWrites]) {
+      if (late.key === key) postLateWrite(uuid, late)
+    }
+  }
+
+  /** Answers the Send whose write cannot be told, which Dispatch holds `accepted` and unsettled,
+   *  as the attempt's action its caller holds: its answer saved owed for `cause`
+   *  (`UserTurnState.oweCannotTell`), then one error reply, `NATIVE_WRITE_UNKNOWN_REPLY`, then its
+   *  record (`errorReplyRecorded`). The reply gives reason `transcript_unread`, which keeps the
+   *  attempt held at Dispatch rather than failed, where the bridge answered its line so
+   *  (`cannotTell`) or a failed fsync may have dropped its row (`rowUnsynced`). A reply that fails
+   *  rejects and leaves the reservation to the next step. A watch of the Send whose settled line
+   *  came before the reply was recorded posts its write receipt now, after the reply
+   *  (`postLateWrite`). */
+  const answerUnknownWriteByRecords = async (
     delivery: DispatchDelivery,
     cause: CannotTellCause,
   ): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    if (!state.writeUnknown(key)) return
     const taken = takenReports.get(key)
     if (taken === undefined) {
       await state.oweCannotTell(key, cause)
       await errorReplyRecorded(
         delivery,
         NATIVE_WRITE_UNKNOWN_REPLY,
-        recordReply,
+        recordAnswerPosted,
         cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
       )
     } else {
@@ -2843,72 +3078,44 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
   }
 
-  /** Dispatch's thread of the message `messageId` as the session `actorId` reads it, for the
-   *  attempt `attempt` (`threadProves`): it holds that attempt alone, another too, or it cannot be
-   *  read. */
-  const readThread = async (
-    messageId: string,
-    attempt: number,
-    actorId: string,
-  ): Promise<ThreadAnswer> => {
-    const only = await threadProves(messageId, attempt, actorId)
-    return only === undefined ? "unread" : only ? "only" : "other"
-  }
-
-  /** Reads Dispatch's thread, as the session `actorId`, for each attempt `keys` names whose record
-   *  a recovery pass decides from it (`decide`'s `read-thread`), outside any action on the
-   *  attempt, so that a read that waits never holds an attempt from its owner. Each answer is kept
-   *  only where, read again inside an action on the attempt, the session is still `actorId` and the
-   *  record still asks for the thread: an attempt settled, withdrawn or moved meanwhile keeps none. */
-  const readThreads = async (
-    actorId: string,
-    keys: readonly string[],
-  ): Promise<ReadonlyMap<string, ThreadAnswer>> => {
-    const threads = new Map<string, ThreadAnswer>()
-    for (const key of keys) {
-      const attempt = parseAttemptKey(key)
-      if (attempt === undefined || decisionOf(key).pass !== "read-thread") continue
-      const thread = await readThread(attempt.messageId, attempt.attempt, actorId)
-      await actOnAttempt(key, () => {
-        if (options.sessionId() === actorId && decisionOf(key).pass === "read-thread") {
-          threads.set(key, thread)
-        }
-      })
-    }
-    return threads
+  /** In a session that keeps records, the pass answers each Send whose write cannot be told
+   *  (`UserTurnState.writeUnknown`), which the walk of reservations leaves out (`reconciled`), as
+   *  its frame would (`recoverReservedByRecords` over these keys). */
+  const recoverUnknownWritesByRecords = async (actorId: string): Promise<void> => {
+    const unknown = (): readonly string[] =>
+      state.receiptAttempts().filter((key) => state.writeUnknown(key))
+    if (unknown().length > 0) await recoverReservedByRecords(actorId, unknown)
   }
 
   /**
    * Settles the Sends whose write cannot be told from what the bridge gave of them
-   * (`UserTurnState.writeUnknown`), which the walk of reservations leaves out (`reconciled`), as
-   * their frame would (`answerByRecord`), where Dispatch holds them accepted and unsettled. Where
-   * the evidence is a row or answer under the message's tag alone (`legacyUnknown`) and Dispatch's
-   * thread of the message holds this one attempt, the row is this attempt's own write
-   * (`acceptLegacyRow`), whose receipt posts, and nothing is handed to Claude Code. Otherwise, a
-   * guarded bridge's hold of the line among them (`legacyConflict`), a Stop's mark with no row or
-   * answer under the message's tag beside it (`stopLeftUnknown`), or a thread that holds another
-   * attempt, whether Claude Code has the Send cannot be told: it is never handed over again, no
-   * Stop withdraws or names it, Dispatch's final refusal retires its reservation, and it is
+   * (`UserTurnState.writeUnknown`). Where the evidence is a row or answer under the message's tag
+   * alone (`legacyUnknown`) and Dispatch's thread of the message holds this one attempt, the row
+   * is this attempt's own write (`acceptLegacyRow`), which the walk of reservations confirms once
+   * Dispatch authorizes the attempt, and nothing is handed to Claude Code. Otherwise, a guarded
+   * bridge's hold of the line among them (`legacyConflict`), or a Stop's mark with no row or
+   * answer under the message's tag beside it (`stopLeftUnknown`), whether Claude Code has the Send
+   * cannot be told: it is never handed over again, no Stop withdraws or names it, Dispatch's final
+   * refusal retires its reservation, and where Dispatch holds it accepted and unsettled it is
    * answered with an error that says so (`answerUnknownWrite`).
    */
-  const recoverUnknownWrites = async (
-    actorId: string,
-    threads: ReadonlyMap<string, ThreadAnswer>,
-  ): Promise<void> => {
-    const unknown = (): readonly string[] =>
-      state.receiptAttempts().filter((key) => state.writeUnknown(key))
-    if (unknown().length === 0) return
+  const recoverUnknownWritesByReceipts = async (actorId: string): Promise<void> => {
+    for (const key of state.receiptAttempts().filter((key) => state.legacyUnknown(key))) {
+      const parsed = parseAttemptKey(key)
+      if (parsed !== undefined && (await threadProves(parsed.messageId, parsed.attempt, actorId))) {
+        await acceptThreadProof(key, actorId)
+      }
+    }
+    if (options.sessionId() !== actorId) return
+    if (!state.receiptAttempts().some((key) => state.writeUnknown(key))) return
     await recoverReservations({
       actorId,
-      dispatch: () => acceptDispatch(ACCEPT_TIMEOUT_MS),
-      state: { ...reconciled, receiptAttempts: unknown },
-      recovery: {
-        kind: "handoff",
-        handoff: async ({ delivery, confirmWrite }) => {
-          const key = handledAttemptKey(delivery.id, delivery.attempt)
-          await answerByRecord(delivery, confirmWrite, "pass", threads.get(key))
-        },
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      state: {
+        ...reconciled,
+        receiptAttempts: () => state.receiptAttempts().filter((key) => state.writeUnknown(key)),
       },
+      recovery: { kind: "handoff", handoff: answerUnknownWrite },
       withdrawals,
       recordsHandoff,
       commandRunning: (key) => state.command(key) === "started",
@@ -2917,19 +3124,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
-  /** Posts the owed give-up error reply of each reservation whose post failed past the reply
-   *  route's retries (`UserTurnState.givenUpReply`), as the cannot-tell reply is posted
-   *  (`recoverUnknownWrites`): one error reply, then its record, only where Dispatch answers the
-   *  attempt accepted and unsettled, so a written receipt or a reply Dispatch holds settles the
-   *  reservation instead and nothing is posted. A reply that fails again stays owed for the next
-   *  pass and the next start. */
+  const recoverUnknownWrites = receiptBridge
+    ? recoverUnknownWritesByReceipts
+    : recoverUnknownWritesByRecords
+
+  /** Posts, beside a Legion bridge that takes receipts, the owed give-up error reply of each
+   *  reservation whose post failed past the reply route's retries (`UserTurnState.givenUpReply`),
+   *  as the cannot-tell reply is posted (`recoverUnknownWrites`): one error reply, then its record,
+   *  only where Dispatch answers the attempt accepted and unsettled, so a written receipt or a
+   *  reply Dispatch holds settles the reservation instead and nothing is posted. A reply that fails
+   *  again stays owed for the next pass and the next start. A session that keeps record states
+   *  posts it from the record, in the walk of reservations (`answerByRecord`). */
   const recoverGivenUpReplies = async (actorId: string): Promise<void> => {
     const owed = (): readonly string[] =>
       reconciled.receiptAttempts().filter((key) => state.givenUpReply(key) !== undefined)
-    if (owed().length === 0) return
+    if (!receiptBridge || owed().length === 0) return
     await recoverReservations({
       actorId,
-      dispatch: () => acceptDispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       state: { ...reconciled, receiptAttempts: owed },
       recovery: {
         kind: "handoff",
@@ -2956,6 +3168,33 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     !state.receiptConfirmed(key) &&
     state.withdrawal(key) === undefined &&
     !holdsAttempt(key)
+
+  /** Whether a Stop may withdraw the attempt `key` names: beside a Legion bridge that takes
+   *  receipts, by the facts beside its receipt (`canWithdrawByReceipts`); elsewhere by its
+   *  record's decision (`decide`). */
+  const canWithdraw = (key: string): boolean =>
+    receiptBridge ? canWithdrawByReceipts(key) : decisionOf(key).canWithdraw
+
+  // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
+  // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
+  // A restored Send whose native write is unknown until a read of the transcript succeeds is no
+  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`), as it may have a
+  // terminal Send whose row the router held when a restart cut its write short
+  // (`UserTurnState.rowHeldFor`). Once the cannot-tell reply of such a Send is recorded, which drops
+  // its link, that record keeps the Stop off it (`receiptConfirmed`). Only a line the Legion bridge
+  // withdrew that can be no other attempt's withdraws it (`finish`).
+  const canWithdrawByReceipts = (key: string): boolean => {
+    const command = state.command(key)
+    return (
+      !state.nativeWritten(key) &&
+      !state.nativeUnknown(key) &&
+      !state.rowHeldFor(key) &&
+      !state.receiptConfirmed(key) &&
+      (command === undefined || command === "queued") &&
+      !state.commandReplyPending(key) &&
+      !holdsAttempt(key)
+    )
+  }
 
   /**
    * Answers the attempt `target` names, which this session kept as its card (`keptAsCard`), with
@@ -3368,7 +3607,34 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
     }
     const confirmWrite = accept.receipt === "unwritten" ? accept.confirmWrite : undefined
-    if (confirmWrite === undefined) {
+    if (receiptBridge) {
+      const savedWrite = await actOnAttempt(key, async () => {
+        if (state.withdrawal(key) !== undefined || !state.nativeWritten(key)) return false
+        if (confirmWrite !== undefined) await state.settleNativeWrite(key, confirmWrite)
+        return true
+      })
+      if (savedWrite) {
+        if (confirmWrite !== undefined) void handSeenAgain(key, confirmWrite)
+        return { handoff: startHandoff }
+      }
+      // The rows the turn file holds of the Send decide it as a pass decides it (`answerByRows`),
+      // which the accept step never asks `sendWords` about. A frame reads, besides the Send's own
+      // held row, `sendWords`' test of a words link ("row"): a row of the message recorded by its
+      // words alone, or held linked to another of its attempts, which leaves whether Claude Code has
+      // the Send untold, as a card that cannot be told is (`answerCardOrOwe`).
+      const byRows =
+        confirmWrite === undefined
+          ? undefined
+          : await actOnAttempt(key, () =>
+              answerByRows(
+                delivery,
+                confirmWrite,
+                () => state.deliveredRowLink(turn.messageId) === "words",
+              ),
+            )
+      if (byRows === "taken") return { handoff: startHandoff }
+      if (byRows === "cannot-tell") return handsNothing(startHandoff)
+    } else if (confirmWrite === undefined) {
       // An acceptance without write receipts keeps no reservation, so no record decides it.
       const savedWrite = await actOnAttempt(
         key,
@@ -3376,14 +3642,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
       if (savedWrite) return { handoff: startHandoff }
     } else {
-      // The attempt's record decides the frame as it decides a pass (`answerByRecord`), with
-      // Dispatch's thread read first where the record asks for it, outside the action.
-      const needsThread = await actOnAttempt(key, () => decisionOf(key).frame === "read-thread")
-      const thread = needsThread
-        ? await readThread(delivery.id, delivery.attempt, acceptingSessionId)
-        : undefined
+      // The attempt's record decides the frame as it decides a pass (`answerByRecord`).
       const byRecord = await actOnAttempt(key, () =>
-        answerByRecord(delivery, confirmWrite, "frame", thread),
+        answerByRecord(delivery, "frame", { confirmWrite }),
       )
       if (byRecord === "taken") return { handoff: startHandoff }
       if (byRecord === "cannot-tell" || byRecord === "refused") return handsNothing(startHandoff)
@@ -3436,6 +3697,56 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  const withdrawalCandidateByReceipts = (
+    rendered: RenderInboundResult,
+  ): DispatchDelivery | undefined => {
+    if (!isUserTurnCandidate(rendered)) return undefined
+    const { delivery } = rendered
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    if (
+      state.withdrawal(key) !== undefined ||
+      state.nativeWritten(key) ||
+      state.nativeUnknown(key) ||
+      state.receiptConfirmed(key) ||
+      state.command(key) !== undefined ||
+      holdsAttempt(key) ||
+      (state.handled(key) && !state.canRecover(key))
+    )
+      return undefined
+    return delivery
+  }
+
+  const answerGivenUpByReceipts = (
+    delivery: DispatchDelivery,
+    drop: InboxDrop,
+  ): Promise<boolean> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return actOnAttempt(key, async () => {
+      if (keptAsCard(key)) return await answerCardOrOwe(key, delivery, drop)
+      if (
+        !state.canRecover(key) ||
+        state.nativeWritten(key) ||
+        state.nativeUnknown(key) ||
+        state.withdrawal(key) !== undefined ||
+        holdsAttempt(key)
+      ) {
+        return false
+      }
+      try {
+        await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
+        return true
+      } catch (error) {
+        warn(replyWarning(delivery.id, error))
+        if (error instanceof ReplyNotRecordedError) return true
+        // Each recovery pass posts it again while Dispatch holds the attempt unsettled.
+        await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
+          warn(`could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`)
+        })
+        return false
+      }
+    })
+  }
+
   return {
     recover() {
       // Coalesce overlapping heartbeats unless a withdrawal became due while the pass waited:
@@ -3460,6 +3771,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           takeLateRows()
           handRestoredTakes()
           if (options.sessionId() !== actorId) return
+          // A Stop's withdrawal the server recorded leaves its Send's group of Sends of the same
+          // words: their held rows are decided again here, then each group past its end ends.
+          for (const words of new Set(held.map((entry) => entry.words))) settleHeld(words)
+          await endSameWords()
           const began = state.now()
           const owed = new Set(
             state
@@ -3484,19 +3799,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           }
           if (options.sessionId() !== actorId) return
           await recoverCommandReplies({ ...options, taken: writes.take }, undefined, actorId)
-          const threads = await readThreads(actorId, state.receiptAttempts())
-          if (options.sessionId() !== actorId) return
-          await recoverUnknownWrites(actorId, threads)
+          await recoverUnknownWrites(actorId)
           await recoverGivenUpReplies(actorId)
           await recoverCardReplies(actorId)
           if (options.sessionId() !== actorId) return
+          // Beside a bridge that takes receipts, an owed give-up reply has a pass of its own
+          // (`recoverGivenUpReplies`); a record posts it in this walk.
           const asked = reconciled
             .receiptAttempts()
-            .filter((key) => state.givenUpReply(key) === undefined && passRecovers(key))
-          await recoverReserved(
-            actorId,
-            () => reconciled.receiptAttempts().filter((key) => asked.includes(key)),
-            threads,
+            .filter(
+              (key) =>
+                (!receiptBridge || state.givenUpReply(key) === undefined) && passRecovers(key),
+            )
+          await recoverReserved(actorId, () =>
+            reconciled.receiptAttempts().filter((key) => asked.includes(key)),
           )
           if (!recoverAgain) break
           const now = state.now()
@@ -3515,29 +3831,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     },
     commandRefusal: undefined,
     holdsAttempt,
-    canWithdraw(key) {
-      return receiptBridge
-        ? stateMayWithdraw(state, key, holdsAttempt(key))
-        : decisionOf(key).canWithdraw
-    },
+    canWithdraw,
     withdrawalCandidate(rendered) {
+      if (receiptBridge) return withdrawalCandidateByReceipts(rendered)
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
-      const key = handledAttemptKey(delivery.id, delivery.attempt)
-      if (receiptBridge) {
-        return state.withdrawal(key) !== undefined ||
-          state.nativeWritten(key) ||
-          state.nativeUnknown(key) ||
-          state.receiptConfirmed(key) ||
-          state.command(key) !== undefined ||
-          holdsAttempt(key) ||
-          (state.handled(key) && !state.canRecover(key))
-          ? undefined
-          : delivery
-      }
-      // A command's attempt is a candidate only once its frame starts it (`prepare`), and a card's
-      // frame that comes back never is.
-      const { canWithdraw, frame } = decisionOf(key)
+      const { canWithdraw, frame } = decisionOf(handledAttemptKey(delivery.id, delivery.attempt))
+      // A command's attempt is a candidate only once its frame starts it (`prepare`), and a
+      // card's frame that comes back never is.
       return canWithdraw && frame !== "command" && frame !== "card" ? delivery : undefined
     },
     lateWatched(messageId) {
@@ -3546,33 +3847,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         .map((late) => late.key)
     },
     answerGivenUp(delivery, drop) {
+      if (receiptBridge) return answerGivenUpByReceipts(delivery, drop)
       const key = handledAttemptKey(delivery.id, delivery.attempt)
       return actOnAttempt(key, async () => {
         const decision = decisionOf(key)
         if (decision.frame === "card") {
           return decision.answerGivenUp && (await answerCardOrOwe(key, delivery, drop))
         }
-        const mayGiveUp = receiptBridge
-          ? state.canRecover(key) &&
-            !state.nativeWritten(key) &&
-            !state.nativeUnknown(key) &&
-            state.withdrawal(key) === undefined &&
-            !holdsAttempt(key)
-          : decision.answerGivenUp
-        if (!mayGiveUp) return false
+        if (!decision.answerGivenUp) return false
+        // Saved before its reply posts: a save that fails posts nothing, and a reply that fails
+        // stays owed, which the next pass posts from the record (`answerByRecord`).
         try {
-          await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
+          await state.oweGivenUpReply(key, drop)
+        } catch (error) {
+          warn(`could not save the give-up of attempt ${key}: ${messageFor(error)}`)
+          return false
+        }
+        try {
+          await answerByRecord(delivery, "pass", {})
           return true
         } catch (error) {
           warn(replyWarning(delivery.id, error))
-          if (error instanceof ReplyNotRecordedError) return true
-          // Each recovery pass posts it again while Dispatch holds the attempt unsettled.
-          await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
-            warn(
-              `could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`,
-            )
-          })
-          return false
+          return error instanceof ReplyNotRecordedError
         }
       })
     },
@@ -3597,11 +3893,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
       const key = handledAttemptKey(delivery.id, delivery.attempt)
-      // A Send whose record gives its frame no answer yet neither hands the Send over again nor
-      // becomes a card, and returns to the listener (`decide`'s `wait`): a restored Send until a
-      // read of its transcript succeeds, and one whose write cannot be told, as where a failed
-      // fsync may have dropped its row or a guarded bridge held its line back.
-      if (decisionOf(key).frame === "wait") {
+      // A Send whose frame gets no answer yet neither hands the Send over again nor becomes a card,
+      // and returns to the listener: a restored Send until a read of its transcript succeeds, and
+      // one whose write cannot be told, as where a failed fsync may have dropped its row or a
+      // guarded bridge held its line back. Beside a bridge that takes receipts the state says so
+      // (`nativeUnknown`); elsewhere the attempt's record decides `wait` (`decide`).
+      const unresolved = receiptBridge ? state.nativeUnknown(key) : decisionOf(key).frame === "wait"
+      if (unresolved) {
         throw new UserTurnAcceptanceUnresolvedError(
           rendered.delivery,
           nativeUnknownReason(state, key),
@@ -3721,19 +4019,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // drift from it, but it reads the streamed row - a frame any client of the bus can
       // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
       // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
-      // In a Legion pane the bridge writes a Send's line under the line's own row id
-      // (`AwaitedRow.uuid`), or hands it over again under one of its own (`lineOf`): only a row of
+      // In a Legion pane whose bridge writes a Send's line under the line's own row id
+      // (`AwaitedRow.uuid`), or hands it over again under one of its own (`lineOf`), only a row of
       // that id is that Send's row, tagged as its message and the bridge's evidence of its write,
       // which `written` weighs, whatever the row says. A row of another id that says the same
       // words is not that Send's, and the same words do not make it the same message: it can be
       // another attempt's, or another message's, which the session tags by its own record
-      // (`UserTurnState.messageOf`). The words decide only where the mod wrote the row, which
-      // carries no such id, only for a row not recorded as a message already, as the row the mod
-      // answered a Send's write with is, and only for a Send the mod took as a prompt, whose
-      // answer named no row (`takeByWords`).
+      // (`UserTurnState.messageOf`). A released bridge, which takes no receipts, writes each line
+      // under an id of its own, so in its pane (`paneWordsTake`), as where the mod wrote the row,
+      // the words decide, only for a row not recorded as a message already, and only for a Send
+      // whose write's answer named no row: the mod's "prompt", or the bridge's taken
+      // (`takeByWords`).
       const recorded = state.messageOf(event.uuid) !== undefined
       const index = awaited.findIndex((row) => row.uuid === line)
-      if (index >= 0) takeAwaited(index, event.uuid)
+      if (index >= 0) takeAwaited(index, event.uuid, "identity")
       // A user row no line matched can be one the bridge handed over again under a row id of its
       // own, which the line's take names only later (`rehanded`).
       else if (

@@ -568,6 +568,53 @@ test("a Stop's answer waits until its withdrawal is on disk, however slow the re
   }
 })
 
+// A Stop withdraws a restored reservation and names it. A second Stop while that Stop reply is
+// owed leaves it out, since its scan of restored reservations skips one already withdrawn, and
+// records no second withdrawal: the file keeps the first one's reason and time, so the window of
+// the Stop answer that may name it never grows, and the Send's Stop reply posts once. Control: a
+// later Stop that withdraws an already withdrawn reservation again (`stop-rescans-withdrawn`). The
+// Stop that recorded a withdrawal reading canWithdraw yes while its reply is owed is the table
+// test's cell ("a Stop's withdrawal whose reply is owed"); a withdrawal made again keeping the
+// first one's time is the turn state's row ("a withdrawal made again after a restart keeps…").
+test("a second Stop of a Send a first Stop withdrew while its answer is owed records no second withdrawal and posts one Stop reply", async () => {
+  let clock = 1_000_000
+  const id = messageId(1)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    now: () => clock,
+    restored: {
+      handled: [key],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "reserved"]],
+      attempts: [{ key, state: "reserved" }],
+    },
+  })
+  try {
+    const first = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await first).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
+    const recorded = await readUserTurnState(rig.stateFile)
+    expect(recorded.withdrawn).toHaveLength(1)
+    clock += 1_000
+    const second = rig.stop(rig.socketPath, rig.socketPath).stopTurn("bridge-turn-2")
+    ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await second).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    const saved = await readUserTurnState(rig.stateFile)
+    expect(saved.withdrawn).toEqual(recorded.withdrawn)
+    expect(saved.withdrawn_recorded_at).toEqual(recorded.withdrawn_recorded_at)
+    clock += STOP_ANSWER_WINDOW_MS
+    await rig.router.recover()
+    await rig.router.recover()
+    expect(rig.replies.filter(({ error }) => error === STOP_WITHDREW_SEND)).toEqual([
+      expect.objectContaining({ id, error: STOP_WITHDREW_SEND }),
+    ])
+  } finally {
+    rig.close()
+  }
+})
+
 // The Stop names a Send only once the session's record of its withdrawal is on disk, since Dispatch
 // marks Not run every message the answer names. A Send whose record could not be written is left
 // out of the answer, and its frame, which has read the withdrawal already, never writes it: the
@@ -1254,6 +1301,7 @@ test("a Stop whose bridge names Sends waiting at the bridge beside more restored
       commands: [],
       rows: [],
       receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+      attempts: keys.map((key) => ({ key, state: "reserved" as const })),
     },
   })
   const reason = `withdrawn by a stop of turn ${TURN}`
@@ -1800,6 +1848,7 @@ test("a relay that closes on the frame of a withdrawn Send, which Dispatch answe
   const rig = await bridge(undefined, undefined, {
     restored: {
       ...reservedAttempt(id, 1),
+      attempts: [{ key, state: "withdrawn", withdrawal: { reason: "", recorded_at: 1_000_000 } }],
       withdrawn: [[key, ""]],
       withdrawn_recorded_at: [[key, 1_000_000]],
     },
@@ -2131,7 +2180,13 @@ test("a moved Send reply covers no bridge withdrawal of its message where a fram
  *  bridge's write. */
 function reservedAttempt(id: string, attempt: number): UserTurnStateFile {
   const key = `${id}#${attempt}`
-  return { handled: [key], commands: [], rows: [], receipt_states: [[key, "reserved"]] }
+  return {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "reserved"]],
+    attempts: [{ key, state: "reserved" }],
+  }
 }
 
 /** The restore's read of Claude Code's transcript, which failed: each recovery pass makes it again,
@@ -2502,47 +2557,6 @@ for (const older of ["handed", "unread"] as const) {
   })
 }
 
-// The process before a restart left Z/7 unknown at a Stop, beside another attempt of the message,
-// and saved the mark, and the restarted process's read of the transcript fails too. The bridge
-// answers a Stop naming the message, whose one unsettled attempt here is Z/7: the Stop neither
-// withdraws nor names it, and stderr says a Stop left it unknown, as a frame of Z/7 that returns to
-// the listener says. Dispatch's thread of the message holds Z/7 alone, but no row or answer under
-// the message's tag was seen, and the mark is no evidence of a write, so the thread proves nothing:
-// recovery answers Z/7 with the error that its write cannot be told, and posts no write receipt.
-test("a Stop the bridge answers for a message whose one unsettled attempt an earlier Stop left unknown says so and names nothing, and Dispatch's thread holding that attempt alone proves no write of it", async () => {
-  const id = messageId(368)
-  const key = `${id}#7`
-  const rig = await bridge(undefined, undefined, {
-    receipts: true,
-    restored: { ...reservedAttempt(id, 7), unknown_writes: [key] },
-    nativeRows: unreadTranscript([]),
-    thread: () => [7],
-  })
-  try {
-    expect(rig.state.leftUnknownByStop(key)).toBe(true)
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await rig.next(0)
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
-    expect(rig.state.withdrawal(key)).toBeUndefined()
-    expect(rig.logs).toContain(
-      `envoy-channel: the Legion bridge withdrew a line of message ${id}, whose unsettled attempt this Stop neither withdraws nor names: a Stop left it unknown: its transcript read failed beside another candidate attempt of the message, whose line this may be\n`,
-    )
-    await expect(rig.delivery.enqueue(send(368, { attempt: 7 }), openDelivery)).rejects.toThrow(
-      "a Stop left this attempt unknown",
-    )
-    await rig.router.recover()
-    expect(rig.state.receiptConfirmed(key)).toBe(true)
-    expect(rig.written).toEqual([])
-    expect(rig.replies).toEqual([
-      expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
-    ])
-    expect(rig.requests).toHaveLength(1)
-  } finally {
-    rig.close()
-  }
-})
-
 // A restarted server restores every reservation its turn state holds, and those count against no
 // admission bound, so a Stop can withdraw more Sends than the most one answer names
 // (`AGENT_STREAM_LIMITS.withdrawnMessages`, which Dispatch takes no answer past). The answer
@@ -2561,6 +2575,7 @@ test("a Stop that withdraws more Sends than its answer can name names that many,
       commands: [],
       rows: [],
       receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+      attempts: keys.map((key) => ({ key, state: "reserved" as const })),
     },
   })
   const reason = `withdrawn by a stop of turn ${TURN}`

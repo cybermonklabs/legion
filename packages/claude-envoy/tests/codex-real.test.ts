@@ -1391,7 +1391,15 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
       // The writer records the refused command queued, then answered once its refusal posted and
       // its take was recorded, and the hook's Send as queued at Codex (`host_queued`); both takes
       // stay out of the turns file, in their own markers.
-      expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "host_queued", "rows"])
+      expect(Object.keys(oldFormat).sort()).toEqual([
+        "commands",
+        "handled",
+        "handled_before_receipts",
+        "host_queued",
+        "rows",
+      ])
+      // A fresh file: no attempt it holds was handled by a release before write receipts.
+      expect(oldFormat.handled_before_receipts).toEqual([])
       expect(oldFormat.host_queued).toEqual([`${hookMessage.id}#1`])
       expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "answered"])
       expect(oldFormat.rows).toEqual([])

@@ -671,6 +671,10 @@ export interface ChannelSessionOptions {
     taken: UserTurnRouterOptions["taken"],
     stopsSettled: NonNullable<UserTurnRouterOptions["stopsSettled"]>,
   ) => UserTurnRouter
+  /** Whether the session's Legion bridge takes receipts, which the server reads at its start from
+   *  the inbox's variables (`createInboxNotifier`), before it builds any turn state: such a
+   *  session's state keeps each reservation's receipt and no record states (`userTurnState`). */
+  readonly receiptBridge?: boolean
   /** A bridge's native transcript user UUIDs for the session id it is given. Restore reads them
    *  before publishing routing, so a Stop cannot withdraw a Send already present there; one that
    *  rejects leaves only the restored Sends waiting, and recovery reads them again
@@ -1408,12 +1412,6 @@ export function createChannelDelivery(input: {
     }
   }
 
-  // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
-  // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
-  // The router answers whether nothing shows the host may have the Send (`UserTurnRouter.canWithdraw`).
-  // Only a line the Legion bridge withdrew that can be no other attempt's withdraws it (`finish`).
-  const canWithdraw = ({ router }: UserTurnRouting, key: string): boolean => router.canWithdraw(key)
-
   /** How a Stop whose answer names the message takes its candidate attempt `key`: `held`, an
    *  attempt the Stop withdraws, or left unknown, because a Stop left it so (`stop`,
    *  `UserTurnState.leftUnknownByStop`) or because the bridge's evidence of it is tied to its
@@ -1556,7 +1554,7 @@ export function createChannelDelivery(input: {
           state,
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
-          canWithdraw: () => canWithdraw(routing, key),
+          canWithdraw: () => routing.router.canWithdraw(key),
           recordWithdrawal: () => recordStopWithdrawal(state, key, candidate.id),
           admitted: !full && input.unreadPersonMessages === undefined,
           withdrawn: false,
@@ -1956,7 +1954,7 @@ export function createChannelDelivery(input: {
                   (entry) => handledAttemptKey(entry.delivery.id, entry.delivery.attempt) === key,
                 ) ||
                 routing.state.withdrawal(key) !== undefined ||
-                !canWithdraw(routing, key)
+                !routing.router.canWithdraw(key)
                 ? []
                 : [{ key, id: attempt.messageId, attempt: attempt.attempt }]
             })
@@ -1981,7 +1979,7 @@ export function createChannelDelivery(input: {
               )
               .map(({ delivery: { id, attempt } }) => ({ id, attempt })),
             ...restored
-              .filter(({ key }) => routing !== undefined && canWithdraw(routing, key))
+              .filter(({ key }) => routing?.router.canWithdraw(key) === true)
               .map(({ id, attempt }) => ({ id, attempt })),
           ]
           for (const { id, attempt } of attempts) armedKeys.add(handledAttemptKey(id, attempt))
@@ -2098,7 +2096,7 @@ export function createChannelDelivery(input: {
                 // step among them, does not keep the Stop away: the record only adds the
                 // withdrawal, which that action reads.
                 if (
-                  !canWithdraw(routing, key) ||
+                  !routing.router.canWithdraw(key) ||
                   state.withdrawal(key) !== undefined ||
                   frameOwnsHandoff(key) ||
                   movedReplies.has(key)
@@ -2201,7 +2199,7 @@ export function createChannelDelivery(input: {
               // ../tests/user-turn-router.test.ts).
               const mayTake = (key: string): boolean =>
                 input.unreadPersonMessages === undefined ||
-                (routing !== undefined && canWithdraw(routing, key))
+                routing?.router.canWithdraw(key) === true
               // A Send whose write the bridge's evidence cannot tie to its attempt
               // (`UserTurnState.writeUnknown`): a row or answer under its message's id alone, or
               // a guarded bridge's hold of its line, may be the same Send having run, and so may
@@ -2938,7 +2936,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (identity.id !== sessionId) return
     const rowSync = options.nativeRowSync?.(sessionId)
     if (rowSync !== undefined) rowSyncs.add(rowSync)
-    const state = userTurnState(file, restored, undefined, nativeRows, rowSync)
+    const state = userTurnState(file, restored, undefined, nativeRows, rowSync, {
+      receiptBridge: options.receiptBridge === true,
+    })
     routing = route(state)
     void routing.router.recover()
   }
@@ -5314,6 +5314,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        receiptBridge: inbox?.receipts !== undefined,
         ...(inbox === undefined
           ? {}
           : { nativeUserRows: restoredNativeUserRows(nativeTranscript) }),

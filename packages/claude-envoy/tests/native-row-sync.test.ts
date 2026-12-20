@@ -54,7 +54,8 @@ function foldRow(messageId: string): string {
   })}\n`
 }
 
-/** A turn state holding each of `messageIds`' first attempt reserved. */
+/** A turn state holding each of `messageIds`' first attempt reserved, as this release saves it: its
+ *  record, and its receipt state beside it. */
 function reserved(...messageIds: string[]): UserTurnStateFile {
   return {
     handled: messageIds.map(keyOf),
@@ -64,6 +65,10 @@ function reserved(...messageIds: string[]): UserTurnStateFile {
       keyOf(messageId),
       "reserved",
     ]),
+    attempts: messageIds.map((messageId) => ({
+      key: keyOf(messageId),
+      state: "reserved" as const,
+    })),
   }
 }
 
@@ -359,6 +364,7 @@ test("after a failed fsync and a restart beside a bridge that takes receipts, a 
     undefined,
     undefined,
     rowSync(async () => transcript, recordingFiles(events)),
+    { receiptBridge: true },
   )
   restarted.leaveRowSyncToBridge()
   await appendFile(transcript, userRow(later))

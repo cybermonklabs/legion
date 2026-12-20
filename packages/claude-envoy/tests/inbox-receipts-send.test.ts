@@ -3264,6 +3264,34 @@ test("a Send the bridge held back legacy_unknown is answered nak past the third 
   }
 })
 
+// Beside a bridge that takes receipts, a restored reservation whose message's tag row the restore's
+// read found, as an earlier release wrote it, rests on that row alone, which only Dispatch's thread
+// can tie to this attempt. Where the thread cannot be read, recovery gives the final cannot-tell
+// reply: the reservation ends, a later pass posts nothing more, and the next frame hands nothing to
+// the bridge. Control: a reply that gives the reason that holds the attempt open at Dispatch, as
+// the provisional cannot-tell reply does (`receipt-bridge-tag-open`).
+test("on a bridge that takes receipts, a tag row with an unreadable thread gets the final cannot-tell reply", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [KEY], receipt_states: [[KEY, "reserved"]] }))
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set([inboxUserUUID(MESSAGE)]), { threadFails: true })
+  // A reply with no reason is final: Dispatch fails the attempt rather than holding it.
+  const final = { ...CANNOT_TELL, result: { error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false } }
+  try {
+    await session.router().recover()
+    expect(session.replies).toEqual([final])
+    expect(await savedReceipt(directory)).toBe("confirmed")
+    await session.router().recover()
+    expect(session.replies).toEqual([final])
+    expect(await session.deliver(1)).toBe("done")
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 // The give-up of a card of a Send the bridge holds back legacy_unknown: this session's record holds
 // the attempt handled with no reservation, as a turn file an earlier release wrote does, and
 // Dispatch records the attempt's acceptance as no user turn, so the frame is a card of the attempt,
@@ -3647,6 +3675,119 @@ test("a retry whose earlier attempt's row the turn file holds by identity is han
     ).toEqual([])
   } finally {
     await second.close()
+  }
+})
+
+// A person's Send of a message came first as a card, whose row the pane's inbox names by the
+// message alone, with no attempt; the person sent the message again: attempt 2. A card's row is
+// always another attempt's, so it is no evidence of a retry's write, and the bridge's journal
+// guards its own lines: that row decides nothing, and the retry's line goes to the bridge once,
+// with no reply. Control: a row with no attempt read through Dispatch's thread, which holds the
+// card's attempt beside the retry (`receipt-unkeyed-arm`).
+test("beside a bridge that takes receipts, a retry after a card whose row names its message alone is handed over once", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  const retryRow = inboxAttemptUUID({ messageId: MESSAGE, attempt: 2 })
+  try {
+    await session.state().delivered("row-card", MESSAGE, "identity")
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 2), seq: 1, reply: "_INBOX.retry" })
+    await session.nats.settled("_INBOX.retry")
+    expect(inbox.sends().filter((line) => line.uuid === retryRow)).toHaveLength(1)
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+/** Leaves over `directory` the turn file of a pane's process beside a bridge that takes no
+ *  receipts, one record per attempt, with `setup` run on its state: what a pane upgraded to a
+ *  bridge that takes receipts restores. */
+async function recordSessionFile(
+  directory: string,
+  setup: (state: UserTurnState) => Promise<void>,
+): Promise<void> {
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  await setup(state)
+  await state.idle()
+}
+
+// A pane whose bridge takes no receipts had a person's Send handed over when its process ended,
+// and came back beside a bridge that takes receipts: the upgrade. That bridge's journal holds no
+// line of the Send, and beside it no row is a write's proof but the Send's own, so nothing tells
+// whether Claude Code has it: the restored session answers it cannot-tell once and hands the
+// bridge nothing. In a pane whose released bridge names lines by their message (rows `message`),
+// the Send's row may be in the transcript under an id of the bridge's own, which ties it to no
+// attempt; in a pane whose bridge wrote under the attempt's own id (rows `attempt`), the Send was
+// handed just before the restart and its row had not come. Handing either over again could run
+// it twice. Control: the record saved as a plain reservation (`handed-projected-reserved`).
+test.each([
+  ["message", new Set(["released-bridge-row"])],
+  ["attempt", new Set<string>()],
+] as const)(
+  "a Send handed over in a pane whose rows are named by %s before its upgrade to a bridge that takes receipts gets one cannot-tell reply after the restart, and is not handed over again",
+  async (_rows, transcriptRows) => {
+    const directory = scratch()
+    await recordSessionFile(directory, async (state) => {
+      await state.handle(KEY)
+      await state.handOver(KEY)
+    })
+    const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+    const session = await pane(directory, transcriptRows)
+    try {
+      await session.router().recover()
+      await session.deliver(1)
+      await session.router().recover()
+      expect(session.posts).toEqual([
+        ["reply", expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY })],
+      ])
+      expect(inbox.sends()).toEqual([])
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// The same upgrade, after the earlier session owed one Send its cannot-tell reply and another its
+// give-up reply, each unposted when its process ended: each posts once after the restart, and
+// neither Send is handed over. Control: an earlier session that saves its records alone, with no
+// receipt states, unknown marks or give-ups beside them (`projection-dropped`).
+test("after a pane's upgrade to a bridge that takes receipts, an owed cannot-tell reply and an owed give-up reply its earlier session saved each post once", async () => {
+  const directory = scratch()
+  const other = "44444444-4444-4444-8444-444444444444"
+  await recordSessionFile(directory, async (state) => {
+    await state.handle(KEY)
+    await state.handOver(KEY)
+    await state.oweCannotTell(KEY, "unguarded")
+    await state.handle(`${other}#1`)
+    await state.oweGivenUpReply(`${other}#1`, "hook")
+  })
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set<string>())
+  try {
+    await session.router().recover()
+    await session.deliver(1)
+    await session.router().recover()
+    expect(
+      session.replies.map((reply) => {
+        const { target, result } = reply as {
+          readonly target: { readonly id: string }
+          readonly result: { readonly error?: string }
+        }
+        return [target.id, result.error]
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        [MESSAGE, NATIVE_WRITE_UNKNOWN_REPLY],
+        [other, GIVEN_UP_REPLIES.hook],
+      ]),
+    )
+    expect(session.replies).toHaveLength(2)
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
   }
 })
 

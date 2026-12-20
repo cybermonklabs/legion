@@ -612,16 +612,18 @@ export function testCapabilities(): readonly DeliveryCapability[] {
 /** Options binding the fakes, with the envoy.json the test's environment picks as they are built:
  * `isolatePaneEnvironment`'s scratch file in a file that calls it. Each call mints its own client
  * instance id, as each channel-server process does; a test that asserts it reads it back from the
- * registration the session sent. */
+ * registration the session sent. Beside an inbox whose bridge takes receipts the session's turn
+ * state keeps no record states, as `runEnvoyChannelServer` tells it at its start. */
 export function sessionOptions(
   identity: SessionIdentity,
   stateDirectory: string,
   extra: Partial<ChannelSessionOptions> = {},
 ): ChannelSessionOptions {
+  const notifier = extra.notifier ?? new FakeNotifier()
   return {
     identity,
     connection: new FakeNats(),
-    notifier: new FakeNotifier(),
+    notifier,
     capabilities: testCapabilities,
     client: recordingClient([]),
     heartbeatMs: 60_000,
@@ -630,6 +632,7 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    receiptBridge: "receipts" in notifier && notifier.receipts !== undefined,
     ...extra,
   }
 }

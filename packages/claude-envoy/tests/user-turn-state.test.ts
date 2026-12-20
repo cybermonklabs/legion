@@ -13,6 +13,8 @@ import {
   stopAnswerOwed,
 } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { z } from "zod"
+import { type AttemptState, decide, NO_COMMAND, NOT_LIVE } from "../src/attempt-record"
 import type { NativeRowSync } from "../src/claude-transcript"
 import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
@@ -29,6 +31,13 @@ import {
 } from "../src/user-turn-state"
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
+
+/** The state of a session whose Legion bridge takes receipts (`receiptTurnState`), which keeps
+ *  each reservation's receipt and no records: the session whose bookkeeping the tests that call it
+ *  read (tag rows, a bridge's answers under a message's tag, Stop marks on receipt states). */
+const receiptState = (
+  ...[file, restored, now, nativeRows, syncRow]: Parameters<typeof userTurnState>
+): UserTurnState => userTurnState(file, restored, now, nativeRows, syncRow, { receiptBridge: true })
 
 /** The row id a guarded Legion bridge writes the Send of attempt 1 of each message these tests
  *  name under, and a card of that attempt (`inboxAttemptUUID`): the message's tag
@@ -200,7 +209,7 @@ test("a restored row shows its message delivered where its id ties it to the mes
       row_uuids: [[`${DELIVERED.rehanded}#1`, REHANDED_ROW]],
     }),
   )
-  const state = userTurnState(file, await readUserTurnState(file))
+  const state = receiptState(file, await readUserTurnState(file))
   expect(
     [DELIVERED.attempt, DELIVERED.tag, DELIVERED.rehanded].map((id) => state.deliveredRowLink(id)),
   ).toEqual(["identity", "identity", "identity"])
@@ -237,6 +246,35 @@ test("a row its writer tied to its message by identity is marked in the file and
     ),
   ).toEqual(["identity", "identity", "identity"])
   expect(restarted.deliveredRowLink(DELIVERED.words)).toBe("words")
+})
+
+// A row the turn state holds for one attempt of a message, under that attempt's own id or by its
+// writer's word, is that attempt's alone. Named again as a row of a retry of the message, the row
+// moves neither record: the retry stays reserved, also after a restart, so its frame never takes
+// the Send on a row of an attempt a Stop may have withdrawn, and the first attempt keeps its row.
+// Control: `takeRow` taking a row that another attempt's id or record names.
+test("a row the turn state holds for one attempt of a message moves no record of a retry that names it", async () => {
+  const file = userTurnStateFile(commandState(), "another-attempts-row")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const [first, retry] = [`${DELIVERED.attempt}#1`, `${DELIVERED.attempt}#2`]
+  await state.handle(first)
+  await state.handle(retry)
+  await state.delivered("first-row", DELIVERED.attempt, "identity", first)
+  await state.delivered("first-row", DELIVERED.attempt, "identity", retry)
+  await state.delivered(
+    inboxAttemptUUID({ messageId: DELIVERED.attempt, attempt: 1 }),
+    DELIVERED.attempt,
+    "identity",
+    retry,
+  )
+  expect(state.record(retry)).toEqual({ state: "reserved" })
+  expect(state.record(first)).toMatchObject({
+    state: "row-by-identity",
+    row: "first-row",
+    named: "attempt",
+  })
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(retry)).toEqual({ state: "reserved" })
 })
 
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
@@ -511,7 +549,7 @@ const ATTEMPT_FACTS: readonly (readonly [
     "whose only evidence is a bridge's answer under its message's tag",
     "unknown",
     async (file, key) => {
-      const state = userTurnState(file, await readUserTurnState(file))
+      const state = receiptState(file, await readUserTurnState(file))
       await state.handle(key)
       state.legacyAnswer(key)
       return state
@@ -582,7 +620,7 @@ test("native evidence survives handled and row history pruning until its receipt
   const file = userTurnStateFile(commandState(), "native-evidence-retention")
   const key = "unconfirmed#1"
   const later = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index) => `later-${index}#1`)
-  const state = userTurnState(file, {
+  const state = receiptState(file, {
     handled: [key, ...later],
     commands: [],
     rows: [
@@ -604,7 +642,7 @@ test("native evidence survives handled and row history pruning until its receipt
   ).rejects.toThrow("receipt failed")
   await state.handle("newest#1")
   await state.confirmReceipt("newest#1")
-  const resumed = userTurnState(file, await readUserTurnState(file))
+  const resumed = receiptState(file, await readUserTurnState(file))
   expect(resumed.handled(key)).toBe(false)
   expect(resumed.messageOf("native-row")).toBeUndefined()
   expect(resumed.nativeWritten(key)).toBe(true)
@@ -616,7 +654,7 @@ test("native evidence survives handled and row history pruning until its receipt
   await resumed.settleNativeWrite(key, async () => {
     confirmations++
   })
-  const saved = userTurnState(file, await readUserTurnState(file))
+  const saved = receiptState(file, await readUserTurnState(file))
   expect(saved.receiptAttempts()).toEqual([])
   expect(confirmations).toBe(1)
 })
@@ -739,7 +777,7 @@ test("an observer record that cannot persist posts no receipt and a later owned 
   const file = userTurnStateFile(directory, "native-observer-retry")
   const blocker = join(directory, "turns")
   const key = "observed#1"
-  const state = userTurnState(file, {
+  const state = receiptState(file, {
     handled: [key],
     commands: [],
     rows: [],
@@ -767,7 +805,7 @@ test("an observer record that cannot persist posts no receipt and a later owned 
     posts++
   })
   expect(posts).toBe(1)
-  expect(userTurnState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
+  expect(receiptState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
 })
 
 /** A session file holding one reserved attempt, `key`, as a frame of it left it. */
@@ -885,7 +923,7 @@ test("a row under a message's tag alone counts no restored attempt written and l
     ] as [string, "reserved"][],
   }
   const file = userTurnStateFile(commandState(), "legacy-native")
-  const state = userTurnState(
+  const state = receiptState(
     file,
     restored,
     undefined,
@@ -954,7 +992,7 @@ test("a restored reservation of an attempt past what a row id holds restores as 
 // written. A row of the message's tag that Claude Code then appends is message-scoped evidence,
 // which that word settles; so is a bridge's answer taken to a line under the tag alone.
 test("a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence", async () => {
-  const state = userTurnState(userTurnStateFile(commandState(), "legacy-conflict"), {
+  const state = receiptState(userTurnStateFile(commandState(), "legacy-conflict"), {
     handled: [],
     commands: [],
     rows: [],
@@ -1040,7 +1078,7 @@ for (const restoreRead of ["succeeds", "fails"] as const) {
     const own = "own#1"
     const restored = await restoreStopLeftUnknown(file, [unseen, own])
     const rows = [FIRST_ATTEMPT_ROW.own]
-    const state = userTurnState(
+    const state = receiptState(
       file,
       restored,
       undefined,
@@ -1081,7 +1119,7 @@ for (const found of ["a later read", "a live row"] as const) {
       `stop-left-unknown-own-row-${live ? "live" : "read"}`,
     )
     const own = "own#1"
-    const state = userTurnState(
+    const state = receiptState(
       file,
       await restoreStopLeftUnknown(file, [own]),
       undefined,
@@ -1096,7 +1134,7 @@ for (const found of ["a later read", "a live row"] as const) {
     const saved = await readUserTurnState(file)
     expect(saved.receipt_states).toContainEqual([own, "reserved"])
     expect(saved.unknown_writes).toBeUndefined()
-    const restarted = userTurnState(file, saved, undefined, unreadTranscript())
+    const restarted = receiptState(file, saved, undefined, unreadTranscript())
     expect(restarted.transcriptUnread(own)).toBe(true)
     expect(restarted.leftUnknownByStop(own)).toBe(false)
     expect(restarted.writeUnknown(own)).toBe(false)
@@ -1111,7 +1149,7 @@ for (const found of ["a later read", "a live row"] as const) {
 test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and a row or answer under the message's tag beside it is", async () => {
   const file = userTurnStateFile(commandState(), "stop-left-unknown-thread")
   const keys = ["own#1", "another-message#1"]
-  const state = userTurnState(
+  const state = receiptState(
     file,
     {
       handled: keys,
@@ -1145,7 +1183,7 @@ test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and
 // Unknown marks cannot override a withdrawal or positive write evidence.
 test("a Stop leaves withdrawn and written attempts unmarked", async () => {
   const file = userTurnStateFile(commandState(), "stop-left-unknown-settled")
-  const state = userTurnState(
+  const state = receiptState(
     file,
     restoredWithCommandAndWithdrawal,
     undefined,
@@ -1726,7 +1764,8 @@ for (const [cleared, slug] of [
     await settle(state, key)
     expect(state.stopAnswerDue(key)).toBeUndefined()
     // The 999 later outcomes before the boundary, as the file holds them once saved: a confirmed
-    // receipt of each, or each handled with no reservation, after the record of the cleared duty.
+    // record and receipt of each, or each handled with no reservation, after the record of the
+    // cleared duty.
     const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, i) => `later-${i}#1`)
     const onDisk = await readUserTurnState(file)
     const filled = userTurnState(
@@ -1737,6 +1776,10 @@ for (const [cleared, slug] of [
             receipt_states: [
               ...(onDisk.receipt_states ?? []),
               ...later.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+            ],
+            attempts: [
+              ...(onDisk.attempts ?? []),
+              ...later.map((attempt) => ({ key: attempt, state: "confirmed" as const })),
             ],
           }
         : { ...onDisk, handled: [...onDisk.handled, ...later] },
@@ -1789,9 +1832,10 @@ test("an after-write duty outlives its dropped receipt, and once answered stays 
 })
 
 // A withdrawal made again, such as the bridge's withdrawal of an attempt a Stop already withdrew,
-// keeps the time it was first given, also after a restart read it back: re-recording the attempt
-// never extends the window of the Stop answer that may name it. One recorded before the restart
-// keeps that time, and one saved with no time stays owed at once.
+// keeps the reason and the time it was first given, also after a restart read it back: the first
+// save wins, so re-recording the attempt records no second withdrawal and never extends the window
+// of the Stop answer that may name it. One recorded before the restart keeps that time, and one
+// saved with no time stays owed at once.
 const FIRST_RECORDED = 1_000_000
 const RESTORED = FIRST_RECORDED + 30_000
 for (const [saved, recordedAt] of [
@@ -1816,7 +1860,7 @@ for (const [saved, recordedAt] of [
     clock += 1_000
     await restored.withdraw(key, "withdrawn by a stop of turn t2")
     const onDisk = await readUserTurnState(file)
-    expect(onDisk.withdrawn).toEqual([[key, "withdrawn by a stop of turn t2"]])
+    expect(onDisk.withdrawn).toEqual([[key, ""]])
     expect(onDisk.withdrawn_recorded_at).toEqual(
       recordedAt === undefined ? [] : [[key, recordedAt]],
     )
@@ -1887,4 +1931,211 @@ test("where the write that drops an unnamed withdrawal's time fails, a restart r
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
   clock = 1_000_000 + STOP_ANSWER_WINDOW_MS
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
+})
+
+// A Stop withdrew a frame before its accept, so the attempt held no reservation; the accept then
+// reserved it. The withdrawal moves into the record the reservation makes, so the attempt holds
+// one withdrawal, which the file names once and a restart reads back once.
+test("a withdrawal recorded before the attempt's reservation moves into the record its handle makes, and the file holds it once", async () => {
+  const key = "withdrawn-first#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-before-reserved")
+  const recordedAt = 1_000_000
+  const state = userTurnState(file, await readUserTurnState(file), () => recordedAt)
+  await state.withdraw(key, "withdrawn by a stop of turn t1")
+  await state.handle(key)
+  expect(state.record(key)).toMatchObject({
+    state: "withdrawn",
+    withdrawal: { reason: "withdrawn by a stop of turn t1", recordedAt },
+    posted: false,
+  })
+  expect(state.withdrawnAttempts()).toEqual([key])
+  const onDisk = await readUserTurnState(file)
+  expect(onDisk.withdrawn).toEqual([[key, "withdrawn by a stop of turn t1"]])
+  expect(onDisk.withdrawn_recorded_at).toEqual([[key, recordedAt]])
+  expect(onDisk.attempts).toEqual([
+    {
+      key,
+      state: "withdrawn",
+      withdrawal: { reason: "withdrawn by a stop of turn t1", recorded_at: recordedAt },
+      posted: false,
+    },
+  ])
+  const resumed = userTurnState(file, onDisk, () => recordedAt)
+  expect(resumed.withdrawnAttempts()).toEqual([key])
+  expect(resumed.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+})
+
+// The server knows at its start whether the session's Legion bridge takes receipts. A file written
+// beside a bridge that takes none holds records, and beside them what a session whose bridge takes
+// receipts reads of them: each reservation's receipt state, and an unknown mark for a Send that may
+// have reached Claude Code with nothing that bridge reads to tell it. Restored beside such a
+// bridge, the state keeps receipts and no records, and saves receipt states and no records.
+// Restored beside a bridge that takes none again, the file holds no record, so each reservation
+// that may have been handed over meanwhile is owed the cannot-tell answer (`missing`) and handed
+// over no more. The written Send's receipt posts once throughout, and the withdrawn Send stays
+// refused.
+test("a turn file written beside a bridge that takes no receipts and restored beside one that takes them holds receipt states and no records, and restored beside one that takes none again owes each reservation the cannot-tell answer", async () => {
+  const file = userTurnStateFile(commandState(), "bridge-kind-round-trip")
+  const written = "written-message#1"
+  const reserved = "reserved-message#1"
+  const handed = "handed-message#1"
+  const withdrawn = "withdrawn-message#1"
+  const receipts: string[] = []
+  const receipt = (key: string) => async () => {
+    receipts.push(key)
+  }
+  const decided = (state: UserTurnState, key: string) =>
+    decide({ ...state.attemptFacts(key), live: NOT_LIVE, command: NO_COMMAND, card: "none" })
+  const terminal = userTurnState(file, await readUserTurnState(file))
+  for (const key of [written, reserved, handed, withdrawn]) await terminal.handle(key)
+  await terminal.delivered("row-written", "written-message", "identity", written)
+  await terminal.recordNativeWrite(written)
+  await terminal.handOver(handed)
+  await terminal.withdraw(withdrawn, "")
+  const first = await readUserTurnState(file)
+  expect(first.attempts?.map(({ key, state }) => [key, state])).toEqual([
+    [written, "written"],
+    [reserved, "reserved"],
+    [handed, "handed"],
+    [withdrawn, "withdrawn"],
+  ])
+  expect(first.receipt_states).toEqual([
+    [written, "written"],
+    [reserved, "reserved"],
+    [handed, "reserved"],
+    [withdrawn, "reserved"],
+  ])
+  expect(first.unknown_writes).toEqual([handed])
+
+  const pane = userTurnState(file, first, undefined, undefined, undefined, { receiptBridge: true })
+  expect(pane.withdrawal(withdrawn)).toBe("")
+  expect(pane.writeUnknown(reserved)).toBe(false)
+  expect(pane.writeUnknown(handed)).toBe(true)
+  await pane.settleNativeWrite(written, receipt(written))
+  const second = await readUserTurnState(file)
+  expect(second.attempts).toBeUndefined()
+  expect(second.receipt_states).toEqual([
+    [written, "confirmed"],
+    [reserved, "reserved"],
+    [handed, "reserved"],
+    [withdrawn, "reserved"],
+  ])
+
+  const back = userTurnState(file, second)
+  const owed = { state: "cannot-tell", posted: false, cause: "missing" } as const
+  expect(back.record(written)?.state).toBe("confirmed")
+  expect(back.record(reserved)).toEqual(owed)
+  expect(back.record(handed)).toEqual(owed)
+  expect(back.record(withdrawn)).toMatchObject({ state: "withdrawn", posted: false })
+  expect(decided(back, written).frame).toBe("taken")
+  expect(decided(back, withdrawn).frame).toBe("refuse")
+  expect(decided(back, reserved).frame).toBe("cannot-tell")
+  expect(decided(back, handed).frame).toBe("cannot-tell")
+  await back.settleNativeWrite(written, receipt(written))
+  expect(receipts).toEqual([written])
+})
+
+/** Main's schema of the turn file, copied from 8e79a101's src/user-turn-state.ts:59-71: what a
+ *  downgrade to main reads of this release's file. */
+const MainDeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+const MainCommandReceiptSchema = z.enum(["queued", "started", "answered"])
+const MainUserTurnStateSchema = z.object({
+  handled: z.array(z.string()).default([]),
+  commands: z.array(z.tuple([z.string(), MainCommandReceiptSchema])).default([]),
+  rows: z.array(MainDeliveredRowSchema).default([]),
+})
+
+// A downgrade to main reads this release's turn file through main's schema, which drops every key
+// it does not know. Main refuses a frame of an attempt its file holds handled (main's
+// accept-user-turn.ts:145), so a Send this release handed over, which Claude Code may have, is
+// never handed over again by main, whatever its record says at the save main reads: handed with
+// no answer yet, the riskiest, taken as a prompt, resting on a row of its words, or written. Main
+// reads the Send's row, where there is one, as its message. Controls: a save that leaves a
+// handed-over attempt out of `handled` (`handed-not-handled`), and one that leaves out every attempt
+// with a record (`recorded-not-handled`).
+const DOWNGRADE_SAVES: readonly (readonly [
+  AttemptState,
+  (state: UserTurnState, key: string) => Promise<unknown>,
+  string | undefined,
+])[] = [
+  ["handed", async () => undefined, undefined],
+  ["prompt-taken", (state, key) => state.promptTaken(key), undefined],
+  [
+    "row-by-words",
+    (state, key) => state.delivered("row-words", "downgraded", "words", key),
+    "row-words",
+  ],
+  [
+    "written",
+    async (state, key) => {
+      await state.delivered("row-own", "downgraded", "identity", key)
+      await state.recordNativeWrite(key)
+    },
+    "row-own",
+  ],
+]
+test.each(DOWNGRADE_SAVES)(
+  "a downgrade to main reads a Send this release handed over, saved %s, as handled, so main never hands it over again",
+  async (saved, step, row) => {
+    const file = userTurnStateFile(commandState(), `downgrade-to-main-${saved}`)
+    const key = "downgraded#1"
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(key)
+    await state.handOver(key)
+    await step(state, key)
+    const ours = await readUserTurnState(file)
+    expect(ours.attempts?.find((attempt) => attempt.key === key)?.state).toBe(saved)
+    const main = MainUserTurnStateSchema.parse(JSON.parse(await readFile(file, "utf8")))
+    expect(main.handled).toContain(key)
+    expect(main.rows).toEqual(row === undefined ? [] : [{ row, message_id: "downgraded" }])
+  },
+)
+
+// A turn file an unreleased commit of this release wrote can hold what this one no longer makes: a
+// record resting on a row named by the message alone, a cannot-tell answer of a cause since
+// removed, and a key no reader has. Its start does not break: the row reads as words, as main's
+// rows do, the cause as a missing row, and the unknown key is ignored. Control: a schema that
+// refuses the unreleased naming and cause (`unreleased-fields-refused`).
+test("a turn file of an unreleased commit restores, its row named by the message read as words and its removed cause as a missing row", async () => {
+  const file = userTurnStateFile(commandState(), "unreleased-file")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: ["tagged#1", "unread#1"],
+      commands: [],
+      rows: [{ row: "row-tagged", message_id: "tagged" }],
+      receipt_states: [
+        ["tagged#1", "reserved"],
+        ["unread#1", "confirmed"],
+      ],
+      attempts: [
+        { key: "tagged#1", state: "row-by-identity", row: "row-tagged", named: "message" },
+        {
+          key: "unread#1",
+          state: "cannot-tell",
+          row: "row-unread",
+          named: "message",
+          cause: "thread-unread",
+          posted: true,
+        },
+      ],
+      proven: ["tagged#1"],
+    }),
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(state.record("tagged#1")).toEqual({
+    state: "row-by-words",
+    row: "row-tagged",
+    named: "words",
+  })
+  expect(state.record("unread#1")).toEqual({
+    state: "cannot-tell",
+    row: "row-unread",
+    named: "words",
+    cause: "missing",
+    posted: true,
+  })
+  expect(state.deliveredRowLink("tagged")).toBe("words")
 })

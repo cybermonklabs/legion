@@ -1745,8 +1745,10 @@ const NODE_ROW_SYNC_FILES: RowSyncFiles = { open: (path) => open(path, "r"), sta
 /** How long a row sync reads on for a Send's row that has not reached the transcript yet, and how
  *  long it waits between reads. Claude Code writes the row about when it reports it, and the
  *  receipt waits for the sync, so the wait is short; a row that never comes leaves the receipt to
- *  a later recovery pass. */
-const ROW_SYNC_WAIT_MS = 10_000
+ *  a later recovery pass. A group of Sends of the same words waits as long for its rows, and its
+ *  cannot-tell comes up to one heartbeat (`SESSION_HEARTBEAT_MS`, 90 s by default) after the
+ *  bound, which `ENVOY_HEARTBEAT_MS` changes (`./user-turn-router`, `sameWordsDeadline`). */
+export const ROW_SYNC_WAIT_MS = 10_000
 const ROW_SYNC_POLL_MS = 20
 const ROW_SYNC_CHUNK_BYTES = 256 * 1024
 
@@ -1798,6 +1800,11 @@ export class TranscriptRowMissingError extends Error {
   }
 }
 
+/** The row ids a sync waits for: a set, or what gives them as they stand at each step of the
+ *  wait, so a row that the write's record comes to rest on while the sync waits is read too
+ *  (`UserTurnState`). */
+export type SyncedRows = ReadonlySet<string> | (() => ReadonlySet<string>)
+
 /** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
  *  posts its receipt (`claudeTranscriptRowSync`). A host with no such transcript, Codex's, has
  *  none. A pane whose bridge takes receipts makes no fsync of it, and only asks `held` of the rows
@@ -1809,10 +1816,10 @@ export interface NativeRowSync {
    *  `failures` holds the failed fsyncs, which the turn state saves with its next save and
    *  restores after a restart. A step before any fsync that fails rejects, and the next sync
    *  tries it again. */
-  sync(rows: ReadonlySet<string>, failures: RowSyncFailures): Promise<"synced" | "failed">
+  sync(rows: SyncedRows, failures: RowSyncFailures): Promise<"synced" | "failed">
   /** Reads on to a row that holds one of `rows` written, as `sync` does, and answers whether a
    *  failure in `failures` holds it, with no fsync. */
-  held(rows: ReadonlySet<string>, failures: RowSyncFailures): Promise<boolean>
+  held(rows: SyncedRows, failures: RowSyncFailures): Promise<boolean>
   /** Closes the transcript handle the syncs keep open, once every sync under way has ended; a
    *  sync after it rejects. The session closes it when it ends. */
   close(): Promise<void>
@@ -1946,7 +1953,7 @@ export function claudeTranscriptRowSync(
   /** Reads on to the latest row that holds one of `wanted` written: its reader and where it
    *  starts, or undefined where the transcript does not hold one yet. */
   const rowOf = async (
-    wanted: ReadonlySet<string>,
+    wanted: SyncedRows,
   ): Promise<{ current: Reader; path: string; start: number } | undefined> => {
     if (closed) throw new Error("the session ended, and its transcript's row sync with it")
     const path = await locate()
@@ -1957,9 +1964,10 @@ export function claudeTranscriptRowSync(
       current.offset = 0
       current.written.clear()
     }
-    /** Where the latest row read that holds one of `wanted` starts. */
+    const rows = typeof wanted === "function" ? wanted() : wanted
+    /** Where the latest row read that holds one of `rows` starts. */
     const rowStart = (): number | undefined => {
-      const starts = [...wanted].flatMap((row) => current.written.get(row) ?? [])
+      const starts = [...rows].flatMap((row) => current.written.get(row) ?? [])
       return starts.length === 0 ? undefined : Math.max(...starts)
     }
     if (rowStart() === undefined) await readOn(current, size)
@@ -1976,7 +1984,7 @@ export function claudeTranscriptRowSync(
   /** Reads on and, where the transcript now holds one of `wanted`, fsyncs it: undefined where
    *  it does not hold one yet. */
   const syncOnce = async (
-    wanted: ReadonlySet<string>,
+    wanted: SyncedRows,
     failures: RowSyncFailures,
   ): Promise<"synced" | "failed" | undefined> => {
     const row = await rowOf(wanted)

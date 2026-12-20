@@ -1,12 +1,13 @@
 /**
  * Which attempt of a person's Send a row of Claude Code's transcript proves written, after a
- * restart of a Legion pane's server. The bridge writes each inbox line as a user row under the id
- * the line carries, and a row of one attempt must prove the write of that attempt alone: a retry's
- * card must not make an earlier Send of the message written, nor make the bridge answer a later
- * handoff of that Send as taken. A row an earlier release wrote carries the message's id alone, so
- * it proves the write of no attempt unless Dispatch's thread of the message holds one attempt.
+ * restart of a Legion pane's server and live. A guarded bridge writes each inbox line as a user
+ * row under the id the line carries, and a row of one attempt must prove the write of that attempt
+ * alone: a retry's card must not make an earlier Send of the message written, nor make the bridge
+ * answer a later handoff of that Send as taken. A released bridge writes each line under an id of
+ * its own, so only its words tie such a row to a Send.
  */
 import { afterEach, expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises"
@@ -14,16 +15,18 @@ import { createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 import type { DeliveryReplyAnswer, DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   claudeTranscriptRowSync,
   type NativeRowSync,
+  ROW_SYNC_WAIT_MS,
   type RowSyncFiles,
   readClaudeNativeUserRows,
 } from "../src/claude-transcript"
 import {
+  type ChannelDelivery,
   type ChannelNotification,
   type ChannelNotificationOutcome,
   createChannelDelivery,
@@ -110,6 +113,8 @@ type StandInAnswer =
   | "refuse"
   | "withhold"
   | "queue"
+  | "late"
+  | "early"
   | "supersede"
   | "unread"
   | "legacyUnknown"
@@ -121,32 +126,64 @@ type StandInAnswer =
  * (`answeredNatively`), and one whose id a queued line carries is refused as already waiting. Any
  * other is written as a user row under its id and answered taken, unless `answer` refuses it,
  * withholds the answer as a bridge does whose plugin process died first, queues it unwritten until
- * `release`, or answers it `superseded`, `transcript_unread` as a bridge does that cannot tell
- * whether Claude Code wrote the line, since its reads of the transcript failed (the stand-in
- * writes no row then), or `legacy_unknown` as a guarded bridge does whose earlier line of the
- * message's tag no read found a row of. A `guarded` bridge (`INBOX_ATTEMPT_ROWS_VARIABLE`) also
- * answers taken, unwritten, a line whose `legacy_uuid` a row of the transcript carries
- * (`takeByLegacyRow`), and holds back, unwritten and answered `legacy_unknown`, one whose
- * `legacy_uuid` a queued line carries.
+ * `release` or `refuseQueued`, writes it at once and answers it taken only at `release` (`late`),
+ * answers it taken at once and writes it only at `release` (`early`), as a Claude Code that takes
+ * the line before its row reaches the transcript, or answers it `superseded`, `transcript_unread`
+ * as a bridge does that cannot tell whether Claude Code wrote the line, since its reads of the
+ * transcript failed (the stand-in writes no row then), or `legacy_unknown` as a guarded bridge
+ * does whose earlier line of the message's tag no read found a row of. A `guarded` bridge
+ * (`INBOX_ATTEMPT_ROWS_VARIABLE`) also answers taken, unwritten, a line whose `legacy_uuid` a row
+ * of the transcript carries (`takeByLegacyRow`), and holds back, unwritten and answered
+ * `legacy_unknown`, one whose `legacy_uuid` a queued line carries. A `released` bridge, as the
+ * daemon builds it before this plugin's receipts and attempt rows, writes each line's row under a
+ * fresh id of its own, which `written` keeps, and never under the line's id (`bridge.go`'s
+ * `uuid.NewString()`).
  */
-async function bridgeStandIn(transcript: string, guarded: boolean) {
+async function bridgeStandIn(transcript: string, guarded: boolean, released = false) {
   const socketPath = join(scratch(), "inbox.sock")
   const lines: BridgeLine[] = []
-  const queued: { readonly line: BridgeLine; readonly socket: Socket }[] = []
+  /** The lines each answer leaves for `release`, oldest first. */
+  type Pending = { readonly line: BridgeLine; readonly socket: Socket }
+  const queued: Pending[] = []
+  const late: Pending[] = []
+  const early: Pending[] = []
   const open = new Set<Socket>()
   const answerLine = (socket: Socket, id: string, answer: object): void => {
     if (!socket.destroyed) socket.write(`${JSON.stringify({ id, ...answer })}\n`)
   }
+  const written: string[] = []
+  /** Writes the row of `line` to the transcript, under its id or a fresh one (`released`). */
+  const writeRow = (line: BridgeLine): void => {
+    const row = released ? randomUUID() : line.uuid
+    written.push(row)
+    appendFileSync(transcript, bridgeRow(row))
+  }
   const bridge = {
     lines,
+    written,
     answer: (_line: BridgeLine): StandInAnswer => "write",
     notifier: (inboxRows: InboxRows) =>
       createInboxNotifier(socketPath, inboxRows === "attempt" ? socketPath : undefined),
-    /** Writes each queued line, oldest first, and answers it taken where its socket is open. */
-    release() {
-      for (const { line, socket } of queued.splice(0)) {
-        appendFileSync(transcript, bridgeRow(line.uuid))
+    /** Writes each queued line `which` picks, oldest first, and answers it taken where its socket
+     *  is open, as it answers each line written already whose answer waits (`late`), and writes
+     *  each line answered already whose row waits (`early`). */
+    release(which: (line: BridgeLine) => boolean = () => true) {
+      const picked = (pending: Pending[]): Pending[] => {
+        const taken = pending.filter(({ line }) => which(line))
+        pending.splice(0, pending.length, ...pending.filter((each) => !taken.includes(each)))
+        return taken
+      }
+      for (const { line, socket } of picked(queued)) {
+        writeRow(line)
         answerLine(socket, line.id, { ok: true })
+      }
+      for (const { line, socket } of picked(late)) answerLine(socket, line.id, { ok: true })
+      for (const { line } of picked(early)) writeRow(line)
+    },
+    /** Refuses each queued line, unwritten, as the bridge refuses a line it cannot take now. */
+    refuseQueued() {
+      for (const { line, socket } of queued.splice(0)) {
+        answerLine(socket, line.id, { ok: false, error: "not now" })
       }
     },
     /** Drops every connection, as the bridge sees a dead plugin process's socket close. */
@@ -228,7 +265,17 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
           queued.push({ line, socket })
           continue
         }
-        appendFileSync(transcript, bridgeRow(line.uuid))
+        if (answer === "late") {
+          writeRow(line)
+          late.push({ line, socket })
+          continue
+        }
+        if (answer === "early") {
+          answerLine(socket, line.id, { ok: true })
+          early.push({ line, socket })
+          continue
+        }
+        writeRow(line)
         if (answer === "write") answerLine(socket, line.id, { ok: true })
       }
     })
@@ -304,7 +351,8 @@ function failingFsyncs(failures: number, directories = false): RowSyncFiles {
  * Dispatch as the panes' recoveries and accepts see it. It accepts the first attempt of a message
  * it is asked for, or the one `accepted` names, and refuses any other attempt as another accepted
  * (`ACCEPT_ALREADY_ACCEPTED`); a recovery of an attempt it holds no acceptance of answers
- * `RECOVER_NO_ACCEPTANCE`. Its thread of a message holds the attempts `threads` names, and a
+ * `RECOVER_NO_ACCEPTANCE`. Each message's stored words are `body` where it is given, and
+ * `stored <id>` otherwise. Its thread of a message holds the attempts `threads` names, and a
  * message `threads` leaves out cannot be read. While `gate` stands, every recovery and thread read
  * waits for it, and while `threadGate` stands, every thread read; `waits` counts those calls as
  * they come. `requests` hears each request as it is answered and `replies` each reply the router
@@ -316,6 +364,7 @@ function dispatchFake(
   input: {
     readonly accepted?: readonly (readonly [string, number])[]
     readonly threads?: readonly (readonly [string, readonly number[]])[]
+    readonly body?: string
   } = {},
 ) {
   const fake = {
@@ -338,7 +387,7 @@ function dispatchFake(
     client(): DispatchClient {
       const stored = (id: string, attempt: number) => ({
         message_id: id,
-        body: `stored ${id}`,
+        body: input.body ?? `stored ${id}`,
         delivery: "steer",
         write_receipt: "pending",
         ...(fake.answered.has(`${id}#${attempt}`) ? { answered: true } : {}),
@@ -404,7 +453,8 @@ type DispatchFake = ReturnType<typeof dispatchFake>
  * it taken. Its router reads the bridge's answers under the same `inboxRows`, and records each
  * take in `takes`. `logs` hears the channel's stderr, and `warnings` the router's. `rowSync`,
  * where given, is the sync of a Send's transcript row the server makes before its write receipt
- * (`nativeRowSync`), for the transcript it is given.
+ * (`nativeRowSync`), for the transcript it is given, and `now` the clock the router reads its turn
+ * state's time from.
  */
 async function paneProcess(input: {
   readonly directory: string
@@ -412,6 +462,7 @@ async function paneProcess(input: {
   readonly inboxRows: InboxRows
   readonly bridge?: Bridge
   readonly rowSync?: (transcript: string) => NativeRowSync
+  readonly now?: () => number
 }) {
   const identity = new SessionIdentity(SESSION, input.directory)
   const { rowSync } = input
@@ -438,7 +489,10 @@ async function paneProcess(input: {
           taken: async (take) => {
             takes.push(take)
           },
-          state,
+          state:
+            input.now === undefined
+              ? state
+              : Object.assign(Object.create(state) as UserTurnState, { now: input.now }),
           reply: async (delivery, result) => {
             const key = `${delivery.id}#${delivery.attempt}`
             input.fake.replies.push({ key, ...result })
@@ -682,207 +736,382 @@ test("a redelivered frame of the refused Send is handed to the bridge under its 
   }
 })
 
-// One history of message Z, as an earlier release left it: Z/1 reserved, Z/2 handled and retired
-// as a card, whose row carries the message's id alone. Dispatch's thread holds both attempts, so
-// that row can be the card's: Z/1 is not counted written, and a frame of it hands nothing to
-// Claude Code and shows no card. Once Dispatch answers Z/1 accepted and unsettled, it gets one
-// error reply, with the words that say its write cannot be told, and no write receipt.
-test("an earlier release's row beside a lone reserved Send and a retired retry card does not count the Send written: no handoff, no write receipt, and an error reply that its write cannot be told", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1, 2]]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
-  const pane = await restoredPane({
-    restored: { handled: [Z1, Z2], receipt_states: [[Z1, "reserved"]] },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "attempt",
-  })
-  try {
-    const { state, router } = pane.routing()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
-    await settled()
-    gate.resolve()
-    await expect(sent).rejects.toThrow()
-    await router.recover()
-    expect(pane.lines).toEqual([])
-    expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
-    expect(state.receiptConfirmed(Z1)).toBe(true)
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// The two histories of message Z, on a bridge without the guard, whose lines carry the message's
-// id alone, as an earlier release's did. In history A the bridge wrote Z/1's Send, the process
-// died before its answer, and the retry's card was deduplicated against that row; in history B
-// the bridge refused Z/1's Send and wrote the card. Both leave the same turn file and the same
-// transcript, so the restarted process cannot tell whether Z/1 ran. Z/1 does not count written,
-// and no Stop withdraws it: a withdrawal would show a Send that ran in history A as not run, and
-// Dispatch would then store nothing of its real reply. Recovery answers Z/1 with an error, hands
-// nothing over and confirms no write; an error sets no reply, so in history A Dispatch still
-// stores Z/1's real reply as its reply after it, moving Z/1 from failed to sent
-// (packages/envoy/internal/dispatch/api/message_delivery.go). Z/2, the card, is withdrawn in
-// neither.
-test("rows under the message's id alone leave one turn file and transcript in history A, where Z/1 was written and its retry card deduplicated, and history B, where the inbox refused Z/1 and the card was written: a Stop withdraws neither attempt, and Z/1 gets recovery's error reply with no handoff", async () => {
-  const saved: unknown[] = []
-  for (const which of ["Send written before a death", "Send refused"] as const) {
-    const directory = scratch()
-    const transcript = transcriptOf(directory)
-    await mkdir(dirname(transcript), { recursive: true })
-    const fake = dispatchFake({ threads: [[Z, [1, 2]]] })
-    const bridge = await bridgeStandIn(transcript, false)
-    try {
-      await history(directory, fake, bridge, which, "message")
-      const file = await readUserTurnState(userTurnStateFile(directory, SESSION))
-      saved.push({
-        handled: file.handled,
-        receipts: file.receipt_states,
-        withdrawn: file.withdrawn,
-        rows: rowIds(transcript),
-      })
-      bridge.answer = () => "write"
-      const replied = fake.replies.length
-      const requested = fake.requests.length
-      const handed = bridge.lines.length
-      const gate = Promise.withResolvers<void>()
-      fake.gate = gate.promise
-      const pane = await paneProcess({ directory, fake, bridge, inboxRows: "message" })
-      try {
-        const { state, router } = pane.routing()
-        expect(state.nativeWritten(Z1)).toBe(false)
-        expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
-        expect(state.withdrawal(Z1)).toBeUndefined()
-        expect(state.withdrawal(Z2)).toBeUndefined()
-        gate.resolve()
-        await router.recover()
-        expect(fake.replies.slice(replied)).toEqual([
-          { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-        ])
-        expect(fake.writes(requested)).toEqual([])
-        expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
-        expect(bridge.lines.slice(handed)).toEqual([])
-        expect(state.withdrawal(Z1)).toBeUndefined()
-      } finally {
-        gate.resolve()
-        await pane.close()
-      }
-    } finally {
-      bridge.close()
-    }
-  }
-  expect(saved[1]).toEqual(saved[0])
-})
-
-// Z/1's accept never committed and its reservation survived a death; the person's retry, Z/2, was
-// accepted and written under the message's id alone, by an earlier release. That row is Z/2's:
-// it does not make Z/1 written before any authorization, a frame of Z/1 neither reaches Claude
-// Code nor shows a card, and Dispatch's refusal of Z/1, since Z/2 holds the acceptance, retires
-// its reservation with no reply and no write receipt.
-test("an earlier release's row of an accepted retry does not protect the earlier attempt whose accept never committed", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 2]], threads: [[Z, [1, 2]]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
+// A released bridge, in a pane whose bridge takes no receipts (rows `message`), writes each line
+// under a fresh uuid and keeps no journal, so nothing guards a second write of a Send handed over
+// again. A Send handed over before a restart that found no row of it is never handed over again
+// there: a recovery pass and its frame give the cannot-tell reply once, and nothing reaches the
+// bridge. That answer is final in practice: such a bridge writes no row under the attempt's own
+// id, and a row of the Send's words found after it, durable in the transcript, takes nothing, so no
+// receipt posts. Controls: the frame hands such a Send over again, as a terminal session does
+// (`unguarded-pane-hands-over`); a decide that lets a words row take it (`unguarded-words-take`).
+test("in a pane whose bridge takes no receipts, a Send handed over before a restart is never handed over again, and a row of its words found after the cannot-tell reply leaves that answer final", async () => {
+  const fake = dispatchFake({ accepted: [[Z, 1]] })
   const pane = await restoredPane({
     restored: {
-      handled: [Z1, Z2],
-      receipt_states: [
-        [Z1, "reserved"],
-        [Z2, "confirmed"],
-      ],
+      handled: [Z1],
+      receipt_states: [[Z1, "reserved"]],
+      attempts: [{ key: Z1, state: "handed" }],
     },
-    rows: [inboxUserUUID(Z)],
+    rows: [],
     fake,
-    inboxRows: "attempt",
+    inboxRows: "message",
+    bridge: (transcript) => bridgeStandIn(transcript, false),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(0)),
   })
   try {
     const { state, router } = pane.routing()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
-    await settled()
-    gate.resolve()
-    await expect(sent).rejects.toThrow()
     await router.recover()
-    expect(pane.lines).toEqual([])
-    expect(state.receiptAttempts()).not.toContain(Z1)
-    expect(fake.replies).toEqual([])
+    expect(fake.replies).toEqual([
+      expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+    ])
+    expect(state.record(Z1)).toMatchObject({ state: "cannot-tell", cause: "unguarded" })
+    await pane.channel.enqueue(personSend(Z, 1), openDelivery).catch(() => undefined)
+    appendFileSync(pane.transcript, bridgeRow("row-words"))
+    await state.delivered("row-words", Z, "words", Z1)
+    await router.recover()
+    await router.recover()
+    expect(state.record(Z1)).toMatchObject({ state: "cannot-tell", cause: "unguarded" })
     expect(fake.writes()).toEqual([])
+    expect(fake.replies).toHaveLength(1)
+    expect(pane.bridge?.lines).toEqual([])
   } finally {
-    gate.resolve()
     await pane.close()
   }
 })
 
-// Dispatch's thread of the message cannot be read, so an earlier release's row cannot be tied to
-// the one reserved attempt: that attempt stays unknown, nothing hands it to Claude Code, and once
-// Dispatch answers it accepted and unsettled, it gets an error reply that its write cannot be told.
-test("an unavailable thread read leaves a lone attempt under an earlier release's row unknown: no write receipt, no handoff, and an error reply that its write cannot be told", async () => {
+/** A pane whose released bridge takes no receipts and writes each line's row under an id of its
+ *  own (rows `message`), over a new `directory` whose transcript Claude Code has begun and that
+ *  holds no row yet, with the sync of a Send's row its server makes and, where given, the clock
+ *  `now` its router reads. */
+async function releasedPane(fake: DispatchFake, now?: () => number) {
+  const directory = scratch()
+  const transcript = transcriptOf(directory)
+  await mkdir(dirname(transcript), { recursive: true })
+  await writeFile(transcript, "")
+  const bridge = await bridgeStandIn(transcript, false, true)
+  const rowSync = (path: string) => claudeTranscriptRowSync(async () => path, failingFsyncs(0))
+  const start = () =>
+    paneProcess({
+      directory,
+      fake,
+      bridge,
+      inboxRows: "message",
+      rowSync,
+      ...(now === undefined ? {} : { now }),
+    })
+  return { directory, bridge, transcript, start, pane: await start() }
+}
+
+/** Hands `send` to `pane`'s channel as the relay does: a frame whose handoff rejects is answered
+ *  nak and comes again, once. Answers how each delivery ended, in order. */
+async function relayed(
+  pane: { readonly channel: ChannelDelivery },
+  send: ReturnType<typeof personSend>,
+  first: Promise<unknown> = pane.channel.enqueue(send, openDelivery),
+): Promise<("done" | "nak")[]> {
+  const outcome = await first.then(
+    () => "done" as const,
+    () => "nak" as const,
+  )
+  if (outcome === "done") return [outcome]
+  return [outcome, await pane.channel.enqueue(send, openDelivery).then(() => "done" as const)]
+}
+
+// A released bridge writes a Send's row under an id of its own (rows `message`), so only the row's
+// words tie it to the Send: the Send the bridge answered taken takes the row of its words that comes
+// after, which is tagged as its message and recorded as a words row, and the taken answer's sync
+// waits for that row within the sync's bound, then posts the write receipt once. The frame is done
+// at its first delivery, with no recovery. A words row that never comes within the bound ends as
+// an own row missing at the bound does: the handoff rejects, the frame comes again, and a restart
+// gives the cannot-tell reply once. Control: the taken answer's sync waits for the line's own id,
+// which such a bridge never writes, and no row is taken by its words (`pane-words-take-removed`).
+test("in a pane whose released bridge writes each row under an id of its own, a Send's row that comes after the bridge answered it taken is tagged as its message, and its write receipt posts once", async () => {
+  const fake = dispatchFake()
+  const { bridge, pane } = await releasedPane(fake)
+  try {
+    const first = pane.channel.enqueue(personSend(Z, 1), openDelivery)
+    await waitFor(async () => pane.takes.length === 1, "the take of Z/1's taken answer")
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row")
+    pane.routing().router.observe(liveRow(row, `stored ${Z}`))
+    expect(await relayed(pane, personSend(Z, 1), first)).toEqual(["done"])
+    expect(pane.messageOf(row)).toBe(Z)
+    expect(fake.writes()).toEqual([`written ${Z1}`])
+    expect(fake.requests).not.toContain(`recover ${Z1}`)
+    expect(fake.replies).toEqual([])
+  } finally {
+    await pane.close()
+    bridge.close()
+  }
+})
+
+// The same Send whose row comes while the bridge's answer is still to come: the row is held, linked
+// in the turn file to the Send that writes, and the taken answer ends the write, so the Send takes
+// it, as a terminal Send the mod answered "prompt" takes a row held for its words. Control: as
+// the row above's (`pane-words-take-removed`).
+test("in a pane whose released bridge writes each row under an id of its own, a Send's row that comes before the bridge's taken answer is held until that answer, then tagged as its message, and its write receipt posts once", async () => {
+  const fake = dispatchFake()
+  const { bridge, pane } = await releasedPane(fake)
+  try {
+    bridge.answer = () => "late"
+    const first = pane.channel.enqueue(personSend(Z, 1), openDelivery)
+    await waitFor(async () => bridge.written.length === 1, "the bridge's row of Z/1")
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row")
+    const { state, router } = pane.routing()
+    router.observe(liveRow(row, `stored ${Z}`))
+    await state.idle()
+    expect(state.record(Z1)).toMatchObject({ state: "handed", links: [row] })
+    expect(fake.writes()).toEqual([])
+    bridge.release()
+    expect(await relayed(pane, personSend(Z, 1), first)).toEqual(["done"])
+    expect(pane.messageOf(row)).toBe(Z)
+    expect(fake.writes()).toEqual([`written ${Z1}`])
+    expect(fake.requests).not.toContain(`recover ${Z1}`)
+  } finally {
+    bridge.release()
+    await pane.close()
+    bridge.close()
+  }
+})
+
+// Two Sends of the same words in a pane whose released bridge writes each row under an id of its
+// own. Y/1 was handed over, and the bridge answered it taken, before a restart that came before its
+// row, so the restarted pane gives it the cannot-tell reply (361). Z/1 is handed over after the
+// restart, and while the bridge still holds Z/1's line, Y/1's row comes. The row is held, linked
+// to Z/1, which still writes, and when the bridge refuses Z/1 unwritten, the row is no Send's:
+// Y/1 keeps its one cannot-tell reply, and Z/1, which never ran, posts no receipt on Y/1's row.
+// Control: the first awaited Send of a row's words takes it at once, whether or not it still writes
+// (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, a row of a Send's words that comes while that Send still writes posts no receipt for it once the bridge refuses it", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const { bridge, start, pane } = await releasedPane(fake)
+  bridge.answer = (line) => (line.message === Y ? "early" : "queue")
+  try {
+    void pane.channel.enqueue(personSend(Y, 1), openDelivery).catch(() => undefined)
+    await waitFor(async () => pane.takes.length === 1, "the take of Y/1's taken answer")
+  } finally {
+    await pane.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const again = await start()
+  try {
+    const { state, router } = again.routing()
+    await router.recover()
+    const sent = again.channel.enqueue(personSend(Z, 1), openDelivery)
+    await waitFor(async () => bridge.lines.length === 2, "Z/1's line")
+    bridge.release((line) => line.message === Y)
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row of Y/1")
+    router.observe(liveRow(row, "ship it"))
+    await state.idle()
+    bridge.refuseQueued()
+    expect(await sent.catch(() => "rejected")).not.toBe(true)
+    await router.recover()
+    expect(fake.writes()).toEqual([])
+    expect(again.messageOf(row)).toBeUndefined()
+    expect(state.nativeWritten(Z1)).toBe(false)
+    expect(fake.replies.filter(({ key }) => key === `${Y}#1`)).toEqual([
+      expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY }),
+    ])
+  } finally {
+    await again.close()
+    bridge.close()
+  }
+})
+
+// A restart after the released bridge answered the Send taken, before its row comes: the record is
+// handed, so the restarted pane gives the cannot-tell reply once and hands nothing over (361). The
+// Send's row that comes after the restart changes nothing: it is no awaited Send's in the new
+// process, so no receipt posts and no second reply. Control: a restart that hands the Send over
+// again (`pane-restart-hands-over`).
+test("in a pane whose released bridge writes each row under an id of its own, a restart before the Send's row comes gives the cannot-tell reply once, and the row that comes after changes nothing", async () => {
+  const fake = dispatchFake()
+  const { bridge, start, pane } = await releasedPane(fake)
+  bridge.answer = () => "early"
+  try {
+    void pane.channel.enqueue(personSend(Z, 1), openDelivery).catch(() => undefined)
+    await waitFor(async () => pane.takes.length === 1, "the take of Z/1's taken answer")
+  } finally {
+    await pane.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const again = await start()
+  try {
+    const { state, router } = again.routing()
+    await router.recover()
+    expect(fake.replies).toEqual([
+      expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+    ])
+    bridge.release()
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row")
+    router.observe(liveRow(row, `stored ${Z}`))
+    await state.idle()
+    await router.recover()
+    expect(again.messageOf(row)).toBeUndefined()
+    expect(fake.writes()).toEqual([])
+    expect(fake.replies).toHaveLength(1)
+    expect(bridge.lines).toHaveLength(1)
+  } finally {
+    await again.close()
+    bridge.close()
+  }
+})
+
+/** Two Sends of the same words, Z/1 and then Y/1, handed to `pane`'s released bridge, which
+ *  answers each taken at once and writes its row only when released (`early`). The channel hands
+ *  Y/1 over only once Z/1's handoff ended, here when Z/1's sync gave up at its bound with no row
+ *  (`ROW_SYNC_WAIT_MS`), which leaves Z/1 awaiting a row of its words. Answers both handoffs once
+ *  both answers were taken. */
+async function twoTaken(pane: Awaited<ReturnType<typeof releasedPane>>) {
+  pane.bridge.answer = () => "early"
+  const sends = [Z, Y].map((id) => pane.pane.channel.enqueue(personSend(id, 1), openDelivery))
+  for (const sent of sends) void sent.catch(() => undefined)
+  await waitFor(async () => pane.pane.takes.length === 2, "both taken answers")
+  return sends
+}
+
+/** Writes the row of the Send of message `id` the released bridge holds, and reports it to the
+ *  pane's router; answers the row's id. */
+async function landRow(pane: Awaited<ReturnType<typeof releasedPane>>, id: string) {
+  pane.bridge.release((line) => line.message === id)
+  const row = pane.bridge.written.at(-1)
+  if (row === undefined) throw new Error(`the bridge wrote no row of ${id}`)
+  pane.pane.routing().router.observe(liveRow(row, "ship it"))
+  await pane.pane.routing().router.idle()
+  await settled()
+  return row
+}
+
+// Two Sends of the same words in a pane whose released bridge writes each row under an id of its
+// own, both answered taken: either row can be either Send's (369). The first row is held, linked
+// to both, and no receipt posts; the second makes as many rows as there are Sends, and on its
+// event the rows go oldest first to the Sends, oldest first, each Send's sync finds its row, and
+// each receipt posts once. Control: the first awaited Send takes each row at once
+// (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words each get their own row and receipt once both rows came, and none before", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const pane = await releasedPane(fake)
+  try {
+    const sends = await twoTaken(pane)
+    const first = await landRow(pane, Z)
+    const { state } = pane.pane.routing()
+    expect(fake.writes()).toEqual([])
+    expect(pane.pane.messageOf(first)).toBeUndefined()
+    for (const key of [Z1, `${Y}#1`]) expect(state.record(key)).toMatchObject({ links: [first] })
+    const second = await landRow(pane, Y)
+    expect(await sends[1]).toBe(true)
+    await waitFor(async () => fake.writes().length === 2, "both receipts")
+    expect(fake.writes().toSorted()).toEqual([`written ${Y}#1`, `written ${Z1}`].toSorted())
+    expect([pane.pane.messageOf(first), pane.pane.messageOf(second)]).toEqual([Z, Y])
+    await pane.pane.routing().router.recover()
+    expect(fake.writes()).toHaveLength(2)
+    expect(fake.replies).toEqual([])
+  } finally {
+    await pane.pane.close()
+    pane.bridge.close()
+  }
+})
+
+// Two Sends of the same words answered taken, of which only the newer's row comes: with two
+// Sends in flight it can be either's, so it stays held. Each Send's sync gives up at its bound,
+// and the first pass after the group's end saves each Send's cannot-tell, cause `same-words`, and
+// posts it once each, with no receipt. Control: the first awaited Send takes the row at once
+// (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words whose rows did not both come by the group's end each get the cannot-tell reply once and no receipt", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const clock = { at: 1_000_000 }
+  const pane = await releasedPane(fake, () => clock.at)
+  try {
+    const sends = await twoTaken(pane)
+    await landRow(pane, Y)
+    expect(fake.writes()).toEqual([])
+    clock.at += ROW_SYNC_WAIT_MS
+    await Promise.allSettled(sends)
+    await pane.pane.routing().router.recover()
+    expect(fake.writes()).toEqual([])
+    for (const key of [Z1, `${Y}#1`]) {
+      expect(fake.replies.filter((reply) => reply.key === key)).toEqual([
+        expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY }),
+      ])
+      expect(pane.pane.routing().state.record(key)).toMatchObject({ cause: "same-words" })
+    }
+  } finally {
+    await pane.pane.close()
+    pane.bridge.close()
+  }
+})
+
+// Two Sends of the same words answered taken, and a Stop withdraws the older before any row came:
+// a Send handed over with no row linked to it may be withdrawn. It leaves the group, so the newer
+// is the one Send of its words in flight and takes its row at once: one receipt. Control: a group
+// that keeps a withdrawn Send (`same-words-keeps-withdrawn`).
+test("in a pane whose released bridge writes each row under an id of its own, a Send of the same words a Stop withdraws leaves the group, and the other takes its row at once", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const pane = await releasedPane(fake)
+  try {
+    const sends = await twoTaken(pane)
+    await pane.pane.routing().state.withdraw(Z1, "")
+    const row = await landRow(pane, Y)
+    expect(await sends[1]).toBe(true)
+    expect(fake.writes()).toEqual([`written ${Y}#1`])
+    expect(pane.pane.messageOf(row)).toBe(Y)
+  } finally {
+    await pane.pane.close()
+    pane.bridge.close()
+  }
+})
+
+// Two Sends of the same words answered taken, one row of their words held, and the pane restarts:
+// the turn file holds the held row linked to both, and the restarted pane answers each the way
+// a Send handed over before a restart is answered there (361): the cannot-tell reply once each,
+// neither handed over again, and no receipt. Control: the first awaited Send takes the row at
+// once (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, a restart while a row of two Sends of its words is held answers each cannot-tell once and hands neither over", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const pane = await releasedPane(fake)
+  let row = ""
+  try {
+    await twoTaken(pane)
+    row = await landRow(pane, Y)
+  } finally {
+    await pane.pane.close()
+  }
+  expect((await readUserTurnState(userTurnStateFile(pane.directory, SESSION))).held_links).toEqual([
+    [Z1, row],
+    [`${Y}#1`, row],
+  ])
+  resetUserTurnAcceptsForTests()
+  const again = await pane.start()
+  try {
+    await again.routing().router.recover()
+    await again.routing().router.recover()
+    expect(fake.writes()).toEqual([])
+    for (const key of [Z1, `${Y}#1`]) {
+      expect(fake.replies.filter((reply) => reply.key === key)).toHaveLength(1)
+    }
+    expect(pane.bridge.lines).toHaveLength(2)
+  } finally {
+    await again.close()
+    pane.bridge.close()
+  }
+})
+
+// A bridge that writes each line under the attempt's own id (rows `attempt`) is guarded by that
+// id, so in a pane whose bridge takes no receipts a Send handed over before a restart that found no
+// row of it is handed over again, as in a terminal session (R3): its frame hands the bridge its
+// line, and no cannot-tell reply posts. Control: a router that reads every pane whose bridge takes
+// no receipts as unguarded (`every-no-receipt-pane-unguarded`).
+test("in a pane whose bridge takes no receipts and writes under the attempt's own id, a Send handed over before a restart is handed over again", async () => {
   const fake = dispatchFake({ accepted: [[Z, 1]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
   const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "attempt",
-  })
-  try {
-    const { state, router } = pane.routing()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
-    await settled()
-    gate.resolve()
-    await expect(sent).rejects.toThrow()
-    await router.recover()
-    expect(fake.requests).toContain(`thread ${Z}`)
-    expect(pane.lines).toEqual([])
-    expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// The transcript holds no row under Z/1's own id, but an earlier release's row of the message
-// whose thread holds two attempts. That miss is no word that Claude Code lacks Z/1: nothing is
-// handed to the bridge, which would write Z/1 again under its new id, and no write is confirmed.
-test("a miss on the attempt's own row id beside an ambiguous earlier release's row hands nothing to the bridge", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1, 2]]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
-  const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "attempt",
-    bridge: (transcript) => bridgeStandIn(transcript, true),
-  })
-  try {
-    const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-    gate.resolve()
-    await router.recover()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    expect(pane.bridge?.lines).toEqual([])
-    expect(fake.writes()).toEqual([])
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// Dispatch's thread holds Z/1 alone, so an earlier release's row of the message can be no other
-// attempt's: it is Z/1's write, and Z's take is recorded once. Nothing is handed to the bridge
-// under Z/1's new id, a frame of Z/1 hands nothing over, and recovery confirms the write once
-// Dispatch authorizes Z/1.
-test("an earlier release's row of a message whose thread holds one attempt is that attempt's write: no handoff under the new id, and its receipt is confirmed", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1]]] })
-  const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
-    rows: [inboxUserUUID(Z)],
+    restored: {
+      handled: [Z1],
+      receipt_states: [[Z1, "reserved"]],
+      attempts: [{ key: Z1, state: "handed" }],
+    },
+    rows: [],
     fake,
     inboxRows: "attempt",
     bridge: (transcript) => bridgeStandIn(transcript, true),
@@ -890,13 +1119,13 @@ test("an earlier release's row of a message whose thread holds one attempt is th
   try {
     const { state, router } = pane.routing()
     await router.recover()
-    expect(state.receiptConfirmed(Z1)).toBe(true)
-    expect(fake.requests).toContain(`written ${Z1}`)
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
-    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
-    expect(pane.bridge?.lines).toEqual([])
     expect(fake.replies).toEqual([])
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
+    expect(state.record(Z1)?.state).toBe("handed")
+    await pane.channel.enqueue(personSend(Z, 1), openDelivery).catch(() => undefined)
+    expect(pane.bridge?.lines.map(({ uuid }) => uuid)).toEqual([
+      inboxAttemptUUID({ messageId: Z, attempt: 1 }),
+    ])
+    expect(fake.replies).toEqual([])
   } finally {
     await pane.close()
   }
@@ -909,7 +1138,11 @@ test("an earlier release's row of a message whose thread holds one attempt is th
 test("a restored Send a fold took into a later row, its own row id only in that row's mergedSendUuids, counts written: recovery confirms its write once, and nothing is handed over", async () => {
   const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1]]] })
   const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
+    restored: {
+      handled: [Z1],
+      receipt_states: [[Z1, "reserved"]],
+      attempts: [{ key: Z1, state: "handed" }],
+    },
     rows: [],
     folds: [
       {
@@ -930,132 +1163,6 @@ test("a restored Send a fold took into a later row, its own row id only in that 
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.replies).toEqual([])
   } finally {
-    await pane.close()
-  }
-})
-
-// Dispatch's thread holds one attempt of the message, but not the restored one: that the message
-// has a single attempt proves nothing of Z/2, so an earlier release's row of the message is not
-// Z/2's write. Z/2 stays unknown, nothing is handed to the bridge, no write is confirmed, and Z/2
-// gets recovery's error reply.
-test("an earlier release's row of a message whose thread holds only another attempt proves no write of the restored attempt: no handoff, no write receipt, and an error reply", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 2]], threads: [[Z, [1]]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
-  const pane = await restoredPane({
-    restored: { handled: [Z2], receipt_states: [[Z2, "reserved"]] },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "attempt",
-    bridge: (transcript) => bridgeStandIn(transcript, true),
-  })
-  try {
-    const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(personSend(Z, 2), openDelivery)).rejects.toThrow()
-    gate.resolve()
-    await router.recover()
-    expect(state.nativeWritten(Z2)).toBe(false)
-    expect(pane.bridge?.lines).toEqual([])
-    expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([{ key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
-    expect(pane.takes).toEqual([])
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// Z/1 is reserved, Z/2 handled, and the transcript holds an earlier release's row of the message,
-// whose thread holds both attempts. That row can be either attempt's, so Z/1 does not count
-// written, and since Z/1 may have run, no Stop withdraws it or names it, with its attempt or with
-// none, also where the bridge's answer names the message for a line it withdrew. The Stop still
-// withdraws and names the restored Send of another message that no row names.
-test("an earlier release's row of a message whose thread holds two attempts marks no attempt written, and a Stop neither withdraws nor names the reserved attempt, also where the bridge names the message", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1, 2]]] })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
-  const pane = await restoredPane({
-    restored: {
-      handled: [Z1, Z2, Y1],
-      receipt_states: [
-        [Z1, "reserved"],
-        [Y1, "reserved"],
-      ],
-    },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "attempt",
-  })
-  try {
-    const { state } = pane.routing()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    expect(await pane.channel.markWaitingPersonMessages().finish([Z])).toEqual([
-      { id: Y, attempt: 1 },
-    ])
-    expect(state.withdrawal(Z1)).toBeUndefined()
-    expect(state.withdrawal(Z2)).toBeUndefined()
-    expect(state.withdrawal(Y1)).toBe("")
-    expect(pane.logs.filter((line) => line.includes(Z))).toHaveLength(1)
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// A line an earlier release handed the bridge can still be written after the restart read the
-// transcript. Its row arrives live, under the message's id alone, while Dispatch's thread holds two
-// attempts: the reserved Send it may be stays unknown at once, so its frame hands nothing over,
-// and no write receipt is posted for it.
-test("an earlier release's row appended after the restore's read holds the restored Send before any handoff", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1, 2]]] })
-  const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
-    rows: [],
-    fake,
-    inboxRows: "attempt",
-  })
-  try {
-    const { state, router } = pane.routing()
-    await router.recover()
-    expect(state.nativeUnknown(Z1)).toBe(false)
-    router.observe(liveRow(inboxUserUUID(Z)))
-    expect(state.nativeWritten(Z1)).toBe(false)
-    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-    await router.recover()
-    expect(pane.lines).toEqual([])
-    expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
-  } finally {
-    await pane.close()
-  }
-})
-
-// The same late row arrives while a frame of the restored Send is already on its way to its
-// handoff, its recovery waiting on Dispatch. The handoff reads the row's word under the attempt's
-// owner before it writes: the Send is not handed to Claude Code, and the frame returns.
-test("an earlier release's row appended while a frame of the restored Send waits on Dispatch stops its handoff", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1, 2]]] })
-  const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
-    rows: [],
-    fake,
-    inboxRows: "attempt",
-  })
-  const gate = Promise.withResolvers<void>()
-  try {
-    const { state, router } = pane.routing()
-    await router.recover()
-    fake.gate = gate.promise
-    const waits = fake.waits
-    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
-    await waitFor(async () => fake.waits > waits, "the frame's wait on Dispatch")
-    router.observe(liveRow(inboxUserUUID(Z)))
-    expect(state.nativeWritten(Z1)).toBe(false)
-    gate.resolve()
-    await expect(sent).rejects.toThrow()
-    expect(pane.lines).toEqual([])
-  } finally {
-    gate.resolve()
     await pane.close()
   }
 })
@@ -1167,159 +1274,6 @@ test("on a guarded bridge a Send behind an earlier release's line of its message
   } finally {
     await pane.close()
     bridge.close()
-  }
-})
-
-// The same hold, and then the earlier release's queued line is written and Claude Code appends its
-// row, which the router hears. That row, unlike the hold, is message-scoped evidence of a write:
-// with Dispatch's thread holding Z/1 alone it is Z/1's write, so Z's take is recorded once,
-// recovery confirms the write once, and no error reply is posted.
-test("on a guarded bridge a held-back Send whose earlier release's line is then written counts written once its row appears and Dispatch's thread holds that one attempt", async () => {
-  const { pane, bridge, fake, transcript } = await behindQueuedLine({
-    guarded: true,
-    inboxRows: "attempt",
-    threads: [1],
-  })
-  try {
-    const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-    bridge.release()
-    router.observe(liveRow(inboxUserUUID(Z)))
-    expect(state.nativeWritten(Z1)).toBe(false)
-    expect(pane.takes).toEqual([])
-    await router.recover()
-    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.writes()).toEqual([`written ${Z1}`])
-    expect(fake.replies).toEqual([])
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
-    expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
-  } finally {
-    await pane.close()
-    bridge.close()
-  }
-})
-
-// The same hold of a Send of this process that no record restored: an earlier release's line of
-// its message, which no record of this pane names, still waits at a guarded bridge, so the bridge
-// holds Z/1's line back and gives no answer that Claude Code took it. Once that earlier line is
-// written and Claude Code appends its row under the message's tag, Dispatch's thread holding Z/1
-// alone makes the row Z/1's write: Z's take is recorded once, under the session that accepted
-// Z/1, and recovery confirms the write once.
-test("on a guarded bridge a held-back Send of this process records its take once its message's row appears and Dispatch's thread holds that one attempt", async () => {
-  const fake = dispatchFake({ threads: [[Z, [1]]] })
-  const pane = await restoredPane({
-    restored: { handled: [], receipt_states: [] },
-    rows: [],
-    fake,
-    inboxRows: "attempt",
-    bridge: (transcript) => bridgeStandIn(transcript, true),
-  })
-  let earlier: Promise<unknown> | undefined
-  try {
-    const { bridge } = pane
-    if (bridge === undefined) throw new Error("the pane has no bridge")
-    bridge.answer = () => "queue"
-    earlier = bridge
-      .notifier("message")
-      .notification({ content: `an earlier line of ${Z}`, eventId: Z })
-    await waitFor(async () => bridge.lines.length === 1, "the earlier release's line of Z")
-    bridge.answer = () => "write"
-    const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-    expect(state.writeUnknown(Z1)).toBe(true)
-    expect(pane.takes).toEqual([])
-    bridge.release()
-    router.observe(liveRow(inboxUserUUID(Z)))
-    expect(state.nativeWritten(Z1)).toBe(false)
-    expect(pane.takes).toEqual([])
-    await router.recover()
-    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.writes()).toEqual([`written ${Z1}`])
-    expect(fake.replies).toEqual([])
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
-  } finally {
-    await pane.close()
-    await earlier?.catch(() => undefined)
-  }
-})
-
-// On a bridge without the guard the restarted process writes the message's tag alone too, which
-// that bridge matches against the earlier release's queued line: the line waiting is refused, and
-// once the queued line is written the next frame's line is answered taken against its row. The
-// message reaches the transcript once, and with Dispatch's thread holding Z/1 alone that answer is
-// Z/1's write, which is confirmed once.
-test("on a bridge without the guard a Send behind an earlier release's queued line of its message is written once, and counts its write once Dispatch's thread holds that one attempt", async () => {
-  const { pane, bridge, fake, transcript } = await behindQueuedLine({
-    guarded: false,
-    inboxRows: "message",
-    threads: [1],
-  })
-  try {
-    const { state } = pane.routing()
-    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-    bridge.release()
-    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
-    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.writes()).toEqual([`written ${Z1}`])
-    expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
-    expect(bridge.lines.map((line) => line.legacy_uuid)).toEqual([undefined, undefined, undefined])
-  } finally {
-    await pane.close()
-    bridge.close()
-  }
-})
-
-// On a bridge without the guard, a fresh Send's line carries its message's tag, and the bridge
-// answers it taken against a row of that tag already in the transcript: here Z/1's, while the
-// Send is Z/2. Dispatch's thread holds both attempts, so the answer is no write of Z/2: no write
-// receipt is posted, no Stop withdraws or names Z/2, and recovery answers it with an error.
-test("on a bridge without the guard a Send's taken answer, which another attempt's row of its message earns, counts no write of it: no write receipt, no Stop entry, and recovery's error reply", async () => {
-  const fake = dispatchFake({ accepted: [[Z, 2]], threads: [[Z, [1, 2]]] })
-  const pane = await restoredPane({
-    restored: { handled: [Z1], receipt_states: [] },
-    rows: [inboxUserUUID(Z)],
-    fake,
-    inboxRows: "message",
-    bridge: (transcript) => bridgeStandIn(transcript, false),
-  })
-  try {
-    const { state, router } = pane.routing()
-    expect(await pane.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
-    expect(fake.writes()).toEqual([])
-    expect(pane.bridge?.lines.map(({ uuid }) => uuid)).toEqual([inboxUserUUID(Z)])
-    expect(state.nativeWritten(Z2)).toBe(false)
-    expect(state.nativeUnknown(Z2)).toBe(true)
-    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
-    expect(state.withdrawal(Z2)).toBeUndefined()
-    await router.recover()
-    expect(fake.replies).toEqual([{ key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
-    expect(fake.writes()).toEqual([])
-  } finally {
-    await pane.close()
-  }
-})
-
-// On a bridge without the guard, a fresh Send that Dispatch's thread holds as the message's one
-// attempt is the only Send its taken answer can be: that answer is its write, confirmed once. The
-// answer recorded Z's take, so the thread's proof records no second one.
-test("on a bridge without the guard a Send's taken answer counts its write once Dispatch's thread holds that one attempt", async () => {
-  const fake = dispatchFake({ threads: [[Z, [1]]] })
-  const pane = await restoredPane({
-    restored: { handled: [], receipt_states: [] },
-    rows: [],
-    fake,
-    inboxRows: "message",
-    bridge: (transcript) => bridgeStandIn(transcript, false),
-  })
-  try {
-    const { state } = pane.routing()
-    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
-    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.writes()).toEqual([`written ${Z1}`])
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
-    expect(fake.replies).toEqual([])
-  } finally {
-    await pane.close()
   }
 })
 
@@ -1519,7 +1473,11 @@ test("a restored Send whose row the transcript held at a failed fsync, confirmed
   const gate = Promise.withResolvers<void>()
   fake.gate = gate.promise
   const pane = await restoredPane({
-    restored: { handled: [X1], receipt_states: [[X1, "reserved"]] },
+    restored: {
+      handled: [X1],
+      receipt_states: [[X1, "reserved"]],
+      attempts: [{ key: X1, state: "handed" }],
+    },
     rows: [inboxAttemptUUID({ messageId: X, attempt: 1 })],
     fake,
     inboxRows: "attempt",
@@ -1904,148 +1862,3 @@ test("a pending guarded Send ignores another message's same-text row, which the 
     await pane.close()
   }
 })
-
-// Fixed UUID vectors of the XOR encoding: these rows came from another process, with
-// no awaited handoff here. The publisher-facing lookup must derive their message from restored
-// exact candidates. Neither another attempt's row nor a message-only tag proves the reserved
-// attempt written, and a tag names only the message. Each exact row records its message's take
-// once, the restored one at the restore and the late one when it is appended.
-test("the live view maps a restored exact row and a late exact append with no awaited handoff to their messages, without taking another attempt's row as proof", async () => {
-  const z1 = "77777777-7777-4777-8777-777777777776"
-  const z2 = "77777777-7777-4777-8777-777777777775"
-  const y1 = "88888888-8888-4888-8888-888888888889"
-  const unrelated = "99999999-9999-4999-8999-999999999998"
-  const fake = dispatchFake({
-    accepted: [
-      [Z, 1],
-      [Y, 1],
-    ],
-  })
-  const gate = Promise.withResolvers<void>()
-  fake.gate = gate.promise
-  const pane = await restoredPane({
-    restored: {
-      handled: [Z1, Y1],
-      receipt_states: [
-        [Z1, "reserved"],
-        [Y1, "reserved"],
-      ],
-    },
-    rows: [y1],
-    fake,
-    inboxRows: "attempt",
-  })
-  try {
-    const { state, router } = pane.routing()
-    expect(router.holdsAttempt(Z1)).toBe(false)
-    expect(router.holdsAttempt(Y1)).toBe(false)
-    expect(pane.messageOf(y1)).toBe(Y)
-    expect(state.nativeWritten(Y1)).toBe(true)
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Y }])
-    expect(pane.messageOf(unrelated)).toBeUndefined()
-    router.observe(liveRow(z2))
-    expect(pane.messageOf(z2)).toBeUndefined()
-    expect(state.nativeWritten(Z1)).toBe(false)
-    router.observe(liveRow(inboxUserUUID(Z)))
-    expect(pane.messageOf(inboxUserUUID(Z))).toBe(Z)
-    expect(state.nativeWritten(Z1)).toBe(false)
-    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Y }])
-    router.observe(liveRow(z1))
-    expect(pane.messageOf(z1)).toBe(Z)
-    expect(state.nativeWritten(Z1)).toBe(true)
-    expect(pane.takes).toEqual([
-      { sessionId: SESSION, messageId: Y },
-      { sessionId: SESSION, messageId: Z },
-    ])
-    expect(pane.messageOf(unrelated)).toBeUndefined()
-  } finally {
-    gate.resolve()
-    await pane.close()
-  }
-})
-
-// The thread read waits outside the attempt's owner. Once it answers, an owned settlement or a
-// session move that happened meanwhile must win over that old answer, both for the live ACK and
-// for recovery of a row read from the transcript. A thread alone never revives a settled attempt.
-for (const path of ["a legacy ACK", "recovery"] as const) {
-  for (const race of ["settles under its owner", "moves to another session"] as const) {
-    test(`a thread proof for ${path} cannot confirm a write after the attempt ${race} while its read waits`, async () => {
-      const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1]]] })
-      const gate = Promise.withResolvers<void>()
-      fake.threadGate = gate.promise
-      const pane = await restoredPane({
-        restored:
-          path === "recovery"
-            ? { handled: [Z1], receipt_states: [[Z1, "reserved"]] }
-            : { handled: [], receipt_states: [] },
-        rows: path === "recovery" ? [inboxUserUUID(Z)] : [],
-        fake,
-        inboxRows: "message",
-        bridge: (transcript) => bridgeStandIn(transcript, false),
-      })
-      const ownerRelease = Promise.withResolvers<void>()
-      let action: Promise<unknown> | undefined
-      let settlement: Promise<void> | undefined
-      try {
-        const { state, router } = pane.routing()
-        action =
-          path === "recovery"
-            ? router.recover()
-            : pane.channel.enqueue(personSend(Z, 1), openDelivery)
-        let finished = false
-        void action.then(
-          () => {
-            finished = true
-          },
-          () => {
-            finished = true
-          },
-        )
-        await waitFor(async () => fake.waits > 0 || finished, "the held thread proof")
-        expect(finished).toBe(false)
-        expect(state.legacyUnknown(Z1)).toBe(true)
-        if (race === "settles under its owner") {
-          const ownerStarted = Promise.withResolvers<void>()
-          settlement = actOnAttempt(Z1, async () => {
-            ownerStarted.resolve()
-            await ownerRelease.promise
-            await state.confirmReceipt(Z1)
-          })
-          await ownerStarted.promise
-          gate.resolve()
-          await waitFor(async () => fake.requests.includes(`thread ${Z}`), "the thread answer")
-          await settled()
-          // Classification must wait for the owner, not mutate native evidence beside it.
-          expect(state.legacyUnknown(Z1)).toBe(true)
-          expect(state.nativeWritten(Z1)).toBe(false)
-          expect(fake.writes()).toEqual([])
-          ownerRelease.resolve()
-          await settlement
-        } else {
-          pane.identity.set("ses_after_clear")
-          gate.resolve()
-        }
-        // A frame whose session moved meanwhile is no longer this session's: the channel refuses
-        // it (`checkSession`), while recovery simply ends for the old id.
-        if (path === "a legacy ACK" && race === "moves to another session") {
-          await expect(action).rejects.toThrow()
-        } else await action
-        await waitFor(async () => fake.requests.includes(`thread ${Z}`), "the thread answer")
-        await settled()
-        expect(state.nativeWritten(Z1)).toBe(false)
-        expect(state.legacyUnknown(Z1)).toBe(race === "moves to another session")
-        expect(fake.writes()).toEqual([])
-        expect(fake.replies).toEqual([])
-        expect(pane.bridge?.lines).toHaveLength(path === "recovery" ? 0 : 1)
-        // A thread proof that came too late records no take of the restored row's message.
-        if (path === "recovery") expect(pane.takes).toEqual([])
-      } finally {
-        gate.resolve()
-        ownerRelease.resolve()
-        await settlement?.catch(() => undefined)
-        await action?.catch(() => undefined)
-        await pane.close()
-      }
-    })
-  }
-}
