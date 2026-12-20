@@ -405,8 +405,9 @@ var plantedDocumentDigits = func() string {
 	return hex.EncodeToString(sum[:])
 }()
 
-// defaultRulesAlone is gitleaks' default rule set with no allowlist of this package's: what the
-// release's own rules match, which CredentialRules runs with the document token allowed.
+// defaultRulesAlone is gitleaks' default rule set as the release writes it, its global allowlist
+// included, with no allowlist of this package's: what the release's own rules match, which
+// CredentialRules runs with two of their allowlists anchored and its own beside them.
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := LoadRules([]byte(config.DefaultConfig))

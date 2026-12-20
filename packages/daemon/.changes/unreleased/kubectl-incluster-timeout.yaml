@@ -1,0 +1,7 @@
+kind: Fixed
+custom:
+  Issue: INFRA-9164
+body: |-
+  The worker image's `kubectl` wrapper uses the pod service account for eligible in-cluster
+  requests with `--request-timeout` when no caller configuration or connection override is set.
+  Direct `/usr/local/bin/kubectl` retains upstream behavior.

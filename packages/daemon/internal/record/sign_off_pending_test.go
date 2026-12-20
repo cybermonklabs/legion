@@ -54,7 +54,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	mark := func(generation uint64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance))
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
 		})
 	}
 	takeRolledBack := func(what string, want SignOffTaken) {
@@ -87,9 +87,9 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	unproved := SignOffTaken{Unproved: reason}
 	backfill := func() {
 		t.Helper()
-		if _, err := st.Pool().Exec(t.Context(), `insert into step_sign_offs (issue, task, kind, place, generation, unproved)
-			values ('LEGION-1', 'default', 'step', 5, 1, $1)
-			on conflict (issue, task, kind, place) do update set generation = 1, unproved = excluded.unproved`, reason); err != nil {
+		if _, err := st.Pool().Exec(t.Context(), `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at)
+			values ('LEGION-1', 'default', 'step', 5, 1, $1, $2)
+			on conflict (issue, task, kind, place) do update set generation = 1, unproved = excluded.unproved`, reason, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,14 +129,14 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture(other)))
 		task := runTask(t, tx, other, 3, "default")
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
 		if got, found, err := records.LatestRun(t.Context(), tx, other, acceptance.StepPlace("default")); err != nil || found {
 			t.Fatalf("the sign-off of a place with no run fabricated %+v (found %t), %v", got, found, err)
 		}
 		if taken, err := records.TakeSignOff(t.Context(), tx, task, acceptance); err != nil || taken != owed {
 			t.Fatalf("the sign-off of a place with no run = %+v, %v; want it owed", taken, err)
 		}
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
 		if starts := raise(tx, other, 3, at); starts != 1 {
 			t.Fatalf("the next start of that place = %d; want the count 1", starts)
 		}
@@ -145,4 +145,41 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 			t.Fatalf("a take after that start = %+v, %v; want the sign-off cleared by the start", taken, err)
 		}
 	})
+}
+
+// A sign-off keeps the moment of the fact that made it (MarkSignedOff's at), which SignOffsOf reads
+// back with its task, place and generation. A replay of the sign-off at the same generation, at a
+// later moment, keeps the first moment, so the acceptance's completion does not move; a sign-off
+// of the next generation takes its own moment. The control for the replay is the next
+// generation's sign-off, whose later moment is read back, so the first check cannot pass because
+// the write never changes the moment at all.
+func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	acceptance := TaskPlace{Kind: "step", Position: 5}
+	first := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(t.Context(), tx, records, issueFixture("LEGION-1")))
+	})
+	mark := func(generation uint64, at time.Time) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
+		})
+	}
+	read := func(what string, want SignOff) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			got, err := SignOffsOf(t.Context(), tx, "LEGION-1")
+			if err != nil || len(got) != 1 || got[0] != want {
+				t.Fatalf("%s: the sign-offs of LEGION-1 = %+v, %v; want only %+v", what, got, err, want)
+			}
+		})
+	}
+	mark(1, first)
+	read("the sign-off", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
+	mark(1, first.Add(time.Hour))
+	read("a replay of the sign-off an hour later", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
+	mark(2, first.Add(2*time.Hour))
+	read("the next generation's sign-off", SignOff{Task: "default", Place: acceptance, Generation: 2, SignedAt: first.Add(2 * time.Hour)})
 }
