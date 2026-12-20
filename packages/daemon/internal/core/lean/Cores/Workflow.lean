@@ -201,6 +201,7 @@ import Cores.Workflow.Witnesses.UnstoodReentry
 import Cores.Workflow.Faults.UnstoodWaits
 import Cores.Workflow.Witnesses.UnstoodSamePhase
 import Cores.Workflow.Witnesses.UnstoodPullRow
+import Cores.Workflow.LoadedPlan
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
