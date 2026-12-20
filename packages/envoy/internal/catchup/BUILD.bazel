@@ -94,6 +94,7 @@ go_test(
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
+        "readers_live_test.go",
         "record_index_test.go",
         "records_live_test.go",
         "registration_watermark_live_test.go",
