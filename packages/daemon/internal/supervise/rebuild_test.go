@@ -445,6 +445,7 @@ var rebuildFields = map[string]string{
 	"unheldDelivery":         built,
 	"refusalLogged":          built,
 	"agentCopy":              built + ": read off the row's pending task, as a daemon start reads it",
+	"leaseEndUnwritten":      built + ": false, since the lease the build reads is the row's",
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,

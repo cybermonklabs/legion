@@ -414,8 +414,9 @@ func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 // task adopts (supervise.ClaimView.JobsMayRunIn). The implementer's turn of
 // task a, in the issue's own working copy, has ended and its task retired: a report of its job
 // running, and the grace its turn's own report is owed, each hold the tester's task of that copy
-// and not its task of task b's copy, beside it. An implementer whose copy its machine does not
-// know, as one that has taken no phase task, holds a task of every copy.
+// and not its task of task b's copy, beside it. An implementer of a process this daemon launched
+// that has taken no phase task is in the issue's own copy (supervise.ClaimView.Fresh): its job
+// holds a task of that copy and not one of task b's.
 func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T) {
 	t.Parallel()
 	const taskB = "legion/LEGION-209.b"
@@ -430,7 +431,8 @@ func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T)
 		{name: "a job of task a's, under task a's copy", tookA: true, job: true},
 		{name: "the report task a's turn is owed, beside task b's copy", tookA: true, branch: taskB, sent: true},
 		{name: "the report task a's turn is owed, under task a's copy", tookA: true},
-		{name: "a job of an agent in no copy its machine knows, beside task b's copy", job: true, branch: taskB},
+		{name: "a job of an agent that has taken no phase task, beside task b's copy", job: true, branch: taskB, sent: true},
+		{name: "a job of an agent that has taken no phase task, under the issue's copy", job: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -472,7 +474,9 @@ func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T)
 // launch it runs (awaitsTurnReport): nothing of that launch can have started a job a report would
 // name. So the tester's task goes at once beside an implementer fresh from its launch, and beside
 // one whose last turn ended seconds ago in a process the runtime then found gone, which the daemon
-// relaunched.
+// relaunched. That relaunch's agent refuses the relaunch's own prompt of no phase here: a prompt it
+// acknowledged would hold the issue's copy until its turn (supervise.CopyLease), which is no
+// report's hold.
 func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -495,6 +499,12 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 					t.Fatalf("the implementer runs launch %d once its process was found gone, want its relaunch", c.Generation)
 				}
 				rig.clock.advance(time.Second)
+				registered, _ := rig.conns.Conn(rig.implementer)
+				implementerConn, ok := registered.(*fake.Conn)
+				if !ok {
+					t.Fatalf("the implementer's connection is %T, want the rig's fake", registered)
+				}
+				implementerConn.FailPrompt(runtime.ErrPromptRefused)
 				rig.sayReady(rig.implementer, rig.writing)
 				// Let the non-phase relaunch prompt settle before testing the report hold.
 				// A different claim's send in flight is an independent reason to hold adoption.

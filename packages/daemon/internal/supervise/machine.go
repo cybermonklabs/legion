@@ -3213,7 +3213,7 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// (Delivery.Prompted) and whose answer the row does not hold. The sweep then asks the agent of
 	// the second kind, and the runtime of a lease over a process the row no longer records
 	// (askLeaseOver).
-	m.agentCopy, m.fresh, m.freshTakenBy = "", false, ""
+	m.agentCopy, m.fresh, m.freshTakenBy, m.leaseEndUnwritten = "", false, "", false
 	m.promptSettled()
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
 		bound := p.MarkedIn != "" && c.Locator != nil && p.MarkedIn == c.Locator.Incarnation
