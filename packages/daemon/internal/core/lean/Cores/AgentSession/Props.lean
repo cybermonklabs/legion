@@ -35,11 +35,14 @@ def admits (s : State) : Event → List Int64
   | .input q wake => if wake && decide (s.seq < q) && s.session == .active && !s.lost then [q] else []
   | _ => []
 
-/-- The inputs a log record lists as a turn's: a `turn_ended` of the current turn lists what its
-code's rule lists. -/
+/-- The inputs a log record lists as a turn's: a `turn_ended` of the current turn lists those its
+`EndTurn` settled (`started ++ taken` while it is ending), and otherwise what its code's rule
+lists, since no `EndTurn` came first. -/
 def listsAt (s : State) : Event → List Int64
   | .turnEnded q t code =>
-    if !s.lost && decide (s.seq < q) && s.phase != .idle && t == s.turn then endListed s code else []
+    if !s.lost && decide (s.seq < q) && s.phase != .idle && t == s.turn then
+      endListed (if s.phase == .ending then s else settleInputs s code)
+    else []
   | _ => []
 
 /-- `noLostInput`: a committed wake input is listed by exactly one `turn_ended` or still held.
@@ -51,7 +54,7 @@ on its cost limit or the session is closing, when they wait again. -/
 def NoLostInput (st : State → Event → State × List Effect) : Prop :=
   (∀ s e, e.isRecovered = false →
     pending s ++ admits s e = listsAt s e ++ pending (st s e).1) ∧
-  (∀ s e code ins by_, .endTurn code ins by_ ∈ (st s e).2 → ins = endListed (st s e).1 code)
+  (∀ s e code ins by_, .endTurn code ins by_ ∈ (st s e).2 → ins = endListed (st s e).1)
 
 /-- A status that shows the call started: started, marked may-have-run, or done. -/
 def CallStatus.settled : CallStatus → Bool
