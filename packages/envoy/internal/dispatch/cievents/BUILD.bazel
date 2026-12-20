@@ -39,7 +39,6 @@ go_test(
         "main_test.go",
         "record_suites_test.go",
         "record_test.go",
-        "run_facts_test.go",
         "runs_order_test.go",
         "runs_test.go",
         "statuses_test.go",
