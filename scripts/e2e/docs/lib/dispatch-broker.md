@@ -1,0 +1,23 @@
+# lib/dispatch-broker.sh
+
+The secrets broker of a proof that runs a Legion daemon on its own Dispatch, sourced after `lib/rig.sh`.
+A daemon that configures `dispatch_url` refuses to boot without `dispatch_token_broker` (`packages/daemon/internal/daemon/bootreads.go`, `sharedBearerRefusal`), so it trades its machine identity at a broker for a token of `legion-daemon:<project>`, and Dispatch reads that token back at the same broker.
+The broker is this checkout's `packages/dispatch/e2e/fake-broker.ts`, which mints the daemon's token (the one project, scope `legion-status`) and answers Dispatch's introspection of it.
+It checks no subject token and no caller, so the identity file the daemon presents is a placeholder.
+
+`dispatch_broker_start` needs `bun` and this checkout's `node_modules`.
+It starts the broker as the service `dispatch_broker` on a port the kernel chose and sets:
+
+- `dispatch_broker_url`: the broker's URL.
+
+- `dispatch_broker_dispatch_env`: `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, for Dispatch.
+
+- `dispatch_broker_daemon_env`: `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, for the daemon's own process alone.
+  Pass them with `env` right before `legion start`, inside any `agent-secrets` run that wraps the daemon.
+
+When it is sourced it records the caller's own `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY` and `AGENT_SECRETS_MACHINE_TOKEN_FILE` in `dispatch_broker_client_preamble`: shell text that gives each name its value back, or unsets it.
+A command the daemon runs that calls the real broker runs it first ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh)'s `github_apps_client_preamble`).
+
+The daemon's `legion.yaml` sets `dispatch_token_broker: true`.
+Under tmux it keeps `dispatch_token_file`, which is then the panes' bearer alone.
+[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) sources it.

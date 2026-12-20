@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // daemonHandlers is the daemon's Dispatch handlers in its order for project — the copy of
@@ -25,7 +26,7 @@ import (
 // running slots — and the store and engine they share.
 func daemonHandlers(project string, running int, log *slog.Logger) (record.Store, *workflow.Engine, *admit.Admission, []intake.Handler) {
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, running, project, log)
 	return records, engine, admission, []intake.Handler{blockers.NewMirror(records, project), engine, admission}
 }

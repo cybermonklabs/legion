@@ -205,8 +205,18 @@ func (s *Store) Close() {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrate(ctx, migrationFiles)
+	return s.migrateWith(ctx, migrationFiles, earlierTexts)
 }
+
+// earlierTexts says which text the runner records as applied for an embedded file edited after it
+// shipped (pgmigrate.RecordEarlierTexts). The broker's pre-merge check keeps the replaces rule
+// alone (pgmigrate.ReplacesRule), which lets an edit change a statement, so the runner records a
+// file's own text but where this names an earlier one whose statements it holds: 0063, whose
+// #7055 edit changed comments alone, records its first text, which every release of it holds or
+// names, so a release before that edit boots on a database this runner creates from empty.
+var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
+	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
+}}
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
 // bytes, in path order: the same set Migrate applies digests the same, and any edit to it moves
@@ -290,9 +300,18 @@ func (s *Store) lockMixedMigrations(ctx context.Context, conn *pgx.Conn) error {
 // rechecks recorded identities before inserting the version. A failed record leaves a valid
 // index that IF NOT EXISTS skips on retry. BeforeStep bounds reader-blocking waits by the run's
 // budget; version-table preparation keeps its own retry and short transaction.
-func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
+func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
+	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{})
+}
+
+// migrateWith is migrate, recording as applied the earlier texts texts names (Migrate passes the
+// embedded set's, earlierTexts).
+func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
+		return fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	hasConcurrent := false

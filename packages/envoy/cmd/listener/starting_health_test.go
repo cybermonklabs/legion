@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // startingSentinelRig is a fresh-mode listener's main client over a server with the stream and a
@@ -39,7 +40,7 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	if sentinel == nil {
 		return client, conn
 	}
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +66,11 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 		if err != nil {
 			t.Fatal(err)
 		}
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := js.Publish("$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, data, natsgo.ExpectLastSequencePerSubject(0)); err != nil {
+		if _, err := js.Publish("$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, data, natsgo.ExpectLastSequencePerSubject(0), natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatal(err)
 		}
 	}

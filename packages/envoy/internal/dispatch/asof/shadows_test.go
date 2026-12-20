@@ -11,25 +11,27 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
-// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut), and the delivery-rank
-// revisions of issues, which a read of an issue at a cut answers.
+// graph_tuples and artifact_version_counts, whose shadows hold no row at any cut
+// (emptyAtEveryCut), and the delivery-rank revisions of issues, which a read of an issue at a cut
+// answers.
 var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
-	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
-// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
-// since no read at a cut takes a fact off a tuple (asof's graphTuplesShadow).
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true}
+// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut (noRowAtAnyCut):
+// graph_tuples, since no read at a cut takes a fact off a tuple, and artifact_version_counts,
+// since a read at a cut counts an artifact's versions at the cut itself (each table's entry in
+// shadows).
+var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
 
 // column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
 // and its collation, as information_schema names it: empty for a type that has none and for the
@@ -208,9 +210,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
-	// The create writes the project's row of project_rank_orders, and no route writes a setting into
-	// it, so the row holds one stored in SQL with no event, as a test or a live proof stores it.
-	w.exec(`insert into project_rank_orders (project_key, rank_order) values ('ASOF', 'board_rank_alone')`)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
@@ -250,6 +249,8 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		values ('ASOF-1', 'ASOF', 'spec', 'spec.md', 'doc', true, $1, $2) returning id::text`, w.encode(alice), made).Scan(&spec); err != nil {
 		t.Fatalf("insert the spec: %v", err)
 	}
+	// The version's insert trigger stores the spec's row of artifact_version_counts
+	// (artifact_versions_version_count).
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
 	var retiredDoc string
@@ -991,75 +992,6 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 	}
 }
 
-// A project's delivery-rank setting at a cut is the newest project.created or project.updated at
-// the cut that carries it; else the present row of project_rank_orders, when no such event is
-// later than the cut; else unknown, null. A project has a row at the cut when it has a row now or
-// such an event carries the setting, and reads priority_first through a null or a missing row.
-// STORED holds a row no event records, read after its last event: the present row. RECORDED holds
-// the same row and a later project.updated that carries priority_first: null before that event,
-// the event's from it on. BLANK holds the null row the create writes. CARRIED holds no row, and a
-// project.updated carries board_rank_alone. UNSET holds no row, and no event of it carries a
-// setting. Each is read off the table at the cut, and through deliveryrank.SettingColumn and
-// SettingJoin on projects, as every reader of the setting reads it.
-func TestTheProjectRankOrderAtACut(t *testing.T) {
-	w := newWorld(t)
-	made := when(t, "2026-11-10T00:00:00Z")
-	for _, key := range []string{"STORED", "RECORDED", "BLANK", "CARRIED", "UNSET"} {
-		w.project(key, "carol", made)
-	}
-	// No route writes a setting, so it is stored in SQL with no event.
-	w.exec(`insert into project_rank_orders (project_key, rank_order)
-		values ('STORED', 'board_rank_alone'), ('RECORDED', 'board_rank_alone'), ('BLANK', null)`)
-	w.event(projectOwned("RECORDED"), "project.updated", alice, map[string]any{
-		"key": "RECORDED", "rank_order": "priority_first",
-	}, when(t, "2026-12-02T00:00:00Z"))
-	w.event(projectOwned("CARRIED"), "project.updated", alice, map[string]any{
-		"key": "CARRIED", "rank_order": "board_rank_alone",
-	}, when(t, "2026-11-20T00:00:00Z"))
-
-	for _, row := range []struct {
-		project, cut string
-		// stored is the project's row of project_rank_orders at the cut, "null" for a null value
-		// and none where it is empty, and reads what SettingColumn answers for the project there.
-		stored []string
-		reads  deliveryrank.Setting
-	}{
-		{"STORED", "2026-12-01T00:00:00Z", []string{"board_rank_alone"}, deliveryrank.BoardRankAlone},
-		{"RECORDED", "2026-12-01T00:00:00Z", []string{"null"}, deliveryrank.PriorityFirst},
-		{"RECORDED", "2026-12-02T00:00:00Z", []string{"priority_first"}, deliveryrank.PriorityFirst},
-		{"BLANK", "2026-12-02T00:00:00Z", []string{"null"}, deliveryrank.PriorityFirst},
-		{"CARRIED", "2026-12-02T00:00:00Z", []string{"board_rank_alone"}, deliveryrank.BoardRankAlone},
-		{"UNSET", "2026-12-02T00:00:00Z", nil, deliveryrank.PriorityFirst},
-	} {
-		t.Run(row.project+" at "+row.cut, func(t *testing.T) {
-			ctx := atCut(t, row.cut)
-			rows, err := w.database.Pool.Query(ctx, `select rank_order from project_rank_orders where project_key = $1`, row.project)
-			if err != nil {
-				t.Fatalf("read the project's row of project_rank_orders at the cut: %v", err)
-			}
-			values, err := pgx.CollectRows(rows, pgx.RowTo[*string])
-			if err != nil {
-				t.Fatalf("read the project's row of project_rank_orders at the cut: %v", err)
-			}
-			stored := make([]string, len(values))
-			for index, value := range values {
-				stored[index] = deref(value)
-			}
-			if !slices.Equal(stored, row.stored) {
-				t.Errorf("project_rank_orders at the cut holds %v for the project, want %v", stored, row.stored)
-			}
-			var setting deliveryrank.Setting
-			if err := w.database.Pool.QueryRow(ctx, `select `+deliveryrank.SettingColumn+` from projects p`+deliveryrank.SettingJoin+`
-				where p.key = $1`, row.project).Scan(&setting); err != nil {
-				t.Fatalf("read the project's setting at the cut: %v", err)
-			}
-			if setting != row.reads {
-				t.Errorf("the project reads %s at the cut, want %s", setting, row.reads)
-			}
-		})
-	}
-}
-
 func deref(value *string) string {
 	if value == nil {
 		return "null"
@@ -1119,6 +1051,123 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 			_, seen := names[later.ID]
 			if exists := !when(t, row.cut).Before(later.CreatedAt); seen != exists {
 				t.Errorf("the document made at %s is in the shadow: %t, want %t", later.CreatedAt, seen, exists)
+			}
+		})
+	}
+}
+
+// At a cut, an artifact's kept count of versions, read as model.KeptVersionCount reads it, counts
+// the versions the artifact held at or before the cut, not the present count and not the highest
+// version number: a cut between two saves answers the count then, a document with no version yet
+// at the cut answers 0, and a sparse version sequence (versions 1 and 3) answers 2 rather than 3.
+// The present artifact_version_counts holds each document's count, which the triggers stored, and
+// at every cut its shadow answers no row (noRowAtAnyCut), so the read counts the versions of the
+// artifact_versions shadow.
+func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T08:30:00Z")
+	key := "ASVC-1"
+	w.project("ASVC", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASVC", 1, "Version counts at a cut", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+
+	insertArtifact := func(slug, name string, created time.Time) string {
+		t.Helper()
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ($1, 'ASVC', $2, $3, 'doc', $4, $5) returning id::text`,
+			key, slug, name, w.encode(alice), created).Scan(&id); err != nil {
+			t.Fatalf("insert artifact %s: %v", slug, err)
+		}
+		return id
+	}
+	insertVersion := func(artifactID string, number int, at time.Time) {
+		t.Helper()
+		w.exec(`
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			values ($1, $2, $3, $4, $5)`,
+			artifactID, number, fmt.Sprintf("# Version %d\n", number), w.encode([]model.Actor{alice}), at)
+	}
+
+	notes := insertArtifact("notes", "notes.md", made)
+	insertVersion(notes, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(notes, 2, when(t, "2026-11-10T10:00:00Z"))
+	insertVersion(notes, 3, when(t, "2026-11-10T12:00:00Z"))
+
+	sparse := insertArtifact("sparse", "sparse.md", made)
+	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
+
+	// keptCount is model.KeptVersionCount for each artifact of the issue.
+	const keptCount = `select artifacts.id::text, ` + model.KeptVersionCount + ` from artifacts where artifacts.issue_key = $1`
+	var stored int
+	if err := w.database.Pool.QueryRow(ctx, `
+		select count(*) from artifact_version_counts
+		where (artifact_id = $1 and version_count = 3) or (artifact_id = $2 and version_count = 2)`, notes, sparse).Scan(&stored); err != nil {
+		t.Fatalf("read the present artifact_version_counts: %v", err)
+	}
+	if stored != 2 {
+		t.Fatalf("the present artifact_version_counts holds %d of the two rows the triggers store (notes 3, sparse 2), want both", stored)
+	}
+
+	for _, row := range []struct {
+		cut        string
+		wantNotes  int
+		wantSparse int
+	}{
+		{"2026-11-10T08:45:00Z", 0, 0},
+		{"2026-11-10T09:30:00Z", 1, 1},
+		{"2026-11-10T10:30:00Z", 2, 1},
+		{"2026-11-10T11:30:00Z", 2, 2},
+		{"2026-11-10T13:00:00Z", 3, 2},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			var kept int
+			if err := w.database.Pool.QueryRow(atCut(t, row.cut), `select count(*) from artifact_version_counts`).Scan(&kept); err != nil {
+				t.Fatalf("count artifact_version_counts at cut %s: %v", row.cut, err)
+			}
+			if kept != 0 {
+				t.Errorf("artifact_version_counts at cut %s answers %d rows, want none", row.cut, kept)
+			}
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), keptCount, key)
+			if err != nil {
+				t.Fatalf("query the kept version count at cut %s: %v", row.cut, err)
+			}
+			defer rows.Close()
+			counts := map[string]*int{}
+			for rows.Next() {
+				var id string
+				var count *int
+				if err := rows.Scan(&id, &count); err != nil {
+					t.Fatalf("scan the kept version count at cut %s: %v", row.cut, err)
+				}
+				counts[id] = count
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the kept version counts at cut %s: %v", row.cut, err)
+			}
+			for label, check := range map[string]struct {
+				id   string
+				want int
+			}{
+				"notes":  {notes, row.wantNotes},
+				"sparse": {sparse, row.wantSparse},
+			} {
+				got, seen := counts[check.id]
+				if !seen {
+					t.Errorf("%s (%s) absent at cut %s", label, check.id, row.cut)
+					continue
+				}
+				if got == nil {
+					t.Errorf("%s version_count at cut %s = nil, want %d", label, row.cut, check.want)
+					continue
+				}
+				if *got != check.want {
+					t.Errorf("%s version_count at cut %s = %d, want %d", label, row.cut, *got, check.want)
+				}
 			}
 		})
 	}

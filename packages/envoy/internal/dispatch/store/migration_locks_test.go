@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,17 +17,17 @@ import (
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration files and SHA-256 digests from testdata/older_migrations.txt, selects every
-// embedded migration whose file name is absent from that file or whose digest differs from it,
-// but for the one correction of comments alone it names below, and applies each selected
-// migration in version order over a fresh store that ran every other embedded migration, as a
-// deployed database of the older release meets them as pending. It
-// reads from pg_locks every lock each migration's connection holds on a table or view that
+// up-migration identities from testdata/older_migrations.txt and body digests from
+// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
+// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
+// embedded migration in version order over that fixture, keeping SQL rewrites under the same
+// lock checks as new versions. It reads from pg_locks every lock each migration's connection
+// holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold. The held list is this test's own rule. Each of this change's migrations
 // has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The two
+// selected set without an edit to this test and is held to the held-list check. The three
 // restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
 // because a sample of the production database's locks found graph_edges with no holder in 66.5% of
 // samples, with gaps up to 9.2 s.
@@ -35,6 +36,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
+	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
 
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -54,6 +56,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if _, ok := embeddedByName[name]; !ok {
 			t.Fatalf("testdata/older_migrations.txt names %s, which migrations/ does not hold", name)
 		}
+		if _, ok := olderBodies[name]; !ok {
+			t.Fatalf("testdata/older_migration_bodies.txt has no body digest of %s, which testdata/older_migrations.txt names", name)
+		}
+	}
+	if extra := len(olderBodies) - len(older); extra != 0 {
+		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
 	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
@@ -63,10 +71,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// file's replaces line (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
 	// the file with the rest rather than selecting it: selected, it would be missing from the
 	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
-	// deploys. Only the reviewed corrected text, afterMergeStatesCorrected, is taken so; any other
-	// text of the file is selected as every changed file is.
+	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
+	// listed identity and whose body is the listed one; a text of the file whose body changed would
+	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
-	afterMergeStatesCorrected := pgmigrate.Identity{Name: afterMergeStatesListed.Name, Checksum: "052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
 	}
@@ -75,14 +83,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if _, err := pgmigrate.Reconcile([]pgmigrate.Migration{afterMergeStates}, []pgmigrate.Recorded{olderRow}); err != nil {
 		t.Fatalf("the runner refuses a database that applied %s against %s: %v", afterMergeStatesListed, afterMergeStates.Identity(), err)
 	}
+	if !olderFixtureKeeps(afterMergeStates, older, olderBodies) {
+		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
+	}
 
 	// allMigrations is in version order, so pending keeps that order.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
-		oldSum, ok := older[m.Name]
-		if ok && (oldSum == m.Checksum || m.Identity() == afterMergeStatesCorrected) {
+		if olderFixtureKeeps(m, older, olderBodies) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
@@ -124,6 +134,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_tuples": {"RowExclusiveLock"},
 		},
 		storeClassRestatement: {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
+		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		lastRestatement: {
@@ -482,6 +495,188 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 		older[name] = sum
 	}
 	return older
+}
+
+// olderFixtureKeeps requires both an accepted historical name-and-checksum identity and the
+// same body digest. Replaces alone also accepts SQL rewrites, which the lock test must check.
+func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]string) bool {
+	oldSum, ok := older[m.Name]
+	oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
+	return ok && (oldIdentity == m.Identity() || slices.Contains(m.Replaces, oldIdentity)) &&
+		migrationBodyChecksum(m.SQL) == olderBodies[m.Name]
+}
+
+// migrationBodyChecksum removes only initial blank lines and ordinary whole-line -- comments.
+// It retains pgmigrate: directives and every byte after the preamble, including internal comments
+// and quoted contents. WithoutComments and Statements treat outer dollar quotes as SQL bodies
+// and can erase literal differences, so neither is suitable here. The companion fixture's header
+// records the same algorithm for regeneration from the verified historical files.
+func migrationBodyChecksum(text string) string {
+	const sqlSpace = " \t\r\v\f"
+	var directives strings.Builder
+	for text != "" {
+		line, rest, newline := strings.Cut(text, "\n")
+		// A CR before the line's final byte can expose SQL after a -- comment.
+		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
+			break
+		}
+		trimmed := strings.Trim(line, sqlSpace)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+			break
+		}
+		if strings.HasPrefix(strings.Trim(strings.TrimPrefix(trimmed, "--"), sqlSpace), "pgmigrate:") {
+			directives.WriteString(line)
+			if newline {
+				directives.WriteByte('\n')
+			}
+		}
+		text = rest
+	}
+	if directives.Len() == 0 {
+		return pgmigrate.Checksum([]byte(text))
+	}
+	directives.WriteString(text)
+	return pgmigrate.Checksum([]byte(directives.String()))
+}
+
+// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
+// loading edited migration files without a database.
+func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name string
+		// old is the older release's file of the version, "" where it held none.
+		old string
+		// now is this change's file, given the replaces line that declares old's identity.
+		now func(accepting string) string
+		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
+		kept bool
+	}{
+		{
+			name: "20260101000001_unchanged.up.sql",
+			old:  "-- Creates the table.\ncreate table unchanged (id int);\n",
+			now:  func(string) string { return "-- Creates the table.\ncreate table unchanged (id int);\n" },
+			kept: true,
+		},
+		{
+			name: "20260101000002_header_edit.up.sql",
+			old:  "-- Creates the table.\ncreate table header_edit (id int);\n",
+			now: func(accepting string) string {
+				return "\n-- Creates the table the reader reads.\n" + accepting + "\ncreate table header_edit (id int);\n"
+			},
+			kept: true,
+		},
+		{
+			// Its replaces line names a text the older release did not hold.
+			name: "20260101000003_wrong_identity.up.sql",
+			old:  "-- Creates the table.\ncreate table wrong_identity (id int);\n",
+			now: func(string) string {
+				return "-- Creates the table the reader reads.\n" +
+					"-- replaces: 20260101000003_wrong_identity.up.sql sha256:" + pgmigrate.Checksum([]byte("another text")) + "\n" +
+					"create table wrong_identity (id int);\n"
+			},
+		},
+		{
+			name: "20260101000004_rewrite.up.sql",
+			old:  "create table rewrite (id int);\n",
+			now:  func(accepting string) string { return accepting + "create table rewrite (id bigint);\n" },
+		},
+		{
+			// A comment after the preamble is part of the SQL.
+			name: "20260101000005_inner_comment.up.sql",
+			old:  "create table inner_comment (\n  id int -- the key\n);\n",
+			now: func(accepting string) string {
+				return accepting + "create table inner_comment (\n  id int -- the row's key\n);\n"
+			},
+		},
+		{
+			name: "20260101000006_dollar_quote.up.sql",
+			old:  "select $x$-- old$x$;",
+			now:  func(accepting string) string { return accepting + "select $x$-- new$x$;" },
+		},
+		{
+			name: "20260101000007_string_space.up.sql",
+			old:  "select 'a b';",
+			now:  func(accepting string) string { return accepting + "select 'a  b';" },
+		},
+		{
+			name: "20260101000008_identifier_space.up.sql",
+			old:  `create table "a b" (id int);`,
+			now:  func(accepting string) string { return accepting + `create table "a  b" (id int);` },
+		},
+		{
+			name: "20260101000009_directive_added.up.sql",
+			old:  "create index concurrently x on y(z);",
+			now: func(accepting string) string {
+				return "-- pgmigrate:non-transactional\n" + accepting + "create index concurrently x on y(z);"
+			},
+		},
+		{
+			// The directive is part of both bodies, and the comments after it are the preamble's.
+			name: "20260101000010_directive_header_edit.up.sql",
+			old:  "-- pgmigrate:non-transactional\n-- Builds the index.\ncreate index concurrently x on y(z);",
+			now: func(accepting string) string {
+				return "-- pgmigrate:non-transactional\n-- Builds the index the reader needs.\n" + accepting +
+					"create index concurrently x on y(z);"
+			},
+			kept: true,
+		},
+		{
+			name: "20260101000011_new_version.up.sql",
+			now:  func(string) string { return "create table new_version (id int);\n" },
+		},
+		{
+			// A matching checksum under another name is not the manifest's full identity.
+			name: "20260101000012_wrong_name.up.sql",
+			old:  "create table wrong_name (id int);\n",
+			now: func(accepting string) string {
+				return strings.Replace(accepting, "_wrong_name.up.sql", "_other_name.up.sql", 1) +
+					"create table wrong_name (id int);\n"
+			},
+		},
+		{
+			// The unchanged old SQL follows the extra SQL, so dropping the CR line hides the rewrite.
+			name: "20260101000013_cr_header_sql.up.sql",
+			old:  "select 1;\n",
+			now: func(accepting string) string {
+				return accepting + "-- header\ralter table projects add column example text;\nselect 1;\n"
+			},
+		},
+		{
+			name: "20260101000014_crlf_header_edit.up.sql",
+			old:  "-- Original header.\r\nselect 1;\n",
+			now: func(accepting string) string {
+				return accepting + "\r\n-- Edited header.\r\nselect 1;\n"
+			},
+			kept: true,
+		},
+	}
+
+	files := fstest.MapFS{}
+	older := map[string]string{}
+	olderBodies := map[string]string{}
+	kept := map[string]bool{}
+	for _, row := range rows {
+		oldIdentity := pgmigrate.Identity{Name: row.name, Checksum: pgmigrate.Checksum([]byte(row.old))}
+		files["migrations/"+row.name] = &fstest.MapFile{Data: []byte(row.now("-- replaces: " + oldIdentity.String() + "\n"))}
+		if row.old != "" {
+			older[row.name] = oldIdentity.Checksum
+			olderBodies[row.name] = migrationBodyChecksum(row.old)
+		}
+		kept[row.name] = row.kept
+	}
+	migrations, err := pgmigrate.LoadBuilt(files, "migrations")
+	if err != nil {
+		t.Fatalf("load the edited files: %v", err)
+	}
+	if len(migrations) != len(rows) {
+		t.Fatalf("loaded %d migrations of %d files", len(migrations), len(rows))
+	}
+	for _, m := range migrations {
+		if got := olderFixtureKeeps(m, older, olderBodies); got != kept[m.Name] {
+			t.Errorf("the fixture keeps %s: %v, want %v", m.Name, got, kept[m.Name])
+		}
+	}
 }
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.

@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261206095645_priority_members_order_index.up.sql sha256:785d3aec9ec3ba844fb68e27329900a9a21853c0b3f22eadc1fdfbf5b59e061b
 -- 20261206095645_priority_members_order_index.up.sql
 --
 -- The index a page of one priority's issue list reads: `priority_members_order` on
@@ -35,6 +36,22 @@
 -- SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on (20261206010103 gives the same
 -- reason for issues). A failed build leaves an INVALID index of this name on priority_members,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- The cutover requires all three fills done: membership, fields and order. Its statement
+-- (api/priority_page.go, priorityPageQuery) serves GET /api/v1/issues?advances=<id> with no other
+-- keys but open, limit, offset and after, paged or complete, and GET /api/v2/issues' offset pages
+-- of the same request (priorityPageRequest).
+-- A page joins issues for its keys alone after reading limit plus one entries, and counts
+-- total from the same priority's index entries. On the corpus of production's counts the first
+-- and next pages of 200 of the largest priority's open issues each read 201 entries without a
+-- sort, under custom and generic plans, and total fetched no heap row
+-- (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
+-- Other request shapes, and these listings until the fills are done, use the general listing
+-- (TestAPriorityPageAnswersAsTheGeneralListing). That fallback answers no next_after even when
+-- more rows follow; callers page by total, limit and offset. A cursor page answers offset 0,
+-- because its issues follow the cursor's row rather than an offset.
+-- graphcensus.CensusPriorityMembers compares rank and created_at beside the seven stored fields.
+-- A rollback leaves the columns, functions, trigger and index, kept right by either build's writes.
 create index concurrently if not exists priority_members_order on priority_members (
     priority_id,
     (case status

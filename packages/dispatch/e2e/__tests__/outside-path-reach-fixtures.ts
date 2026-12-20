@@ -49,8 +49,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../scripts/shell-quote";
 import type { Answers, Seen } from "./outside-path-reach-origin";
 
