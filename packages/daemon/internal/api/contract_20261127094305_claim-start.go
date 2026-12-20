@@ -44,7 +44,7 @@ package api
 // caller below it is served without (shapeAnswer). It changed what two answers mean, and a caller
 // below it is served each as before (answersAsBefore): no `phaseNotRestarted` for a start that
 // waits for a slot (waitNamed), and the refusal itself, as the error it was, for a start refused
-// after the forget (refusedAfterTheForget), because its `legion` tool description reads an empty
+// after the forget (serveRecoveryStart), because its `legion` tool description reads an empty
 // answer as a start that ran. The earlier answer of a start under way is served to every caller:
 // its shape is the one it was, and holding it back would keep the caller waiting past its own
 // timeout.

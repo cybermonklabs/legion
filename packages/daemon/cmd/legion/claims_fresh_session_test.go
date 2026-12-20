@@ -73,7 +73,7 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 // claim's line alone.
 //
 // The claim is a phase worker's, since that is the only claim the daemon writes this answer for:
-// an architect is never started through a phase at all (api's freshSession).
+// an architect is never started through a phase at all (api's restartWorkedPhase).
 func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testing.T) {
 	t.Parallel()
 	const implementerClaim = legionclaim.Token("legion-legion-legion-209-implementer")

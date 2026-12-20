@@ -352,7 +352,8 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 // A compaction whose take the rule refuses asked Oh My Pi nothing and sent the claim nothing, so
 // it is told apart from a compaction that ran and was refused: its caller answers a failure rather
 // than report a compaction that did not run, which carries the claim's task with it (api's
-// compact). A take whose write the rule owes is a compaction that ran, and its end sends the task.
+// compactEffect). A take whose write the rule owes is a compaction that ran, and its end sends the
+// task.
 func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
 	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
@@ -452,7 +453,7 @@ func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 // has no connection to ask through, which is no refusal of the claim's state — the state takes a
 // compaction — so it answers the take that did not happen, and its caller reports the one
 // failure it is rather than reading the claim's state for a cause that state does not hold
-// (api's compact).
+// (api's compactEffect).
 func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -480,7 +481,7 @@ func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
 // A compaction whose end the store would not write is told apart from one that was refused: Oh
 // My Pi compacted the session, the write that gives the claim back failed, and the task the
 // claim owes is unsent. Answered as a compaction that did not run, it would tell its caller the
-// claim was back and its task had gone again (api's compact).
+// claim was back and its task had gone again (api's compactEffect).
 func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -600,7 +601,7 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 // and a suspension that reaches such a claim lands where it arrives on it (holdSuspension).
 // It is memory, so it is no answer for a recovery door: a restart forgets it, and both doors
 // read the process itself at the moment of the request instead (ReadProcess, api's
-// refuseWorkingClaim). What ends this window is a launch, raised by the next report of that
+// recoveryWorkingRefusal). What ends this window is a launch, raised by the next report of that
 // process or by the fresh session that stops the claim and starts it again.
 //
 // This case was TestAParkedRelaunchRefusedAtItsTurnRecordsNothingThatTellsItFromATurn, which
@@ -1173,7 +1174,8 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 // take that did not happen: that launch lets the process go at its turn, so nothing is asked of
 // its session, nothing is written and nothing is sent. The claim is left exactly where the
 // request found it — idle, holding the task it owes, its run of provider errors still at the
-// notice — and its caller answers the one failure it is (api's compact, 409 COMPACTION_FAILED).
+// notice — and its caller answers the one failure it is (api's compactEffect,
+// 409 COMPACTION_FAILED).
 func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1371,7 +1373,7 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 //
 // It is refused in that state, as every other action refuses a held claim, so the api door
 // answers the hold once for both recoveries rather than writing a second sentence of its own
-// (RefusedError, api's refuseState and refuseHeldSuspension).
+// (RefusedError, api's compactStateRefusal and makeHeldSuspensionRefusal).
 func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -195,7 +195,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	// directory for every backend the configuration names (the daemon's resolveClaude), and this
 	// pod has no Claude Code to resolve. The role is put on that backend once the daemon is up,
 	// because the refusal under test reads that map and nothing else for such a role (api's
-	// compact, over Options.Backend, which the daemon fills from roleBackends: the plan of the
+	// compactEffect, over Options.Backend, which the daemon fills from roleBackends: the plan of the
 	// claim's issue first, then config.Config.BackendFor); the alternative
 	// would put some other binary on a real resolver's path and claim it is Claude Code. The
 	// map is written after the boot that read it because a Config's WorkerBackends is a map and
@@ -810,8 +810,8 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	// The operator's door names a claim by its token, and this deployment launches no controller
 	// of its own (`controller: operator`, config.ControllerLaunchOperator, which is what the
 	// fixture boots with), so the daemon supervises no claim by the controller's token and the
-	// route answers that rather than freshSession's NOT_THE_CONTROLLER. Both ways the controller
-	// takes no fresh session.
+	// route answers that rather than freshSessionEffect's NOT_THE_CONTROLLER. Both ways the
+	// controller takes no fresh session.
 	status, body := r.d.request(http.MethodPost,
 		"/legion/v1/operator/claims/"+string(claim.ControllerToken(r.project))+"/retry",
 		api.RetryRequest{FreshSession: true}, true)
@@ -1330,8 +1330,8 @@ func (r *claimCompactionLive) compactAnswer(whose string, status int, body []byt
 
 // refusedThroughBothDoors drives one operation at one claim through both of its doors and holds
 // that each is refused with the same status, the same code and the same sentence: the effect and
-// its refusals are one piece of the daemon, and only the authentication differs (api's compact
-// and freshSession).
+// its refusals are one piece of the daemon, and only the authentication differs (api's
+// compactEffect and freshSessionEffect).
 func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPair, token claim.Token,
 	issue string, role claim.Role, status int, code string, phrases ...string) {
 	r.t.Helper()

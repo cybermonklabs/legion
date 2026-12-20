@@ -552,7 +552,7 @@ func printReleasedNames(w io.Writer, answer []byte) error {
 // claimsCompact compacts --claim's Oh My Pi session with a handoff and has the daemon send the
 // claim whatever task it owes again: what a claim whose provider keeps refusing its session
 // reaches for before a fresh session, since the session, its workspace and everything the worker
-// knows of its issue stay where they are (api's compact).
+// knows of its issue stay where they are (api's compactEffect).
 //
 // The request is bounded by the command's --wait, one minute by default, as every `legion claims`
 // request is, and the daemon goes on with a compaction that outlasts it: the handoff is a model

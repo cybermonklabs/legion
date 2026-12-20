@@ -19,7 +19,7 @@ import (
 // nothing else, since what it does next it reads in the state.
 type FreshSessionResponse struct {
 	// PhaseNotRestarted is what this request did to the claim that no reader of the claim can
-	// tell, which is one of four things and never two (freshSession):
+	// tell, which is one of four things and never two (freshSessionEffect):
 	//
 	//   - the claim is back in a new session owing no task, and the workflow refused the
 	//     restart that would have handed it one, or moved the issue to awaiting_children in its
@@ -50,7 +50,7 @@ type FreshSessionResponse struct {
 }
 
 // The refusals both recoveries write themselves, which all four doors give word for word
-// (freshSession, compact).
+// (freshSessionEffect, compactEffect).
 const (
 	// claimInATurn: cutting a running turn off would lose the turn that may be the one ending
 	// the run of provider errors, so both recoveries refuse a claim stored working whose
@@ -59,13 +59,14 @@ const (
 	// other claim the read decides: a read that could not be made says nothing of a turn, and
 	// the code says one is running (claimUnsettled). A claim stored working that a suspension
 	// is held over takes this code as well: it is stored working, as a claim in a turn is, and
-	// what differs is the sentence (refuseHeldSuspension). So does one that read finds running
+	// what differs is the sentence (makeHeldSuspensionRefusal). So does one that read finds running
 	// and that is no longer working after it, as when the read gave it back from a compaction a
 	// false death dropped: the read found the process running, which is the case the contract
 	// gives this code to, and what differs is the sentence (recoveryWorkingRefusal).
 	// The claim stored working that read finds no process behind takes it at neither door: the
 	// fresh session starts such a claim again, and the compaction names that door in the code of
-	// a claim with no session to compact (freshSession, claimNotRunning, refuseState).
+	// a claim with no session to compact (freshSessionEffect, claimNotRunning,
+	// compactStateRefusal).
 	claimInATurn = "CLAIM_IN_A_TURN"
 	// claimUnsettled: a claim between states has no settled agent for either recovery to act on
 	// — one queued, one with a launch in flight, and one stored working under a launch the wake
@@ -76,12 +77,12 @@ const (
 	// A claim stored working that the read at the request could not settle takes it too: one
 	// whose process the runtime would not answer for, one that records no process for a read to
 	// be made of, and one that moved between the fresh session's suspension and the read made
-	// again after it (recoveryWorkingRefusal, movedClaimRefusal). Each
-	// has no state the daemon can act on, and none is read as a turn the daemon did not find.
+	// again after it (recoveryWorkingRefusal, suspensionWorkingRefusal, recoveryMovedRefusal).
+	// Each has no state the daemon can act on, and none is read as a turn the daemon did not find.
 	// A claim a suspension is held over that is not stored working takes it too: the hold is
 	// held for a launch that has not reached ready and the claim has no settled agent either,
 	// which is the code such a claim was refused with before the hold was read at all
-	// (refuseHeldSuspension).
+	// (makeHeldSuspensionRefusal).
 	claimUnsettled = "CLAIM_UNSETTLED"
 )
 
@@ -89,8 +90,8 @@ const (
 // stored working that the read at the request could not settle — its process unanswered for,
 // no process recorded, or the claim moved under the request — a claim between states, and a
 // claim a suspension is held over. The two COMPACTION_FAILED answers whose claim was not given
-// back end this way too (compact). The ones that send the caller to another operation instead do
-// not: a claim that runs nothing — one that is stopped, and one stored working that the
+// back end this way too (compactEffect). The ones that send the caller to another operation instead
+// do not: a claim that runs nothing — one that is stopped, and one stored working that the
 // compaction's read finds no process behind — and the project's own controller are named what
 // starts them again (claimNotRunning, NOT_THE_CONTROLLER, startsAgainName), and a Claude Code
 // claim is named the fresh session (claimNotOnOmp). A refusal says what the claim is doing
@@ -112,7 +113,7 @@ const freshSessionReason = "a fresh session was asked for"
 // it suspends first (agentRunning), a registered one among them, the stopped claim it starts
 // where it stands (startsAgain), which is retired where an operator stopped it, and the claim
 // stored working that the read of its process at the request finds nothing behind
-// (storedWorking, refuseWorkingClaim). That last one is named by what the read found and not
+// (storedWorking, recoveryWorkingRefusal). That last one is named by what the read found and not
 // by the state alone, because the state alone is true of a claim in a turn as well, which the
 // operation does not reach. liveStates is the first of those three sets alone (agentRunning).
 var freshSessionOp = agentAction{
@@ -123,7 +124,7 @@ var freshSessionOp = agentAction{
 	liveStates:  "registered, ready or idle",
 }
 
-// claimFreshSession is the agent door's fresh session (freshSession). The effect is the
+// claimFreshSession is the agent door's fresh session (freshSessionEffect). The effect is the
 // operator's own, and so are its refusals; only the authentication differs (agentDoor), and the
 // suspension and the resume it runs are the controller's, so it is refused an agent the
 // operator's own suspension holds (SUSPENDED_BY_OPERATOR). Its log line says which of the three
@@ -201,7 +202,7 @@ func (s *server) serveFreshRecovery(w http.ResponseWriter, r *http.Request, m *s
 
 // heldForItsFailedLaunches is whether c, as view publishes it, is a launch its machine holds for
 // its failed launches over no process (supervise.WakeLaunchHeld): the one
-// launching claim a fresh session reaches (freshSession).
+// launching claim a fresh session reaches (freshSessionEffect).
 func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
 	return c.State == supervise.StateLaunching && c.Locator == nil &&
 		view.WakeWaiting != nil && view.WakeWaiting.Kind == supervise.WakeLaunchHeld
@@ -258,7 +259,7 @@ func makeHeldSuspensionRefusal(token claim.Token, state supervise.ClaimState, ro
 // TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn). Both recoveries read
 // it before anything else of a claim stored working, because the launch owns the process it
 // waits over: its turn lets that process go and starts the next, so what a read of that
-// process found would decide nothing (refuseWorkingClaim). The machine says the same from its
+// process found would decide nothing (recoveryWorkingRefusal). The machine says the same from its
 // own side — a read asked of such a claim is not made at all
 // (supervise.Machine.ReadProcess, supervise.ProcessReplacedByLaunch).
 //
@@ -282,14 +283,14 @@ func relaunchWaits(view supervise.ClaimView) bool {
 // than suspending it first: suspended, failed and retired, the states the forget acts on bar the
 // queued one (supervise's onForgetSession rows). What starts the agent again differs by state —
 // a resume for one whose claim is suspended, the retry for one whose claim is failed or retired,
-// which a resume is refused for (supervise's onResume and onAskedRetry rows) — and freshSession
-// picks between the two.
+// which a resume is refused for (supervise's onResume and onAskedRetry rows) — and
+// freshSessionEffect picks between the two.
 func startsAgain(state supervise.ClaimState) bool {
 	return state == supervise.StateSuspended || supervise.FailedOrRetired(state)
 }
 
 // agentRunning is whether a claim runs an agent that is in no turn: one registered, ready or
-// idle. It is the set the fresh session suspends at once (suspendForFreshSession), where a claim
+// idle. It is the set the fresh session suspends at once (suspendFreshEffect), where a claim
 // whose launch has not registered yet is refused rather than waited for, because its suspension
 // is one the machine would hold for the agent it is still waiting for (supervise's
 // holdSuspendUntilReady) and this operation has none held. A compaction takes a narrower set,
@@ -301,7 +302,7 @@ func agentRunning(state supervise.ClaimState) bool {
 // storedWorking is whether the claim's record says working, which is the whole of what it
 // checks: every claim in a turn passes it, as the claim no process stands behind does. The
 // fresh session reaches only the second of those, and it tells the two apart by the read of
-// the claim's process made at the request, never by the record (refuseWorkingClaim,
+// the claim's process made at the request, never by the record (recoveryWorkingRefusal,
 // supervise.Machine.ReadProcess), so this names no more than the state that read is made of.
 // It stands beside agentRunning and startsAgain because the sentence the operation gives of
 // what it reaches is built from all three (freshSessionOp,
@@ -390,7 +391,7 @@ func (s *server) readsTheStopAsAFailure(r *http.Request) (placement, bool) {
 // is below claimStartContract. Such a caller is answered as the daemon answered before that
 // contract (dispatch://INFRA-5649 R3): no phaseNotRestarted for a start that waits for its
 // issue's admission slot (waitNamed), and the refusal itself, as the error it was, for a start
-// refused after a fresh session left the claim's session behind (refusedAfterTheForget). The
+// refused after a fresh session left the claim's session behind (serveRecoveryStart). The
 // `legion` tool description of a plugin below claimStartContract says that an empty answer means
 // the start ran and that phaseNotRestarted names a claim that runs, so a controller reading
 // either new answer would read a start that has not happened. The decision follows restore, as
@@ -414,7 +415,7 @@ func (s *server) waitNamed(r *http.Request, token claim.Token, sentence string) 
 
 // servedAsBefore writes the one Info line of a claim's start answered to a caller below
 // claimStartContract as the daemon answered before it, naming what that caller was served in
-// place of the newer answer, with the fields refusedAfterTheStop's line names.
+// place of the newer answer, with the fields serveFreshRecovery's line names.
 func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token, served string) {
 	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr, "pod", at.pod,
 		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,

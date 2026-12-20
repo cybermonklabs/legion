@@ -64,7 +64,7 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 // freshSessionDoor is one of the two ways a fresh session is asked for: the operator's
 // `legion claims retry --fresh-session`, which names the claim by its token, and the
 // controller's fresh_session, which names it by its issue and role and carries a controller
-// grant. One effect stands behind both (api's freshSession), so every case runs through both.
+// grant. One effect stands behind both (api's freshSessionEffect), so every case runs through both.
 // by is who asks through the door, which decides the suspensions it is refused at the door
 // itself (wantHeldRefusal). stated is the header the request carries beside the door's own
 // credential, such as the contract a caller states (pluginContractHeader), and nil for a request
@@ -98,8 +98,8 @@ func freshSessionDoors() []freshSessionDoor {
 
 // wantHeldRefusal holds the answer this door gave the fresh session of token's agent, over which
 // a suspension by heldBy is held, to the refusal it gives such an agent: the held suspension's
-// own, code and message (refuseHeldSuspension), except where the suspension outranks the door's
-// caller. The agent door refuses the controller the operator's suspension, held or landed,
+// own, code and message (makeHeldSuspensionRefusal), except where the suspension outranks the
+// door's caller. The agent door refuses the controller the operator's suspension, held or landed,
 // before the fresh session reads anything of the claim (agentDoor, SUSPENDED_BY_OPERATOR), and
 // nothing outranks the operator.
 func (d freshSessionDoor) wantHeldRefusal(t *testing.T, recorder *httptest.ResponseRecorder, token claim.Token,
@@ -851,9 +851,10 @@ func TestAFreshSessionOfAReadyClaimUnderAHeldSuspensionIsRefused(t *testing.T) {
 
 // turnStartingStop is a daemon that is not stopping, and the one seam a test has for starting a
 // turn in the instant the fresh session's suspend races: the suspend asks Options.Stopping
-// whether the daemon is stopping (api's stopped) on the statement between freshSession's read of
-// the claim's state and the machine's lock, and nothing else either door runs asks it at all. The
-// first question starts the turn and then answers that the daemon runs on, so the suspension
+// whether the daemon is stopping (api's stopRefusal) on the statement between
+// freshSessionEffect's read of the claim's state and the machine's lock, and nothing else either
+// door runs asks it at all.
+// The first question starts the turn and then answers that the daemon runs on, so the suspension
 // reaches a machine whose claim is working. Production code knows nothing of it, and the check on
 // the route's own decision keeps it honest: a question asked before the suspend began its
 // decision is one from somewhere else, and the test fails rather than proving the wrong gap.
@@ -993,7 +994,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 // A fresh session is refused for a claim no launch has registered yet: its suspension would be
 // held for the agent it is still waiting for, and the request would answer long after the claim
 // moved on. The refusal says the claim is launching and which states a fresh session does
-// reach, and names no moment the launch will bring (api's freshSession, askAgainLater).
+// reach, and names no moment the launch will bring (api's freshSessionEffect, askAgainLater).
 func TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
@@ -1234,7 +1235,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 // that refusal in `phaseNotRestarted`.
 //
 // The daemon writes one Info line for the caller it served that failure, and no line for the
-// caller it served the 200 (api's refusedAfterTheStop). The line names the caller's address, its
+// caller it served the 200 (api's serveFreshRecovery). The line names the caller's address, its
 // pod, which is empty for a caller its header placed, the contract the decision followed, the
 // contract the daemon declares, the claim, the step and what was served.
 //

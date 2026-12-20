@@ -237,7 +237,7 @@ func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
 // The refusal of a claim a suspension is held over names the asking door's own live states,
 // over every state the hold can find the claim in. The fresh session's are three and the
 // compaction's two, so one sentence shared by both doors is short by `registered` at one of
-// them, which is the fault this test exists to catch (refuseHeldSuspension). The states are
+// them, which is the fault this test exists to catch (makeHeldSuspensionRefusal). The states are
 // read off the rendered sentence by clause, so the check holds whatever the wording around
 // them is, and the code each state takes is asserted with them, since the sentence changed and
 // the code did not.
@@ -247,7 +247,7 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	for _, door := range reachDoors() {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
 			// The fresh session refuses the project's own controller at its door, so no
-			// controller claim ever reads its held-suspension refusal (freshSession's
+			// controller claim ever reads its held-suspension refusal (freshSessionEffect's
 			// NOT_THE_CONTROLLER).
 			if role == claim.RoleController && door.op.name == freshSessionOp.name {
 				continue

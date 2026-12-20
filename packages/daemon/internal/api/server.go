@@ -1010,11 +1010,13 @@ func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string)
 	return true
 }
 
-// stopRefusal is that refusal's sentence, and empty while the daemon runs: one caller writes it
-// as its own answer (stopped), and the others hand it back for a caller that answers something
-// else around it: the recovery effects' refusal (compactEffect, suspendFreshEffect,
-// startUnderWayContext), and restartWorkedPhase, whose fresh session started the claim and reports
-// only that nothing restarted its phase. The log line is written here, so a request refused by the
+// stopRefusal is that refusal's sentence, and empty while the daemon runs. stopped writes it as its
+// own 503 answer, and every other caller hands it back up, where it is answered as a 503 as well
+// (the callers of startUnderWayContext, and the recovery effects' Refusal: compactEffect,
+// suspendFreshEffect, retryStartEffect), except where a fresh session has already changed the
+// claim: one that left the claim's session behind names it in its 200's note
+// (startRefusedAfterForget), and one that started the claim names it as why nothing restarted the
+// claim's phase (restartWorkedPhase). The log line is written here, so a request refused by the
 // stop is logged once whichever caller gives it.
 func (s *server) stopRefusal(request string) string {
 	if s.stopping.Err() == nil {
@@ -1026,9 +1028,10 @@ func (s *server) stopRefusal(request string) string {
 
 // refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
 // paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
+// start — a resume or a retry the controller asks for, the operator's resume, retry, spawn or
+// delivery — waits for the resume, and nothing of the claim changes. The compaction and the fresh
+// session meet the same refusal in the recovery effects (compactEffect, freshSessionEffect, through
+// pauseRefusal). The pause flag decides (pause.Service.Paused), as it decides every launch the
 // machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
 // suspension, an issue's status and the daemon's own status are not turns, and no caller of this
 // asks of them. A claim of another project's issue, which the operator's spawn makes under the
@@ -1042,10 +1045,11 @@ func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, requ
 }
 
 // refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
-// saying what of the request the pause holds, and reports whether it answered. It is the one
-// writer of that refusal: refusedWhilePaused's for a claim, and the controller's request for an
-// issue's pod update round (issuePodUpdate), whose round would ask each role of the pod for a turn
-// and replace the pod under them. The sentence says the project is paused and what lifts the
+// saying what of the request the pause holds, and reports whether it answered. It writes that
+// refusal for refusedWhilePaused's claims and for the controller's request for an issue's pod
+// update round (issuePodUpdate), whose round would ask each role of the pod for a turn and replace
+// the pod under them; the recovery effects build the same body (pauseRefusal), which
+// writeRecoveryRefusal writes. The sentence says the project is paused and what lifts the
 // refusal: the project's resume, named as the controller's `resume` operation of its `legion`
 // tool and the operator's `legion project resume` (pauseLifts), so a caller that asked for an
 // agent's resume or retry meaning the project's learns which operation that is. logArgs name what

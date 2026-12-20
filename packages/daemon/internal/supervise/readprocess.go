@@ -32,7 +32,7 @@ const (
 	// ProcessNotRecorded is no read having been made because the claim records no process: it
 	// has none for the runtime to be asked about. It is not an answer about any process, and the
 	// record is all the caller has of the claim it is given for (ReadProcess, api's
-	// refuseWorkingClaim).
+	// recoveryWorkingRefusal).
 	ProcessNotRecorded ProcessRead = "not recorded"
 	// ProcessReplacedByLaunch is no read having been made because a launch the wake pacing parks
 	// waits over the process the claim records: that launch's turn lets the process go and
@@ -101,13 +101,13 @@ const processReadBound = 5 * time.Second
 // The give-back is the compaction's end, owed since the false death and made where the death is
 // found false, and it does not meet what a door does next: the doors act only on a read that
 // found the process gone, and refuse a process found running with the code CLAIM_IN_A_TURN (api's
-// refuseWorkingClaim) — a claim still stored working after this read as a claim in a turn (api's
-// refuseInATurn), and one no longer working after it, as this give-back can leave it, with a
-// sentence that says the claim is no longer stored working and names the state it is in (api's
-// refuseNoLongerWorking) — so no caller acts on the claim this give-back left.
+// recoveryWorkingRefusal) — a claim still stored working after this read as a claim in a turn
+// (api's recoveryWorkingRefusal), and one no longer working after it, as this give-back can leave
+// it, with a sentence that says the claim is no longer stored working and names the state it is in
+// (api's recoveryWorkingRefusal) — so no caller acts on the claim this give-back left.
 //
 // The read is not the refusal a caller gives on its answer (dispatch://INFRA-3161 R3): that
-// refusal stops, suspends, forgets, takes back and starts nothing (api's refuseWorkingClaim).
+// refusal stops, suspends, forgets, takes back and starts nothing (api's recoveryWorkingRefusal).
 // Nothing else is judged: no death, no displacement, no repoint, and no relaunch or timer but the
 // ones the compaction's end makes in the give-back (compactionOver). What the answer means is the
 // caller's — the recovery it is read for suspends the claim and starts it again — and a read that

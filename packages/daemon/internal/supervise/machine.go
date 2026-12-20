@@ -598,7 +598,7 @@ type Claim struct {
 	// for a caller outside the machine: a restart forgets it and leaves the same claim reading
 	// plain working, which is why both recovery doors read the process itself at the moment of
 	// the request instead, and that read records here as the sweep's own report does
-	// (ReadProcess, reportedProcess, api's refuseWorkingClaim). Two windows leave such a claim,
+	// (ReadProcess, reportedProcess, api's recoveryWorkingRefusal). Two windows leave such a claim,
 	// each of them a verdict of gone and then a step that wrote nothing of the claim:
 	//
 	//   - the take-back of the turn the dead process was running, which the store would not
@@ -651,9 +651,9 @@ type Claim struct {
 	// death walks the claim to the deaths limit and fails the worker for one dead process, in the
 	// very window the claim is waiting to be relaunched out of — the window both recovery doors
 	// reach it in, the fresh session by stopping it and starting it again (api's
-	// refuseWorkingClaim, freshSession). Every write of it is made where the decision it records
-	// is made, because the windows that leave such a claim are the windows where nothing else
-	// writes the claim at all: died writes the charge with the count it charged, an end from
+	// recoveryWorkingRefusal, freshSessionEffect). Every write of it is made where the decision it
+	// records is made, because the windows that leave such a claim are the windows where nothing
+	// else writes the claim at all: died writes the charge with the count it charged, an end from
 	// outside the pod writes it with its typed record (endedFromOutside, EndedWork.FromOutside),
 	// and the report that finds the process running again writes the clear (judge,
 	// reportedProcess). The read a recovery makes of the process records what it finds as such a
@@ -7031,10 +7031,10 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // It puts the claim's run of provider-error turns back to zero as well (Claim.ProviderErrorRun).
 // The run counts the turns one session had refused in a row, and the new session has had none, so
 // the project's controller can be told again if the new one goes the same way — which is what makes
-// a fresh session a recovery the controller can repeat (api's freshSession). Without it a claim
-// that was told once would never be told again until a turn of it ended with no error at all. The
-// session's own profile and its run of ended launches go with it too (Claim.SessionRun): the new
-// session has no transcript profile, ended no launch and finished no turn.
+// a fresh session a recovery the controller can repeat (api's freshSessionEffect). Without it a
+// claim that was told once would never be told again until a turn of it ended with no error at all.
+// The session's own profile and its run of ended launches go with it too (Claim.SessionRun): the
+// new session has no transcript profile, ended no launch and finished no turn.
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned

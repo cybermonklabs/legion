@@ -51,7 +51,7 @@ type CompactResponse struct {
 // carries every reason the operation has and no model's essay.
 const reasonBound = 200
 
-// The refusals the compaction writes itself, which both doors give word for word (compact).
+// The refusals the compaction writes itself, which both doors give word for word (compactEffect).
 const (
 	// claimNotRunning: no agent runs behind the claim, so there is no session to compact, and
 	// what starts the agent again is what reaches it — fresh_session for a workflow role, the
@@ -59,8 +59,8 @@ const (
 	// and the holder's resume for an agent a suspension outranking the caller holds
 	// (holdSentences). Two claims take it: one that is suspended, failed or retired, and one
 	// stored working that the read of its process at the request finds nothing behind, which
-	// runs no agent either however the record reads (refuseState, refuseWorkingClaim). The
-	// project's own controller in that second window is named the operator's suspend and
+	// runs no agent either however the record reads (compactStateRefusal, recoveryWorkingRefusal).
+	// The project's own controller in that second window is named the operator's suspend and
 	// resume instead, since its keeper ends a controller turn only past
 	// controller_turn_bound_minutes (compactDeadControllerRefusal).
 	claimNotRunning = "CLAIM_NOT_RUNNING"
@@ -85,17 +85,17 @@ const compactInstructions = "Write the summary as text. " +
 // compactOp is the compaction in the words its own refusals name it by, which both of its doors
 // give: the role `controller` the controller's door may not name (claimCompact), the claim in a
 // turn, in which Oh My Pi refuses the handoff a compaction asks for, and the states a compaction
-// does reach (refuseState). Those states are the two the machine itself takes a compaction in,
-// which is all a compaction reaches live, so reaches and liveStates name the same pair here where
-// the fresh session's differ (supervise.TakesCompaction, agentAction). The type is every agent
-// action's own (agentAction, freshsession.go).
+// does reach (compactStateRefusal). Those states are the two the machine itself takes a compaction
+// in, which is all a compaction reaches live, so reaches and liveStates name the same pair here
+// where the fresh session's differ (supervise.TakesCompaction, agentAction). The type is every
+// agent action's own (agentAction, freshsession.go).
 //
 // It is the one action the agent door lets the controller past a suspension that outranks
 // it (controllerPassesHold): a compaction stops, takes over and lifts no suspension, so the
 // operator's suspension is no refusal of it. An agent that suspension holds is answered by the
 // compaction's own refusals of its claim as it stands: a landed one runs no session to compact,
-// and a held one is the held suspension's refusal (refuseState, refuseHeldSuspension). Each of
-// them names the operator's resume as what starts that agent again, since the controller's
+// and a held one is the held suspension's refusal (compactStateRefusal, makeHeldSuspensionRefusal).
+// Each of them names the operator's resume as what starts that agent again, since the controller's
 // fresh session would be refused that suspension at the door (holdSentences).
 var compactOp = agentAction{
 	name:                 "a compaction",
@@ -106,9 +106,9 @@ var compactOp = agentAction{
 	liveStates:           "ready or idle",
 }
 
-// claimCompact is the agent door's compaction (compact). The effect is the operator's own, and so
-// are its refusals and its answer; only the authentication differs (agentDoor), which lets the
-// controller past the operator's suspension (compactOp).
+// claimCompact is the agent door's compaction (compactEffect). The effect is the operator's own,
+// and so are its refusals and its answer; only the authentication differs (agentDoor), which lets
+// the controller past the operator's suspension (compactOp).
 func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.agentDoor(w, r, compactOp)
 	if !ok {
@@ -191,12 +191,12 @@ func compactDeadControllerRefusal(token claim.Token) *Refusal {
 const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
 // controllerKeeperName is what starts the project's own controller again, in the words the
-// fresh session's own refusal of the controller gives it (freshSession). It names the one state
-// the keeper does not start, because the keeper's resume is the rule's: a controller an operator
-// suspended stands until that operator resumes it, and a refusal that named the keeper alone
-// would leave the operator waiting on a resume that never comes (the daemon's controllerKeeper,
-// supervise.Claim.RuleHolds). The keeper launches a queued controller, resumes one the daemon
-// suspended, and retries one that failed or retired.
+// fresh session's own refusal of the controller gives it (freshSessionEffect). It names the one
+// state the keeper does not start, because the keeper's resume is the rule's: a controller an
+// operator suspended stands until that operator resumes it, and a refusal that named the keeper
+// alone would leave the operator waiting on a resume that never comes (the daemon's
+// controllerKeeper, supervise.Claim.RuleHolds). The keeper launches a queued controller, resumes
+// one the daemon suspended, and retries one that failed or retired.
 const controllerKeeperName = "the daemon's controller keeper (whose resume an operator's own suspension holds)"
 
 // startsAgainName is what a refusal names as starting the claim again once its process is gone —
@@ -204,9 +204,9 @@ const controllerKeeperName = "the daemon's controller keeper (whose resume an op
 // Every workflow role's is the fresh session, which reaches all three of those states
 // (freshSessionOp). The project's own controller's is the daemon's controller keeper: the fresh
 // session refuses every controller, since stopping its process and starting it again is its
-// keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the fresh session is
-// sent to a door that refuses it. Only the compaction's refusals have a controller to answer,
-// because the compaction is the one of the two recoveries that reaches it (compact).
+// keeper's alone (freshSessionEffect's NOT_THE_CONTROLLER), so a controller sent to the fresh
+// session is sent to a door that refuses it. Only the compaction's refusals have a controller to
+// answer, because the compaction is the one of the two recoveries that reaches it (compactEffect).
 func startsAgainName(role claim.Role) string {
 	if role == claim.RoleController {
 		return controllerKeeperName

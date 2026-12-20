@@ -905,7 +905,7 @@ const DaemonAPIFirstFloor = 293
 // that issue, the effect `legion claims retry --fresh-session` runs for an operator: the claim
 // leaves the session it recorded behind and starts again in a new one, which also puts its run
 // of provider-error turns back to zero. One effect stands behind both doors (api's
-// freshSession), and it reaches a claim whose agent is registered, ready or idle and one that
+// freshSessionEffect), and it reaches a claim whose agent is registered, ready or idle and one that
 // is suspended, failed or retired, where the plain retry reaches only a claim that failed and
 // one an operator stopped, which `legion claims stop` retires. Its answer
 // (`api.FreshSessionResponse`), and the `api.OperatorClaim` the

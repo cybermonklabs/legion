@@ -759,7 +759,7 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 // had refused in a row, and the session the claim is about to start has had none. Without the
 // reset a claim whose run was handed on once (Deps.ProviderErrorRunReached) could never be handed
 // on again until a turn of it ended with no error at all — and the fresh session the controller
-// starts for it (api's freshSession) is what makes the second notice worth having.
+// starts for it (api's freshSessionEffect) is what makes the second notice worth having.
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)

@@ -229,7 +229,7 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 // rather than being held (holdSuspension): there is no turn to cut off and no process to protect,
 // and held instead it would wait for a turn that never ends. This is the suspension the fresh
 // session posts, which may not be held at all (RequestSuspend.NeverHold, api's
-// suspendForFreshSession): refused here, the claim it is asked over would have no door left.
+// suspendFreshEffect): refused here, the claim it is asked over would have no door left.
 //
 // What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
 // letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim

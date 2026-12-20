@@ -262,7 +262,7 @@ func operatorLifts(token claim.Token) string {
 }
 
 // operatorHeldCompactionRefusal is the compaction's refusal of an agent the operator's suspension
-// is held over, asked by the controller (api's refuseHeldSuspension).
+// is held over, asked by the controller (api's makeHeldSuspensionRefusal).
 func operatorHeldCompactionRefusal(token claim.Token) string {
 	return string(token) + " has a suspension held over it, and a compaction reaches no agent a suspension waits over, whatever state it is in; " +
 		operatorLifts(token)
@@ -342,8 +342,9 @@ func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
 // SUSPENDED_BY_OPERATOR at the door: the answer sends the controller to the operator rather than to
 // a door that refuses it (api's holdSentences).
 //
-// The negative control is refuseState with no hold read (a nil hold for refuseNotRunning and
-// refuseHeldSuspension): both rows then name fresh_session as what starts the agent again.
+// The negative control is compactStateRefusal with no hold read (a nil hold for
+// compactNotRunningRefusal and makeHeldSuspensionRefusal): both rows then name fresh_session as
+// what starts the agent again.
 func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T) {
 	t.Run("landed", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})

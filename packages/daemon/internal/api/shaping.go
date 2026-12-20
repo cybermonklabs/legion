@@ -908,7 +908,7 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 // says that the number beside it is restore, the contract the caller states or else the lowest
 // its pod records, and not strip, the contract it states or else its pod's highest, which a key
 // follows (contractsFor). The line of a fresh session served the failure contract 103 gave
-// carries it too, since that decision follows restore as a value strip does (refusedAfterTheStop).
+// carries it too, since that decision follows restore as a value strip does (serveFreshRecovery).
 const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
 
 // droppedStrandedState, droppedWaitAnswer, droppedLineKind, droppedCapabilitySource,

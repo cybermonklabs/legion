@@ -662,9 +662,9 @@ type RequestReady struct {
 // claim whose state moved under it — into a turn (holdSuspension), or into a launch that has not
 // registered (holdSuspendUntilReady) — refuses it with a *RefusedError naming that state, and
 // records nothing: no hold, no timer, no write. Without it the hold would stop the agent at the
-// turn's end, behind an answer that told the caller its request did nothing (api's freshSession).
-// Every other suspension leaves it false and is held as above: the outbox retries its rows until
-// the claim answers nil, and `legion claims suspend` waits the hold out.
+// turn's end, behind an answer that told the caller its request did nothing (api's
+// freshSessionEffect). Every other suspension leaves it false and is held as above: the outbox
+// retries its rows until the claim answers nil, and `legion claims suspend` waits the hold out.
 //
 // Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
 // dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
@@ -722,7 +722,7 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
 // and every resume names it (askedBy): SuspendedByOperator for the operator, through its own
-// resume and its fresh session (api's resumeEvent, freshSession), whose resume lifts every
+// resume and its fresh session (api's resumeEvent, freshSessionEffect), whose resume lifts every
 // suspension, whoever placed it; and SuspendedByController for the project's controller, through
 // its own `legion` tool (api's resumeAgent), whose resume lifts every suspension but the
 // operator's own and is refused that one (Claim.HeldAgainst: ErrOperatorHolds), since the

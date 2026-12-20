@@ -515,7 +515,7 @@ func TestASuspensionAskedAgainAfterARestartRunsWhenTheShimFindsTheTurnOver(t *te
 
 // A suspension that may not be held (RequestSuspend.NeverHold) is refused outright when it finds
 // the agent in a turn, and records nothing. The fresh session posts its suspend that way (api's
-// suspendForFreshSession): it reads the claim in no turn, and a turn that starts before the
+// suspendFreshEffect): it reads the claim in no turn, and a turn that starts before the
 // request reaches the lock makes it refuse the caller. Held instead, the claim would be stopped
 // and suspended by the operator when that turn ended, behind an answer that had told the caller
 // nothing happened at all.
