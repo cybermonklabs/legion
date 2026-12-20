@@ -109,7 +109,7 @@ func (st *stepping) returnLacking() {
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			if aTaskVerifies(s0.Tasks) {
-				st.waitVerifying(ii)
+				continue // planted fault (INFRA-3570 control, not for merge): the hold records no wait
 			} else {
 				st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
 			}
