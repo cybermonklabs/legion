@@ -168,9 +168,17 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 	if view.Source != cievents.WindowSourceLane || view.Failed["build"] != "failure" || view.Generation != last {
 		t.Errorf("the view of #7 at its head = %+v; want source %q, build failed, generation %d", view, cievents.WindowSourceLane, last)
 	}
-	var rows, journal int
-	if err := r.pool.QueryRow(ctx, `select (select count(*) from pull_request_window_checks), (select count(*) from merge_window_events
-		where kind = 'check_run' and source_id = '803' and number = 7 and head = $1 and event_at = '2026-12-19T05:01:00Z')`, headA).Scan(&rows, &journal); err != nil {
+	// The journal row is written after the view, in the same step of the batch, so wait for it too.
+	journal := testwait.Until(t, "run 803's journal row", func() (int, bool) {
+		var n int
+		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_events
+			where kind = 'check_run' and source_id = '803' and number = 7 and head = $1 and event_at = '2026-12-19T05:01:00Z'`, headA).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n, n > 0
+	})
+	var rows int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_checks`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 || journal != 1 {
