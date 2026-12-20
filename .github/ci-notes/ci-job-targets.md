@@ -9,7 +9,7 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
 Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
-Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output.
+Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
 ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
 
 ```
@@ -185,6 +185,7 @@ That leg's part is empty: `ci-leg.sh restores`, its first step after the downloa
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
 A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
@@ -223,6 +224,8 @@ The `targets` step reads the validator's route output and `inputs.job`, not anot
 Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
+`.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
+Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;

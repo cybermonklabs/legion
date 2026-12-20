@@ -146,7 +146,8 @@ from ci_log_command import emit  # noqa: E402
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
 # selection needs, never more than this: 12, 15 and 7, the fixed counts every run took before the
-# count followed the selection.
+# count followed the selection. .github/scripts/ci-route.test.sh counts the jobs each route starts
+# at them.
 JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 7)}
 # A leg's share of estimated test work: ten minutes, developing-ci's bar for a pull-request job,
 # so a leg's tests end near that bar while its setup (about four minutes, run 49459588372) stays a

@@ -42,6 +42,32 @@ type actionStep struct {
 	Uses  string            `yaml:"uses"`
 }
 
+// buildLines is the whole script of the step build: agent-secrets from cmd/cipher and ci-report,
+// each named by its own -o, since cmd/cipher's base name is not its binary's.
+var buildLines = []string{
+	`go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
+	`go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
+}
+
+// reportCommand is the command line of the step report: ci-report under agent-secrets
+// result-grant, so the reporter and each dispatch command it runs hold the airlock's placeholder
+// and no Dispatch credential.
+const reportCommand = `"$RUNNER_TEMP/dispatch-results/bin/agent-secrets" result-grant -- "$RUNNER_TEMP/dispatch-results/bin/ci-report" --dir .dispatch/spec --job "$JOB" --report "$REPORT" --project "$PROJECT" --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts"`
+
+// reportScript is the whole script of the step report: reportCommand, every line it prints to the
+// log through descriptor 3, and each line but agent-secrets' mask line to
+// $RUNNER_TEMP/dispatch-results.jsonl.
+const reportScript = `{ ` + reportCommand + ` | tee /dev/fd/3 | sed '/^::add-mask::/d' > "$RUNNER_TEMP/dispatch-results.jsonl"; } 3>&1` + "\n"
+
+// reportEnv is the whole environment the step report sets: the inputs, so no input is text of its
+// script, and the identity agent-secrets trades.
+var reportEnv = map[string]string{
+	"REPORT":                         "${{ inputs.report }}",
+	"PROJECT":                        "${{ inputs.project }}",
+	"JOB":                            "${{ inputs.job }}",
+	"AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
+}
+
 // placeholder is the result grant's placeholder that the fake agent-secrets gives its command.
 const placeholder = "envoy-placeholder-results-test-7f3a"
 
@@ -168,6 +194,19 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	if len(action.Inputs) != 3 {
 		t.Errorf("the action has inputs %v, want report, project and job alone", slices.Sorted(maps.Keys(action.Inputs)))
 	}
+	// The text of each script and environment, whole: a step that ran anything else, or an input
+	// that reached a script as its text, would be another action. The runs below show what the
+	// text does, and say so on their own when a text check fails.
+	if got := strings.Split(strings.TrimSuffix(build.Run, "\n"), "\n"); !slices.Equal(got, buildLines) || len(build.Env) != 0 {
+		t.Errorf("step build runs %q with environment %v, want exactly %q and no environment of its own", got, build.Env, buildLines)
+	}
+	if report.Run != reportScript {
+		t.Errorf("step report runs\n%s\nwant\n%s", report.Run, reportScript)
+	}
+	if !maps.Equal(report.Env, reportEnv) {
+		t.Errorf("step report sets the environment %v, want %v", report.Env, reportEnv)
+	}
+
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
 	fakes := t.TempDir()

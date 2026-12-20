@@ -180,7 +180,8 @@
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
 # CI runs it through .github/scripts/graph-checks.sh, once in each run that selects tests (the last
 # step of test-arm64 leg 1, or the targets job on a release or another named dispatch), after
-# Bazel is set up for its queries.
+# Bazel is set up for its queries, and its tests as
+# //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -145,6 +145,24 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
+    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    tool_harness_test(
+        name = "check_image_trigger_paths_test",
+        src = "check-image-trigger-paths.test.sh",
+        data = [
+            "check-image-trigger-paths.sh",
+            "ci-log-command",
+            "ci_log_command.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//bazel:bazel_patterns.py",
+            "//bazel:tree-aggregates.sh",
+            "//bazel/go:defs.bzl",
+        ],
+        tools = _PYYAML,
+    )
+
     # Job test-arm64: the image build input check. Its cases run each fixture's Bun builds with the
     # declared Bun.
     tool_harness_test(
@@ -164,19 +182,34 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the CI image mirror, over a stand-in crane.
+    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
+    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
+    # every file of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
+    # it reads in every file of CI's reach.
+    tool_harness_test(
+        name = "check_ci_images_test",
+        src = "check-ci-images.test.sh",
+        data = [
+            "check-ci-images.sh",
+            "test-lib.sh",
+        ] + _CI_IMAGES_PACKAGE_DATA,
+        tools = _PYYAML,
+    )
+
+    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
+    # above does: every Dockerfile directory and the build workflow, and runs the check's package
+    # mode, which reads the pins of every file of CI's reach.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
-            "ci-log-command",
-            "ci-log-command.sh",
+            "check-ci-images.sh",
             "ci-log-guard.sh",
-            "ci_images.py",
-            "ci_log_command.py",
             "mirror-ci-images.sh",
             "test-lib.sh",
-        ],
+        ] + _CI_IMAGES_PACKAGE_DATA,
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
@@ -228,17 +261,19 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the model tools installer's refusals before it fetches, and its Quint pairing
-    # check through the fetch helper. Cases link the installer into their trees.
+    # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
+    # trees.
     tool_harness_test(
         name = "check_ci_tools_test",
         src = "check-ci-tools.test.sh",
         data = [
+            "check-ci-tools.sh",
             "ci-log-command",
             "ci-log-command.sh",
             "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
+            "repo-paths.sh",
             "test-lib.sh",
             "//.github/actions/install-model-tools:install.sh",
         ],
@@ -351,6 +386,24 @@ def images_targets():
             "testcontainers_links.py",
         ],
         tags = ["no-sandbox"],
+    )
+
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
+    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
+    # own. Each fixture holds the check's two Python readers, as the checkout does.
+    harness_test(
+        name = "check_go_work_sum_test",
+        src = "check-go-work-sum.test.sh",
+        data = [
+            "check-go-work-sum.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
+            "shell_commands.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//packages/daemon:go.mod",
+        ],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,

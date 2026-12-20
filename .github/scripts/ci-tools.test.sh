@@ -50,12 +50,13 @@
 # do it, because curl reads its configuration file before the command line and the helper's own
 # bound would win. A CI runner sees neither, so the pinned ladder is what runs there.
 # That curl has a second job: before it appends the bound, it writes down the arguments it was
-# handed, one per line, and the cases below read that record: the ghcr-mirror case holds the pull
-# token out of every argument, and the redirect case holds the call that follows a blob redirect
-# to the pinned flags, the protocols it may use and the store's address alone. No case prints a
-# recorded argument, whether it passes or fails, though none should hold a credential: this
-# helper hands curl a token request's credential in a config on standard input (`-K -`) and a
-# blob's `Authorization: Bearer …` on standard input (`-H @-`).
+# handed, one per line, and the ladder case below reads the pinned flags off that record. Those
+# flags are the ladder ci_tools_curl holds every fetch to, and before that case no assertion
+# here or anywhere else held them to a shape, so an edit of one of them reached a runner unseen.
+# The case prints no recorded argument, whether it passes or fails, though none should hold a
+# credential: this helper hands curl a token request's credential in a config on standard input
+# (`-K -`) and a blob's `Authorization: Bearer …` on standard input (`-H @-`), and the ghcr-mirror
+# case below holds the second to that.
 #
 # THE MKTEMP ON THESE CASES' PATH: the write-error cases must name the file a fetch writes into,
 # and that file is a mktemp the helper makes under RUNNER_TEMP. Those cases put an mktemp of
@@ -455,7 +456,10 @@ tools:
     second_source: pulumi-releases
     second_url: https://releases.example.com/plugins/plugin-v8.0.0-linux-amd64.tar.gz
     second_member: ""
-    max_time: 7
+    # The one row whose bound is not the 7 every other row carries. The ladder case fetches
+    # this row after a row of 7 and holds the `--max-time` each call was handed to that row's
+    # own value, which is what shows the bound follows the row and is no constant.
+    max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
   # an archive that is no wheel. A third party fetches its primary bytes, as Bun's does.
   - name: tarmembered
@@ -654,6 +658,14 @@ pinned_ladder() {
   printf -- '%s\n' -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$1" -o
 }
 
+# whole_record <max_time> <url>: the eleven words ci_tools_curl hands curl for a row whose fetch
+# carries no argument of its own — those nine, then the temporary file the placeholder above
+# stands in for, then the URL the seam built.
+whole_record() {
+  pinned_ladder "$1"
+  printf '%s\n' "$RECORDED_TEMPORARY_FILE" "$2"
+}
+
 echo "case: github-release — the primary serves the bytes"
 origin primary-serves
 dest="$work/dest/primary-serves"
@@ -665,6 +677,38 @@ check "names the source that served them" \
 check "read the release asset" "$(is "$(asked_for "$log" "/github/")" true)"
 check "and read no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: the retry ladder every fetch is made under"
+# The flags of that one fetch are what ci_tools_curl pins, and .github/scripts/mirror-ci-tools.sh
+# fetches through the same function, so this holds the ladder both callers read bytes under. The
+# fetch below serves the row from its release asset, so it makes one call and the record is the
+# primary's own. The bound is read off the row rather than written here, so the assertion follows
+# the manifest.
+origin curl-ladder
+dest="$work/dest/curl-ladder"
+run ci_tools_fetch tarred "$dest"
+ladder=$(recorded_ladder)
+check "the fetch exits 0, so the record is that primary's own call" "$(is "$status" 0)"
+run ci_tools_field tarred max_time
+bound=$out
+# Eleven words, because the tenth is the temporary file a mktemp of this run named and the
+# eleventh is the URL the seam built from the row's own `primary`. The record is held whole, with
+# that one unpredictable word standing in for itself, so that a changed flag, a changed bound, a
+# changed URL and a word appended anywhere — after the URL as well — each fail here.
+check "the whole record is the pinned ladder with the row's own bound, this run's temporary file and the URL the seam built" \
+  "$(is "$ladder" "$(whole_record "$bound" "$base/$ASSET_PATH")")"
+dest="$work/dest/curl-ladder-other-bound"
+run ci_tools_fetch plugin "$dest"
+other_ladder=$(recorded_ladder)
+check "a second row, whose bound the manifest writes another value of, exits 0 too" \
+  "$(is "$status" 0)"
+run ci_tools_field plugin max_time
+other_bound=$out
+check "that row's bound is another than the first row's" \
+  "$(is "$(is "$other_bound" "$bound")" false)"
+check "and its record carries that bound and that row's own URL, so --max-time follows the row" \
+  "$(is "$other_ladder" "$(whole_record "$other_bound" "$base/$PLUGIN_ASSET_PATH")")"
+check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses
@@ -969,6 +1013,27 @@ check "the release asset was asked for" \
   "$(is "$(asked_for "$log" "/github/")" true)"
 check "and the second source was never read" "$(is "$(asked_for "$log" "/ghcr/")" false)"
 check "nothing is at the destination" "$(nothing_at "$dest")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: github-release — a primary that does not serve the bytes still reads the second source"
+# The control for the four cases above: the fall-through is narrowed to curl's write error and
+# not removed. This primary answers 404 — curl exit 22, which says something about that address
+# and nothing about this run — so the copy is read and serves the row, exactly as before that
+# one exit was told apart.
+origin primary-404-falls-through
+rm -- "$root/$ASSET_PATH"
+dest="$work/dest/primary-404-falls-through"
+run ci_tools_fetch tarred "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "says the primary did not serve them, and goes on" \
+  "$(contains "$out" '^ci-tools: tarred: github-release did not serve the bytes (curl exit 22); trying the second source$')"
+check "the second source served them" \
+  "$(contains "$out" "^ci-tools: tarred: ghcr-mirror served the bytes, sha256 $TARRED$")"
+check "the blob the digest names was read" \
+  "$(is "$(asked_for "$log" "/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$TARRED")" true)"
+check "and no write error of this run was claimed" \
+  "$(is "$(contains "$out" 'this run could not write')" false)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a row whose primary bytes a third party fetches"

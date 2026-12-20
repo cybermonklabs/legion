@@ -272,7 +272,7 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test, and a file of CI's
 # reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode (//.github/scripts, families/images.bzl).
+# package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [

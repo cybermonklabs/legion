@@ -61,7 +61,7 @@ A test runner that a step starts clears `CI_LOG_STEP_TOKEN_FILE`, `CI_LOG_STEP_S
 
 ## The workflow boundary harnesses
 
-The Bazel test `//.github/scripts:check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
+The Bazel test `//.github/scripts:check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 64,000-byte and 45-call limits at their boundaries, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
 It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.

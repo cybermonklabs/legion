@@ -211,7 +211,7 @@
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
-# .github/scripts/check-ci-images.sh. No harness tests it.
+# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
 ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

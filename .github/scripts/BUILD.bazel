@@ -17,8 +17,8 @@ load(":families/workflow_checks.bzl", "workflow_checks_targets")
 # file calls: a target added to one family changes that family's file alone. Each target is still
 # a target of this package (//.github/scripts:<name>).
 #
-# Not a target, and named in bazel/test-inventory.sh's EXCLUDED with the reason:
-# daemon-api-contract-merge-order.test.sh.
+# Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
+# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh.
 
 browser_targets()
 
@@ -117,7 +117,9 @@ exports_files(
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",
         "dispatch-browser-wait-for-store.sh",
+        "edited-migrations-base.sh",
         "fetch-ci-tool.sh",
+        "fetch-main-history.sh",
         "gh-read.sh",
         # ci-leg.sh prepare runs its real Runner.Worker case on a test leg's shell.
         "gh-read.test.sh",

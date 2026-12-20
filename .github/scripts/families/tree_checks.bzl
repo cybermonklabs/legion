@@ -118,6 +118,30 @@ def tree_checks_targets():
         env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
+    # Job test-arm64: the plugin-name check.
+    harness_test(
+        name = "check_plugin_names_test",
+        src = "check-plugin-names.test.sh",
+        data = [
+            "check-plugin-names.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the kept-for-one-release list check.
+    harness_test(
+        name = "check_kept_for_one_release_test",
+        src = "check-kept-for-one-release.test.sh",
+        data = [
+            "check-kept-for-one-release.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
     # app's own TypeScript.
     harness_test(
@@ -144,6 +168,40 @@ def tree_checks_targets():
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
+        ],
+    )
+
+    # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
+    # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
+    # install's inputs, and runs its Biome.
+    bun_script_test(
+        name = "check_biome_tree_test",
+        command = [
+            "bash",
+            ".github/scripts/check-biome-tree.test.sh",
+        ],
+        data = [
+            "check-biome-tree.sh",
+            "check-biome-tree.test.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "test-lib.sh",
+        ],
+        directory = "",
+    )
+
+    # Job test-arm64: the daemon API contract number check.
+    harness_test(
+        name = "check_daemon_api_contract_test",
+        src = "check-daemon-api-contract.test.sh",
+        data = [
+            "check-daemon-api-contract.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "ci_log_command.py",
+            "fetch-main-history.sh",
+            "test-lib.sh",
         ],
     )
 

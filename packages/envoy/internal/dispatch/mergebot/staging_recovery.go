@@ -90,7 +90,8 @@ func lostStagingRunner(job RunJob) bool {
 // Each is a step the bot's push run of ci.yaml runs, in ci.yaml or a workflow it calls, that
 // prepares the runner, its tools, caches, images or service, reads what the run already
 // selected, or uploads evidence earlier steps wrote: its failure comes from outside the members'
-// change.
+// change. ci-route.test.sh (StagingSetupSteps) places every step that push run runs here or in its
+// own work, the runner's own steps included.
 var stagingSetupSteps = [...]string{
 	// GitHub's own steps: it starts a job's services in Initialize containers, logging in to their
 	// image registry there, stops them in Stop containers and cleans the runner in Complete job.

@@ -218,9 +218,13 @@ exports_files(
 )
 
 # .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
-# job names.
+# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
+# run runs.
 # keep
 exports_files(
-    ["ready.go"],
+    [
+        "ready.go",
+        "staging_recovery.go",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
