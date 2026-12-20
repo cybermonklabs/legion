@@ -2314,8 +2314,13 @@ function resolvedAssignmentPieces(reading: Reading, name: string): string[] | un
       literal = "";
       // For ${x:-default}, also extract from the default
       const exp = token.expansion;
-      if (exp.Type === "ParamExp" && exp.Exp && [":-", "-"].includes(String(exp.Exp.Op))) {
-        const word = child(exp.Exp, "Word");
+      const expExp = child(exp, "Exp");
+      if (
+        exp.Type === "ParamExp" &&
+        expExp !== undefined &&
+        [":-", "-"].includes(String(expExp.Op))
+      ) {
+        const word = child(expExp, "Word");
         if (word !== undefined) {
           let defLiteral = "";
           for (const defToken of tokens(word)) {
@@ -3709,6 +3714,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
+        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

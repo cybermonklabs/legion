@@ -188,16 +188,34 @@ describe("host_tool", () => {
     expect(run.stderr).toContain(named);
     expect(existsSync(join(dir, "shim-ran"))).toBe(false);
   });
+
+  test("a shim whose mise answers with another shim fails naming it, and runs neither", () => {
+    const dir = directories();
+    const name = "host-tools-shim-answer-probe";
+    const mise = standInMise(dir, { [name]: join(dir, "answers", name) });
+    shim(join(dir, "answers"), name, mise);
+    shim(join(dir, "shims"), name, mise);
+    const run = sourced(`host_tool ${name}`, `${join(dir, "shims")}:${systemPath}`, dir);
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(name);
+    expect(existsSync(join(dir, "shim-ran"))).toBe(false);
+  });
 });
+
+/** A host_tools row's own programs: a bun in <dir>/bin, a tmux shim in <dir>/shims whose stand-in
+ *  mise names the row's own tmux, and the directory the row links into. */
+function linkRig() {
+  const dir = directories();
+  const bun = script(join(dir, "bin", "bun"), 'echo "stand-in bun"');
+  const real = script(join(dir, "installs", "tmux"), "echo real tmux");
+  shim(join(dir, "shims"), "tmux", standInMise(dir, { tmux: real }));
+  return { dir, bun, real, dest: join(dir, "host-bin") };
+}
 
 describe("host_tools", () => {
   test("links each name in the directory to the program itself and prints the directory", () => {
-    const dir = directories();
-    const bun = script(join(dir, "bin", "bun"), 'echo "stand-in bun"');
-    const real = script(join(dir, "installs", "tmux"), "echo real tmux");
-    const mise = standInMise(dir, { tmux: real });
-    shim(join(dir, "shims"), "tmux", mise);
-    const dest = join(dir, "host-bin");
+    const { dir, bun, real, dest } = linkRig();
     const run = sourced(
       `host_tools ${JSON.stringify(dest)} bun tmux`,
       `${join(dir, "bin")}:${join(dir, "shims")}:${systemPath}`,
@@ -209,14 +227,33 @@ describe("host_tools", () => {
   });
 
   test("a second run into the directory while it leads PATH links each name to the program", () => {
-    const dir = directories();
-    const bun = script(join(dir, "bin", "bun"), 'echo "stand-in bun"');
-    const real = script(join(dir, "installs", "tmux"), "echo real tmux");
-    const mise = standInMise(dir, { tmux: real });
-    shim(join(dir, "shims"), "tmux", mise);
-    const dest = join(dir, "host-bin");
+    const { dir, bun, real, dest } = linkRig();
     const link = `host_tools ${JSON.stringify(dest)} bun tmux`;
     const path = `${dest}:${join(dir, "bin")}:${join(dir, "shims")}:${systemPath}`;
+    expect(sourced(`${link}\n${link}\nbun\ntmux`, path, dir)).toEqual({
+      code: 0,
+      stdout: `${dest}\n${dest}\nstand-in bun\nreal tmux\n`,
+      stderr: "",
+    });
+    expect(readlinkSync(join(dest, "bun"))).toBe(bun);
+    expect(readlinkSync(join(dest, "tmux"))).toBe(real);
+  });
+
+  test("a second run passes over a link into the directory and a mise answer inside it", () => {
+    const { dir, bun, real, dest } = linkRig();
+    mkdirSync(join(dir, "aliases"));
+    symlinkSync(join(dest, "bun"), join(dir, "aliases", "bun"));
+    const innerMise = standInMise(join(dir, "inner"), { tmux: join(dest, "tmux") });
+    shim(join(dir, "inner-shims"), "tmux", innerMise);
+    const link = `host_tools ${JSON.stringify(dest)} bun tmux`;
+    const path = [
+      dest,
+      join(dir, "aliases"),
+      join(dir, "bin"),
+      join(dir, "inner-shims"),
+      join(dir, "shims"),
+      systemPath,
+    ].join(":");
     expect(sourced(`${link}\n${link}\nbun\ntmux`, path, dir)).toEqual({
       code: 0,
       stdout: `${dest}\n${dest}\nstand-in bun\nreal tmux\n`,
@@ -240,6 +277,21 @@ describe("host_tools", () => {
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain(join(dest, "bun"));
     expect(readdirSync(join(dest, "bun"))).toEqual([]);
+  });
+
+  test("a name that holds a / fails naming it, and links nothing", () => {
+    const dir = directories();
+    script(join(dir, "bun"), 'echo "stand-in bun"');
+    const dest = join(dir, "host-bin");
+    const run = sourced(
+      `cd ${JSON.stringify(dir)}\nhost_tools ${JSON.stringify(dest)} ./bun`,
+      systemPath,
+      dir
+    );
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("./bun");
+    expect(existsSync(join(dest, "bun"))).toBe(false);
   });
 
   test("a bare name on a relative PATH stays executable after cwd and HOME change", () => {
