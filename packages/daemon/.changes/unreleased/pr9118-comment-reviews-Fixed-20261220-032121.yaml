@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Under `review_on_github: comment`, three role texts describe the reviewer as its own text and
+  its task do: each review is a `COMMENT`, and the verdict of its completion decides the round.
+  The neutral-cleanup procedure in `roles/pod.md` returns a behaviour defect with the reviewer's
+  verdict `changes`, not with a request for changes. The reviewer's merge of the base onto a head
+  it approved writes the handoff, submits the `COMMENT` review with its footer, and then
+  completes, in that order. An architect's merge of a pull request that no merger merges counts
+  the reviewer's verdict `approve` at the exact head, and asks the reviewer to review the head,
+  not to approve it.
+time: 2026-12-20T03:21:21Z
+custom:
+  Issue: pr9118
