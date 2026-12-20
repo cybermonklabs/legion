@@ -323,7 +323,7 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	architectClaimOn(t, before, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: before, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 	id := noticeRowID(t, pool)
 	key := rowKey(t, pool, id)
@@ -351,7 +351,7 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 		t.Fatalf("a report under %s, row %d's id with another time, queued %v; want nothing: it is another store's row", other, id, got)
 	}
 	report("evt-own", key)
-	want := fmt.Sprintf(`LEGION-2 {"kind": "pr-blocked", "role": "architect", "reason": "review_round_cap", "resends": 1, "resend_of": %d}`, id)
+	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, id)
 	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != want {
 		t.Fatalf("a report under %s, the key of the publish made before the restart, queued %v; want %s", key, got, want)
 	}
@@ -432,7 +432,7 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 	key := rowKey(t, pool, row.ID)
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -463,7 +463,7 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 		from processed_events where source = 'outbox-notice-published' and event_id = $1`, key).Scan(&hours); err != nil {
 		t.Fatalf("read the kept key's age: %v", err)
 	}
-	want := fmt.Sprintf(`LEGION-2 {"kind": "pr-blocked", "role": "architect", "reason": "review_round_cap", "resends": 1, "resend_of": %d}`, row.ID)
+	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
 	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
 		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
 	}
