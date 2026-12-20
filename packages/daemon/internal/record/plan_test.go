@@ -85,6 +85,128 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	})
 }
 
+// INFRA-6532, a contract the progress proof reads of a version: a task a version adds holds no joined
+// head and no joined inputs. Only a join writes them, together (SetJoinedHeads), and the version's
+// write of a task writes neither, whatever the version's task carries (PutPlan's insert): a new task
+// reads both empty, and a task the version keeps keeps the join it held. c is given with a stale join
+// of its own, which the write leaves out.
+func TestAVersionsNewTaskHoldsNoJoin(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	v1, tasks1, steps1 := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
+	v2, tasks2, steps2 := ownersPlan(planIssue, 3, 2, planOwner, planGivenAt.Add(time.Hour))
+	tasks2 = append(tasks2, PlanTask{Issue: planIssue, Generation: 3, Task: "c", PlanVersion: 2, BlockText: "Check the widget.",
+		Needs: []string{"a"}, State: TaskWaiting, JoinedHead: "stale-head", JoinedInputs: map[string]string{"a": "stale"}})
+	steps2 = append(steps2, PlanStep{Issue: planIssue, Generation: 3, Task: "c", Position: 1, Role: "reviewer", Type: "review"})
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v1, tasks1, steps1)
+		must(t, NewStore().SetJoinedHeads(ctx, tx, planIssue, 3, "a", "head-a", map[string]string{"b": "head-b"}))
+		putPlan(t, tx, v2, tasks2, steps2)
+		added := taskOf(t, tx, planIssue, 3, "c")
+		if added.JoinedHead != "" || len(added.JoinedInputs) != 0 {
+			t.Errorf("task c, which version 2 adds, holds joined head %q and joined inputs %v; want neither: only a join writes them",
+				added.JoinedHead, added.JoinedInputs)
+		}
+		// Control: the reading sees a join where one is held: task a, which version 2 keeps, keeps its own.
+		kept := taskOf(t, tx, planIssue, 3, "a")
+		if kept.JoinedHead != "head-a" || kept.JoinedInputs["b"] != "head-b" {
+			t.Errorf("task a, which version 2 keeps, holds joined head %q and joined inputs %v; want head-a and b at head-b",
+				kept.JoinedHead, kept.JoinedInputs)
+		}
+	})
+}
+
+// runRows is the number of rows of step_starts, the runs, of task of issue at generation: every run
+// the Lean copy's loader reads under a task of that id (corerun/workflowcore's runOf reads a run of
+// the issue's generation under the plan task of its id).
+func runRows(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) int {
+	t.Helper()
+	var n int
+	if err := tx.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task).Scan(&n); err != nil {
+		t.Fatalf("read the runs of task %s of %s at generation %d: %v", task, issue, generation, err)
+	}
+	return n
+}
+
+// unstartedWithRuns is each task of the plan of issue at generation that stands where a version
+// writes a task it adds or keeps unstarted, waiting at no act (PutPlan), and has a run, with the
+// number of its runs: the Lean copy reads such a task as unstarted (corerun/workflowcore's state).
+func unstartedWithRuns(t *testing.T, tx pgx.Tx, issue string, generation uint64) map[string]int {
+	t.Helper()
+	found := map[string]int{}
+	for _, task := range readPlan(t, tx, issue, generation).Tasks {
+		if task.State != TaskWaiting || task.Place.Started() {
+			continue
+		}
+		if n := runRows(t, tx, issue, generation, task.Task); n > 0 {
+			found[task.Task] = n
+		}
+	}
+	return found
+}
+
+// INFRA-6532, a contract the progress proof reads of a version: a task a version adds under a new id
+// has no run, and a version never removes a task that runs. A run is written only by the start of a
+// stored task (StartRun, insertRun), a version's write of a task writes none (PutPlan), and a version
+// removes only a waiting or a stopped task (DeleteTasks). Task a runs its first step; version 2
+// removes w, which never started, and adds c: c, which version 2 adds, has no run, and a version that
+// would remove a is refused. Version 3 gives a, c and w: no task that waits at no act, w, which
+// version 3 adds back, among them, has a run. A task that ran and then stood stopped, or waiting at no
+// act after a stop, keeps its ended runs when a version removes it, and a later version that gives its
+// id again adds a task with those runs (corerun/workflowcore's
+// TestATaskAVersionAddsBackLoadsTheRunsOfTheTaskItRemoved holds that state).
+func TestAVersionsNewTaskHasNoRun(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	const generation = 3
+	// version is ownersPlan's version, task a, with a review task of each of ids beside it.
+	version := func(n int, at time.Time, ids ...string) (PlanVersion, []PlanTask, []PlanStep) {
+		v, tasks, steps := ownersPlan(planIssue, generation, n, planOwner, at)
+		for _, id := range ids {
+			tasks = append(tasks, PlanTask{Issue: planIssue, Generation: generation, Task: id, PlanVersion: n, BlockText: "Review " + id + ".",
+				Needs: []string{"a"}, State: TaskWaiting})
+			steps = append(steps, PlanStep{Issue: planIssue, Generation: generation, Task: id, Position: 1, Role: "reviewer", Type: "review"})
+		}
+		return v, tasks, steps
+	}
+	v1, tasks1, steps1 := version(1, planGivenAt, "w")
+	v2, tasks2, steps2 := version(2, planGivenAt.Add(time.Hour), "c")
+	v3, tasks3, steps3 := version(3, planGivenAt.Add(2*time.Hour), "c", "w")
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v1, tasks1, steps1)
+		a := taskOf(t, tx, planIssue, generation, "a").ID
+		first := TaskPlace{Kind: PlaceStep, Position: 1}
+		must(t, NewStore().MoveTask(ctx, tx, a, first, TaskRunning))
+		at := planGivenAt.Add(time.Minute)
+		_, err := startTestRun(ctx, tx, a, first, "legion-legion-legion-208-implementer", "implementer", RunEntry{}, at)
+		must(t, err)
+
+		must(t, NewStore().DeleteTasks(ctx, tx, planIssue, generation, []string{"w"}))
+		putPlan(t, tx, v2, tasks2, steps2)
+		if got := runRows(t, tx, planIssue, generation, "c"); got != 0 {
+			t.Errorf("task c, which version 2 adds, has %d runs; want none: only a start of a stored task writes a run", got)
+		}
+		// Control: the reading counts a run where one is held: task a, which version 2 keeps, ran its first step.
+		if got := runRows(t, tx, planIssue, generation, "a"); got != 1 {
+			t.Errorf("control: task a, which ran its first step, has %d runs; want 1", got)
+		}
+
+		// A version that would remove a, which runs, is refused, so no later version adds a task under a's id.
+		if err := NewStore().DeleteTasks(ctx, tx, planIssue, generation, []string{"a"}); err == nil || !strings.Contains(err.Error(), "no waiting or stopped task [a]") {
+			t.Errorf("a version's removal of task a, which runs = %v; want it refused as no waiting or stopped task: a later version would add a task under the id of a's runs", err)
+		}
+		putPlan(t, tx, v3, tasks3, steps3)
+		// The reading enumerates a task that waits at no act: w, which version 3 adds back.
+		if w := taskOf(t, tx, planIssue, generation, "w"); w.State != TaskWaiting || w.Place.Started() {
+			t.Fatalf("UNKNOWN: task w after version 3 = %s at %+v; want it waiting at no act, a task the reading counts", w.State, w.Place)
+		}
+		if got := unstartedWithRuns(t, tx, planIssue, generation); len(got) != 0 {
+			t.Errorf("after version 3, the tasks that wait at no act and have runs = %v; want none: a task a version adds or keeps unstarted has no run", got)
+		}
+	})
+}
+
 // A later version is the plan in force: Plan reads the highest version, the tasks it gives are
 // written over the tasks of the same id, and their steps are the steps it gives, so a step the
 // later version leaves out is gone. The same version given twice is refused, and so is a step of a

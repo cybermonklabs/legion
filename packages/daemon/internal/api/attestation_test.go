@@ -2,9 +2,14 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -226,4 +233,199 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	if tokens.mints.Load() != before || len(facts.recorded()) != 1 {
 		t.Fatal("a replay minted a token or reapplied the completion")
 	}
+}
+
+// A completion's attestation read names the completion's own commit as its head: an attesting
+// completion that names no commit is refused before any read (ATTESTATION_HEAD_REQUIRED), and a
+// taken one's fact carries the read with the commit as its head (readAttestation's Head: head, called
+// with req.Commit). INFRA-6532's progress proof takes this as an input contract: the workflow core
+// writes a report's commit as the task's joined head wherever its read names a head. The core also
+// refuses a read whose head is not the report's commit (ATTESTATION_STALE_READ,
+// core/workflow/attest.go:628). The completion names read-head, not joined-head, the head the
+// fixture's join wrote, so a read that named the task's joined head is told from one that names the
+// commit. Its read compares each input with GitHub, which answers ahead and records the path it was
+// asked, so the test also holds that each compare names the commit as its head (compare/base...head);
+// every other read goes to the fixture's GitHub.
+func TestACompletionsReadHeadIsItsCommit(t *testing.T) {
+	var (
+		compares atomic.Int64
+		asked    sync.Map
+	)
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+		fixture, err := url.Parse(o.GitHubAPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest := httputil.NewSingleHostReverseProxy(fixture)
+		o.GitHubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			if !strings.Contains(r.URL.Path, "/compare/") {
+				// githubtest's server writes its Content-Type before Handle, and the proxy adds the
+				// fixture's: drop the first so the answer carries one.
+				w.Header().Del("Content-Type")
+				rest.ServeHTTP(w, r)
+				return
+			}
+			compares.Add(1)
+			asked.Store(r.URL.Path, true)
+			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1}`)
+		}})
+	})
+	req.Verdict, req.FailedTasks, req.Commit = "pass", nil, "read-head"
+	headless := req
+	headless.Commit, headless.GrantID = "", tester.grant(t)
+	refused(t, h.complete(headless), http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED")
+	if recorded := len(facts.recorded()); recorded != 0 || compares.Load() != 0 {
+		t.Fatalf("a completion that names no commit recorded %d facts after %d compares; want none: it is refused before any read",
+			recorded, compares.Load())
+	}
+	req.GrantID = tester.grant(t)
+	completion(t, h.complete(req))
+	last := lastCompletion(t, facts)
+	if last.AttestationRead == nil || last.Commit != req.Commit || last.AttestationRead.Head != last.Commit {
+		t.Fatalf("the completion's read = %+v at commit %q, want a read whose head is the commit %q",
+			last.AttestationRead, last.Commit, req.Commit)
+	}
+	if compares.Load() == 0 {
+		t.Fatalf("UNKNOWN: the completion at %q compared no input; want its read of a head other than the joined head", req.Commit)
+	}
+	asked.Range(func(path, _ any) bool {
+		if !strings.HasSuffix(path.(string), "..."+req.Commit) {
+			t.Errorf("the completion's read asked GitHub %s; want a compare whose head is the commit %q", path, req.Commit)
+		}
+		return true
+	})
+}
+
+// scopedClaim is a live claim of a tester agent and the run of its own task it serves.
+type scopedClaim struct {
+	live liveClaim
+	run  record.Run
+}
+
+// newLiveClaimAs is newLiveClaim of token, the claim of an agent of role on issue, with a session of
+// its own, so two agents of one role each hold one.
+func newLiveClaimAs(t *testing.T, h *harness, issue string, role claim.Role, token claim.Token) liveClaim {
+	t.Helper()
+	_, boot := h.launchAs(issue, issue, role, token)
+	session := "ses_" + string(token)
+	registration := h.registered(boot, session)
+	c := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+	working(t, h, token, issue)
+	return c
+}
+
+// twoTestersFixture seeds LEGION-211 in testing with a plan of two tasks, c and d, each standing at
+// its first step, a tester's, run by an agent of its own (tester and tester-2), with no task
+// attestations. A live claim of each serves its own task's run: c's at entry 1, d's at entry 2. facts
+// records each fact a completion applies; no workflow core decides it, so a fact is the route's as the
+// route built it.
+func twoTestersFixture(t *testing.T) (*harness, *factRecorder, map[string]scopedClaim) {
+	t.Helper()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-211"
+	seedIssueAt(t, h, key, phase.Testing)
+	records := record.NewStore()
+	ctx := context.Background()
+	agents := map[string]claim.Agent{"c": "tester", "d": "tester-2"}
+	tokens := map[string]claim.Token{}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, id := range []string{"c", "d"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			step := record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "tester", Type: "testing", Agent: agents[id]}
+			steps = append(steps, step)
+			token, err := record.StepRunClaim(testProject, key, claim.RoleTester, step, true)
+			if err != nil {
+				return err
+			}
+			tokens[id] = token
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tokens["c"] == tokens["d"] {
+		t.Fatalf("setup: c and d run under one claim %s; want an agent of its own for each", tokens["c"])
+	}
+	claims := map[string]scopedClaim{}
+	for _, id := range []string{"c", "d"} {
+		claims[id] = scopedClaim{live: newLiveClaimAs(t, h, key, claim.RoleTester, tokens[id])}
+	}
+	// Each claim serves its own task's stored run, not the default run the issue seed opened, which
+	// ends first.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		seeded, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, open := range seeded {
+			if _, _, err := records.EndRun(ctx, tx, open.Ref, ""); err != nil {
+				return err
+			}
+		}
+		started := time.Now()
+		for entry, id := range []string{"c", "d"} {
+			c := claims[id]
+			c.run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+				Claim: c.live.token, StartedAt: started, Entry: record.RunEntry{Entry: int64(entry + 1), Task: "Test " + id + "."},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+						Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+						Agent: string(c.live.token), Generation: ref.Generation(), StartedAt: &started}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			claims[id] = c
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"c", "d"} {
+		run := claims[id].run
+		claims[id].live.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
+			Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
+	}
+	return h, facts, claims
+}
+
+// INFRA-6532, an input contract the progress proof reads of the completion route: a report's run is
+// its own task's. The route reads the task a completion is of from the completing claim's own run
+// (completionStanding's RunOfClaim and completingTask, handoff_position.go:290-302) and names it on the
+// fact (Task: position.task, handoff.go:577), which nothing refuses, so this test holds it. Two tasks,
+// c and d, stand at their own steps, each run by a tester agent of its own; the claim of d's run
+// completes, and its fact names task d and d's run entry, never c's. The control: c's claim's
+// completion names c and c's entry, so the reading tells the two tasks apart.
+func TestACompletionIsScopedToItsClaimsRun(t *testing.T) {
+	h, facts, claims := twoTestersFixture(t)
+	// complete has id's claim pass its step, and answers the fact the route recorded with the route's
+	// answer.
+	complete := func(id string) (intake.HandoffComplete, *httptest.ResponseRecorder) {
+		t.Helper()
+		c := claims[id].live
+		before := len(facts.recorded())
+		answer := h.complete(HandoffCompleteRequest{Summary: id + " passes", Verdict: "pass", Report: c.report("test", 1), GrantID: c.grant(t)})
+		if len(facts.recorded()) == before {
+			t.Fatalf("the completion of %s's claim recorded no fact; answer %d %s", id, answer.Code, answer.Body)
+		}
+		return lastCompletion(t, facts), answer
+	}
+	d, answer := complete("d")
+	if want := claims["d"].run.Entry.Entry; d.Task != "d" || d.Entry != want {
+		t.Errorf("the completion of d's claim names task %q at entry %d; want task d at its run's entry %d, never c's", d.Task, d.Entry, want)
+	}
+	completion(t, answer)
+	c, answer := complete("c")
+	if want := claims["c"].run.Entry.Entry; c.Task != "c" || c.Entry != want {
+		t.Errorf("control: the completion of c's claim names task %q at entry %d; want task c at its run's entry %d", c.Task, c.Entry, want)
+	}
+	completion(t, answer)
 }

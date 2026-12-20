@@ -269,6 +269,50 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
+// INFRA-6532, the retro half of the progress proof's plan contract that a line attests only at its
+// steps: no retro place of a loaded line attests. The loader marks a
+// place attesting only at a step place whose plan step it finds (lineSteps, line.go:175-176), through
+// record.AttestingStep (record/attestations.go:18); a retro is no step place, though its agent is the
+// task's last implementation step's (record.StepOfPlace). TestTheLoaderKeepsTheMergeContract holds
+// the merge half (its unattesting part). A plan of the release before, whose lines end with the retro
+// and then the merge: a is done at its review, and b, which needs a, stands at its retro. The control:
+// the same reading sees an attesting place where one stands, b's review.
+func TestALoadedRetroPlaceNeverAttests(t *testing.T) {
+	t.Parallel()
+	pair := []string{"implementer", "reviewer"}
+	r := newRig(t, phase.Admitted, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair})
+	})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+			return err
+		}
+		return standTask(ctx, tx, "b", contractRetro, record.TaskRunning)
+	})
+	s := r.load(workflow.Event{})
+	retros, atRetro, reviewAttests := 0, false, false
+	for _, task := range s.Tasks {
+		for i, step := range task.Line {
+			place := int64(i + 1)
+			if step.Phase == workflow.Retro {
+				retros++
+				atRetro = atRetro || task.ID == "b" && task.At == place
+				if step.Attests {
+					t.Errorf("task %s's retro, place %d, attests; want only a step place to attest", task.ID, place)
+				}
+			}
+			reviewAttests = reviewAttests || task.ID == "b" && step.Phase == workflow.Reviewing && step.Attests
+		}
+	}
+	if retros == 0 || !atRetro {
+		t.Fatalf("UNKNOWN: the loaded tasks %+v hold %d retro places, b standing at one: %t; want b at its retro", loadedTasks(s), retros, atRetro)
+	}
+	if !reviewAttests {
+		t.Errorf("control: b's review does not load as attesting (%+v); want the reading to see an attesting place where one stands", loadedTasks(s))
+	}
+}
+
 // A stored row that breaks a part of the merge contract the record can hold, a task that merges
 // stored passed or a task stored waiting for attestation at its merge, is refused at the load,
 // naming the task, so the runner applies no event of the issue: the core never steps from a state

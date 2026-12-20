@@ -186,6 +186,44 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 }
 
+// INFRA-6532, a plan contract the progress proof reads: a step that runs as implementing is of the
+// type implementation, so the adapter marks it as implementing (corerun/workflowcore/line.go's
+// lineSteps). Only the implementer runs as implementing (RunsAs reads the role's name alone), and
+// Legion's implementer is of the type implementation. The type a stored step carries is RolesOf's
+// over Legion's roles, the builtin type (TestRolesOfIsLegionsRolesThenThePlansThenTheDeployments), and
+// no deployment or plan may take the implementer's name: config's readRoles refuses it
+// (config/roles.go:132, TestTheDeploymentListsItsModelsAndHarnesses) and Validate refuses it as a
+// plan's role (plan/validate.go:493, TestValidateRefusesARoleThePlanCannotRun). So a task with no
+// implementer stands at no implementing step.
+func TestAnImplementingStepIsAnImplementation(t *testing.T) {
+	implementing := 0
+	for _, def := range BuiltinRolesInOrder() {
+		if RunsAs(def.Name) != phase.Implementing {
+			continue
+		}
+		implementing++
+		if def.Type != TypeImplementation {
+			t.Errorf("Legion's role %q runs as implementing with type %q, want %q", def.Name, def.Type, TypeImplementation)
+		}
+	}
+	if implementing != 1 {
+		t.Errorf("%d of Legion's roles run as implementing, want 1, the implementer", implementing)
+	}
+	// The check that only the implementer's name runs as implementing: a role of the deployment or of
+	// the plan, whatever its type, a name that begins as the implementer's among them, runs as step.
+	for _, role := range []string{"coder", "checker", "implementer-2"} {
+		if got := RunsAs(role); got == phase.Implementing {
+			t.Errorf("RunsAs(%q) = %q, want a phase other than implementing", role, got)
+		}
+	}
+	// Control: the reading that check makes tells phases apart: the implementer's name runs as
+	// implementing and the tester's as testing, so a RunsAs that answered one phase for every name
+	// would fail here, not pass the check unseen.
+	if implementer, tester := RunsAs("implementer"), RunsAs("tester"); implementer != phase.Implementing || tester != phase.Testing {
+		t.Errorf("control: RunsAs(implementer) = %q and RunsAs(tester) = %q; want implementing and testing", implementer, tester)
+	}
+}
+
 // A deployment defines the roles its table holds and no other: Legion's own step roles, and a
 // role its settings add beside them. A name the table does not hold is defined by none, and
 // neither is a role of Legion's that no step names.

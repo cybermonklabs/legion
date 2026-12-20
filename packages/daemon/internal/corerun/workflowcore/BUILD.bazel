@@ -67,6 +67,7 @@ go_test(
         "owner_step_test.go",
         "point_way_back_test.go",
         "project_state_test.go",
+        "readded_task_runs_test.go",
         "report_test.go",
         "rig_test.go",
         "round_effect_test.go",
