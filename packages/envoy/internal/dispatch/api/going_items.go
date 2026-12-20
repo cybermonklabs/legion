@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -61,10 +62,7 @@ select 'issue', i.key, null, i.status, i.assignee,
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
           from (select q.number, q.state, row_number() over (order by q.number desc) as place
                   from (select h.number, h.state from pull_request_heads h
-                         where h.issue_key = i.key
-                           and not exists (select 1 from pull_request_heads other
-                                            where lower(other.repo) = lower(h.repo) and other.number = h.number
-                                              and other.repo < h.repo)
+                         where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
                         union
                         select m.part[3]::int,
                                (select h.state from pull_request_heads h

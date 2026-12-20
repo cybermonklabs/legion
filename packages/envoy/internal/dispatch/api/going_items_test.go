@@ -307,10 +307,11 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 }
 
 // TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce: pull_request_heads keys a row by repository
-// and number as spelled, so one pull request can hold two rows whose repository differs in case.
-// Attributed to the issue and linked from it, it is named once, and its state is read from one of
-// its rows; the read answers no SQLSTATE 21000, which would fail the card of every seed holding
-// the issue.
+// and number as spelled, so one pull request can hold two rows whose repository differs in case,
+// in different states. Attributed to the issue under both spellings and linked from it, it is
+// named once, read from the row that wins its spellings (delivery.HeadWinsItsSpellings), and the
+// read answers no SQLSTATE 21000, which would fail the card of every seed holding the issue. Which
+// state it names is the database's collation's, so the test does not say.
 func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -321,7 +322,7 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	mustExecItemText(t, database.Pool, `
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
 		values ('Acme/Widgets', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/Acme/Widgets/pull/12'),
-		       ('acme/widgets', 12, 'bbbbbbbb', 'merged', 'ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
+		       ('acme/widgets', 12, 'bbbbbbbb', 'open', 'ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
 	mustExecItemText(t, database.Pool, `
 		insert into issue_external_links (issue_key, url, kind) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12', 'url')`)
 	texts, err := goingItemText(context.Background(), database.Pool,
@@ -329,8 +330,10 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	if got, want := texts["issue:ITEM-7"].Fields, "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)"; got != want {
-		t.Errorf("the issue hit's fields read %q, want %q", got, want)
+	fields := texts["issue:ITEM-7"].Fields
+	if !strings.HasPrefix(fields, "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (") ||
+		strings.Count(fields, "#12 (") != 1 {
+		t.Errorf("the issue hit's fields read %q, want #12 named once, with one of its states", fields)
 	}
 }
 
