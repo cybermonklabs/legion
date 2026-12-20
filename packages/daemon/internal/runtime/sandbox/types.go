@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -517,6 +518,13 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
+	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
+	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
+	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
+	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
+	// daemon with no Apps, which can mint no lease, and a test that reads no origin.
+	OriginTips workspace.OriginTips
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent
