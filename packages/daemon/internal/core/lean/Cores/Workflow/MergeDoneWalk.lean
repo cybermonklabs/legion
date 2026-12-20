@@ -214,7 +214,7 @@ theorem phase_of_unmerging {T : Task} {p : Int64} (h : merges T = false) : (step
       intro hy
       unfold merges at h
       rw [List.any_eq_false] at h
-      exact h y (List.mem_of_getElem? hx) (by simp [hy])
+      exact h y (List.mem_of_getElem? hx) (by simpa using hy)
 
 /-- The hold of a task for a verifying (`waitVerifying`) writes its wait alone, on a task that passed, which does not
 merge, or that runs and waits for its attestation, which stands at no merge: so the held task stands at no merge. -/
