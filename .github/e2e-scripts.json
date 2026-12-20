@@ -23,6 +23,30 @@
   ],
   "hosted": [
     {
+      "script": "nats-gcp-layout-capture.sh",
+      "go_version_file": "packages/envoy/infra/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "NATS_GCP_LAYOUT_CAPTURE_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "A Linux runner with go, git and patch runs this proof. It captures TestProductionRender's document at the dispatched head over infra/gcp's committed golden, saving the diff, and then runs nats-gcp-layout-proof.sh's steps: infra/gcp and infra/provider import pulumi-gcp's compute, which no shared pod compiles. It reaches no service. It runs only by dispatch, on the branch whose head it captures.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "nats-gcp-layout-proof.sh",
+      "go_version_file": "packages/envoy/infra/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "NATS_GCP_LAYOUT_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "A Linux runner with go, git, patch and helm runs this proof. It runs infra/gcp's and infra/provider's whole tests, which import pulumi-gcp's compute that no shared pod compiles, vets gcp under natslive, renders TestClusteredNatsHubChart through helm with no container runtime, and runs infra/gcp's nats-* mutants through airlock-mutants.sh. It reaches no service but helm's download when the runner lacks helm. It runs only by dispatch, on the head of the branch it proves.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "consumer-lag-judge-fixtures.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
