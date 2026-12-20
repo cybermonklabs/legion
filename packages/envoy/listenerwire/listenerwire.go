@@ -800,6 +800,19 @@ type DeliveryAnswer struct {
 	ConsumerStart uint64 `json:"consumer_start,omitempty"`
 }
 
+// DeliveryRefusal is the body of a registration's refusal for want of a session consumer, which
+// the listener answers before it writes anything of the registration. Reason names why: 503
+// consumer_error (the consumer could not be read, created or updated, or the listener holds no
+// session-consumer connection), no_grant (the listener's NATS user may not manage session
+// consumers) or consumer_limit (the stream holds as many consumers as its max_consumers allows);
+// 409 not_requested (the registration asked for no consumer) or invalid_session_id (the session id
+// names no consumer); and 413 too_large (the consumer's filter makes a request past the server's
+// max payload). Error is the sentence the session is shown.
+type DeliveryRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+}
+
 // UnsubscribeRequest is the body of POST /v1/interests/unsubscribe: topics a session hands back.
 type UnsubscribeRequest struct {
 	SessionID string   `json:"session_id,omitempty"`
