@@ -44,8 +44,9 @@ func MadeBranchIssue(branch string) (string, bool) {
 // task's branch (JoinBranchSuffix), that branch, which the task_branch row merges the join into
 // (daemon's joinBranchAt). Any other branch is itself. The row makes the join and merges it in one
 // run (internal/daemon/outbox_task_branch.go:273-276 names it, :281 creates it, :306-310 merges
-// it), and only a later join of the task runs the row again (workflow's waitForJoin), so a change
-// merged into a join branch stays there (workflow's stackedMergePath).
+// it), and only a later join of the task runs the row again (the engine's waitForJoin and the
+// core's join effect, corerun/workflowcore's Core.join, queue it), so a change merged into a join
+// branch stays there (workflow's stackedMergePath).
 func JoinedBranch(branch string) string {
 	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
 		if _, named := BranchIssue(joined); named {

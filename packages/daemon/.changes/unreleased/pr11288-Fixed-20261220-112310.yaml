@@ -16,4 +16,4 @@ body: >-
   production check opens or waits for it, and the architect is told so in `pr-merged-into-base`.
 time: 2026-12-20T11:23:10Z
 custom:
-    Issue: t-g1-cm
+    Issue: pr11288
