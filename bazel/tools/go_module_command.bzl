@@ -44,7 +44,7 @@ def _go_module_command_impl(ctx):
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
-        inputs = depset(ctx.files.srcs + [proxy, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        inputs = depset(ctx.files.srcs + [proxy, sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [ctx.outputs.out, ctx.outputs.version_out],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "GoModuleCommand",

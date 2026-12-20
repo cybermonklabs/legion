@@ -35,9 +35,10 @@
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given;
-# - for cc: CC and CXX name the runfile zig-cc.sh and LEGION_ZIG the runfile Zig, cgo is on, and
-#   with a host gcc, cc and clang that fail planted first on PATH, CC compiles, links and runs a
-#   threaded C program, searches no header directory but Zig's lib/ and links no host file.
+# - for cc: CC and CXX name the runfile zig-cc.sh and LEGION_ZIG the runfile Zig, cgo is on, CC is
+#   the pinned clang for this CPU's glibc 2.28, and with a host gcc, cc and clang that fail planted
+#   first on PATH, CC compiles, links and runs a threaded C program, searches no header directory
+#   but Zig's lib/ and links no host file.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -195,6 +196,9 @@ case $tool in
     out=$("$LEGION_ZIG" version 2>&1) || fail "zig version failed: $out"
     [[ $out =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "zig version printed '$out', which names no release"
     echo "tools.test.sh $tool: zig version printed: $out"
+    prints 22.1.8 "$CC" --version
+    target=$("$CC" --version | sed -n 's/^Target: //p')
+    case $target in "$(uname -m)"-unknown-linux*-gnu2.28*) ;; *) fail "CC targets '$target', not this CPU's glibc 2.28" ;; esac
     host=$TEST_TMPDIR/host-bin
     mkdir -p "$host"
     for name in gcc cc clang; do
@@ -275,7 +279,8 @@ case $tool in
     exec_path=$(git --exec-path)
     case $exec_path in *alpine_tools_linux_*/exec) ;; *) fail "git --exec-path is $exec_path, not the declared repository's exec" ;; esac
     [ -x "$exec_path/git-remote-https" ] || fail "the declared exec path $exec_path holds no git-remote-https"
-    [ -z "$(git config --system --list 2>/dev/null)" ] || fail "git read a system configuration: $(git config --system --list --show-origin)"
+    system=$(git config --list --show-scope | awk '$1 == "system"')
+    [ -z "$system" ] || fail "git read a system configuration: $system"
     repo=$TEST_TMPDIR/repo
     git init -q -b main "$repo"
     [ -f "$repo/.git/hooks/pre-commit.sample" ] || fail "git init did not copy the pinned templates (no hooks/pre-commit.sample)"

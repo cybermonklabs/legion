@@ -401,11 +401,13 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy, in the sandbox over its declared files, with the declared go and
-    # module tree, the golangci-lint above and the pinned git, which makes the history the mode
-    # script reads and lists the tracked files prove copies. The change the mode reads on a pull
-    # request is the change base's bytes at its paths (@dispatch_boundary_base, keyed on
-    # LEGION_BASE_SHA and CI_COMPARISON_KIND) against the head's, and the event is inherited, so
-    # the result is reused until one of them or a declared file changes.
+    # module tree, the declared zig cc, which compiles the C of the cgo packages golangci-lint loads
+    # and go run builds (cgo is on, as on CI's runners, whose gcc it replaces), the golangci-lint
+    # above and the pinned git, which makes the history the mode script reads and lists the files
+    # prove copies. The change the mode reads on a pull request is the change base's bytes at its
+    # paths (@dispatch_boundary_base, keyed on LEGION_BASE_SHA and CI_COMPARISON_KIND) against the
+    # head's, and the event is inherited, so the result is reused until one of them or a declared
+    # file changes.
     tool_harness_test(
         name = "dispatch_boundary",
         timeout = "long",
@@ -445,6 +447,7 @@ def tree_checks_targets():
             "GITHUB_EVENT_NAME",
         ],
         tools = [
+            "cc",
             "git",
             "go",
         ],

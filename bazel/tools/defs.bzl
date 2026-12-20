@@ -62,6 +62,8 @@ TOOLS = {
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    # Alpine's curl, flock, git and openssl, each with the musl loader and the libraries it loads
+    # (bazel/tools/alpine_tools.bzl).
     "curl": struct(path = ["//bazel/tools:curl"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
