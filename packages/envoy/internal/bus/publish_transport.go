@@ -154,14 +154,43 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
+// PublishAckByKeyWithinKeptFor publishes like PublishAckWithinKeptFor, under the message id of
+// item's own dedupe key on its topic (ForwardMsgID), whatever that key's form. A caller that named
+// the key promises one message under it, so every repeat of it inside the stream's duplicate window
+// is stored once and answered as a duplicate of the first copy; under envelopeMsgID's rule only a
+// key that names its event earns that. The listener's send route publishes a send that names its
+// idempotency_key through it.
+func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// PublishAckByKeyOn publishes like PublishAckOn, under the message id of item's own dedupe key as
+// PublishAckByKeyWithinKeptFor does. The listener's publish route publishes a publish that names its
+// idempotency_key through it.
+func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
 // publishAckOn publishes on the caller's chosen transport without judging it again, with header
-// on the stored path.
+// on the stored path, under the envelope's own message id (envelopeMsgID).
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, jetStream, header, "")
+}
+
+// publishAckOnAs is publishAckOn under msgID on the stored path, and under the envelope's own
+// message id where msgID is empty.
+func (c *Client) publishAckOnAs(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	}
-	return c.publishJetStream(ctx, item, header)
+	if msgID == "" {
+		return c.publishJetStream(ctx, item, header)
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, header)
 }
