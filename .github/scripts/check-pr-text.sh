@@ -82,13 +82,18 @@
 # apply no rule, so it is refused with exit 2, as a PR_TEXT_LIST_ONLY other than yes or no is,
 # before anything is read.
 #
-# THE RECEIPT. Once it has read the pull request, each run prints one line, `PR_TEXT_RECEIPT`
-# and a JSON object: `mode` (with-list, public-only or list-only); `rules`, the rules the mode
-# applies, `title` for the title rule and check-private-names.sh's numbers for its rules
-# (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]); `pull_request` (its number);
-# `head_sha` (the event's head); and `updated_at`, the pull request's updatedAt from the answer the
-# run read its text from. It holds no text, no hash, no term and no key; a reading of the runs
-# tells which edits a run covered from that line alone.
+# THE RECEIPT. Once check-private-names.sh has run, each run whose rules ran prints one line,
+# `PR_TEXT_RECEIPT` and a JSON object: `mode` (with-list, no-list, public-only or list-only);
+# `rules`, the rules the run applied, `title` for the title rule and check-private-names.sh's
+# numbers for its rules (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]);
+# `pull_request` (its number); `head_sha` (the event's head); and `updated_at`, the pull request's
+# updatedAt from the answer the run read its text from. The rules are read from what ran, not from
+# the mode asked for: a run with the list that check-private-names.sh says read no term (an unset
+# or empty list on a pull request's event, a review's or a run outside Actions, where it warns and
+# keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. A run that stops before
+# the check, or that the check refuses with exit 2, applied no rule as a whole and prints no
+# receipt. It holds no text, no hash, no term and no key; a reading of the runs tells which edits
+# a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -324,9 +329,8 @@ jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
-echo "PR_TEXT_RECEIPT $(jq -c --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
-  --arg head "$head" '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head,
-    updated_at: (.updatedAt // null)}' "$live")"
+# The receipt names the answer the text was read from; it is printed once the check has run.
+updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
 if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
@@ -521,14 +525,27 @@ PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-pr
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || status=$?
 cat "$work/report"
+# THE RECEIPT, from what ran: a run the check refused (exit 2) applied no rule and prints none, and
+# a run with the list that check-private-names.sh says read no term (it warns and keeps the other
+# rules' exit where the event allows it) applied rules 1 to 3 and the title rule alone.
+if [ "$status" -ne 2 ]; then
+  if [ "$mode" = with-list ] &&
+    ! grep -qE '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' "$work/report"; then
+    mode=no-list rules='["title","1","2","3"]'
+  fi
+  echo "PR_TEXT_RECEIPT $(jq -cn --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
+    --arg head "$head" --argjson updated_at "$updated_at" \
+    '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}')"
+fi
 if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
   echo "  - a comment, review or review comment reported above is public on the pull request's page"
   echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
   echo "    edit history, which anyone who can read the repository can open; a submitted review"
   echo "    cannot be deleted, so edit its body and delete the old revision from that history."
   echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    ci.yaml's pr-title job, which posts the push's pr-title, and pr-title.yaml's run once for"
-  echo "    each other event that is red (\`gh run rerun <run-id> --failed\`)."
+  echo "    ci.yaml's pr-title job, which posts the push's pr-title; pr-title.yaml's run once for"
+  echo "    each other event that is red; and private-names.yaml's run, which posts private-names"
+  echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
   echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
   echo "    its check lands on that head, not the current one."
 fi

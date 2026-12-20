@@ -993,6 +993,8 @@ items 101 "Looks good." 102 "Owned by ${planted_owner^^}." > "$work/comments.1"
 run_pr_text
 check "an issue comment naming a term fails" "$(is "$status" 1)"
 check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
+check "tells the reader to re-run private-names.yaml's run too, which checks the list" \
+  "$(contains "$out" "private-names.yaml's run, which posts private-names")"
 check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a stranger whose login holds a term is skipped without the login"
@@ -1010,17 +1012,22 @@ clean_pr
 GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_TERMS='' run_pr_text
 check "a pull request's run passes clean text" "$(is "$status" 0)"
 check "and warns that the list did not run" "$(contains "$out" "$unset_warning")"
+check "its receipt says no term was checked: the title rule and rules 1 to 3, not rule 4" \
+  "$(receipt_is "$out" no-list '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 clean_pr
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "a merge group's run fails with exit 2, the pr-title job's failure" "$(is "$status" 2)"
 check "says the list is missing" \
   "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
+check "prints no receipt, since the check refused the run and applied no rule" "$(is "$(receipts "$out")" 0)"
 clean_pr
 export PRIVATE_NAME_PUBLIC_ONLY=yes
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
 check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
+check "its receipt names the public-only mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 
 echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
 list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")
@@ -1050,6 +1057,7 @@ for event in pull_request_target pull_request; do
   GITHUB_EVENT_NAME=$event PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
   check "$event, list-only with no list: exits 2" "$(is "$status" 2)"
   check "$event, list-only with no list: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+  check "$event, list-only with no list: prints no receipt" "$(is "$(receipts "$out")" 0)"
 done
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_PUBLIC_ONLY=yes PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
 check "list-only and public-only: exits 2" "$(is "$status" 2)"
