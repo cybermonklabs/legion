@@ -105,7 +105,7 @@ if [ -n "${DAILY_REPORT_TEST_BAZEL_CACHE:-}" ]; then
   check "the report counts them failed on both sides" "$(is "$(counts)" "1/1/0/0/1/0/0/1/0/0")"
   check "and fails" "$(is "$status" 1)"
 else
-  echo "case: the real comparator: skipped, DAILY_REPORT_TEST_BAZEL_CACHE names no built bazel-cache"
+  echo "daily-report.test.sh: DAILY_REPORT_TEST_BAZEL_CACHE must name the built bazel-cache" >&2
   exit 1
 fi
 
