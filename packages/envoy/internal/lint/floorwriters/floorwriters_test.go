@@ -13,34 +13,70 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// docsPackage is the package the rule reads.
-const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
+const (
+	// docsPackage is the package whose test files hold the census of the writers.
+	docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
+	// docsTest is the ID of docs' test variant, the one pass that holds the census to the rule's
+	// writers.
+	docsTest = docsPackage + " [" + docsPackage + ".test]"
+)
 
 // A call of a writer of a document's history that floorwriters.Callers does not name is reported
-// at its selector (the plant plantedWrite; a listed declaration that calls a writer its entry does
-// not name; a writer an embedded store promotes; ygo's prune through ygo's own interface; a method
-// value; a method expression outside every function), and so is an entry that names no such call
-// (its declaration calls the writer no more, its declaration is gone, its file is gone) and a key
-// of the census the rule cannot read; the listed calls, a reader of the store, ygo's load, a
+// at its selector, in the pass of its own package: in docs (the plant plantedWrite; a listed
+// declaration that calls a writer its entry does not name; a writer an embedded store promotes;
+// ygo's prune through ygo's own interface; a method value; a method expression outside every
+// function), in api (the plant plantedAPIWrite, through docs' store) and in a command
+// (cmd/dispatch's main, through docs' Postgres store). So is an entry that names no such call (its
+// declaration calls the writer no more, its declaration is gone, its file is gone), a key of the
+// census the rule cannot read, and in docs' test pass a census that names a writer the rule's
+// list does not, or leaves one of them out. The listed calls, a reader of the store, ygo's load, a
 // method of a writer's name on another package's type, a function of another package or of this
-// one, a field, a comment and a test file's call are not.
+// one, a field, a comment, a test file's call and a call in a package outside internal/dispatch
+// and cmd are not.
 func TestAnUnclassifiedCallerOfAHistoryWriterIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.RunTestPass(t, analysistest.TestData(), floorwriters.Analyzer, docsPackage)
+	analysistest.Run(t, analysistest.TestData(), floorwriters.Analyzer,
+		docsPackage,
+		"github.com/sjawhar/envoy/internal/dispatch/api",
+		"github.com/sjawhar/envoy/cmd/dispatch",
+		"github.com/sjawhar/envoy/internal/outside")
 }
 
-// A test pass with no census is reported at the package clause of docs' first file, and a census
-// that is no composite literal at its value; neither reads a caller.
+// A test pass of docs whose files declare no census is reported at the package clause of its first
+// file, and a census that is no composite literal at its value; either way every pass still judges
+// the callers of the writers the rule lists. Each tree's docs package holds no file of the entries
+// of floorwriters.Callers, so each pass also reports every entry of docs as calling nowhere, which
+// TestAnUnclassifiedCallerOfAHistoryWriterIsReported holds, and which this test leaves out.
 func TestAGoneOrUnreadableCensusIsReported(t *testing.T) {
 	t.Parallel()
-	for _, tree := range []string{"nocensus", "notliteral"} {
-		linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), tree), floorwriters.Analyzer, docsPackage)
+	const planted = "internal/dispatch/docs/service.go:11: floorwriters: docs/service.go#plantedWrite calls AppendUpdateTx, a writer of a document's history (historyWriters), and floorwriters.Callers does not name it: "
+	for tree, want := range map[string][]string{
+		"nocensus": {
+			docsPackage + " " + planted,
+			docsTest + " internal/dispatch/docs/service.go:2: floorwriters: no test file of package docs declares historyWriters with a value, so nothing holds floorwriters' list of writers to the methods of VersionedStore that store to a document's history",
+			docsTest + " " + planted,
+		},
+		"notliteral": {
+			docsPackage + " " + planted,
+			docsTest + " internal/dispatch/docs/read_floor_test.go:9: floorwriters: historyWriters is no composite literal, so the rule cannot read the writers of a document's history it names",
+			docsTest + " " + planted,
+		},
+	} {
+		got, _ := linttest.Diagnostics(t, filepath.Join(analysistest.TestData(), tree), floorwriters.Analyzer, docsPackage)
+		got = slices.DeleteFunc(got, func(line string) bool {
+			return strings.Contains(line, ": floorwriters: floorwriters.Callers names docs/")
+		})
+		slices.Sort(want)
+		if len(got) != len(want) || !slices.EqualFunc(got, want, strings.HasPrefix) {
+			t.Errorf("%s: the diagnostics are\n\t%s\nwant lines starting\n\t%s", tree, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+		}
 	}
 }
 
-// Each entry of floorwriters.Callers names a file of the module, so an entry whose file was moved
-// or deleted fails here as well as in the pass of its package, and has one of the classes and a
-// reason, so no caller is waved through unexplained.
+// Each entry of floorwriters.Callers names a file of the module, so an entry whose file or package
+// was moved or deleted fails here as well as in the pass of its package, which a package that is
+// gone no longer has, and has one of the classes and a reason, so no caller is waved through
+// unexplained.
 func TestEveryEntryNamesAFileOfTheModuleWithItsClassAndReason(t *testing.T) {
 	t.Parallel()
 	for caller, decision := range floorwriters.Callers {

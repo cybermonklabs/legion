@@ -1,35 +1,45 @@
 // Package floorwriters holds the register of the callers of the writers of a document's stored
-// history: every declaration of a non-test file of package internal/dispatch/docs that names, in a
-// selector (a call, a method value or a method expression), a method that historyWriters names on
-// a type of package docs or of ygo's persistence package is a key of Callers with that method, with
-// its class and the reason; and each key still names such a call. historyWriters is the table of
-// internal/dispatch/docs/read_floor_test.go that names each method of docs.VersionedStore that
-// stores to a document's history, which that file's TestEveryDurableWriterOfADocumentDecidesItsFloor
-// holds to the store's whole method set.
+// history: every declaration of a non-test file of a package under internal/dispatch or cmd that
+// names, in a selector (a call, a method value or a method expression), a method writers lists on a
+// type of package internal/dispatch/docs or of ygo's persistence package is a key of Callers with
+// that method, with its class and the reason; and each key still names such a call. writers is the
+// keys of historyWriters, the table of internal/dispatch/docs/read_floor_test.go that names each
+// method of docs.VersionedStore that stores to a document's history, which that file's
+// TestEveryDurableWriterOfADocumentDecidesItsFloor holds to the store's whole method set.
 //
 // A page below a content shape's read version must not be served a document that holds the shape,
 // on any process, so the document's read floor is stored before the write that introduces the
 // shape commits (docs.PgVersioned.RaiseReadFloor and RaiseReadFloorTx). Each caller of a writer
-// says what it does about that floor: a floor writer stores it first; a stored-content carrier
-// stores content whose introduction already stored it; a delegation is the store passing one
-// writer to another, whose own callers are judged; a repair restores a room's own state; a
-// test-only injection writes none, so a row that needs a document without its floor uses it. A
-// caller added to the package and not named fails until someone says which, and a key that names
-// no such call any more is refused too.
+// says what it does about that floor, by one class (Class): a floor writer raises it itself; a
+// floor writer's step stores a floor writer's write in its place, which that writer then floors; a
+// stored-content carrier stores what a room committed or will land, which the page apply check or
+// the content's introducing write floored; a delegation is the store passing one writer to
+// another, whose own callers are judged; a repair restores a room's own state; a test-only
+// injection writes none, so a row that needs a document without its floor uses it. A caller added
+// to those trees and not named fails until someone says which, and a key that names no such call
+// any more is refused too. The class and the reason are prose, which nothing here holds to the
+// code: TestEveryIntroductionOfAContentShapeStoresTheFloorFirst (read_floor_test.go) holds that
+// each writer that can introduce a content shape stores the floor before the write commits.
 //
-// The writers are the census's keys, so the rule is judged in the pass of package docs whose files
-// hold its test files, and reads the package's non-test files as the source; the package's plain
-// pass, and every other package's, reports nothing. A declaration is named as every rule names one
-// (astread.FuncName: a function by its name, a method as "Recv.Name"), and anything outside a
-// function as "a package-level declaration"; a key is the file, from internal/dispatch, that
-// declaration and the writer it names. The rule reports:
+// Each package's pass judges its own non-test files, so a caller is reported in the pass of the
+// package that holds it, docs, api or a command alike. historyWriters is a test file's table,
+// which only the pass of docs whose files hold its test files can read, so the rule holds its own
+// list of the writers' names (writers), and that pass holds the two equal: every other pass judges
+// by the same names. A declaration is named as every rule names one (astread.FuncName: a function
+// by its name, a method as "Recv.Name"), and anything outside a function as "a package-level
+// declaration"; a key is the file, from internal/dispatch where it lives under it and from the
+// module otherwise, that declaration and the writer it names. The rule reports:
 //
 //   - each selector of a writer in a declaration that Callers does not name with that writer, at
 //     the selector;
-//   - a key no such selector has, at its declaration, else its file's package clause, else the
-//     package clause of the package's first file, where the file is gone;
-//   - a test pass whose files declare no census, a census that is no composite literal, and a key
-//     of the census the rule cannot read as a string constant.
+//   - a key no such selector has, in the pass of the package of its file's directory: at its
+//     declaration, else its file's package clause, else the package clause of the package's first
+//     file, where the file is gone. A key whose package is gone has no pass, and this package's
+//     TestEveryEntryNamesAFileOfTheModuleWithItsClassAndReason reports it, as it does every key
+//     whose file is gone;
+//   - in docs' test pass: a pass whose files declare no census, a census that is no composite
+//     literal, a key of the census the rule cannot read as a string constant, a key writers does
+//     not list, at the key, and a name writers lists that the census does not, at the census.
 package floorwriters
 
 import (
@@ -48,16 +58,17 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each call of a writer of a document's history in a non-test file of package
-// docs that Callers does not name, and each entry of Callers that names no such call.
+// Analyzer reports each call of a writer of a document's history in a non-test file of a package
+// under internal/dispatch or cmd that Callers does not name, each entry of Callers that names no
+// such call, and a census of docs that names other writers than the rule does.
 var Analyzer = &analysis.Analyzer{
 	Name: "floorwriters",
-	Doc:  "reports a declaration of a non-test file of internal/dispatch/docs that names a writer of a document's history (a method historyWriters, read_floor_test.go, names, on a type of package docs or of ygo's persistence package) and that floorwriters.Callers does not name with that writer, and an entry of Callers that names no such call",
+	Doc:  "reports a declaration of a non-test file of internal/dispatch or cmd that names a writer of a document's history (a method of floorwriters' list of writers, which historyWriters of internal/dispatch/docs/read_floor_test.go names too, on a type of package docs or of ygo's persistence package) and that floorwriters.Callers does not name with that writer, an entry of Callers that names no such call, and a historyWriters that names other writers than the list",
 	Run:  run,
 }
 
 const (
-	// docsPackage is the package whose source and test files the rule reads.
+	// docsPackage declares the store, and its test files the census.
 	docsPackage = report.ModulePath + "/internal/dispatch/docs"
 	// persistencePackage is ygo's durable room store, whose VersionedPersistence docs.VersionedStore
 	// embeds.
@@ -70,16 +81,41 @@ const (
 	packageLevel = "a package-level declaration"
 )
 
+// judged are the directories of the module, each with every package below it, whose non-test
+// files the rule reads: the Dispatch tree and the commands.
+var judged = []string{"internal/dispatch", "cmd"}
+
+// writers is each method of docs.VersionedStore that stores to a document's history, by its name:
+// the keys of historyWriters, sorted.
+var writers = []string{
+	"AppendGuardedUpdate",
+	"AppendParkedUpdate",
+	"AppendRoomFlush",
+	"AppendRoomUpdatesTx",
+	"AppendUpdate",
+	"AppendUpdateTx",
+	"AppendUpdatesWithCredit",
+	"PruneAfter",
+	"RebuildTx",
+}
+
 // Class is what a caller of a writer of a document's history does about the document's read
 // floor.
 type Class string
 
 const (
-	// FloorWriter stores the read floor before its write commits: in its own transaction, or
-	// through the page apply check that judged each commit it stores.
+	// FloorWriter raises the read floor itself, in its write's own transaction (RaiseReadFloorTx),
+	// when the tree it stores introduces a content shape, so the write and its floor commit
+	// together.
 	FloorWriter Class = "floor writer"
-	// StoredContent stores content whose introduction already stored the floor, or content that
-	// lands only through the page apply check, which stores it then.
+	// FloorWriterStep stores a floor writer's write in that writer's place, inside its
+	// transaction, and raises no floor itself: the floor writer raises it after the step, for the
+	// tree the step stores.
+	FloorWriterStep Class = "floor writer's step"
+	// StoredContent stores what a room commits, or will land, and introduces nothing itself: the
+	// page apply check judges each commit of a page's frame and each guarded landing, and stores
+	// the floor before one that introduces a content shape commits, and any other commit carries
+	// content whose introducing write stored the floor first.
 	StoredContent Class = "stored-content carrier"
 	// Delegation is the store passing one writer to another, whose own callers are judged.
 	Delegation Class = "delegation"
@@ -90,10 +126,11 @@ const (
 )
 
 // Classes is every Class.
-var Classes = []Class{FloorWriter, StoredContent, Delegation, Repair, TestInjection}
+var Classes = []Class{FloorWriter, FloorWriterStep, StoredContent, Delegation, Repair, TestInjection}
 
-// Caller is one caller of a writer of a document's history: the file, from internal/dispatch, the
-// declaration (astread.FuncName, or packageLevel), and the writer it names.
+// Caller is one caller of a writer of a document's history: the file, from internal/dispatch where
+// it lives under it and from the module otherwise, the declaration (astread.FuncName, or
+// packageLevel), and the writer it names.
 type Caller struct {
 	File, Declaration, Writer string
 }
@@ -106,16 +143,16 @@ type Decision struct {
 
 // Callers is every caller of a writer of a document's history, with its class and its reason.
 var Callers = map[Caller]Decision{
-	{"docs/flush.go", "Service.flushThrough", "AppendRoomUpdatesTx"}: {FloorWriter,
-		"stores the room's queued browser updates in a durable writer's transaction; each committed in the room through the page apply check, which stored the floor before a frame that introduced a content shape committed"},
 	{"docs/mutation.go", "Service.recordLiveOperation", "AppendUpdateTx"}: {FloorWriter,
-		"the edits route, a suggestion's accept and an upload into an existing document: raises the floor in the write's own transaction (RaiseReadFloorTx) when its tree introduces a content shape, so the update and its floor commit together"},
-	{"docs/upload_rebuild.go", "Service.rebuildUpload", "RebuildTx"}: {FloorWriter,
-		"an upload's rebuild, in recordLiveOperation's transaction, whose raise of the floor covers the rebuilt tree"},
+		"records every joined write of a document, through applyLiveOperation (the edits route, SetBlockBody through applyLive, a suggestion's accept, an upload into an existing document) or applyMargin: raises the floor in the write's own transaction (RaiseReadFloorTx) when its tree introduces a content shape, so the update and its floor commit together"},
 	{"docs/mutation.go", "Service.SeedText", "AppendUpdateTx"}: {FloorWriter,
 		"a new document's first write, in its creation transaction: raises the floor there (RaiseReadFloorTx) when the seeded tree holds a content shape"},
 	{"docs/rebuild.go", "Service.RebuildDocument", "RebuildTx"}: {FloorWriter,
 		"a rebuild from supplied or stored Markdown, which creates every element it holds: raises the floor in the rebuild's transaction (RaiseReadFloorTx) when the rebuilt tree holds a content shape"},
+	{"docs/upload_rebuild.go", "Service.rebuildUpload", "RebuildTx"}: {FloorWriterStep,
+		"stores an upload's, or the decisions step's, write past the decode cap as a fresh history in place of recordLiveOperation's append, in its transaction: recordLiveOperation then raises the floor from the tree the write left, which is the tree this seed holds, not the history the rebuild replaces"},
+	{"docs/flush.go", "Service.flushThrough", "AppendRoomUpdatesTx"}: {StoredContent,
+		"stores, in a durable writer's transaction and ahead of its own update, the room's updates no writer stored yet: commits the room took, each judged by the page apply check, which stored the floor before one that introduced a content shape committed, or carrying content whose introducing write stored it already"},
 	{"docs/websocket.go", "servicePersistenceAdapter.StoreUpdateStored", "AppendRoomFlush"}: {StoredContent,
 		"the room's own persistence of the commits its update observer classified, each judged by the page apply check, which stored the floor before a frame that introduced a content shape committed, or carrying content already stored"},
 	{"docs/websocket.go", "servicePersistenceAdapter.StoreUpdateStored", "AppendUpdatesWithCredit"}: {StoredContent,
@@ -141,29 +178,18 @@ var Callers = map[Caller]Decision{
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() != docsPackage {
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
+	if !ok || !slices.ContainsFunc(judged, func(dir string) bool { return within == dir || strings.HasPrefix(within, dir+"/") }) {
 		return nil, nil
 	}
-	var source []*ast.File
+	found := map[Caller]bool{}
+	files := map[string]*ast.File{}
 	tests := false
 	for _, file := range pass.Files {
 		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
 			tests = true
 			continue
 		}
-		source = append(source, file)
-	}
-	if !tests {
-		return nil, nil
-	}
-	writers, ok := censusWriters(pass)
-	if !ok {
-		return nil, nil
-	}
-
-	found := map[Caller]bool{}
-	files := map[string]*ast.File{}
-	for _, file := range source {
 		site, ok := report.SiteOf(pass, file.Package)
 		if !ok {
 			continue
@@ -180,22 +206,25 @@ func run(pass *analysis.Pass) (any, error) {
 				if !isSelector {
 					return true
 				}
-				writer, isWriter := writerOf(pass, selector, writers)
+				writer, isWriter := writerOf(pass, selector)
 				if !isWriter {
 					return true
 				}
 				caller := Caller{File: relative, Declaration: name, Writer: writer}
 				found[caller] = true
 				if _, listed := Callers[caller]; !listed {
-					report.Reportf(pass, selector.Sel.Pos(), "%s#%s calls %s, a writer of a document's history (%s), and floorwriters.Callers does not name it: classify the call as a floor writer, a stored-content carrier, a delegation, a repair or a test-only injection, with why it stores the document's read floor first or needs none",
+					report.Reportf(pass, selector.Sel.Pos(), "%s#%s calls %s, a writer of a document's history (%s), and floorwriters.Callers does not name it: classify the call as a floor writer, a floor writer's step, a stored-content carrier, a delegation, a repair or a test-only injection, with why it stores the document's read floor first or needs none",
 						relative, name, writer, census)
 				}
 				return true
 			})
 		}
 	}
+	if tests && pass.Pkg.Path() == docsPackage {
+		holdCensus(pass)
+	}
 
-	directory := strings.TrimPrefix(strings.TrimPrefix(docsPackage, report.ModulePath+"/"), dispatchPrefix)
+	directory := strings.TrimPrefix(within, dispatchPrefix)
 	for _, caller := range slices.SortedFunc(maps.Keys(Callers), compareCallers) {
 		if path.Dir(caller.File) != directory || found[caller] {
 			continue
@@ -206,36 +235,44 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// censusWriters is each key of historyWriters, a map literal keyed by the writers' names. A census
-// or a key in a form the rule cannot read is reported where it is, never passed over, and ok is
-// false when the census is gone or is no composite literal.
-func censusWriters(pass *analysis.Pass) (writers map[string]bool, ok bool) {
+// holdCensus holds historyWriters, a map literal of docs' test files keyed by the writers' names,
+// to writers. A census or a key in a form the rule cannot read is reported where it is, never
+// passed over; a key writers does not list at the key, and a name writers lists that the census
+// does not at the census's literal.
+func holdCensus(pass *analysis.Pass) {
 	value := astread.Value(pass.Files, census)
 	if value == nil {
-		report.Absence(pass, token.NoPos, "no test file of package docs declares %s with a value, so nothing names the writers of a document's history whose callers floorwriters.Callers classifies", census)
-		return nil, false
+		report.Absence(pass, token.NoPos, "no test file of package docs declares %s with a value, so nothing holds floorwriters' list of writers to the methods of VersionedStore that store to a document's history", census)
+		return
 	}
 	literal, isLiteral := astread.Composite(pass, value, census, "the writers of a document's history it names")
 	if !isLiteral {
-		return nil, false
+		return
 	}
-	writers = map[string]bool{}
+	named := map[string]bool{}
 	for _, key := range astread.Keys(pass, literal, census, "a writer's name and what it stores") {
-		writers[key.Name] = true
+		named[key.Name] = true
+		if !slices.Contains(writers, key.Name) {
+			report.Reportf(pass, key.At, "%s names %s, which floorwriters' list of writers does not: add it to that list (internal/lint/floorwriters), so the pass of every package judges its callers", census, key.Name)
+		}
 	}
-	return writers, true
+	for _, writer := range writers {
+		if !named[writer] {
+			report.Reportf(pass, literal.Pos(), "floorwriters' list of writers names %s, which %s does not: name it there with what it stores, or take it out of the list", writer, census)
+		}
+	}
 }
 
 // writerOf is the writer selector names: a method (a value or an expression, never a field) whose
-// name the census holds, on a type declared in package docs or in ygo's persistence package,
-// through a pointer, an embedding or an interface alike.
-func writerOf(pass *analysis.Pass, selector *ast.SelectorExpr, writers map[string]bool) (string, bool) {
+// name writers lists, on a type declared in package docs or in ygo's persistence package, through
+// a pointer, an embedding or an interface alike.
+func writerOf(pass *analysis.Pass, selector *ast.SelectorExpr) (string, bool) {
 	selection := pass.TypesInfo.Selections[selector]
 	if selection == nil || selection.Kind() == types.FieldVal {
 		return "", false
 	}
 	method, ok := selection.Obj().(*types.Func)
-	if !ok || !writers[method.Name()] {
+	if !ok || !slices.Contains(writers, method.Name()) {
 		return "", false
 	}
 	receiver := method.Signature().Recv()

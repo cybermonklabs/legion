@@ -12,7 +12,7 @@ func (s *Service) recordLiveOperation() error {
 	if err := s.persistence.AppendUpdateTx(); err != nil { // allowed: the writer its entry names
 		return err
 	}
-	return s.persistence.AppendGuardedUpdate() // want `^floorwriters: docs/mutation\.go#Service\.recordLiveOperation calls AppendGuardedUpdate, a writer of a document's history \(historyWriters\), and floorwriters\.Callers does not name it: classify the call as a floor writer, a stored-content carrier, a delegation, a repair or a test-only injection, with why it stores the document's read floor first or needs none$`
+	return s.persistence.AppendGuardedUpdate() // want `^floorwriters: docs/mutation\.go#Service\.recordLiveOperation calls AppendGuardedUpdate, a writer of a document's history \(historyWriters\), and floorwriters\.Callers does not name it: classify the call as a floor writer, a floor writer's step, a stored-content carrier, a delegation, a repair or a test-only injection, with why it stores the document's read floor first or needs none$`
 }
 
 // SeedText is a listed floor writer.

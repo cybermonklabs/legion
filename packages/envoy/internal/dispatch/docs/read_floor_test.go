@@ -38,8 +38,9 @@ const listVersion, belowList = 19, 18
 
 // historyWriters is every method of VersionedStore that stores to a document's history, with what
 // it stores. A document whose history takes a content shape needs its read floor stored first, so
-// each caller of these methods says whether it writes that floor or why it needs none
-// (floorwriters.Callers, internal/lint/floorwriters, which reads this table's keys).
+// each caller of these methods, in internal/dispatch and cmd, says whether it writes that floor or
+// why it needs none (floorwriters.Callers, internal/lint/floorwriters, whose list of the writers
+// this table's keys must equal).
 var historyWriters = map[string]string{
 	"AppendRoomFlush":         "a room's batch of the browser updates its update observer classified, the room's own persistence",
 	"AppendUpdatesWithCredit": "a room's updates it is handed, which the room's persistence stores for an update no class was recorded for",
@@ -323,12 +324,13 @@ func requireStoredWithItsFloor(t *testing.T, s *Service, room string, holds bool
 // write that introduces it commits. A page's frame and a guarded landing store it in the page apply
 // check, so the commit note of the commit that introduced the list finds it stored. A server write
 // stores it in its own transaction, so the stored history holds the list and the floor together:
-// the edits route's insert, by a splice and by InsertAt for a reading, a retype, a suggestion's
-// accept whose wording splits the marked paragraph, a replacement of the whole text (the upload into
-// an existing document), a new document's seed (the upload or import that makes its document, and
-// an issue created with text, call SeedText) and a rebuild from supplied markdown; a server write
-// whose transaction rolls back leaves neither. An edit of a document that holds no shape stores no
-// floor.
+// the edits route's insert, by a splice and by InsertAt for a reading, a retype, SetBlockBody
+// through applyLive, a suggestion's accept whose wording splits the marked paragraph, a replacement
+// of the whole text (the upload into an existing document), an upload into an existing document
+// whose live state passes the decode cap, which rebuilds its history from the upload's tree, a new
+// document's seed (the upload or import that makes its document, and an issue created with text,
+// call SeedText) and a rebuild from supplied markdown; a server write whose transaction rolls back
+// leaves neither. An edit of a document that holds no shape stores no floor.
 func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
 	// Not parallel: the writers create the list (stageCreation), which is the whole process's.
 	stageCreation(t)
@@ -398,6 +400,26 @@ func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
 			_, err := s.ApplyOps(ctx, room, []model.EditOp{{Op: "retype", Block: "c1", Type: "requirement"}}, classifiedAgent, nil)
 			return err
 		}},
+		{name: "SetBlockBody through applyLive", seed: pageCheckSeed, write: func(ctx context.Context, s *Service, room string) error {
+			body, err := pmdoc.Parse("Required.\n\n- Listed by SetBlockBody.\n")
+			if err != nil {
+				return err
+			}
+			return s.applyLive(ctx, room, classifiedAgent, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+				start, err := startTree(current, doc)
+				if err != nil {
+					return err
+				}
+				next, err := pmdoc.SetBlockBody(start.Node(), "requirement", body.Children, nil)
+				if err != nil {
+					return err
+				}
+				fragment := doc.GetXmlFragment(fragmentName)
+				var updateErr error
+				transact(func(tx *crdt.Transaction) { updateErr = pmdoc.Update(tx, fragment, next) })
+				return updateErr
+			})
+		}},
 		{name: "a replacement of the whole text", seed: pageCheckSeed, write: func(ctx context.Context, s *Service, room string) error {
 			precondition, err := replacementPrecondition(ctx, s, room)
 			if err != nil {
@@ -415,6 +437,49 @@ func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
 			requireStoredWithItsFloor(t, s, room, true)
 		})
 	}
+	t.Run("an upload whose live state passes the decode cap", func(t *testing.T) {
+		database := storetest.Open(t)
+		room := createDocument(t, database, pageCheckSeed)
+		// The stored history stands one item under the decode cap, as the items many versions
+		// deleted leave it: the document's tree, and in its first paragraph's text a run of single
+		// characters, each written at the text's start so that no two merge, all deleted again.
+		// The upload's own items take its live state past the cap, so its history is rebuilt from
+		// the upload's tree, which holds the list the stored history does not (rebuildUpload).
+		const margin = 1
+		writer := crdt.New(crdt.WithClientID(7))
+		fragment := writer.GetXmlFragment(fragmentName)
+		seeded, err := pmdoc.ParseForWrite(pageCheckSeed, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.TransactE(func(tx *crdt.Transaction) error { return pmdoc.Update(tx, fragment, seeded) }); err != nil {
+			t.Fatal(err)
+		}
+		text := firstPageText(t, elementOfType(t, fragment, "paragraph"))
+		deleted := maxUpdateItems - margin - writer.StructCount()
+		writer.Transact(func(tx *crdt.Transaction) {
+			for range deleted {
+				text.Insert(tx, 0, "x", nil)
+			}
+		})
+		writer.Transact(func(tx *crdt.Transaction) { text.Delete(tx, 0, deleted) })
+		if count := writer.StructCount(); count != maxUpdateItems-margin {
+			t.Fatalf("the stored history holds %d items, want %d, %d under the decode cap", count, maxUpdateItems-margin, margin)
+		}
+		stored := crdt.EncodeStateAsUpdateV1(writer, nil)
+		appendUpdates(t, NewPgVersioned(database), room, stored)
+		s := newTestServiceOn(t, database)
+		s.settle = time.Hour
+		// joinedReplaceText reads the token outside the write, so the write's fork reads cold, as
+		// the rebuild requires: no room of the document is open.
+		if _, err := joinedReplaceText(s, room, listSeed, classifiedAgent); err != nil {
+			t.Fatalf("upload the list past the decode cap: %v", err)
+		}
+		if history := historyCountOf(t, s, room); history.rows != 1 {
+			t.Fatalf("the stored history holds %d updates after the upload, want the one its rebuild seeded", history.rows)
+		}
+		requireStoredWithItsFloor(t, s, room, true)
+	})
 	t.Run("a suggestion's accept", func(t *testing.T) {
 		s, room, _, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
 		if _, err := joinedMarkQuote(s, room, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: classifiedAgent}, "Required.", nil); err != nil {

@@ -6,7 +6,7 @@ type VersionedStore interface {
 	AppendUpdateTx() error
 }
 
-// plantedWrite calls a writer, which the rule reads no caller of without a census it can read.
+// plantedWrite calls a writer, which the rule judges by its own list of writers, census or none.
 func plantedWrite(store VersionedStore) error {
-	return store.AppendUpdateTx() // allowed: no census the rule reads
+	return store.AppendUpdateTx()
 }
