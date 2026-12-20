@@ -113,6 +113,16 @@ func (startup *startupState) startStoreLoops() {
 	// costs one take of the lease and one read of the record.
 	// Boot fill.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// issue_spec_search (migration 20261220105300) holds each issue's spec lexemes. The worker
+	// writes, in every process with no lease, what each spec version owes its issue's keyword
+	// vector, in batches that hold their issues' owners before they begin (api.RunIssueSearchOwedWorker).
+	// Timer that stays.
+	go api.RunIssueSearchOwedWorker(ctx, database)
+	// The fill of the spec rows of the issues stored before the migration, the cutover and the
+	// narrowing, one step at a time under the state row's lock, which each step takes without
+	// waiting; the loop ends with the narrowing (api.RunIssueSpecSearchPasses).
+	// Boot fill.
+	go api.RunIssueSpecSearchPasses(ctx, database)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index

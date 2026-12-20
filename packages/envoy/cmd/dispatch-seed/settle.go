@@ -55,6 +55,13 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// so each takes a full build, whose `drained` CTE deletes the queue rows its snapshot saw. A
 	// truncate added here would only duplicate that drain.
 	//
+	// The issue search writes the seed's spec versions owe run before the search table's drain:
+	// each issue row they rewrite queues its issue there.
+	if r.issueSearchOwed {
+		if err := r.settleOwedIssueSearch(ctx); err != nil {
+			return err
+		}
+	}
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
 	// its document in search_items_queue, which the drain empties.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
@@ -358,6 +365,26 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		r.progress("search items queue rows", done, total, started)
 		if !more {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
+			return nil
+		}
+	}
+}
+
+// settleOwedIssueSearch writes what each spec version the seed wrote owes its issue's keyword
+// vector (issue_search_owed, 20261220105300) with the server's own batch
+// (store.WriteOwedIssueSearch), until no row is due, as the server's worker does
+// (api.RunIssueSearchOwedWorker). So each issue row holds its spec whole, as a database of the
+// release before holds it, and a server started on the seeded database finds nothing owed.
+func (r *seedRun) settleOwedIssueSearch(ctx context.Context) error {
+	started := time.Now()
+	for done := 0; ; {
+		written, more, err := r.database.WriteOwedIssueSearch(ctx)
+		if err != nil {
+			return fmt.Errorf("write the owed issue search after %d rows: %w", done, err)
+		}
+		done += written
+		if !more && written == 0 {
+			fmt.Fprintf(r.out, "  owed issue search rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
 		}
 	}

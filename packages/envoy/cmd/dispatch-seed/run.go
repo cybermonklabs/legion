@@ -78,6 +78,10 @@ type seedRun struct {
 	// a vector - and the settle step writes it there (settleOwedIssueTexts). On a schema without it
 	// the version's trigger wrote the text itself.
 	issueOwed bool
+	// issueSearchOwed is whether the schema carries issue_search_owed (20261220105300): on such a
+	// schema a version of an issue's spec writes no issues row and owes the issue its keyword
+	// vector, which the settle step writes (settleOwedIssueSearch).
+	issueSearchOwed bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -128,6 +132,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.issueOwed, err = schemaCarriesTable(ctx, r.database, "embeddings_issue_owed"); err != nil {
+		return err
+	}
+	if r.issueSearchOwed, err = schemaCarriesTable(ctx, r.database, "issue_search_owed"); err != nil {
 		return err
 	}
 	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
