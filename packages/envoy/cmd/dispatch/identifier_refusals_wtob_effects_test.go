@@ -527,25 +527,9 @@ func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return nil
 	}
 	if !wtobFxAgentStates(c.Request.Pattern) && c.Request.Credential == credBrokerPerson {
-		proofs := wtobFxAdded(b, "dpop_proofs")
-		if len(proofs) != 1 {
-			return fmt.Errorf("B's window added %d dpop_proofs rows, where the entry permits the request's own one", len(proofs))
+		if err := wtobFxBrokerProof("WB-9c", c, b, out); err != nil {
+			return err
 		}
-		htu, err := url.Parse(wtobFxText(wtobFxImage(proofs[0], "after")["htu"]))
-		if err != nil || htu.EscapedPath() != c.Request.Path {
-			return fmt.Errorf("B's dpop_proofs row is no proof of the request's own path")
-		}
-		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-9c", Source: "the request's own DPoP proof", Side: 1, Table: "dpop_proofs", Rows: []string{proofs[0].Key}})
-		var introspections []int
-		for i, call := range b.Calls["broker-introspection"] {
-			if call["escaped_path"] == "/v1/oauth/introspect" {
-				introspections = append(introspections, i)
-			}
-		}
-		if len(introspections) != 1 {
-			return fmt.Errorf("B made %d broker token introspections, where the entry permits one", len(introspections))
-		}
-		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-9c", "the broker token's introspection", 1, "broker-introspection", introspections, b))
 	}
 	if wtobFxAgentStates(c.Request.Pattern) {
 		var reads []int
@@ -562,6 +546,32 @@ func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return fmt.Errorf("B's agents/states answer made %d listener session reads, where the entry permits zero or one", len(reads))
 		}
 	}
+	return nil
+}
+
+// wtobFxBrokerProof takes out what a broker token's request to a route W's router refused spends on
+// B once the route authenticates it: its one DPoP proof row, for the request's own path
+// (store/dpop_proofs.go:44 at B), and its one token introspection.
+func wtobFxBrokerProof(entry string, c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	proofs := wtobFxAdded(b, "dpop_proofs")
+	if len(proofs) != 1 {
+		return fmt.Errorf("B's window added %d dpop_proofs rows, where the entry permits the request's own one", len(proofs))
+	}
+	htu, err := url.Parse(wtobFxText(wtobFxImage(proofs[0], "after")["htu"]))
+	if err != nil || htu.EscapedPath() != c.Request.Path {
+		return fmt.Errorf("B's dpop_proofs row is no proof of the request's own path")
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: entry, Source: "the request's own DPoP proof", Side: 1, Table: "dpop_proofs", Rows: []string{proofs[0].Key}})
+	var introspections []int
+	for i, call := range b.Calls["broker-introspection"] {
+		if call["escaped_path"] == "/v1/oauth/introspect" {
+			introspections = append(introspections, i)
+		}
+	}
+	if len(introspections) != 1 {
+		return fmt.Errorf("B made %d broker token introspections, where the entry permits one", len(introspections))
+	}
+	out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls(entry, "the broker token's introspection", 1, "broker-introspection", introspections, b))
 	return nil
 }
 
@@ -3379,10 +3389,11 @@ func identifierDeliveryTargetStep(method, pattern string) identifierTargetStep {
 func wtobWB15Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobFxStamped is a member B's issues (and for rank_revision its projects) carry that W's lack,
-// with the one value the entry permits.
+// with the values the entry permits: value judges the member's value where event is the events
+// row or the envelope's event that carries it, nil for an object of an answer.
 type wtobFxStamped struct {
 	entry, member, want string
-	value               func(v any) bool
+	value               func(event map[string]any, v any) bool
 	object              func(obj map[string]any) bool
 	event               func(kind string) bool
 }
@@ -3390,13 +3401,13 @@ type wtobFxStamped struct {
 var (
 	wtobFxNeeds = wtobFxStamped{
 		entry: "WB-16", member: "needs", want: "[]",
-		value:  func(v any) bool { a, ok := v.([]any); return ok && len(a) == 0 },
+		value:  func(_ map[string]any, v any) bool { a, ok := v.([]any); return ok && len(a) == 0 },
 		object: func(obj map[string]any) bool { _, issue := obj["blocked_by"]; return issue },
 		event:  func(kind string) bool { return strings.HasPrefix(kind, "issue.") },
 	}
 	wtobFxRankRevision = wtobFxStamped{
-		entry: "WB-17", member: "rank_revision", want: "0",
-		value:  func(v any) bool { n, ok := wtobFxInt(v); return ok && n == 0 },
+		entry: "WB-17", member: "rank_revision", want: "0, or 1 on the project.created of a project whose revision row is 1",
+		value:  func(_ map[string]any, v any) bool { n, ok := wtobFxInt(v); return ok && n == 0 },
 		object: func(obj map[string]any) bool { _, keyed := obj["key"]; return keyed },
 		event: func(kind string) bool {
 			return strings.HasPrefix(kind, "issue.") || strings.HasPrefix(kind, "project.")
@@ -3422,7 +3433,7 @@ func (s wtobFxStamped) cutObject(left, right any) (any, any, bool, error) {
 	if _, wHas := l[s.member]; !has || wHas || !s.object(r) {
 		return left, right, false, nil
 	}
-	if !s.value(v) {
+	if !s.value(nil, v) {
 		return nil, nil, false, s.invalid(v)
 	}
 	o := maps.Clone(r)
@@ -3441,7 +3452,7 @@ func (s wtobFxStamped) cutEvent(left, right any) (any, any, bool, error) {
 	if _, wHas := lp[s.member]; lp == nil || !has || wHas || !s.event(wtobFxText(r["type"])) {
 		return left, right, false, nil
 	}
-	if !s.value(v) {
+	if !s.value(r, v) {
 		return nil, nil, false, s.invalid(v)
 	}
 	o, payload := maps.Clone(r), maps.Clone(rp)
@@ -3468,7 +3479,7 @@ func (s wtobFxStamped) cutEnvelope(left, right any) (any, any, bool, error) {
 	if _, wHas := lp[s.member]; !has || wHas || !s.event(wtobFxText(rEvent["type"])) {
 		return left, right, false, nil
 	}
-	if !s.value(v) {
+	if !s.value(rEvent, v) {
 		return nil, nil, false, s.invalid(v)
 	}
 	text, _, err := identifierCutMember(rText, "$.payload."+s.member)
@@ -3503,7 +3514,7 @@ func (s wtobFxStamped) cutStored(left, right any) (any, any, bool, error) {
 			if _, wHas := lObj[s.member]; !has || !paired || wHas || !s.object(obj) {
 				continue
 			}
-			if !s.value(v) {
+			if !s.value(nil, v) {
 				return nil, nil, false, s.invalid(v)
 			}
 			var err error
@@ -3633,16 +3644,53 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:574,1066,1173
 // at B) and in the payload of issue.* and project.* events its broker stamps
-// (events/broker.go:253-261 at B); a value other than 0 fails.
+// (events/broker.go:253-261 at B): 0, or 1 on the project.created of a project whose
+// delivery_rank_project_revisions row the same window added at revision 1, a project B created
+// after its delivery-rank cutover (WB-27). Any other value fails.
 func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	return wtobFxRankRevision.answer(c, out)
+	s := wtobFxRankRevision
+	if _, b, ok := wtobFxObserved(c); ok {
+		s.value = wtobFxRankRevisionValue(wtobFxRankRevisions(b), true)
+	}
+	return s.answer(c, out)
 }
 
+// wtobWB17Observation permits the same values at an R4 observation's own events rows, where a
+// project.created's revision row is the one a window of the case added, if any window holds it.
 func wtobWB17Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	return wtobFxRankRevision.observation(c, out)
+	revisions := map[string]int64{}
+	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+		if d := c.B.Answers[name].RequestEffects; d != nil {
+			maps.Copy(revisions, wtobFxRankRevisions(d))
+		}
+	}
+	s := wtobFxRankRevision
+	s.value = wtobFxRankRevisionValue(revisions, false)
+	return s.observation(c, out)
 }
 
-var wtobFxBOnlyTables = []string{"text_tree_builds", "comment_list_marks", "issue_task_progress_rules", "meaning_vectors_owner_repairs"}
+// wtobFxRankRevisionValue judges a rank_revision: 0 anywhere, and 1 only on a project.created
+// whose project's revision row in revisions is 1, or, where held is false, whose project no row of
+// revisions names.
+func wtobFxRankRevisionValue(revisions map[string]int64, held bool) func(event map[string]any, v any) bool {
+	return func(event map[string]any, v any) bool {
+		n, ok := wtobFxInt(v)
+		switch {
+		case !ok:
+			return false
+		case n == 0:
+			return true
+		case n != 1 || event == nil || wtobFxText(event["type"]) != "project.created":
+			return false
+		}
+		payload, _ := event["payload"].(map[string]any)
+		revision, known := revisions[wtobFxText(payload["key"])]
+		return known && revision == 1 || !held && !known
+	}
+}
+
+var wtobFxBOnlyTables = []string{"text_tree_builds", "comment_list_marks", "issue_task_progress_rules", "meaning_vectors_owner_repairs",
+	"server_process_rank_lock_order", "artifact_version_counts"}
 
 // wtobFxImages is each image of each row of table: before and after of a request-effect row, or an
 // R4 snapshot row's columns.
@@ -3688,11 +3736,90 @@ func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *i
 			err = wtobFxTaskProgressRules(rows, facts.tables)
 		case "meaning_vectors_owner_repairs":
 			err = wtobFxOwnerRepairs(rows, facts)
+		case "server_process_rank_lock_order":
+			err = wtobFxRankLockOrders(rows, facts.tables)
+		case "artifact_version_counts":
+			err = wtobFxArtifactVersionCounts(rows, facts.tables)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
 		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-18", Source: "table W's schema lacks", Side: 1, Table: table, WholeTable: true})
+	}
+	return nil
+}
+
+// wtobFxRankLockOrder is the rank lock order census 21 recorded on each B process's row: the
+// entry's value, never read from B's source, so another order needs its own entry.
+const wtobFxRankLockOrder = 1
+
+// wtobFxRankLockOrders holds each row to the registration that writes it, in the statement that
+// inserts the server_processes row (processes/processes.go:584-586 at B), or the removal that
+// deletes it (:818,:852): a row added with the launched process's registry row inserted in the
+// window, a row deleted with the stopped process's registry row deleted, each naming an instance
+// whose server_process_keyword_spec_vectors row, which every build's registration writes and
+// removal deletes, the window added or deleted the same way, and each holding exactly instance and
+// rank_lock_order 1.
+func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) error {
+	changed := map[string]bool{}
+	for _, row := range tables[identifierProcessChangesTable] {
+		changed[row.Key] = true
+	}
+	registry := map[string]string{
+		"added":   "server_processes registry: the launched process's row inserted",
+		"deleted": "server_processes registry: the stopped process's row deleted",
+	}
+	for _, row := range rows {
+		op := wtobFxOperation(row)
+		image := wtobFxRowImage(row)
+		order, _ := wtobFxInt(image["rank_lock_order"])
+		instance := wtobFxText(image["instance"])
+		switch {
+		case registry[op] == "":
+			return fmt.Errorf("a row was %s, where registration adds it and removal deletes it", op)
+		case len(image) != 2 || order != wtobFxRankLockOrder:
+			return fmt.Errorf("a row is not exactly instance and rank_lock_order %d", wtobFxRankLockOrder)
+		case !changed[registry[op]]:
+			return fmt.Errorf("a row was %s in a window whose registry changes hold no %q", op, registry[op])
+		case !slices.ContainsFunc(tables["server_process_keyword_spec_vectors"], func(process r4TableRow) bool {
+			return wtobFxOperation(process) == op && wtobFxText(wtobFxRowImage(process)["instance"]) == instance
+		}):
+			return fmt.Errorf("a row's instance has no server_process_keyword_spec_vectors row %s in the same window", op)
+		}
+	}
+	return nil
+}
+
+// wtobFxArtifactVersionCounts holds each row to the artifact_versions insert trigger that keeps it
+// (store/migrations/20261203071001_artifact_versions_version_count_triggers.up.sql:27 at B): a row
+// added for a document the window created, whose version_count is the number of that document's
+// artifact_versions rows the window added. A count of a document the window did not create, a
+// changed or deleted count, is a gap.
+func wtobFxArtifactVersionCounts(rows []r4TableRow, tables map[string][]r4TableRow) error {
+	created := map[string]bool{}
+	for _, row := range tables["artifacts"] {
+		if wtobFxOperation(row) == "added" {
+			created[wtobFxText(wtobFxImage(row, "after")["id"])] = true
+		}
+	}
+	versions := map[string]int64{}
+	for _, row := range tables["artifact_versions"] {
+		if wtobFxOperation(row) == "added" {
+			versions[wtobFxText(wtobFxImage(row, "after")["artifact_id"])]++
+		}
+	}
+	for _, row := range rows {
+		after := wtobFxImage(row, "after")
+		artifact := wtobFxText(after["artifact_id"])
+		count, _ := wtobFxInt(after["version_count"])
+		switch {
+		case wtobFxOperation(row) != "added" || len(after) != 2:
+			return fmt.Errorf("a row is not one the window added with artifact_id and version_count alone")
+		case !created[artifact]:
+			return fmt.Errorf("a count names a document the window did not create")
+		case count != versions[artifact]:
+			return fmt.Errorf("a count of %d is not the %d versions the window added to its document", count, versions[artifact])
+		}
 	}
 	return nil
 }
@@ -3916,7 +4043,7 @@ func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 	return nil
 }
 
-// wtobWB18Answer takes out each of the four tables B's schema adds that a window's delta holds.
+// wtobWB18Answer takes out each of the six tables B's schema adds that a window's delta holds.
 func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
