@@ -74,7 +74,7 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	}{{"updated", 0.1}, {"updated50", 0.5}, {"updated10", 0.9}} {
 		var from time.Time
 		var kept int
-		if err := conn.QueryRow(ctx, `with t as (select percentile_disc($1) within group (order by updated_at) as f from issues)
+		if err := conn.QueryRow(ctx, `with t as (select percentile_disc($1::float8) within group (order by updated_at) as f from issues)
 			select t.f, (select count(*)::int from issues where updated_at >= t.f) from t`, w.at).Scan(&from, &kept); err != nil {
 			return nil, nil, fmt.Errorf("read the updated_at at %v of issues: %w", w.at, err)
 		}
