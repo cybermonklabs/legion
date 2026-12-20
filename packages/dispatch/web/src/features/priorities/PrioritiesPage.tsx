@@ -224,7 +224,8 @@ export function PrioritiesPage(): ReactNode {
   // person's first priority was landed. With no share owed, a read of a priority no Add of this
   // reader's brought - another person's, one written in another browser tab, a live update -
   // moves nothing. The plan is the page's own, the one place that draws both the empty state and
-  // the table, as the Board keeps one across a card's remount (`IssueBoard`'s `focusAfterMove`).
+  // the table, as the Board keeps a claim across each draw of a moved card (`IssueBoard`'s
+  // `moveFocus`).
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
   const emptyHeldFocus = useRef(false);
