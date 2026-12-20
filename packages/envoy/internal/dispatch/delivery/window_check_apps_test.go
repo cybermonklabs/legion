@@ -157,24 +157,42 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	}
 }
 
-// A run the window first saw named by no App, and then by its App, is one run: the window keeps it
-// once, under its App. A listener of an earlier release named no App for the run of ci-ok, 100;
-// the next settlement names App 15368 for the same run.
+// A run the window saw named by no App is one of the runs it saw named by their Apps, or none: the
+// window keeps a run once, under its App, and a run named by no App counts for no App beside the
+// name's newest run. A listener of an earlier release named no App for a run of ci-ok. In each
+// order below, Actions' run 150 passed and is ci-ok's newest; its run 100, which failed, the window
+// saw named by no App and by Actions, in any order, so the window holds Actions' run 150 alone and
+// does not read ci-ok failed.
 func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedApprovedSeven(t, ctx, pool, "h1")
-	run := func(generation int, app string) cistore.State {
+	run := func(generation, id int, app, conclusion string) cistore.State {
 		return windowAppsRecord(t, "h1", func(wire map[string]any) {
 			delete(wire, "checks_by_app")
 			wire["generation"] = generation
-			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 100, "url": "", "status": "completed",
-				"conclusion": "success", "observed_at": "2026-12-20T09:04:00Z", "app_id": app}}
+			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": id, "url": "", "status": "completed",
+				"conclusion": conclusion, "observed_at": "2026-12-20T09:04:00Z", "app_id": app}}
 		})
 	}
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(run(1, "")))
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(run(2, "15368")))
-	if runs, want := windowAppsCheckRuns(t, ctx, pool, "h1"), []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
-		t.Fatalf("the window's facts of #7 hold the check runs %+v, want run 100 once, under its App: %+v", runs, want)
+	actions150, actions100, unknown100 := run(3, 150, "15368", "success"), run(2, 100, "15368", "failure"), run(1, 100, "", "failure")
+	for _, order := range []struct {
+		name         string
+		observations []cistore.State
+	}{
+		{"run 100 with no App, then with its App, then run 150", []cistore.State{unknown100, actions100, actions150}},
+		{"run 150, then run 100 with its App, then with no App", []cistore.State{actions150, actions100, unknown100}},
+		{"run 100 with its App, then run 150, then run 100 with no App", []cistore.State{actions100, actions150, unknown100}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			for _, observation := range order.observations {
+				recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(observation))
+			}
+			facts := windowAppsFacts(t, ctx, pool, "h1")
+			if want := []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(facts.CheckRuns, want) || slices.Contains(facts.FailedChecks, "ci-ok") {
+				t.Fatalf("the window's facts of #7 hold the check runs %+v and the failed checks %v; want %+v and ci-ok not failed", facts.CheckRuns, facts.FailedChecks, want)
+			}
+		})
 	}
 }
