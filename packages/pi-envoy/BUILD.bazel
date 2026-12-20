@@ -240,13 +240,13 @@ genrule(
 # the seeded orders of two seeds: 2471, which each target's env passes, and a second seed. The
 # eighth and the second seed come from the digest of the targets' own inputs
 # (attempt_orders_pi_digest above), so a test result is a pure function of its inputs and Bazel's
-# cache holds. GEN_API assembles the document listener-stand-in's route-answers reads. The script's
-# launcher (test/attempt-orders-pi-batches.ts) runs the shard in batches of 300 orders, one after
-# another, each a `bun test` process of its own, and takes the JUnit reporter flags the runner
-# appends: the one report it writes there holds every batch's rows. Each order remains a separate
-# row under the script's 60000 ms guard. A long test's 900 s bound is past the launcher's own 480 s,
-# so the launcher ends a hung run first, 480 s after its start. _ORDER_SHARDS, the count of
-# targets, is each target's denominator
+# cache holds. The copy holds the document listener-stand-in's route-answers reads
+# (API_GENERATED). The script's launcher (test/attempt-orders-pi-batches.ts) runs the shard in
+# batches of 300 orders, one after another, each a `bun test` process of its own, and takes the
+# JUnit reporter flags the runner appends: the one report it writes there holds every batch's rows.
+# Each order remains a separate row under the script's 60000 ms guard. A long test's 900 s bound is
+# past the launcher's own 480 s, so the launcher ends a hung run first, 480 s after its start.
+# _ORDER_SHARDS, the count of targets, is each target's denominator
 # (.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets says what sets it).
 _ORDER_SHARDS = 4
 
@@ -255,13 +255,13 @@ _ORDER_SHARDS = 4
         name = "bun_test_orders_pi_%d" % shard,
         timeout = "long",
         srcs = ["test/attempt-orders-pi-transitions.ts"],
-        before = GEN_API,
         data = _TEST_DATA + [":attempt_orders_pi_digest"],
         env = {
             "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-pi.sha256",
             "ATTEMPT_ORDERS_SEED": "2471",
             "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, _ORDER_SHARDS),
         },
+        overlay = API_GENERATED,
         script = "test:orders:pi",
     )
     for shard in range(_ORDER_SHARDS)

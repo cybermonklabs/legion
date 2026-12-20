@@ -72,7 +72,7 @@ bun_test(
 # test/attempt-table.ts and the envoy-client, cipher-client, contracts and test-fixtures modules
 # they import, are in :test_support, and none reads a witness's test file. They reach contracts'
 # generated Dispatch API modules only through `import type` and `export type`, which Bun erases,
-# so the copy runs no gen-api.ts (GEN_API).
+# so the copy needs no generated files (API_GENERATED).
 [
     bun_test(
         name = "bun_test_models_%s" % host,
