@@ -16,13 +16,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# ci-size's cases copy the live test inventory into their trees, so the test-file patterns it reads
-# there are this file's.
-exports_files(
-    ["test-inventory.sh"],
-    visibility = ["//tools/bazelci/cmd/ci-size:__pkg__"],
-)
-
 # Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
 # targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a

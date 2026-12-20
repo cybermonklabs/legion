@@ -1,6 +1,0 @@
-on: workflow_call
-jobs:
-  b:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: scripts/c.sh

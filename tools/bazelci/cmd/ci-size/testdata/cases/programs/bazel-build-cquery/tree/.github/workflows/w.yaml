@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Build and run x
-        run: |
-          bazel build //tools/cmd/x
-          "$(bazel cquery --output=files //tools/cmd/x)" --check

@@ -1,6 +1,0 @@
-name: a
-runs:
-  using: composite
-  steps:
-    - run: bash "$GITHUB_ACTION_PATH/../../../tools/act.sh"
-      shell: bash

@@ -1,8 +1,7 @@
 on: pull_request
 jobs:
-  a:
+  e2e:
     runs-on: ubuntu-24.04
     steps:
-      - name: Run x
-        working-directory: tools
-        run: go run ./cmd/x
+      - working-directory: packages/dispatch
+        run: bunx playwright test --config e2e/playwright.config.ts --project=step

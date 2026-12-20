@@ -1,9 +1,0 @@
-exit 0
-lines	13
-files	4
-release-total	0	0
-shared	0
-outside	3	tools/run.ts	runs <- .github/workflows/w.yaml
-outside	2	tools/agg.sh	subprocess: w.yaml → run.ts
-outside	2	tools/other.sh	subprocess: w.yaml → run.ts
-workflow	6	.github/workflows/w.yaml	under .github/

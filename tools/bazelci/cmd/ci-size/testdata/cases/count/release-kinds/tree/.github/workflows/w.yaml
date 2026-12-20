@@ -1,7 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: .github/scripts/release-push.sh fold-check
-      - run: .github/scripts/tools.sh

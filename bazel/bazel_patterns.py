@@ -189,8 +189,7 @@ class RuleGraph:
     timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/defs.bzl).
 
     The query asks for ATTRIBUTES, every attribute a reader of the graph reads (the test inventory,
-    the graph-input audit, the Go name lists and ci-size, through .github/scripts/ci-graph.sh), so
-    that one answer serves them all: load(saved)
+    the graph-input audit and the Go name lists), so that one answer serves them all: load(saved)
     reads the file `saved` names where it holds an answer, and otherwise asks Bazel and writes the
     answer there for the next reader. graph-checks.sh hands each of the three checks it runs the
     same new file (their --rules option), so one run enumerates the graph once; a check run by
@@ -203,7 +202,7 @@ class RuleGraph:
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
-                  "test", "service", "race", "binaries", "gotags", "gc_goopts", "x_defs", "importpath", "embedsrcs")
+                  "test", "service", "race", "binaries", "gotags", "gc_goopts", "x_defs")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 
@@ -226,16 +225,15 @@ class RuleGraph:
                 self.dependents[name].append(output)
 
     @classmethod
-    def load(cls, saved=None, pattern=QUERY):
-        """The graph: from the file `saved` names where it exists, else from the query itself over
-        the pattern (each rule's inputs and outputs, each select() flattened, no locations), written
-        to `saved`, where given, once the whole answer is read. QueryFailed where Bazel gives no
-        answer, and then nothing is written. A pattern other than //... gives a partial graph, which
-        only a small case of ci-graph.sh asks for."""
+    def load(cls, saved=None):
+        """The graph: from the file `saved` names where it exists, else from the query itself (each
+        rule's inputs and outputs, each select() flattened, no locations), written to `saved`, where
+        given, once the whole answer is read. QueryFailed where Bazel gives no answer, and then
+        nothing is written."""
         if saved and os.path.isfile(saved):
             with open(saved) as answer:
                 return cls(line for line in answer if line.strip())
-        lines = list(query_lines(pattern, "streamed_jsonproto", cls.FLAGS))
+        lines = list(query_lines(cls.QUERY, "streamed_jsonproto", cls.FLAGS))
         if saved:
             partial = f"{saved}.{os.getpid()}"
             with open(partial, "w") as answer:

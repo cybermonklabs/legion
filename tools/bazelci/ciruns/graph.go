@@ -1,13 +1,13 @@
 // Package ciruns reads what the workflows of a repository tree run: the workflows, the workflows
-// they call and the local actions they use, each parsed once, and the files, programs and test
-// runners that their steps run, each with the reason it runs.
+// they call and the local actions they use, each parsed once, and the test runners that their
+// steps start, through the scripts the steps run.
 //
 // A workflow runs (1) each workflow that one of its jobs calls, (2) each file of each local action
 // that its step text uses, (3) each tracked file whose repository path its step text names and
 // each file under .github/ whose file name it names as a whole word, (4) each file that a command
 // of a step's `run` runs, through interpreters, package scripts, wrappers, shell functions, -c
-// strings, heredocs and a program's imports, and (5) each file that such a file runs by the same
-// rules. Graph.Runs gives items 1 to 3; a Walk gives items 4 and 5.
+// strings and heredocs, and (5) each file that such a file runs by the same rules. Graph.Runs
+// gives items 1 to 3; a Walk follows items 4 and 5 to the test runners they start.
 package ciruns
 
 import (
@@ -43,7 +43,6 @@ type Graph struct {
 	docs    map[string]map[string]any
 	gh      []string
 	byName  map[string][]string
-	jsr     *jsReader
 	// Workflows are the files under .github/workflows/ that end .yaml or .yml.
 	Workflows []string
 }
@@ -257,9 +256,8 @@ func (g *Graph) pathsIn(t string) []string {
 }
 
 // Runs gives each file that workflow root runs by items 1 to 3, with the workflow or action file
-// whose text first named it. hows, when not nil, collects each way a file is run: step, action,
-// uses-action or called.
-func (g *Graph) Runs(root string, hows map[string]map[string]bool) map[string]string {
+// whose text first named it.
+func (g *Graph) Runs(root string) map[string]string {
 	got := map[string]string{}
 	queue := []string{root}
 	actions := map[string]bool{}
@@ -337,12 +335,6 @@ func (g *Graph) Runs(root string, hows map[string]map[string]bool) map[string]st
 		for _, h := range found {
 			if h.path == root {
 				continue
-			}
-			if hows != nil {
-				if hows[h.path] == nil {
-					hows[h.path] = map[string]bool{}
-				}
-				hows[h.path][h.how] = true
 			}
 			if _, ok := got[h.path]; !ok {
 				got[h.path] = w

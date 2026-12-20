@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Start x
-        run: |
-          go -C tools/cmd/x build .
-          .github/scripts/harness-pool.sh start --minutes 15 x-report bash -c 'tools/cmd/x/x report --out "$RUNNER_TEMP/x"'

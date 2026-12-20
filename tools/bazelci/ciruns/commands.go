@@ -1,7 +1,6 @@
 package ciruns
 
 import (
-	"path"
 	"regexp"
 	"strings"
 )
@@ -58,18 +57,15 @@ func index(list []string, x string) int {
 	return -1
 }
 
-// argv follows one command: the files it runs, the test runners it starts and the programs it
-// builds and runs.
+// argv follows one command: the files it runs and the test runners it starts. A run that the
+// command's own files make is read through their text first; a run found in its arguments stands
+// only where that text does not make it.
 func (w *Walk) argv(argv []string, f frame, s *shell) {
-	if w.collect != nil {
-		w.scanArgv(argv, f)
-		return
-	}
 	dirs := append([]string{f.cwd, ""}, f.ctx...)
 	found := len(w.Invocations)
 	files := w.argvRuns(argv, f, dirs, s, 0)
 	w.addFiles(argv, files, f, dirs)
-	if w.Decide && len(files) > 0 && wraps(argv) {
+	if len(files) > 0 && wraps(argv) {
 		guessed := len(w.Invocations)
 		w.addFiles(argv, w.wrapperRuns(argv[1:], f, dirs, s, 0), f, dirs)
 		w.readThrough(found, guessed)
@@ -81,7 +77,7 @@ func (w *Walk) addFiles(argv, files []string, f frame, dirs []string) {
 	for _, file := range files {
 		at := len(argv) - 1
 		for i, a := range argv {
-			if w.resolveIn(a, dirs, f) == file {
+			if w.resolve(a, dirs) == file {
 				at = i
 				break
 			}
@@ -91,9 +87,8 @@ func (w *Walk) addFiles(argv, files []string, f frame, dirs []string) {
 }
 
 // readThrough drops each run of Invocations[guessed:], found in a command's arguments, that
-// Invocations[found:guessed], the walk of the command and its own files, already holds with the
-// values the decided reading gives it there. A run that walk does not give, as when a Python
-// wrapper starts its arguments, stands.
+// Invocations[found:guessed], the walk of the command and its own files, already holds. A run that
+// walk does not give, as when a Python wrapper starts its arguments, stands.
 func (w *Walk) readThrough(found, guessed int) {
 	made := map[string]bool{}
 	for _, inv := range w.Invocations[found:guessed] {
@@ -121,59 +116,21 @@ func wraps(argv []string) bool {
 	return !interpreters[argv[0]]
 }
 
-// resolveIn is resolve, with a path inside a checkout that a step of the job made read against
-// that checkout.
-func (w *Walk) resolveIn(tok string, dirs []string, f frame) string {
-	if f.job != nil {
-		t := strings.TrimPrefix(strings.Trim(tok, `'"`), "./")
-		for dir, ok := range f.job.checkouts {
-			if strings.HasPrefix(t, dir+"/") {
-				if ok != "" {
-					return ""
-				}
-				return w.resolve(t[len(dir)+1:], []string{""})
-			}
-		}
-	}
-	return w.resolve(tok, dirs)
-}
-
-// foreign says whether a path lies inside a checkout or a clone of other code, and why.
-func (w *Walk) foreign(tok string, f frame) string {
-	if f.job == nil {
-		return ""
-	}
-	t := strings.TrimPrefix(strings.Trim(tok, `'"`), "./")
-	for dir, why := range f.job.checkouts {
-		if why != "" && (strings.HasPrefix(t, dir+"/") || t == dir) {
-			return why
-		}
-	}
-	return ""
-}
-
 func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth int) []string {
 	cmd, args := argv[0], argv[1:]
 	var got []string
-	if why := w.foreign(cmd, f); why != "" {
-		w.unresolved(f, cmd, why)
-		return nil
-	}
-	if p := w.builtRun(cmd, f); p != nil {
-		w.program(*p, f)
-	}
 	if strings.Contains(cmd, "/") {
-		if file := w.resolveIn(cmd, dirs, f); file != "" && w.Runnable(file) {
+		if file := w.resolve(cmd, dirs); file != "" && w.runnable(file) {
 			got = append(got, file)
-		} else if file == "" && w.builtFromVariable(cmd) && hasExt(cmd, scriptExt) {
-			got = append(got, w.variablePath(cmd, dirs, f, "a command's script path holds a variable", "")...)
+		} else if file == "" && builtFromVariable(cmd) && hasExt(cmd, scriptExt) {
+			got = append(got, w.variablePath(cmd, dirs)...)
 		}
 	}
 	cluster := shellCluster(cmd, args)
 	if (cmd == "bash" || cmd == "sh") && index(args, "-c") >= 0 && index(args, "-c")+1 < len(args) {
-		w.code("bash", args[index(args, "-c")+1], f, "")
+		w.code(args[index(args, "-c")+1], f)
 	} else if cluster >= 0 && cluster+1 < len(args) {
-		w.code("bash", args[cluster+1], f, "-c")
+		w.code(args[cluster+1], f)
 	}
 	inline := -1
 	for i, a := range args {
@@ -191,24 +148,19 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 		var preloads []string
 		words, preloads = nodeWords(head)
 		for _, p := range preloads {
-			if file := w.resolveIn(p, dirs, f); file != "" {
+			if file := w.resolve(p, dirs); file != "" {
 				got = append(got, file)
 			}
 		}
 	}
 	if interpreters[cmd] && len(words) > 0 {
-		if why := w.foreign(words[0], f); why != "" {
-			w.unresolved(f, words[0], why)
-		} else if file := w.resolveIn(words[0], dirs, f); file != "" {
+		if file := w.resolve(words[0], dirs); file != "" {
 			got = append(got, file)
 		} else if body, ok := s.files[words[0]]; ok {
 			s.fed([]string{cmd}, body, f)
-		} else if w.builtFromVariable(words[0]) {
-			got = append(got, w.variablePath(words[0], dirs, f, "an interpreter's script path holds a variable", cmd)...)
+		} else if builtFromVariable(words[0]) {
+			got = append(got, w.variablePath(words[0], dirs)...)
 		}
-	}
-	if inline >= 0 && inline+1 < len(args) && cmd != "bash" && cmd != "sh" && (pythons[cmd] || cmd == "node" || cmd == "bun") && (args[inline] == "-c" || args[inline] == "-e" || args[inline] == "--eval") {
-		w.code(cmd, args[inline+1], f, "-c")
 	}
 	if cmd == "docker" && len(args) > 0 && args[0] == "run" {
 		inner, wd := dockerCommand(args[1:])
@@ -242,25 +194,8 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 				break
 			}
 		}
-	case cmd == "bazel":
-		w.bazel(args, f)
-	case cmd == "git" && len(args) > 0 && args[0] == "clone" && f.job != nil:
-		if _, words := splitFlags(args[1:], cloneValued, nil); len(words) > 0 {
-			dest := strings.TrimSuffix(path.Base(strings.TrimRight(words[0], "/")), ".git")
-			if len(words) > 1 {
-				dest = words[1]
-			}
-			f.job.checkouts[strings.TrimPrefix(strings.Trim(dest, `'"`), "./")] = "a clone of another repository, which the count cannot read"
-		}
-	case (cmd == "cp" || cmd == "install" || cmd == "mv") && len(args) >= 2 && f.job != nil:
-		ops := nonOptions(args)
-		if len(ops) == 2 {
-			if p := w.builtRun(ops[0], f); p != nil {
-				f.job.built[ops[1]] = *p
-			}
-		}
 	}
-	if cmd == "bun" || cmd == "bunx" || cmd == "npx" || cmd == "npm" || cmd == "yarn" || cmd == "pnpm" || cmd == "uv" || cmd == "go" {
+	if cmd == "bun" || cmd == "bunx" || cmd == "npx" || cmd == "npm" || cmd == "yarn" || cmd == "pnpm" || cmd == "go" {
 		copt, rest := positional(args)
 		here := f.cwd
 		if copt != "" {
@@ -330,19 +265,11 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 					w.packageScript(pdir, ok, sub, f.why+": "+cmd+" "+sub, f, nil)
 				}
 			}
-		case cmd == "uv" && sub == "run" && len(words) > 1:
-			if file := w.resolve(words[1], []string{here, ""}); file != "" {
-				got = append(got, file)
-			}
-		case cmd == "go" && sub == "run":
-			got = append(got, w.goRun(rest[index(rest, "run")+1:], here, f)...)
-		case cmd == "go" && sub == "build":
-			w.goBuild(rest[index(rest, "build")+1:], here, f)
 		case cmd == "go" && sub == "test":
 			w.goTest(rest[index(rest, "test")+1:], here, f, argv, "go test")
 		}
-	} else if depth < 3 && wraps(argv) && (!w.Decide || depth != 0 || len(got) == 0) {
-		// A decided walk reads the command's own files first; argv reads these words after them.
+	} else if depth < 3 && wraps(argv) && (depth != 0 || len(got) == 0) {
+		// argv reads these words after the command's own files.
 		got = append(got, w.wrapperRuns(args, f, dirs, s, depth)...)
 	}
 	return got
@@ -355,7 +282,7 @@ func (w *Walk) wrapperRuns(args []string, f frame, dirs []string, s *shell, dept
 			return w.argvRuns(args[i:], f, dirs, s, depth+1)
 		}
 		if shells[args[i]] && (args[i+1] == "-c" || shellCluster(args[i], args[i+1:]) == 0) && i+2 < len(args) {
-			w.code("bash", args[i+2], f.with("-c", ""), "")
+			w.code(args[i+2], f)
 			return nil
 		}
 	}
@@ -412,28 +339,16 @@ func scriptArgs(rest []string, name string) []string {
 	return extra
 }
 
-// code follows code given to a shell or an interpreter on its command line.
-func (w *Walk) code(interp, text string, f frame, rule string) {
-	if strings.Contains(text, "$") && variable.FindString(strings.TrimSpace(text)) == strings.TrimSpace(text) {
-		w.unresolved(f, interp+" -c "+text, "code held in a variable the count cannot resolve")
+// code follows a shell's -c code, read as a script is read; code that is only a variable the text
+// does not fix is printed as not followed.
+func (w *Walk) code(text string, f frame) {
+	if t := strings.TrimSpace(text); strings.Contains(t, "$") && variable.FindString(t) == t {
+		w.unresolvedInvocation("bash -c", f, f.cwd, []string{"bash", "-c", text}, "code held in a variable ci-size cannot resolve")
 		return
 	}
-	if rule != "" {
-		f = f.with(rule, "")
-	}
-	if pythons[interp] {
-		w.python("", text, f, nil)
-		return
-	}
-	if interp == "node" || interp == "bun" {
-		w.jsCode(text, f)
-		return
-	}
-	if interp == "bash" || interp == "sh" {
-		g := f
-		g.ctx = nil
-		w.Text(text, g)
-	}
+	g := f
+	g.ctx = nil
+	w.Text(text, g)
 }
 
 // dockerCommand gives the command that `docker run <args>` runs in its container and the
@@ -471,65 +386,6 @@ func dockerCommand(args []string) ([]string, string) {
 	return nil, wd
 }
 
-// bazel reads a Bazel command: a run of a label is a program, and a build of a label leaves a
-// program that a later command may run.
-func (w *Walk) bazel(args []string, f frame) {
-	i := 0
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		i++
-	}
-	if i >= len(args) {
-		return
-	}
-	sub := args[i]
-	var targets []string
-	for _, a := range args[i+1:] {
-		if a == "--" {
-			break
-		}
-		if !strings.HasPrefix(a, "-") {
-			targets = append(targets, a)
-		}
-	}
-	switch sub {
-	case "run":
-		if len(targets) > 0 {
-			w.program(Program{Kind: "bazel", Target: targets[0], Cwd: f.cwd}, f)
-		}
-	case "build":
-		if f.job != nil {
-			for _, t := range targets {
-				f.job.built["bazel-build:"+t] = Program{Kind: "bazel", Target: t, Cwd: f.cwd}
-			}
-		}
-	}
-}
-
-// builtRun is the program a command word runs where a step of the job built it.
-func (w *Walk) builtRun(word string, f frame) *Program {
-	if m := builtRe.FindStringSubmatch(word); m != nil {
-		return &Program{Kind: m[1], Target: m[2], Cwd: f.cwd}
-	}
-	if f.job == nil {
-		return nil
-	}
-	if p, ok := f.job.built[word]; ok {
-		return &p
-	}
-	if p, ok := f.job.built[norm(f.cwd, word)]; ok {
-		return &p
-	}
-	return nil
-}
-
-func (w *Walk) program(p Program, f frame) {
-	p.Where, p.Why = f.where, f.why
-	if f.rule != "" {
-		p.Why = f.reason()
-	}
-	w.Programs = append(w.Programs, p)
-}
-
 // goPackage reads a Go package argument as a directory of the tree, "" for one outside it.
 func (w *Walk) goPackage(arg, here string) string {
 	if arg == "." || strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
@@ -553,56 +409,3 @@ var goValued = map[string]bool{"-run": true, "-skip": true, "-tags": true, "-tim
 	"-coverpkg": true, "-shuffle": true, "-outputdir": true, "-memprofile": true, "-cpuprofile": true,
 	"-blockprofile": true, "-mutexprofile": true, "-trace": true, "-fuzz": true, "-fuzztime": true, "-list": true,
 	"-vet": true, "-pkgdir": true, "-overlay": true, "-toolexec": true, "-benchmem": true}
-
-var cloneValued = map[string]bool{"--depth": true, "-b": true, "--branch": true, "-o": true, "--origin": true,
-	"--reference": true, "--reference-if-able": true, "--filter": true, "-j": true, "--jobs": true, "-c": true,
-	"--config": true, "--template": true, "-u": true, "--upload-pack": true, "--separate-git-dir": true,
-	"--shallow-since": true, "--shallow-exclude": true, "--server-option": true, "--bundle-uri": true}
-
-func (w *Walk) goRun(args []string, here string, f frame) []string {
-	vals, words := splitFlags(args, goValued, nil)
-	if c := vals["-C"]; len(c) > 0 {
-		here = norm(here, c[len(c)-1])
-	}
-	if len(words) == 0 {
-		return nil
-	}
-	if strings.HasSuffix(words[0], ".go") {
-		var got []string
-		for _, word := range words {
-			if file := w.resolve(word, []string{here, ""}); file != "" && strings.HasSuffix(file, ".go") {
-				got = append(got, file)
-			}
-		}
-		return got
-	}
-	if dir := w.goPackage(words[0], here); dir != "" {
-		w.program(Program{Kind: "go", Target: dir, Cwd: here}, f)
-	}
-	return nil
-}
-
-func (w *Walk) goBuild(args []string, here string, f frame) {
-	vals, words := splitFlags(args, goValued, nil)
-	if c := vals["-C"]; len(c) > 0 {
-		here = norm(here, c[len(c)-1])
-	}
-	if len(words) != 1 || f.job == nil || strings.Contains(words[0], "...") {
-		return
-	}
-	dir := w.goPackage(words[0], here)
-	if dir == "" {
-		return
-	}
-	out := join(here, path.Base(dir))
-	if dir == "." {
-		out = join(here, path.Base(w.goMods[""]))
-	}
-	if o := vals["-o"]; len(o) > 0 {
-		if o[len(o)-1] == "/dev/null" {
-			return
-		}
-		out = norm(here, o[len(o)-1])
-	}
-	f.job.built[out] = Program{Kind: "go", Target: dir, Cwd: here}
-}

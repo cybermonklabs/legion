@@ -29,7 +29,6 @@ func (w *Walk) Text(t string, f frame) {
 	})
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(t), "")
 	if err != nil {
-		w.unresolved(f, firstLineOf(t), "shell text that does not parse: "+err.Error())
 		return
 	}
 	s := &shell{w: w, f: f, src: t, funcs: map[string]*syntax.Stmt{}, assigns: map[string][]source{},
@@ -41,13 +40,7 @@ func (w *Walk) Text(t string, f frame) {
 	s.stmts(file.Stmts)
 }
 
-func firstLineOf(t string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(t), "\n")
-	return line
-}
-
-// source is one place that sets a variable, at offset pos of the text. plain marks a NAME=value
-// assignment or an export, the only forms the reference count reads.
+// source is one place that sets a variable, at offset pos of the text.
 type source struct {
 	word   *syntax.Word
 	array  *syntax.ArrayExpr
@@ -57,7 +50,6 @@ type source struct {
 	loop   string
 	append bool
 	split  bool
-	plain  bool
 	pos    int
 }
 
@@ -81,18 +73,9 @@ type shell struct {
 	// looped holds each array append inside a for loop over words, which the loop's own source
 	// reads one item at a time.
 	looped map[*syntax.Assign]bool
-	// taint says that the words of the command being read took a value that only the path rules
-	// of this count give, not the reference count's: a default, an array, a variable set more than
-	// once or from another variable, or a split of an expansion. What that command runs, but the
-	// files that the reference reads its words as naming, is listed apart with the rule
-	// "variable".
-	taint bool
-	// refMode reads words as the reference count reads them, for asReference.
-	refMode bool
-	// vals holds, in a decided walk (decide.go), each variable's value from the assignment the run
-	// last reached; at is the offset of the statement it runs. abstract counts the constructs it
-	// reads as the count does, loops the loops it runs pass by pass, and ctl is "continue" while a
-	// pass ends early.
+	// vals holds each variable's value from the assignment the run last reached (decide.go); at is
+	// the offset of the statement it runs. abstract counts the constructs it reads every branch
+	// of, loops the loops it runs pass by pass, and ctl is "continue" while a pass ends early.
 	vals     map[string]*value
 	at       int
 	abstract int
@@ -127,14 +110,14 @@ func (s *shell) prepass(file *syntax.File) {
 			s.prepassStmt(n)
 		case *syntax.DeclClause:
 			for _, a := range n.Args {
-				s.addAssign(a, n.Variant.Value == "export")
+				s.addAssign(a)
 			}
 		}
 		return true
 	})
 }
 
-func (s *shell) addAssign(a *syntax.Assign, plain bool) {
+func (s *shell) addAssign(a *syntax.Assign) {
 	if a.Name == nil || s.looped[a] || a.Naked && a.Value == nil && a.Array == nil {
 		return
 	}
@@ -146,10 +129,10 @@ func (s *shell) addAssign(a *syntax.Assign, plain bool) {
 	}
 	if a.Value == nil {
 		empty := ""
-		s.assigns[name] = append(s.assigns[name], source{text: &empty, plain: plain, pos: pos})
+		s.assigns[name] = append(s.assigns[name], source{text: &empty, pos: pos})
 		return
 	}
-	s.assigns[name] = append(s.assigns[name], source{word: a.Value, append: a.Append, plain: plain && !a.Append, pos: pos})
+	s.assigns[name] = append(s.assigns[name], source{word: a.Value, append: a.Append, pos: pos})
 }
 
 func (s *shell) prepassStmt(st *syntax.Stmt) {
@@ -159,7 +142,7 @@ func (s *shell) prepassStmt(st *syntax.Stmt) {
 	}
 	if len(call.Args) == 0 {
 		for _, a := range call.Assigns {
-			s.addAssign(a, true)
+			s.addAssign(a)
 		}
 		return
 	}
@@ -239,71 +222,22 @@ func unescape(v, special string) string {
 	return b.String()
 }
 
-// literal says whether a value names a fixed string: no variable and no hole, or a path outside
-// the checkout. A decided walk reads a $ that starts no variable or parameter as a character.
+// literal says whether a value names a fixed string: one the walk knows, or a path outside the
+// checkout. A $ that starts no variable or parameter is a character.
 func (s *shell) literal(v string) bool {
-	if s.w.Decide {
-		return s.fixed(v) || isOutside(v)
-	}
-	return !strings.Contains(v, "$") && !strings.Contains(v, Hole) || isOutside(v)
+	return s.fixed(v) || isOutside(v)
 }
 
-// refNames are the variables that the reference count reads by their names alone, as the
-// script's directory or the repository's root, whatever the text sets them to.
-var refNames = map[string]bool{"script_dir": true, "SCRIPT_DIR": true, "here": true, "HERE": true, "dir": true,
-	"DIR": true, "this_dir": true, "self_dir": true, "root": true, "ROOT": true, "repo_root": true, "REPO_ROOT": true,
-	"repo": true, "top": true}
-
-// refForms are the forms that the reference count reads in a text before it reads a command:
-// the action's and the script's directory, the repository's root and $(cd <dir> && pwd).
-var refForms = regexp.MustCompile(`\$\{?GITHUB_ACTION_PATH\}?|` +
-	`\$\{?(script_dir|SCRIPT_DIR|here|HERE|dir|DIR|this_dir|self_dir)\}?|` +
-	`\$\(\s*dirname\s+(?:--\s+)?"?\$\{?(0|BASH_SOURCE(\[0\])?)\}?"?\s*\)|\$\{BASH_SOURCE(\[0\])?%/\*\}|` +
-	`\$\{?(root|ROOT|repo_root|REPO_ROOT|repo|top|GITHUB_WORKSPACE)\}?|\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)|` +
-	`\$\(\s*cd\s+["']?[^"'()$]*?["']?\s*(?:&&|;)\s*pwd(?:\s+-P)?\s*\)`)
-
-// refText is a text with those forms taken out, the inner ones first.
-func refText(t string) string {
-	for range 4 {
-		u := refForms.ReplaceAllString(t, "_")
-		if u == t {
-			break
-		}
-		t = u
-	}
-	return t
-}
-
-// refRead says whether the reference count reads $name as the value the text sets it to: one
-// plain assignment, of the same text wherever the text makes it, that holds no variable or
-// substitution but the forms of refForms, or that starts outside the checkout.
-func (s *shell) refRead(name string) bool {
-	raw := ""
-	for i, src := range s.assigns[name] {
-		if !src.plain {
-			return false
-		}
-		r := s.slice(src.word)
-		if i > 0 && r != raw {
-			return false
-		}
-		raw = r
-	}
-	rest := refText(raw)
-	return !strings.ContainsAny(rest, "$`") && !strings.Contains(rest, Hole) || isOutside(strings.TrimLeft(raw, `"'`))
-}
-
-// lookup reads a variable the text sets: its variants, and whether every source was read. A decided
-// walk reads the value the run's last assignment gave, and a variable whose every assignment comes
-// later in the text as not set.
+// lookup reads a variable the text sets: its variants, and whether every source was read. It reads
+// the value the run's last assignment gave, and a variable whose every assignment comes later in
+// the text as not set; in a construct whose every branch it reads, every value its assignments
+// give.
 func (s *shell) lookup(name string) *value {
-	if s.w.Decide {
-		if v, ok := s.vals[name]; ok {
-			return v
-		}
-		if s.abstract == 0 && s.pending(name) {
-			return nil
-		}
+	if v, ok := s.vals[name]; ok {
+		return v
+	}
+	if s.abstract == 0 && s.pending(name) {
+		return nil
 	}
 	if v, ok := s.memo[name]; ok {
 		if v.busy {
@@ -317,8 +251,8 @@ func (s *shell) lookup(name string) *value {
 	}
 	v := &value{busy: true}
 	s.memo[name] = v
-	quiet, taint, refMode := s.quiet, s.taint, s.refMode
-	s.quiet, s.refMode = true, false
+	quiet := s.quiet
+	s.quiet = true
 	variants := [][]string{nil}
 	known := true
 	for _, src := range srcs {
@@ -378,7 +312,7 @@ func (s *shell) lookup(name string) *value {
 			variants = variants[:16]
 		}
 	}
-	s.quiet, s.taint, s.refMode = quiet, taint, refMode
+	s.quiet = quiet
 	v.busy = false
 	v.variants = dedupe(variants)
 	v.known = known
@@ -413,24 +347,13 @@ func (s *shell) itemVariants(items []*syntax.Word) [][]string {
 }
 
 func (s *shell) withVar(name, val string, fn func() string) string {
-	if s.w.Decide {
-		saved, had := s.vals[name]
-		s.vals[name] = &value{variants: [][]string{{val}}, known: s.literal(val)}
-		out := fn()
-		if had {
-			s.vals[name] = saved
-		} else {
-			delete(s.vals, name)
-		}
-		return out
-	}
-	saved, had := s.memo[name]
-	s.memo[name] = &value{variants: [][]string{{val}}, known: s.literal(val)}
+	saved, had := s.vals[name]
+	s.vals[name] = &value{variants: [][]string{{val}}, known: s.literal(val)}
 	out := fn()
 	if had {
-		s.memo[name] = saved
+		s.vals[name] = saved
 	} else {
-		delete(s.memo, name)
+		delete(s.vals, name)
 	}
 	return out
 }
@@ -456,17 +379,15 @@ func (s *shell) param(p *syntax.ParamExp) string {
 	if p.Param == nil {
 		return Hole
 	}
-	if s.w.Decide {
-		if v, ok := s.decidedParam(p); ok {
-			return v
-		}
+	if v, ok := s.decidedParam(p); ok {
+		return v
 	}
 	name := p.Param.Value
 	raw := "$" + name
 	if !p.Short {
 		raw = "${" + name + "}"
 	}
-	val, ok, ref := "", false, true
+	val, ok := "", false
 	switch {
 	case len(name) == 1 && name[0] >= '1' && name[0] <= '9':
 		if i := int(name[0] - '0'); i <= len(s.f.args) {
@@ -475,7 +396,7 @@ func (s *shell) param(p *syntax.ParamExp) string {
 	case name == "@" || name == "*":
 		val, ok = strings.Join(s.f.args, " "), true
 	case name == "0" || name == "BASH_SOURCE":
-		val, ok, ref = s.f.self, s.f.self != "", false
+		val, ok = s.f.self, s.f.self != ""
 	case name == "GITHUB_WORKSPACE":
 		val, ok = ".", true
 	case name == "GITHUB_ACTION_PATH":
@@ -489,17 +410,7 @@ func (s *shell) param(p *syntax.ParamExp) string {
 		case v == nil:
 			val, ok = s.envValue(name)
 		case len(v.variants) == 1 && (v.known || len(v.variants[0]) == 1 && !strings.Contains(v.variants[0][0], Hole)):
-			val, ok, ref = strings.Join(v.variants[0], " "), true, s.refRead(name) && p.Index == nil
-		}
-		if refNames[name] {
-			want := s.refDir(name)
-			if s.refMode {
-				return want
-			}
-			ref = ok && path.Clean(val) == path.Clean(want)
-			// Unset, the name is a wildcard to this count and the script's directory or the root
-			// to the reference.
-			s.taint = s.taint || !ok
+			val, ok = strings.Join(v.variants[0], " "), true
 		}
 	}
 	if p.Exp != nil {
@@ -507,25 +418,15 @@ func (s *shell) param(p *syntax.ParamExp) string {
 		case syntax.DefaultUnset, syntax.DefaultUnsetOrNull:
 			_, set := s.f.env[name]
 			if !ok && s.lookup(name) == nil && !set || ok && val == "" && p.Exp.Op == syntax.DefaultUnsetOrNull {
-				if !s.beyond() {
-					return raw
-				}
 				return s.word(p.Exp.Word)
 			}
-			ref = false
 		case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
-			if !s.beyond() {
-				return raw
-			}
 			if _, set := s.f.env[name]; ok || set {
 				return s.word(p.Exp.Word)
 			}
 			return ""
 		case syntax.RemSmallSuffix, syntax.RemLargeSuffix:
 			if ok && s.word(p.Exp.Word) == "/*" {
-				if name != "BASH_SOURCE" && !s.beyond() {
-					return raw
-				}
 				return path.Dir(val)
 			}
 			return raw
@@ -533,20 +434,10 @@ func (s *shell) param(p *syntax.ParamExp) string {
 			return raw
 		}
 	}
-	if !ok || !ref && !s.beyond() {
+	if !ok {
 		return raw
 	}
 	return val
-}
-
-// beyond marks a reading that only the path rules of this count make: the reference's reading of
-// a command (refMode) leaves it out, and any other reading taints the command.
-func (s *shell) beyond() bool {
-	if s.refMode {
-		return false
-	}
-	s.taint = true
-	return true
 }
 
 // word reads a word as one string.
@@ -566,7 +457,7 @@ func (s *shell) part(part syntax.WordPart) string {
 	case *syntax.Lit:
 		return unescape(p.Value, "")
 	case *syntax.SglQuoted:
-		if p.Dollar && s.w.Decide {
+		if p.Dollar {
 			return unANSIC(p.Value)
 		}
 		return p.Value
@@ -599,7 +490,7 @@ func (s *shell) wordVariants(w *syntax.Word) []string {
 		}
 		return true
 	})
-	if multi == "" || !s.beyond() {
+	if multi == "" {
 		return []string{s.word(w)}
 	}
 	var out []string
@@ -622,13 +513,13 @@ func (s *shell) fields(w *syntax.Word) []string {
 			if name == "@" || name == "*" {
 				return append([]string(nil), s.f.args...)
 			}
-			if s.w.Decide && pe.Index != nil && pe.Excl && whole(pe) {
+			if pe.Index != nil && pe.Excl && whole(pe) {
 				if keys, ok := s.keys(name); ok {
 					return keys
 				}
 			}
 			if s.allElements(pe) {
-				if v := s.lookup(name); v != nil && v.known && len(v.variants) == 1 && s.beyond() {
+				if v := s.lookup(name); v != nil && v.known && len(v.variants) == 1 {
 					return append([]string(nil), v.variants[0]...)
 				}
 			}
@@ -649,12 +540,10 @@ func (s *shell) split(w *syntax.Word, v string) []string {
 			expands = true
 		}
 	}
-	if !expands || s.refMode {
+	if !expands {
 		return []string{v}
 	}
-	out := strings.Fields(v)
-	s.taint = s.taint || len(out) > 1
-	return out
+	return strings.Fields(v)
 }
 
 // arrayVariants gives the elements of each value of an array that a lone "${a[@]}" expands, where
@@ -668,79 +557,37 @@ func (s *shell) arrayVariants(w *syntax.Word) [][]string {
 		p = dq.Parts[0]
 	}
 	if pe, ok := p.(*syntax.ParamExp); ok && pe.Param != nil && s.allElements(pe) {
-		if v := s.lookup(pe.Param.Value); v != nil && v.known && len(v.variants) > 1 && s.beyond() {
+		if v := s.lookup(pe.Param.Value); v != nil && v.known && len(v.variants) > 1 {
 			return v.variants
 		}
 	}
 	return nil
 }
 
-// allElements says whether an expansion of an array gives every element. The count's walk reads
-// every subscript so, to reach each file an element can name; a decided walk reads only ${a[@]}
-// and ${a[*]} so, and an element, the indices and the length apart.
+// allElements says whether an expansion of an array gives every element: ${a[@]} and ${a[*]} do,
+// and an element, the indices and the length are read apart.
 func (s *shell) allElements(pe *syntax.ParamExp) bool {
-	return pe.Index != nil && (!s.w.Decide || whole(pe) && !pe.Excl && !pe.Length)
+	return pe.Index != nil && whole(pe) && !pe.Excl && !pe.Length
 }
 
-// subst reads a command substitution: the script's directory, a directory it changes to, the
-// repository's root, or a program that Bazel built; any other one runs and is a hole. Of these
-// values the reference count reads only the forms of refForms.
+// subst reads a command substitution: the script's directory, a directory it changes to, or the
+// repository's root; any other one runs and is a hole.
 func (s *shell) subst(cs *syntax.CmdSubst) string {
-	taint, refMode := s.taint, s.refMode
-	s.refMode = false
-	v, ok := s.substValue(cs.Stmts)
-	s.refMode = refMode
-	if ok {
-		s.taint = taint
-		if refText(s.src[cs.Pos().Offset():cs.End().Offset()]) == "_" || s.beyond() {
-			return v
-		}
-		return Hole
+	if v, ok := s.substValue(cs.Stmts); ok {
+		return v
 	}
 	if !s.quiet {
-		cwd, rule := s.f.cwd, s.f.rule
+		cwd := s.f.cwd
 		s.abstract++
 		s.stmts(cs.Stmts)
 		s.abstract--
-		s.f.cwd, s.f.rule = cwd, rule
+		s.f.cwd = cwd
 	}
-	s.taint = taint
 	return Hole
 }
 
-// refDir is the directory that the reference count reads a name of refNames as, whatever the
-// text sets it to: the repository's root, or the script's own directory.
-func (s *shell) refDir(name string) string {
-	switch name {
-	case "root", "ROOT", "repo_root", "REPO_ROOT", "repo", "top":
-		return "."
-	}
-	return dotted(s.f.here())
-}
-
-// asReference reads a command's words as the reference count reads them, for frameFor: each word
-// that holds a variable the reference does not read, for its wildcard rule, and each word whose
-// earlier words read the same both ways, so that the reference runs the same command with it.
-func (s *shell) asReference(args []*syntax.Word) *refWords {
-	quiet := s.quiet
-	s.quiet = true
-	r := &refWords{dirs: append([]string{s.f.cwd, ""}, s.f.ctx...)}
-	same := true
-	for _, a := range args {
-		s.refMode = true
-		tok := strings.Trim(s.word(a), `'"`)
-		s.refMode = false
-		if same || s.w.builtFromVariable(tok) {
-			r.words = append(r.words, tok)
-		}
-		same = same && tok == strings.Trim(s.word(a), `'"`)
-	}
-	s.quiet = quiet
-	return r
-}
-
 func (s *shell) substValue(stmts []*syntax.Stmt) (string, bool) {
-	if s.w.Decide && len(stmts) == 1 {
+	if len(stmts) == 1 {
 		if v, ok := s.decidedSubst(stmts[0]); ok {
 			return v, true
 		}
@@ -798,8 +645,6 @@ func (s *shell) substValue(stmts []*syntax.Stmt) (string, bool) {
 		return dotted(s.f.cwd), true
 	case len(argv) == 3 && argv[0] == "git" && argv[1] == "rev-parse" && argv[2] == "--show-toplevel":
 		return ".", true
-	case len(argv) >= 3 && argv[0] == "bazel" && contains(argv, "cquery") && contains(argv, "--output=files"):
-		return builtMark("bazel", lastNonOption(argv)), true
 	}
 	return "", false
 }
@@ -810,29 +655,6 @@ func dotted(d string) string {
 	}
 	return d
 }
-
-func contains(list []string, x string) bool {
-	for _, y := range list {
-		if y == x {
-			return true
-		}
-	}
-	return false
-}
-
-func lastNonOption(argv []string) string {
-	for i := len(argv) - 1; i >= 0; i-- {
-		if !strings.HasPrefix(argv[i], "-") {
-			return argv[i]
-		}
-	}
-	return ""
-}
-
-func builtMark(kind, target string) string { return "__BUILT__" + kind + ":" + target + "__" }
-
-var builtRe = regexp.MustCompile(`__BUILT__(\w+):([^_]\S*?)__`)
-
 func (s *shell) stmts(list []*syntax.Stmt) result {
 	r := unknown
 	for _, st := range list {
@@ -860,9 +682,9 @@ func (s *shell) stmt(st *syntax.Stmt) result {
 	case *syntax.Block:
 		s.stmts(c.Stmts)
 	case *syntax.Subshell:
-		cwd, rule := s.f.cwd, s.f.rule
+		cwd := s.f.cwd
 		s.stmts(c.Stmts)
-		s.f.cwd, s.f.rule = cwd, rule
+		s.f.cwd = cwd
 	case *syntax.IfClause:
 		for cl := c; cl != nil; cl = cl.Else {
 			s.stmts(cl.Cond)
@@ -1033,7 +855,6 @@ func (s *shell) call(c *syntax.CallExpr, st *syntax.Stmt) result {
 		}
 		return unknown
 	}
-	s.taint = false
 	env := s.f.env
 	if len(c.Assigns) > 0 {
 		env = copyEnv(env)
@@ -1044,26 +865,9 @@ func (s *shell) call(c *syntax.CallExpr, st *syntax.Stmt) result {
 		}
 	}
 	variants := s.argVariants(c.Args)
-	tainted := s.taint && s.f.rule == ""
-	var ref *refWords
-	if tainted {
-		ref = s.asReference(c.Args)
-	}
 	r := unknown
 	for i, argv := range variants {
-		var x result
-		if tainted {
-			// A directory that only such a value names keeps the rule for the commands after it.
-			cwd := s.f.cwd
-			s.f.rule, s.f.ref = "variable", ref
-			x = s.command(argv, env, st)
-			s.f.ref = nil
-			if s.f.cwd == cwd {
-				s.f.rule = ""
-			}
-		} else {
-			x = s.command(argv, env, st)
-		}
+		x := s.command(argv, env, st)
 		if i == 0 {
 			r = x
 		} else if x != r {
@@ -1187,9 +991,7 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 			n = len(s.f.args)
 		}
 		s.f.args = s.f.args[n:]
-		if s.w.Decide {
-			s.memo = map[string]*value{}
-		}
+		s.memo = map[string]*value{}
 		return unknown
 	case "cd":
 		if len(argv) > 1 {
@@ -1223,7 +1025,6 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 			s.w.seen[key] = true
 			saved, at := s.f, s.at
 			s.f.args = argv[1:]
-			s.f.rule = "function"
 			s.f.depth++
 			s.stmt(body)
 			s.f, s.at = saved, at
@@ -1252,18 +1053,10 @@ func argvPath(argv []string) string {
 }
 
 var shells = map[string]bool{"bash": true, "sh": true, "zsh": true}
-var pythons = map[string]bool{"python": true, "python3": true}
 
-// fed follows a here-document, or a file that the same text wrote from one, that a shell or an
-// interpreter reads.
+// fed follows a here-document, or a file that the same text wrote from one, that a shell reads.
 func (s *shell) fed(argv []string, body string, f frame) {
-	f = f.with("heredoc", "")
-	switch {
-	case shells[argv[0]]:
+	if shells[argv[0]] {
 		s.w.Text(body, f)
-	case pythons[argv[0]]:
-		s.w.python("", body, f, nil)
-	case argv[0] == "node" || argv[0] == "bun":
-		s.w.jsCode(body, f)
 	}
 }

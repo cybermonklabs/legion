@@ -1,4 +1,0 @@
-rule one
-rule two
-rule three
-rule four

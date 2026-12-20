@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// The test runners: the files a runner selects from its arguments are the product's tests, which
-// the count leaves out, and each run is an invocation.
+// The test runners: each run is an invocation, with the files it selects from its arguments.
 
 var (
 	bunTestFile = regexp.MustCompile(`(\.|_)(test|spec)\.(c|m)?[jt]sx?$`)
@@ -61,11 +60,11 @@ func under(d, f string) bool {
 	return d == "" || f == d || strings.HasPrefix(f, d+"/")
 }
 
-// holds says whether a word holds a value the walk cannot read: in a decided walk a variable name
-// or a parameter after a $ or a hole, else any $ or hole.
-func (w *Walk) holds(words []string) bool {
+// holds says whether a word holds a value the walk cannot read: a variable name, or a parameter
+// after a $, or a hole.
+func holds(words []string) bool {
 	for _, x := range words {
-		if w.Decide && unread.MatchString(x) || !w.Decide && (strings.Contains(x, Hole) || strings.Contains(x, "$")) {
+		if unread.MatchString(x) {
 			return true
 		}
 	}
@@ -85,18 +84,17 @@ func (w *Walk) invocation(runner, cwd string, f frame, argv []string, files stri
 		Args: append([]string(nil), argv...), Files: files, Why: f.why})
 }
 
-// unresolvedInvocation lists a run whose selection the walk cannot read; a decided walk marks it not
-// followed.
+// unresolvedInvocation lists a run whose selection the walk cannot read, marked not followed.
 func (w *Walk) unresolvedInvocation(runner string, f frame, cwd string, argv []string, reason string) {
 	g := f
 	g.env = nil
 	w.invocation(runner, cwd, g, argv, "selection not read: "+reason)
-	w.Invocations[len(w.Invocations)-1].NotFollowed = w.Decide
+	w.Invocations[len(w.Invocations)-1].NotFollowed = true
 }
 
 func (w *Walk) bunTest(args []string, here string, f frame, argv []string) {
 	vals, words := splitFlags(args, bunValued, nil)
-	if w.holds(words) {
+	if holds(words) {
 		w.unresolvedInvocation("bun test", f, here, argv, "a path filter is a variable or a substitution")
 		return
 	}
@@ -143,9 +141,6 @@ func (w *Walk) bunTest(args []string, here string, f frame, argv []string) {
 		}
 	}
 	w.invocation("bun test", here, f, argv, fmt.Sprintf("%d test files", len(sel)))
-	for file := range sel {
-		w.Selected[file] = true
-	}
 }
 
 // goDirs gives the package directories that <base>/... matches: no testdata, vendor, _ or .
@@ -184,7 +179,7 @@ func (w *Walk) goTest(args []string, here string, f frame, argv []string, runner
 	if c := vals["-C"]; len(c) > 0 {
 		here = norm(here, c[len(c)-1])
 	}
-	if w.holds(words) {
+	if holds(words) {
 		w.unresolvedInvocation(runner, f, here, argv, "a package argument is a variable or a substitution")
 		return
 	}
@@ -227,14 +222,11 @@ func (w *Walk) goTest(args []string, here string, f frame, argv []string, runner
 	}
 	n := 0
 	for d := range dirs {
-		for _, file := range w.goTests[d] {
-			w.Selected[file] = true
-			n++
-		}
+		n += len(w.goTests[d])
 	}
 	w.invocation(runner, here, f, argv, fmt.Sprintf("%d test files in %d packages", n, len(dirs)))
 	// The packages are read; which of their tests run is not, where a selecting value is unread.
-	w.Invocations[len(w.Invocations)-1].NotFollowed = w.Decide && (w.holds(vals["-run"]) || w.holds(vals["-skip"]) || w.holds(vals["-tags"]))
+	w.Invocations[len(w.Invocations)-1].NotFollowed = holds(vals["-run"]) || holds(vals["-skip"]) || holds(vals["-tags"])
 }
 
 func (w *Walk) gotestsum(args []string, here string, f frame, argv []string, s *shell) []string {
@@ -244,7 +236,7 @@ func (w *Walk) gotestsum(args []string, here string, f frame, argv []string, s *
 	dash := index(args, "--")
 	if index(args, "--raw-command") >= 0 && dash >= 0 {
 		cmd := args[dash+1:]
-		if len(cmd) == 0 || w.holds(cmd[:1]) {
+		if len(cmd) == 0 || holds(cmd[:1]) {
 			w.unresolvedInvocation("gotestsum", f, here, argv, "its raw command is a variable")
 			return nil
 		}
@@ -278,7 +270,7 @@ func (w *Walk) playwright(args []string, here string, f frame, argv []string) {
 			}
 		}
 	}
-	if c == "" || w.holds(words) || w.holds(cfg) || w.Decide && w.holds(args) {
+	if c == "" || holds(words) || holds(cfg) || holds(args) {
 		w.unresolvedInvocation("playwright test", f, here, argv, "no config file, or a variable argument")
 		return
 	}
@@ -334,7 +326,4 @@ func (w *Walk) playwright(args []string, here string, f frame, argv []string) {
 		sel = keep
 	}
 	w.invocation("playwright test", here, f, argv, fmt.Sprintf("%d spec files, config %s", len(sel), c))
-	for file := range sel {
-		w.Selected[file] = true
-	}
 }

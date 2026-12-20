@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: .github/scripts/check.sh
-        env:
-          HARNESS: check.test.sh
-      - run: shellcheck .github/scripts/lint.sh .github/scripts/lint.test.sh scripts/tool.sh scripts/tool.test.sh

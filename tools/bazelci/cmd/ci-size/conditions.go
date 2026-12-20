@@ -368,8 +368,6 @@ func visitChildren(n actionlint.ExprNode, f func(actionlint.ExprNode)) {
 
 type traced struct {
 	tag, place, text, reason string
-	// matrixOnly says each failure comes from a key of a computed matrix.
-	matrixOnly bool
 }
 
 // matrixScope reads a job's matrix: each key whose value is an expression, or the whole matrix
@@ -482,7 +480,6 @@ func judgeOne(sc scope, raw, where, job string) traced {
 			plain.matrix = nil
 			if m, _, err := plain.trace(raw); err == nil {
 				if f, _ := judge(m, job); len(f) == 0 {
-					t.matrixOnly = true
 					t.reason = strings.Join(dedupe(hits), ", ") + " of a computed matrix: " + t.reason
 				}
 			}

@@ -1,6 +1,0 @@
-name: setup-bazel
-runs:
-  using: composite
-  steps:
-    - run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
-      shell: bash

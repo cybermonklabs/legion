@@ -1,8 +1,1 @@
-exit 1
-lines	17
-files	1
-release-total	0	0
-shared	0
-jobs	pull_request	4
-jobs	merge_group	4
-REFUSED	CI_EXEMPT_RIG_JOB names rigs, which is no job of ci.yaml
+exit 2

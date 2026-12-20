@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Run their check
-        run: |
-          git clone --depth 1 https://github.com/example-owner/example-repo.git their-repo
-          bash their-repo/scripts/check.sh

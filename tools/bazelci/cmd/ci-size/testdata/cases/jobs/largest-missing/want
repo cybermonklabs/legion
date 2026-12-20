@@ -1,8 +1,1 @@
-exit 1
-lines	24
-files	2
-release-total	0	0
-shared	0
-jobs	pull_request	5
-jobs	merge_group	5
-REFUSED	.github/workflows/ci.yaml:targets step 1 writes a computed matrix without --largest "$CI_LARGEST_LEGS", so its writer could exceed the declared largest leg count
+exit 2

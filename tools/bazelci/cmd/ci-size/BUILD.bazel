@@ -4,10 +4,9 @@ go_library(
     name = "ci-size_lib",
     srcs = [
         "conditions.go",
-        "count.go",
+        "invocations.go",
+        "jobs.go",
         "main.go",
-        "programs.go",
-        "release.go",
         "tree.go",
         "workflows.go",
     ],
@@ -28,22 +27,9 @@ go_binary(
 
 go_test(
     name = "ci-size_test",
-    srcs = [
-        "generated_test.go",
-        "main_test.go",
-    ],
-    # The cases run the built ci-size, and a case with an `inventory` file copies the live test
-    # inventory into its tree (main_test.go's binary and liveInventory).
-    data = glob(["testdata/**"]) + [
-        ":ci-size",
-        "//bazel:test-inventory.sh",
-    ],  # keep
+    srcs = ["main_test.go"],
+    # The cases run the built ci-size (main_test.go's binary).
+    data = glob(["testdata/**"]) + [":ci-size"],  # keep
     embed = [":ci-size_lib"],
-    env = {
-        "CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)",
-        "TEST_INVENTORY_RLOCATION": "$(rlocationpath //bazel:test-inventory.sh)",
-    },  # keep
-    # ci-size resolves a `go run` or `go build` of a package with no Bazel target through
-    # `go list -deps -json`.
-    tools = ["go"],  # keep
+    env = {"CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)"},  # keep
 )

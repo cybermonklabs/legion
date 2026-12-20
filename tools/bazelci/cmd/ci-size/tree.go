@@ -6,14 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/ciruns"
 )
+
+// tree is what ci-size reads: a git work tree's index, or a plain directory's files.
+type tree interface {
+	ciruns.Tree
+	close() error
+}
 
 // gitTree reads the tree of git's index in the working directory: membership and modes from
 // `git ls-files -s -z`, contents from `git cat-file --batch` of the index's blobs, read when a rule
@@ -51,14 +59,34 @@ func git(args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// errRefused is a tree or a graph that ci-size refuses to count, with exit status 2.
+// errRefused is a tree or a graph that ci-size refuses to read, with exit status 2.
 type errRefused struct{ msg string }
 
 func (e errRefused) Error() string { return e.msg }
 
 func refuse(format string, args ...any) error { return errRefused{fmt.Sprintf(format, args...)} }
 
-func openTree() (*gitTree, error) {
+// openTree reads the working directory: git's index where it is a git work tree, else its plain
+// files.
+func openTree() (tree, error) {
+	probe := exec.Command("git", "rev-parse", "--is-inside-work-tree")
+	probe.Env = gitEnv()
+	var stderr bytes.Buffer
+	probe.Stderr = &stderr
+	out, err := probe.Output()
+	var exit *exec.ExitError
+	switch {
+	case errors.Is(err, exec.ErrNotFound),
+		errors.As(err, &exit) && strings.Contains(stderr.String(), "not a git repository"),
+		err == nil && strings.TrimSpace(string(out)) != "true":
+		return openPlain()
+	case err != nil:
+		return nil, fmt.Errorf("git rev-parse --is-inside-work-tree: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return openGit()
+}
+
+func openGit() (*gitTree, error) {
 	out, err := git("ls-files", "-s", "-z")
 	if err != nil {
 		return nil, err
@@ -75,7 +103,7 @@ func openTree() (*gitTree, error) {
 		}
 		switch fields[0] {
 		case "160000":
-			return nil, refuse("%s is a submodule (mode 160000), whose files the count cannot read", file)
+			return nil, refuse("%s is a submodule (mode 160000), whose files ci-size cannot read", file)
 		case "100644", "100755", "120000":
 		default:
 			return nil, refuse("%s has mode %s, which is neither regular, executable nor a symlink", file, fields[0])
@@ -170,3 +198,38 @@ func treeID() (string, error) {
 	out, err := git("rev-parse", "HEAD^{tree}")
 	return strings.TrimSpace(string(out)), err
 }
+
+// plainTree is the plain files under the working directory; a link to a file reads as that file,
+// as a runfiles tree links each file it holds.
+type plainTree struct {
+	files []ciruns.File
+}
+
+func openPlain() (*plainTree, error) {
+	t := &plainTree{}
+	err := filepath.WalkDir(".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		mode := "100644"
+		switch {
+		case !info.Mode().IsRegular():
+			return nil
+		case info.Mode()&0o111 != 0:
+			mode = "100755"
+		}
+		t.files = append(t.files, ciruns.File{Path: filepath.ToSlash(p), Mode: mode})
+		return nil
+	})
+	return t, err
+}
+
+func (t *plainTree) Files() []ciruns.File { return t.files }
+
+func (t *plainTree) Read(p string) ([]byte, error) { return os.ReadFile(filepath.FromSlash(p)) }
+
+func (t *plainTree) close() error { return nil }

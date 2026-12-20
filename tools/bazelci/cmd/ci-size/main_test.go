@@ -8,20 +8,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// Under Bazel the binary and the live test inventory are runfiles that the target's env names by
-// their rlocationpath; outside it the test builds ci-size once, or takes CI_SIZE_TEST_BINARY, a
-// variable of its own so that a shell's CI_SIZE never makes it test an old build, and reads the
-// inventory from the checkout.
+// Under Bazel the binary is a runfile that the target's env names by its rlocationpath; outside it
+// the test builds ci-size once, or takes CI_SIZE_TEST_BINARY, a variable of its own so that a
+// shell's CI_SIZE never makes it test an old build.
 const (
 	binaryEnv    = "CI_SIZE_TEST_BINARY"
 	binaryRunEnv = "CI_SIZE_BINARY_RLOCATION"
-	inventoryEnv = "TEST_INVENTORY_RLOCATION"
 )
 
 var ciSize string
@@ -66,29 +63,9 @@ func binary() (string, func() error, error) {
 	return out, func() error { return os.RemoveAll(dir) }, nil
 }
 
-func liveInventory(t *testing.T) []byte {
-	t.Helper()
-	path := ""
-	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		rel := os.Getenv(inventoryEnv)
-		if rel == "" {
-			t.Fatalf("%s is unset under Bazel: the target holds //bazel:test-inventory.sh in its data and names its rlocationpath there", inventoryEnv)
-		}
-		path = filepath.Join(srcdir, rel)
-	} else {
-		_, here, _, _ := runtime.Caller(0)
-		path = filepath.Join(filepath.Dir(here), "..", "..", "..", "..", "bazel", "test-inventory.sh")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("the live test inventory: %v", err)
-	}
-	return data
-}
-
 // TestCases runs each case of testdata/cases/<group>/<case> as a subtest of its group.
 func TestCases(t *testing.T) {
-	for _, group := range []string{"count", "conditions", "jobs", "programs", "invocations", "captured", "report", "graph"} {
+	for _, group := range []string{"conditions", "jobs", "invocations", "captured", "report", "graph"} {
 		t.Run(group, func(t *testing.T) {
 			dir := filepath.Join("testdata", "cases", group)
 			entries, err := os.ReadDir(dir)
@@ -178,19 +155,17 @@ func readLines(t *testing.T, path string) []string {
 }
 
 // runCase builds the case's repository and runs ci-size in it:
-//   - tree/ is copied and committed; the optional `inventory` file adds its lines to EXCLUDED of a
-//     copy of the live bazel/test-inventory.sh placed at bazel/test-inventory.sh, and the optional
-//     `module` file makes MODULE.bazel, which no case tree may hold, from its text;
+//   - tree/ is copied and committed, and the optional `module` file makes MODULE.bazel, which no
+//     case tree may hold, from its text; with a `plain` file the copy stays a plain directory, no
+//     git work tree;
 //   - `modes` lines are `<mode> <path>`: 100755 sets the executable bit, 120000 makes the file a
 //     symlink to the text it holds, and 160000 records the path as a submodule;
 //   - staged/ is copied over and added after the commit, edited/ copied over and not added;
 //   - graph.jsonl is copied with the commit's tree written into a record that names none, and
 //     graph-as-is.jsonl is copied unchanged; `<case>/graph.jsonl` and `<case>/graph-as-is.jsonl`
-//     in `args` and `env` name the copies, and `<decoy>` names another repository;
-//   - `args` holds one argument a line, `env` NAME=value lines for the ci-size run alone, where
-//     `<tmp>` names a temporary directory of the case's own;
-//   - each `node-module` line names a package that the test makes at `<tmp>/node_modules/<name>`
-//     (a package.json and an index.js), since no case tree can hold a node_modules directory;
+//     in `args` and `env` name the copies, and `<decoy>` names another repository, made from the
+//     case's decoy/ tree;
+//   - `args` holds one argument a line, `env` NAME=value lines for the ci-size run alone;
 //   - an `unwritable-stdout` file gives ci-size a standard output that refuses each write: a file
 //     open for reading alone;
 //   - `want` is `exit N` and then the standard output expected; the optional `stderr` file holds
@@ -199,31 +174,48 @@ func readLines(t *testing.T, path string) []string {
 func runCase(t *testing.T, dir string) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	copyTree(t, filepath.Join(dir, "tree"), repo)
-	writeGenerated(t, dir, repo)
-	if lines := readLines(t, filepath.Join(dir, "inventory")); lines != nil || exists(filepath.Join(dir, "inventory")) {
-		live := string(liveInventory(t))
-		marker := "\nEXCLUDED='\n"
-		at := strings.Index(live, marker)
-		if at < 0 {
-			t.Fatal("the live bazel/test-inventory.sh holds no EXCLUDED='")
-		}
-		added := ""
-		for _, line := range lines {
-			added += line + "\n"
-		}
-		live = live[:at+len(marker)] + added + live[at+len(marker):]
-		if err := os.MkdirAll(filepath.Join(repo, "bazel"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(repo, "bazel", "test-inventory.sh"), []byte(live), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if module, err := os.ReadFile(filepath.Join(dir, "module")); err == nil {
 		if err := os.WriteFile(filepath.Join(repo, "MODULE.bazel"), module, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	tree := ""
+	if exists(filepath.Join(dir, "plain")) {
+		for _, git := range []string{"modes", "staged", "edited", "graph.jsonl"} {
+			if exists(filepath.Join(dir, git)) {
+				t.Fatalf("a plain case has no git work tree, so it holds no %s", git)
+			}
+		}
+	} else {
+		tree = commitCase(t, dir, repo)
+	}
+	scratch := t.TempDir()
+	got, gotErr, status, args := runCiSize(t, dir, repo, tree, scratch)
+	wantText, err := os.ReadFile(filepath.Join(dir, "want"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, want, _ := strings.Cut(string(wantText), "\n")
+	wantStatus, err := strconv.Atoi(strings.TrimPrefix(head, "exit "))
+	if err != nil {
+		t.Fatalf("want's first line is %q, not `exit N`", head)
+	}
+	if tmp := regexp.QuoteMeta(scratch); tmp != "" {
+		got = regexp.MustCompile(tmp).ReplaceAllString(got, "<scratch>")
+		gotErr = regexp.MustCompile(tmp).ReplaceAllString(gotErr, "<scratch>")
+	}
+	if got != want || status != wantStatus {
+		t.Errorf("ci-size %s exited %d, want %d\n--- got\n%s--- want\n%s--- stderr\n%s", strings.Join(args, " "), status, wantStatus, got, want, gotErr)
+	}
+	if wantErr, err := os.ReadFile(filepath.Join(dir, "stderr")); err == nil && !strings.Contains(gotErr, strings.TrimSpace(string(wantErr))) {
+		t.Errorf("ci-size %s wrote to stderr\n%s--- want it to contain\n%s", strings.Join(args, " "), gotErr, wantErr)
+	}
+}
+
+// commitCase makes the case's repository in repo, its staged and unstaged changes, and gives its
+// commit's tree.
+func commitCase(t *testing.T, dir, repo string) string {
+	t.Helper()
 	caseGit(t, repo, "init", "-q", "-b", "main")
 	var submodules []string
 	for _, line := range readLines(t, filepath.Join(dir, "modes")) {
@@ -266,8 +258,13 @@ func runCase(t *testing.T, dir string) {
 	if edited := filepath.Join(dir, "edited"); exists(edited) {
 		copyTree(t, edited, repo)
 	}
-	tree := caseGit(t, repo, "rev-parse", "HEAD^{tree}")
-	scratch := t.TempDir()
+	return caseGit(t, repo, "rev-parse", "HEAD^{tree}")
+}
+
+// runCiSize runs ci-size in repo with the case's args, env and standard output, and gives its
+// standard output and error, its exit status and its arguments.
+func runCiSize(t *testing.T, dir, repo, tree, scratch string) (string, string, int, []string) {
+	t.Helper()
 	replace := map[string]string{}
 	if data, err := os.ReadFile(filepath.Join(dir, "graph.jsonl")); err == nil {
 		first, rest, _ := strings.Cut(string(data), "\n")
@@ -294,20 +291,6 @@ func runCase(t *testing.T, dir string) {
 		caseGit(t, decoy, "add", "-A")
 		caseGit(t, decoy, "commit", "-q", "-m", "decoy")
 		replace["<decoy>"] = decoy
-	}
-	tmp := t.TempDir()
-	replace["<tmp>"] = tmp
-	for _, name := range readLines(t, filepath.Join(dir, "node-module")) {
-		pkg := filepath.Join(tmp, "node_modules", filepath.FromSlash(name))
-		if err := os.MkdirAll(pkg, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		files := map[string]string{"package.json": `{"name": "` + name + `", "main": "index.js"}` + "\n", "index.js": "export const outside = true;\n"}
-		for file, text := range files {
-			if err := os.WriteFile(filepath.Join(pkg, file), []byte(text), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	expand := func(s string) string {
 		for from, to := range replace {
@@ -347,24 +330,5 @@ func runCase(t *testing.T, dir string) {
 		}
 		status = exit.ExitCode()
 	}
-	wantText, err := os.ReadFile(filepath.Join(dir, "want"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	head, want, _ := strings.Cut(string(wantText), "\n")
-	wantStatus, err := strconv.Atoi(strings.TrimPrefix(head, "exit "))
-	if err != nil {
-		t.Fatalf("want's first line is %q, not `exit N`", head)
-	}
-	got, gotErr := stdout.String(), stderr.String()
-	if tmp := regexp.QuoteMeta(scratch); tmp != "" {
-		got = regexp.MustCompile(tmp).ReplaceAllString(got, "<scratch>")
-		gotErr = regexp.MustCompile(tmp).ReplaceAllString(gotErr, "<scratch>")
-	}
-	if got != want || status != wantStatus {
-		t.Errorf("ci-size %s exited %d, want %d\n--- got\n%s--- want\n%s--- stderr\n%s", strings.Join(args, " "), status, wantStatus, got, want, gotErr)
-	}
-	if wantErr, err := os.ReadFile(filepath.Join(dir, "stderr")); err == nil && !strings.Contains(gotErr, strings.TrimSpace(string(wantErr))) {
-		t.Errorf("ci-size %s wrote to stderr\n%s--- want it to contain\n%s", strings.Join(args, " "), gotErr, wantErr)
-	}
+	return stdout.String(), stderr.String(), status, args
 }

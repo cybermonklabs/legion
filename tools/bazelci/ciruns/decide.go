@@ -9,26 +9,25 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// The decided reading of shell text, for the walks that list test-runner invocations
-// (Walk.Decide). It reads the forms that the browser targets' scripts use, in their run order: an
-// assignment takes its value where the run reaches it, with the arguments of that point; a test of
-// [ ], test or [[ ]] with =, ==, !=, -z, -n or -gt, a case and a || or && list take their one
-// branch where the walk knows their words; a for loop over words the walk knows, and a while loop
-// whose condition it knows, run once for each pass, with continue; printf '%s' | sed 's/…/…/',
-// mktemp -d <template>, ${v//x/y}, $#, env -u, $'…', and an indexed array's a[i]=v, ${a[i]} and
-// ${!a[@]} give their values; a run that a command's own script makes is read through that
-// script's text, and a run found in the command's arguments stands only where that text does not
-// make it. Any other form, and a form whose words the walk does not know, is read as the count
-// reads it: each branch once, each variable with every value its assignments give. ${#v}, ${!v},
-// an array an element assignment by key or past its end changed, a parameter left as written such
-// as $2, and a $'…' escape other than \n, \t, \\ and \' are not read.
+// The reading of shell text in its run order. It reads the forms that the browser targets' scripts
+// use: an assignment takes its value where the run reaches it, with the arguments of that point; a
+// test of [ ], test or [[ ]] with =, ==, !=, -z, -n or -gt, a case and a || or && list take their
+// one branch where the walk knows their words; a for loop over words the walk knows, and a while
+// loop whose condition it knows, run once for each pass, with continue; printf '%s' | sed
+// 's/…/…/', mktemp -d <template>, ${v//x/y}, $#, env -u, $'…', and an indexed array's a[i]=v,
+// ${a[i]} and ${!a[@]} give their values; a run that a command's own script makes is read through
+// that script's text, and a run found in the command's arguments stands only where that text does
+// not make it. Any other form, and a form whose words the walk does not know, is read abstractly:
+// each branch once, each variable with every value its assignments give. ${#v}, ${!v}, an array
+// an element assignment by key or past its end changed, a parameter left as written such as $2,
+// and a $'…' escape other than \n, \t, \\ and \' are not read.
 
 // result is a command's exit status, where the walk knows it.
 type result struct{ ok, known bool }
 
 var unknown result
 
-func (s *shell) decided() bool { return s.w.Decide && s.abstract == 0 }
+func (s *shell) decided() bool { return s.abstract == 0 }
 
 // pending says whether every assignment of a variable lies at or after the statement the run is at,
 // so that the run has set none of them yet.
@@ -78,8 +77,8 @@ func (s *shell) run(st *syntax.Stmt) result {
 	return r
 }
 
-// once reads statements as the count reads them: every branch once, no variable of the run set,
-// and each variable they assign, or a for loop takes, read with every value its assignments give.
+// once reads statements abstractly: every branch once, no variable of the run set, and each
+// variable they assign, or a for loop takes, read with every value its assignments give.
 func (s *shell) once(list ...*syntax.Stmt) {
 	for _, st := range list {
 		syntax.Walk(st, func(n syntax.Node) bool {
@@ -386,7 +385,7 @@ func (s *shell) value(w *syntax.Word) (string, bool) {
 	return alts[0], true
 }
 
-// unread matches what a decided walk does not know in a value: a variable, a hole, or a parameter
+// unread matches what the walk does not know in a value: a variable, a hole, or a parameter
 // the walk left as written: a positional one such as $2, or $?, $$ or $!. The walk always reads $@,
 // $* and $#, so where their text stays in a value it is literal text, as in a sed expression.
 var unread = regexp.MustCompile(variable.String() + `|\$[0-9?$!]`)

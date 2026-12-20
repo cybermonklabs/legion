@@ -1,8 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Build every package
-        working-directory: tools
-        run: go build -o /dev/null ./...
