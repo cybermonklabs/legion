@@ -80,7 +80,14 @@ func (h parentHistory) above(keys []string) []string {
 	queued := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		for _, change := range h[key] {
-			if _, read := h[change.parent]; change.parent != "" && !read && !queued[change.parent] {
+			// CONTROL FAULT: a scan of the queue per change, quadratic in the parents.
+			scanned := false
+			for _, queuedParent := range next {
+				if queuedParent == change.parent {
+					scanned = true
+				}
+			}
+			if _, read := h[change.parent]; change.parent != "" && !read && !queued[change.parent] && !scanned {
 				queued[change.parent] = true
 				next = append(next, change.parent)
 			}
