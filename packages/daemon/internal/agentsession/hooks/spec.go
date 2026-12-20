@@ -153,9 +153,6 @@ func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
 					refused = append(refused, where+": "+err.Error())
 				}
 			}
-			if len(group.Hooks) == 0 {
-				refused = append(refused, where+": no hooks")
-			}
 			for hi, rawHandler := range group.Hooks {
 				var h handler
 				if err := json.Unmarshal(rawHandler, &h); err != nil {

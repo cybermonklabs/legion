@@ -86,15 +86,15 @@ func (e Env) environ() []string {
 	return env
 }
 
-// expand replaces Claude Code's path placeholders in an exec-form hook's command or argument
+// placeholders replaces Claude Code's path placeholders in an exec-form hook's command and args
 // (r-extend-cc-hooks.md, "Reference scripts by path"): there is no shell to expand them, and the
 // workspace is known only when the hook runs. A shell-form hook's shell expands them from environ.
-func (e Env) expand(s string) string {
+func (e Env) placeholders() *strings.Replacer {
 	return strings.NewReplacer(
 		"${CLAUDE_PROJECT_DIR}", e.ProjectDir,
 		"${CLAUDE_PLUGIN_ROOT}", e.PluginRoot,
 		"${CLAUDE_PLUGIN_DATA}", e.PluginData,
-	).Replace(s)
+	)
 }
 
 // Run runs the hook s once with input on its stdin and returns how it ended. A command hook runs
@@ -110,11 +110,12 @@ func Run(ctx context.Context, s Spec, input []byte, env Env, cwd string, cred *s
 	}
 	var cmd *exec.Cmd
 	if s.Args != nil {
+		expand := env.placeholders()
 		args := make([]string, len(s.Args))
 		for i, a := range s.Args {
-			args[i] = env.expand(a)
+			args[i] = expand.Replace(a)
 		}
-		cmd = exec.CommandContext(ctx, env.expand(s.Command), args...)
+		cmd = exec.CommandContext(ctx, expand.Replace(s.Command), args...)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", s.Command)
 	}
