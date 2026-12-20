@@ -580,7 +580,7 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 	})
 }
 
-func TestTheSuiteOfTheLatestRunOfOneWorkflowDecides(t *testing.T) {
+func TestTheNewestSuiteAndTheLatestRunOfOneWorkflowDecideWhereTheyAgree(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{
 		100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
@@ -609,9 +609,71 @@ func TestTheSuiteOfTheLatestRunOfOneWorkflowDecides(t *testing.T) {
 			want: answerWant{runs: []int64{10}, conclusion: "failure"},
 		},
 		{
-			name: "the older suite holds the run of the higher id",
-			head: openHead(t, "", suites, ran(40, selectName, 100, "success", 0), ran(20, selectName, 200, "failure", 1)),
+			name: "an older suite whose re-run holds the run of the higher id gives the newer suite's outcome too",
+			head: openHead(t, "", suites, ran(40, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
 			want: answerWant{runs: []int64{40}, conclusion: "success"},
+		},
+		{
+			name: "a newer suite whose one run was skipped is neither reading",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+				300: facts(ciWorkflow, "pull_request", 3003, attempt(1, 10)),
+			}, ran(10, selectName, 100, "failure", 0), ran(20, selectName, 200, "success", 6), ran(30, selectName, 300, "skipped", 11)),
+			want: answerWant{runs: []int64{20}, conclusion: "success"},
+		},
+		{
+			name: "a newer workflow_dispatch suite of the file is no newest suite",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				300: facts(ciWorkflow, "workflow_dispatch", 3003, attempt(1, 5)),
+			}, ran(10, selectName, 100, "failure", 0), ran(30, selectName, 300, "success", 6)),
+			want: answerWant{runs: []int64{10}, conclusion: "failure"},
+		},
+	})
+}
+
+func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
+	t.Parallel()
+	suites := map[int64]Suite{
+		100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), attempt(2, 10)),
+		200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+	}
+	recovery := "Re-run the job in the newest workflow run, or push a new head."
+	checkRows(t, []selectRow{
+		{
+			name: "an older suite whose re-run holds the run of the higher id and another outcome",
+			head: openHead(t, "", suites, ran(10, selectName, 100, "failure", 1), ran(20, selectName, 200, "failure", 6), ran(40, selectName, 100, "success", 11)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{
+				"the newest suite is workflow run 2002 (check suite 200), which gives check run 20 (failure",
+				"the suite of the latest run is workflow run 1001 (check suite 100), which gives check run 40 (success",
+				ciWorkflow, recovery,
+			}},
+		},
+		{
+			name: "an older suite whose copy of its fail, from a partial re-run of another job, is the latest run",
+			head: openHead(t, "", suites, ranUntil(10, selectName, 100, "failure", 1, 5), ran(20, selectName, 200, "success", 6), ranUntil(30, selectName, 100, "failure", 1, 5)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{
+				"the newest suite is workflow run 2002 (check suite 200), which gives check run 20 (success",
+				"the suite of the latest run is workflow run 1001 (check suite 100), which gives check run 10 (failure",
+				recovery,
+			}},
+		},
+		{
+			name: "a newest suite that is ambiguous itself beside the latest run's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "success", 8)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", recovery}},
+		},
+		{
+			name: "two suites that are each ambiguous themselves",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "failure", 1), ran(31, selectName, 100, "success", 2)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", recovery}},
 		},
 	})
 }

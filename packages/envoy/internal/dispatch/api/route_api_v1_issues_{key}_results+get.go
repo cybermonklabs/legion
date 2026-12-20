@@ -288,11 +288,13 @@ var _ = declareRoute(routeDecl{
 		"or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is dropped; " +
 		"runs that all concluded alike decide; else, where the suite " +
 		"holds one job of the name, its newest recorded attempt decides. Where the counting runs stand in " +
-		"suites of one workflow file, the suite of the name's latest counting run decides. Else the check " +
+		"suites of one workflow file, the newest suite by id and the suite of the name's latest run that did not " +
+		"conclude skipped, a copy included, are read, and one outcome of the two decides. Else the check " +
 		"reads no_result with the case ambiguous, and its detail names each run and the recovery: for runs of " +
 		"two or more workflow files, a workflows entry for the name in a pull request of that repository; for " +
 		"two or more runs of the name in one attempt of one suite, distinct job names or a new head; where " +
-		"earlier attempts of the suite are not recorded, a new head. Dispatch takes the workflow file, event and " +
+		"earlier attempts of the suite are not recorded, a new head; for two suites of one workflow file that give two " +
+		"outcomes, a re-run of the job in the newest workflow run or a new head. Dispatch takes the workflow file, event and " +
 		"attempts of each GitHub Actions suite from the listener's CI record of the issue's pull requests at " +
 		"that head, and sends GitHub no request for a suite's facts. Dispatch reads no check runs if the issue " +
 		"has no check that CI proves.\n\n" +

@@ -27,14 +27,16 @@ body: |-
     nothing, where the suite's recorded attempts allow it: c runs that share a start, end and
     conclusion, the first in attempt s, are one job's run and its copies only where no other run
     of the name, skipped or not, starts in attempts s+1 to s+c-1; else they are two jobs, and none
-    is dropped. Where the counting runs are of one workflow file, the suite of the latest run
-    decides. Within a suite, runs that concluded alike decide, and a re-run decides by the attempt
-    it belongs to.
-  - Runs that no rule decides, such as passing and failing runs of two workflow files, or two jobs
-    of one name that disagree, read `ambiguous` (state `no_result`, no derived result). The detail
-    names each run with its workflow file and URL, and the recovery: a `workflows` entry for runs
-    of two or more workflow files, distinct job names or a new head for two runs of the name in
-    one attempt, and a new head where earlier attempts are not recorded.
+    is dropped. Where the counting runs are of one workflow file, the newest suite and the suite
+    of the latest run, a copy included, are read, and one outcome of the two decides. Within a
+    suite, runs that concluded alike decide, and a re-run decides by the attempt it belongs to.
+  - Runs that no rule decides, such as passing and failing runs of two workflow files, two jobs
+    of one name that disagree, or two suites of one workflow file that give two outcomes, read
+    `ambiguous` (state `no_result`, no derived result). The detail names each run with its
+    workflow file and URL, and the recovery: a `workflows` entry for runs of two or more workflow
+    files, distinct job names or a new head for two runs of the name in one attempt, a new head
+    where earlier attempts are not recorded, and a re-run of the job in the newest workflow run or
+    a new head for two suites of one workflow file.
   - A competing run not yet completed holds the name `not_completed`.
   The facts come from the listener's CI record, and the results read sends GitHub no request for
   them and lists no workflow runs. At an open pull request's current head, a check whose GitHub
