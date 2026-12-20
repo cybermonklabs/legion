@@ -1810,29 +1810,29 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // request row merged in its run: each clear of a generation deletes every row that is not open
 // (clearPullRequests), save the own pull request of a member standing at its merge, which a tree's
 // clear keeps (record.Postgres.keptAtMerge) while that member keeps its generation, so a merged row
-// is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. No fact records a merge that GitHub's own time places
-// before the run, neither the read of a link (earlierRunCause,
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), save the merge of the own pull request of a task standing at
-// its merge, which is that task's whatever its date, and a change of no known time counts in the
-// run; the issue's
-// own merge that GitHub made while its run had no start is recorded, and the start its first phase,
-// or its retro step where the record holds no row of the run, writes is one at which that merge
-// counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave
-// (madeInRun, own): where GitHub made it in the second of the run's start or later (changedInRun;
-// record.RunRetro, a carried start included), where no merged_at is known, or whenever it did in
-// a run the record holds no start of (dispatch://INFRA-5910 D6). Where it does not, the row counts
-// where the leave would take it: the merged row the issue's snapshot names, while the record holds
-// it (heldSnapshotMerge, the one rule of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row a release
-// before this one wrote reaches where its known merged_at is before the run's start; main's rule
-// decides there (D10), so an architect's done on such a child is set back as on main. A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
-// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
-// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
-// CloseRootRefusal both call).
+// is this generation's, as it is for an issue whose pull request merged before it reached merging.
+// No fact records a merge that GitHub's own time places before the run, neither the read of a link
+// (earlierRunCause, dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a
+// merge event GitHub delivers late (earlierRunChange), save the merge of the own pull request of a
+// task standing at its merge, which is that task's whatever its date, and a change of no known
+// time counts in the run; the issue's own merge that GitHub made while its run had no start is
+// recorded, and the start its first phase, or its retro step where the record holds no row of the
+// run, writes is one at which that merge counts (runStart). The row's merge counts where GitHub
+// made it in the run (madeInRun, own): where GitHub made it in the second of the run's start or
+// later (changedInRun; record.RunRetro, a carried start included), where no merged_at is known, or
+// whenever it did in a run the record holds no start of. The leave also counts a row merged as its
+// task's own whatever its date (mergesOfRun's MergedAsOwn); this door does not count it by itself,
+// and reaches it where the issue waits in verifying or its snapshot names the row. Where madeInRun
+// does not count it, the row counts where the leave would take it: the merged row the issue's
+// snapshot names, while the record holds it (heldSnapshotMerge, the one rule of the leave and of
+// this door; decision dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which
+// a merged row a release before this one wrote reaches where its known merged_at is before the
+// run's start; main's rule decides there (D10), so an architect's done on such a child is set back
+// as on main. A row whose merge was recorded as one into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no phase, and its
+// architect ends the issue with done (otherIssueBaseReason). It is the one statement of the rule
+// for a child's architect's done (closesByChecks) and a root's close_root (closeRootRefusal, which
+// closeRoot and the route's CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil

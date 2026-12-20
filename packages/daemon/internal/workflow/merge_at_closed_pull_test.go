@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,7 +214,7 @@ func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
 // A late merge of the own pull request of a task at its merge, with no other merge of the set,
 // moves the member to verifying and opens exactly one check, of the own merge: a merged own row
 // whose merged_at is before the run's start is the run's one merge, as the snapshot's merge is on
-// main (heldSnapshotMerge, D10). This is the shape of a merged_as_own row a release before wrote.
+// main (heldSnapshotMerge, D10).
 func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -235,6 +236,85 @@ func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 	readTheChecks(t, r.pool, r.apply, child)
 	checkOfEachMerge(t, r.pool, child, "the read of the checks after the own merge",
 		record.Merge{Repo: own.Repo, Number: own.Number, SHA: "merge-43"})
+}
+
+// A merged own row as a release before this one wrote it and the migration flagged it
+// merged_as_own, its merge made before the run began and the issue's merge snapshot naming it: the
+// row D10 reads. The leave reads it as the run's one merge where no other merge of the set counts,
+// as on main (heldSnapshotMerge), and beside a linked merge made in the run where one does, each
+// the merge of a check of its own (mergesOfRun's MergedAsOwn).
+func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
+	t.Parallel()
+	const child, root = "LEGION-209", "LEGION-208"
+	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
+	linked := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
+	before := retroOpened.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		linked bool
+		want   []string
+	}{
+		{"no other merge of the set counts", false, []string{prName(own.Repo, own.Number)}},
+		{"a linked merge made in the run counts", true, []string{prName(own.Repo, own.Number), prName(linked.Repo, linked.Number)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, child, root, phase.Admitted, own.Number)
+			r.runTo(t, child, phase.Merging)
+			generation := issueRecord(t, r.pool, child).Generation
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				return record.NewStore().MarkRunStarted(t.Context(), tx, child, generation, root, retroOpened, false)
+			})
+			if tc.linked {
+				r.at(10 * time.Minute)
+				r.seq++
+				mustSpend(t, "the link of #7000", r.apply("links-209", linkEvent(t, r.pool, child, root, r.seq, linked)))
+				read := linkRead(child, linked.Repo, linked.Number, record.PullRequestMerged, "fix/7000")
+				read.MergedAt, read.UpdatedAt = retroOpened.Add(30*time.Minute), retroOpened.Add(30*time.Minute)
+				mustSpend(t, "the read of #7000 merged in the run", r.apply("read-7000", read))
+				if pr := storedPullRequest(t, r.pool, linked.Repo, linked.Number); pr == nil || pr.State != record.PullRequestMerged {
+					t.Fatalf("premise: after its read #7000 is %+v, want it merged", pr)
+				}
+			}
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				tag, err := tx.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = 'merge-43', merged_at = $3,
+					merged_into_issue_base = false, merged_as_own = true where issue = $1 and number = $2`, child, own.Number, before)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("the merge of #43 wrote %d rows, want 1", tag.RowsAffected())
+				}
+				_, err = tx.Exec(t.Context(), `update issues set merge_number = $2, merge_head = $3, merge_sha = 'merge-43',
+					merge_base = 'main', merge_repo = $4, merged_at = $5 where key = $1`, child, own.Number, retroHead(own.Number), own.Repo, before)
+				return err
+			})
+			if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedAsOwn ||
+				!pr.MergedAt.Before(retroOpened) {
+				t.Fatalf("premise: #43 is %+v, want it merged as its task's own before the run's start %s", pr, retroOpened)
+			}
+			var got []string
+			applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := r.engine.store.Issue(ctx, tx, child)
+				if err != nil {
+					return err
+				}
+				if issue == nil {
+					return fmt.Errorf("the record holds no %s", child)
+				}
+				merges, _, err := r.engine.mergesOfRun(ctx, tx, *issue, "the leave")
+				for _, pr := range merges {
+					got = append(got, prName(pr.Repo, pr.Number))
+				}
+				return err
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the leave of %s reads the merges %q, want %q", child, got, tc.want)
+			}
+		})
+	}
 }
 
 // closedPullMergerReported is closedPullMergeTask with the merger's start delivered and its
