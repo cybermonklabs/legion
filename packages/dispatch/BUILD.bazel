@@ -1286,11 +1286,11 @@ bun_script_test(
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         _RUN_IDENTITY_DATA,
-        "//:contracts_generation_inputs",
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//:contracts_generation_inputs",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
@@ -1388,9 +1388,9 @@ bun_script_test(
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
-        "//:contracts_generation_inputs",
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//:contracts_generation_inputs",
     ],
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
