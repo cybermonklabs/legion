@@ -779,8 +779,8 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 // posts failure at the rollback's handover on each layer still watched, and GitHub may then finish
 // the merge it accepted on the success the bot posted before its call (spec v116 "No success
 // stands"). There the run GitHub merged on is that success, posted no later than request_lost_at,
-// with only failures of the App after it. It answers that run, or nil where none, and whether all
-// of that holds.
+// with only failures of the App between it and the merge, and no run that is not a success after
+// the merge. It answers that run, or nil where none, and whether all of that holds.
 func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerPull) (*writerCheckRun, bool) {
 	head := pull.Head.SHA
 	runs, read := d.ownRuns(head)
@@ -807,7 +807,12 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 		out.fail("#%d's merge-bot success (check run %d) was posted at %s, before its row read main at %s", pull.Number, gate.ID, gate.StartedAt.Format(time.RFC3339), row.IntendedAt.Format(time.RFC3339Nano))
 		ok = false
 	}
-	if latest := runs[0]; !latest.passed() && !handedOver {
+	replaced := runs[:1]
+	if handedOver {
+		replaced = runs[:i]
+	}
+	if k := slices.IndexFunc(replaced, func(run writerCheckRun) bool { return !run.passed() }); k >= 0 {
+		latest := replaced[k]
 		out.fail("merge-bot %s (check run %d, posted %s) replaced the success that let #%d merge at %s", latest.Conclusion, latest.ID, latest.StartedAt.Format(time.RFC3339), pull.Number, head)
 		ok = false
 	}

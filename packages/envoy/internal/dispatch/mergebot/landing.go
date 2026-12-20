@@ -458,7 +458,10 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	}
 	top := unit[len(unit)-1].Number
 	if notSent != nil {
-		if revokeErr := l.revokeAfter(ctx, id, notSent.Error(), nil); revokeErr != nil {
+		// The check's failure is public on the pull request, and the call's error can name the
+		// airlock proxy's or the broker's address, so the post says only what happened; the landing's
+		// failure and the log keep the error.
+		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
 		return false, "", l.fail(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub: %s", top, notSent.Reason))

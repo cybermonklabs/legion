@@ -254,21 +254,33 @@ func TestWriterCountsANewerUnitsMergeOfAWatchedLayerOnce(t *testing.T) {
 // and GitHub may then finish the merge it accepted on the success the bot posted before its call
 // (spec v116 "No success stands"): the bot finds #103 merged under the watch, at its tested head
 // on #102's commit, with drain's failure (check run 9120) between its success and its merge. That
-// day passes. The same failure before the merge of a row that holds no lost request fails.
+// day passes. The same failure before the merge of a row that holds no lost request fails, and so
+// does a failure posted on the lost row's head after the merge (check run 9121): only drain's
+// failure before the merge is accepted.
 func TestWriterAcceptsAMergeGitHubFinishedAfterTheHandover(t *testing.T) {
-	for _, lost := range []bool{true, false} {
+	for _, tc := range []struct {
+		name        string
+		lost, after bool
+		want        int
+	}{
+		{name: "watched row", lost: true, want: 0},
+		{name: "watched row, failure after the merge", lost: true, after: true, want: 1},
+		{name: "row with no lost request", want: 1},
+	} {
 		r := readFixture[writerRecord](t, "writer", "day-pass")
 		j := &r.Journal[0]
-		if lost {
+		if tc.lost {
 			j.Action, j.ConfirmedAt, j.RequestLostAt = "success_posted", nil, atp("2026-12-22T02:00:02Z")
 			for i, ended := range []string{"2026-12-22T02:00:05.5Z", "2026-12-22T02:00:06.5Z"} {
 				j.Layers[i].WatchStartedAt, j.Layers[i].WatchEndedAt = at("2026-12-22T02:00:02Z"), at(ended)
 			}
 		}
 		r.Checks[sha("a103")] = append(r.Checks[sha("a103")], botRun(9120, "failure", "2026-12-22T02:00:05.8Z"))
-		code, out := runWriter(t, r)
-		if want := map[bool]int{true: 0, false: 1}[lost]; code != want {
-			t.Errorf("lost request %t: writer exit = %d, want %d\n%s", lost, code, want, out)
+		if tc.after {
+			r.Checks[sha("a103")] = append(r.Checks[sha("a103")], botRun(9121, "failure", "2026-12-22T02:00:07Z"))
+		}
+		if code, out := runWriter(t, r); code != tc.want {
+			t.Errorf("%s: writer exit = %d, want %d\n%s", tc.name, code, tc.want, out)
 		}
 	}
 }

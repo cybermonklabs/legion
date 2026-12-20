@@ -516,7 +516,8 @@ func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 // A stack's merge-async call that never reached GitHub (a refused grant, the proxy's 407, a
 // connection refused before the request was sent) is a failed call, not a lost request id (spec
 // v116 "A merge found done"): the bot posts failure on each layer that did not merge, stops the
-// group, and watches nothing.
+// group, and watches nothing. The failure on the public pull request names no detail of the call's
+// error, which can name the proxy's or the broker's address; the landing's failure keeps it.
 func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = notSentStackAnswer{g}
@@ -529,11 +530,13 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), "did not reach GitHub") ||
+	const detail = "the grant this tunnel was opened with has ended"
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
 		rows[1].Action != mergebot.MergeFailurePosted || !rows[1].Layers[0].WatchStartedAt.IsZero() ||
 		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
-		t.Fatalf("a stack call never sent: head-2 %q head-3 %q failure=%q row=%+v watched=%v",
-			g.check("head-2"), g.check("head-3"), landingFailure(t, r), rows[1], pending)
+		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v watched=%v",
+			g.check("head-2"), g.check("head-3"), g.text("head-3"), landingFailure(t, r), rows[1], pending)
 	}
 }
 

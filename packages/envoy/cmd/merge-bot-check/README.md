@@ -131,10 +131,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   between them. At each merged head, the newest `merge-bot` check run of App 5341240 posted no
   later than the merge must be a success posted no earlier than the row's write, and no later run
   may replace it. On a layer of a row with `request_lost_at`, failures of the App may stand
-  between that success and the merge, and after it, when the success was posted no later than
+  between that success and the merge, when the success was posted no later than
   `request_lost_at`: drain posts failure at the rollback's handover on each layer still watched,
-  and GitHub may then finish the merge it accepted. GitHub stamps whole seconds, so these orders
-  compare at the second.
+  and GitHub may then finish the merge it accepted. A run that is not a success after the merge
+  still fails. GitHub stamps whole seconds, so these orders compare at the second.
 
   At the day's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
   (`success`, `neutral` or `skipped`) may stand on an open pull request's current head or on a
