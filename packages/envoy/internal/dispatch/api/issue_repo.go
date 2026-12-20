@@ -31,6 +31,10 @@ import (
 // external issue already linked (resolveIssueRef): a row written before this gate existed is still
 // to be found by the reference that names it, and refusing the rule there would answer
 // INVALID_ISSUE_REF for a link the server itself stored.
+//
+// It reads absent and null itself rather than through decodeTriState: a closure that refused with
+// the code its caller passes would hide that code from the capability census, which reads a
+// refusal's code off a parameter only at the call sites of the function that takes it.
 func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
 	if len(raw) == 0 {
 		return nil, false, nil

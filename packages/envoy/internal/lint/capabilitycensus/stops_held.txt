@@ -331,7 +331,6 @@ atcall docs.Service.KeepAskBlockInStep	pmdoc.CheckIssueTies 400 INVALID_MARKDOWN
 atcall docs.Service.KeepAskBlockInStep	pmdoc.QuoteFinder.NearestFirst 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.QuoteFinder.choose 409 TARGET_AMBIGUOUS	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.RetypeBlock 404 TARGET_NOT_FOUND	1
-atcall docs.Service.KeepAskBlockInStep	pmdoc.SetBlockAttributes 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.SetHeadingLevel 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.SetTaskChecked 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.ValidDocument.BlockDescendantIDs 404 TARGET_NOT_FOUND	1
@@ -352,6 +351,7 @@ atcall docs.Service.KeepAskBlockInStep	pmdoc.selectRange 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
+atcall docs.Service.KeepAskBlockInStep	pmdoc.typedBlockPath 404 TARGET_NOT_FOUND	1
 atcall docs.Service.MarkQuote	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 atcall docs.Service.MarkQuote	docs.Service.MarkQuote 409 DOC_SCHEMA	1
 atcall docs.Service.MarkQuote	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
@@ -832,8 +832,6 @@ atcall docs.Service.SetAskBlockText	pmdoc.CheckIssueTies 400 INVALID_MARKDOWN	2
 atcall docs.Service.SetAskBlockText	pmdoc.QuoteFinder.NearestFirst 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.QuoteFinder.choose 409 TARGET_AMBIGUOUS	1
 atcall docs.Service.SetAskBlockText	pmdoc.RetypeBlock 404 TARGET_NOT_FOUND	1
-atcall docs.Service.SetAskBlockText	pmdoc.SetBlockAttributes 404 TARGET_NOT_FOUND	1
-atcall docs.Service.SetAskBlockText	pmdoc.SetBlockBody 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.SetHeadingLevel 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.SetTaskChecked 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.ValidDocument.BlockDescendantIDs 404 TARGET_NOT_FOUND	1
@@ -855,6 +853,7 @@ atcall docs.Service.SetAskBlockText	pmdoc.selectRange 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.SetAskBlockText	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
+atcall docs.Service.SetAskBlockText	pmdoc.typedBlockPath 404 TARGET_NOT_FOUND	1
 atcall docs.Service.VerifyMark	docs.Service.VerifyMark 409 ANCHOR_MISSING	1
 atcall docs.Service.VerifyMark	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 atcall docs.Service.VerifyMark	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
@@ -1639,6 +1638,9 @@ route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	docs.documentS
 route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues api.requireIssueForAdvances	api.requireIssueForAdvances 400 ADVANCES_INPUT	1
 route POST /api/v2/issues api.requireIssueForAdvances	caller api.writeIssueAdvances	1
+route POST /api/v2/issues api.server.outageJoin	a function literal in api.parseIssueAssignee 400 INVALID_ISSUE	1
+route POST /api/v2/issues api.server.outageJoin	a function literal in api.parseIssueDueDate 400 DUE_DATE_INPUT	2
+route POST /api/v2/issues api.server.outageJoin	a function literal in api.parseIssuePriority 400 INVALID_PRIORITY	1
 route POST /api/v2/issues api.server.outageJoin	api.allowedLogin 400 ASSIGNEE_NOT_ALLOWED	1
 route POST /api/v2/issues api.server.outageJoin	api.assertNoWaitPath 409 ISSUE_CYCLE	2
 route POST /api/v2/issues api.server.outageJoin	api.bindRequestKeyRecovery 409 KEY_IN_FLIGHT	1
@@ -1652,10 +1654,7 @@ route POST /api/v2/issues api.server.outageJoin	api.foreignDependencyTargets a c
 route POST /api/v2/issues api.server.outageJoin	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 route POST /api/v2/issues api.server.outageJoin	api.normalizeIssueAdvances 400 ADVANCES_INPUT	1
 route POST /api/v2/issues api.server.outageJoin	api.normalizeLabels 400 LABELS_INPUT	2
-route POST /api/v2/issues api.server.outageJoin	api.parseIssueAssignee 400 INVALID_ISSUE	1
-route POST /api/v2/issues api.server.outageJoin	api.parseIssueComponents 400 COMPONENTS_INPUT	6
-route POST /api/v2/issues api.server.outageJoin	api.parseIssueDueDate 400 DUE_DATE_INPUT	2
-route POST /api/v2/issues api.server.outageJoin	api.parseIssuePriority 400 INVALID_PRIORITY	1
+route POST /api/v2/issues api.server.outageJoin	api.parseIssueComponentsValue 400 COMPONENTS_INPUT	6
 route POST /api/v2/issues api.server.outageJoin	api.parseIssueRepo 400 INVALID_ISSUE	2
 route POST /api/v2/issues api.server.outageJoin	api.readCreateParent 400 PARENT_INPUT	2
 route POST /api/v2/issues api.server.outageJoin	api.readCreateParent 404 (access.CredentialCovers)	1

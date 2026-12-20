@@ -42,6 +42,11 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+// testReader is the reader every test of this package reads a token back as: a listed caller's
+// account, which no test binds a token away from, so an unbound token is live to it as to any
+// reader (Provider.IntrospectAs).
+var testReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-reader"}
+
 // The listed identities every exchange test is written against: pods of three accounts of one
 // cluster and runs of two workflows of one repository, each with the project and person an entry
 // gives it, and pods of a fourth account a read entry lists, whose tokens only read.
@@ -408,7 +413,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
 	sent := time.Now()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	received := time.Now()
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
@@ -590,7 +595,7 @@ func TestAPodExchangesTheSameTokenTwice(t *testing.T) {
 		t.Fatal("the renewal answered the token the first exchange did")
 	}
 	for _, token := range []string{first, second} {
-		answer, err := f.provider.Introspect(context.Background(), token)
+		answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 		if err != nil || !answer.Active {
 			t.Fatalf("Introspect of a renewed pod's token = %+v, %v, want it live", answer, err)
 		}
@@ -862,7 +867,7 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 	key := newKey(t)
 	machineToken := f.devBoxToken(t, key, person)
 	exchanged := f.exchanged(t, exchangeForm(machineToken, "urn:ietf:params:oauth:token-type:access_token", "ada-devbox"), key)
-	answer, err := f.provider.Introspect(context.Background(), exchanged)
+	answer, err := f.provider.IntrospectAs(context.Background(), exchanged, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -1026,7 +1031,7 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 		t.Fatalf("the revoke: %v", err)
 	}
 
-	if got, err := f.provider.Introspect(ctx, token); err != nil || got.Active {
+	if got, err := f.provider.IntrospectAs(ctx, token, testReader); err != nil || got.Active {
 		t.Fatalf("Introspect of the token exchanged as the machine was revoked = %+v, %v, want it not live", got, err)
 	}
 	var named, active int
@@ -1064,7 +1069,7 @@ func TestAMachineExchangeOfAnEndedCredentialIsRefused(t *testing.T) {
 // person and naming project.
 func (f *exchangeFixture) introspectsAs(t *testing.T, token, session, person, project string) {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -1221,7 +1226,7 @@ func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) 
 	// The token lapses in the store (expire), which is what fosite reads its life from, so no
 	// clock has to pass its expiry.
 	f.expire(t, first)
-	if answer, err := f.provider.Introspect(context.Background(), first); err != nil || answer.Active {
+	if answer, err := f.provider.IntrospectAs(context.Background(), first, testReader); err != nil || answer.Active {
 		t.Fatalf("Introspect of the holder's token past its lifetime = %+v, %v, want it lapsed", answer, err)
 	}
 	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, role), key)
@@ -1348,7 +1353,7 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 		token = f.exchanged(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
 		f.introspectsAs(t, token, role, person, project)
 	}
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -1390,7 +1395,7 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	before := time.Now().UTC()
 	expired := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 	after := time.Now().UTC()
-	live, err := f.provider.Introspect(ctx, expired)
+	live, err := f.provider.IntrospectAs(ctx, expired, testReader)
 	if err != nil || !live.Active {
 		t.Fatalf("Introspect of a fresh token = %+v, %v, want it live", live, err)
 	}
@@ -1409,7 +1414,7 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 					t.Errorf("the token was minted to expire at %s, want the fixture's access lifetime, %v, past its trade, between %s and %s", minted, lifetime, earliest, latest)
 				}
 			}
-			answer, err := f.provider.Introspect(ctx, token)
+			answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 			if err != nil {
 				t.Fatalf("Introspect = %v, want no error", err)
 			}
@@ -1445,7 +1450,7 @@ func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 		"a character outside base64url": "!",
 	} {
 		t.Run(name, func(t *testing.T) {
-			answer, err := f.provider.Introspect(ctx, added+token)
+			answer, err := f.provider.IntrospectAs(ctx, added+token, testReader)
 			if err != nil {
 				t.Fatalf("Introspect = %v, want no error: a malformed token is not live, and no part of the broker failed", err)
 			}
@@ -1480,7 +1485,7 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 	}
 	check := func(t *testing.T) {
 		t.Helper()
-		answer, err := f.provider.Introspect(ctx, refreshToken)
+		answer, err := f.provider.IntrospectAs(ctx, refreshToken, testReader)
 		if err != nil {
 			t.Fatalf("Introspect = %v, want no error", err)
 		}
@@ -1514,7 +1519,7 @@ func TestAnIntrospectionFailureNamesItsCause(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{client_id}', '"unregistered-client"')`); err != nil {
 			t.Fatalf("rewrite the token's row: %v", err)
 		}
-		_, err := f.provider.Introspect(ctx, token)
+		_, err := f.provider.IntrospectAs(ctx, token, testReader)
 		if err == nil {
 			t.Fatal("Introspect of a row naming an unregistered client answered no error")
 		}
@@ -1527,7 +1532,7 @@ func TestAnIntrospectionFailureNamesItsCause(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(jsonb_set(request, '{client_id}', '"dispatch-token-exchange"'), '{session,extra,projects}', '["ACME"]')`); err != nil {
 			t.Fatalf("rewrite the token's row: %v", err)
 		}
-		_, err := f.provider.Introspect(ctx, token)
+		_, err := f.provider.IntrospectAs(ctx, token, testReader)
 		if !errors.Is(err, oauth.ErrStoredClaimMalformed) || !strings.Contains(err.Error(), "implementer-g1") {
 			t.Fatalf("Introspect of a row whose projects claim is a list = %v, want ErrStoredClaimMalformed naming the session implementer-g1", err)
 		}
@@ -1535,7 +1540,7 @@ func TestAnIntrospectionFailureNamesItsCause(t *testing.T) {
 
 	t.Run("a store that has gone away", func(t *testing.T) {
 		f.pool.Close()
-		_, err := f.provider.Introspect(ctx, token)
+		_, err := f.provider.IntrospectAs(ctx, token, testReader)
 		if err == nil {
 			t.Fatal("Introspect on a closed store answered no error")
 		}
@@ -1566,7 +1571,7 @@ func TestIntrospectingATokenWhoseRowDoesNotDecodeIsABrokerFailure(t *testing.T) 
 	if _, err := f.pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{session,public_key_jwk}', '"!"')`); err != nil {
 		t.Fatalf("rewrite the token's row: %v", err)
 	}
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err == nil {
 		t.Fatalf("Introspect of a row whose public_key_jwk is not base64 = %+v and no error, want the broker's failure", answer)
 	}
@@ -1775,7 +1780,7 @@ func refusedSaying(t *testing.T, status int, body map[string]any, wantStatus int
 // introspectsProjects fails the test unless token is live and names exactly projects.
 func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope string, projects []string) {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -1968,7 +1973,7 @@ func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("rewrite the token's row to the older shape: %v, %d rows; want exactly the one row rewritten", err, tag.RowsAffected())
 	}
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
 		t.Fatalf("Introspect of a row stored before the list = %+v, %v; want not live", answer, err)
 	}
@@ -1978,7 +1983,7 @@ func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 	f.introspectsProjects(t, token, oauthwire.ProjectScopeNamed, []string{project})
 
 	machine := f.devBoxToken(t, newKey(t), person)
-	if answer, err := f.provider.Introspect(ctx, machine); err != nil || !answer.Active || answer.ProjectScope != "" || answer.Projects != nil {
+	if answer, err := f.provider.IntrospectAs(ctx, machine, testReader); err != nil || !answer.Active || answer.ProjectScope != "" || answer.Projects != nil {
 		t.Fatalf("Introspect of a machine login's own token = %+v, %v; want live with neither project claim", answer, err)
 	}
 
@@ -2017,7 +2022,7 @@ func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) 
 		f, status, body := trade(t, access)
 		token := accessTokenOf(t, status, body)
 		f.introspectsProjects(t, token, oauthwire.ProjectScopeNamed, nil)
-		answer, err := f.provider.Introspect(context.Background(), token)
+		answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 		if err != nil || answer.Person != person {
 			t.Fatalf("Introspect = %+v, %v; want the entry's person %s", answer, err, person)
 		}
