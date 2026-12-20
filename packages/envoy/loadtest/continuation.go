@@ -9,7 +9,7 @@ package main
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -19,8 +19,8 @@ const (
 	continuationAgent = "loadgen-continuation/"
 	// continuationRequests is how many answers each of the cost run's nine timed groups holds.
 	continuationRequests = 200
-	// continuationLimit is every page's limit: a chunk of the kept keys, the most a page asks.
-	continuationLimit = continuation.ChunkSize
+	// continuationLimit is every page's limit, the most a page asks.
+	continuationLimit = contracts.MaxIssuePageLimit
 	// continuationSettle is the wait between two reads of the counters that must agree: a server
 	// backend that goes idle flushes its pending counters within PGSTAT_IDLE_INTERVAL, 10 s
 	// (PostgreSQL 18's pgstat.c), so two reads 11 s apart that agree hold every read a request made.

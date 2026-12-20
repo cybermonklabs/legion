@@ -27,17 +27,20 @@ import (
 )
 
 const (
-	// ChunkSize is how many keys one row of issue_continuation_keys holds: the largest page of the
-	// issue lists (contracts.MaxIssuePageLimit). Chunk n holds the keys at the places from
-	// ChunkSize*n to ChunkSize*n + ChunkSize - 1, so a page reads at most two rows, whatever its
-	// place, and the bytes it reads do not grow with the place.
-	ChunkSize = contracts.MaxIssuePageLimit
+	// ChunkSize is how many keys one row of issue_continuation_keys holds: chunk n holds the keys
+	// at the places from ChunkSize*n to ChunkSize*n + ChunkSize - 1. A page holds at most
+	// contracts.MaxIssuePageLimit keys, no more than ChunkSize, so it reads at most two rows,
+	// whatever its place, and the bytes it reads do not grow with the place.
+	ChunkSize = 2500
 	// Life is how long a continuation lives: its expires_at is its first page's transaction time,
 	// now() on the database's clock, plus Life. A reader that reads the largest list at ten times
 	// today's data page after page, at the largest limit, reads it in about a quarter of that
 	// (dispatch://INFRA-7641/spec, "Expiry").
 	Life = 15 * time.Minute
 )
+
+// A chunk smaller than the largest page would let a page read three rows: the constant overflows.
+const _ = uint(ChunkSize - contracts.MaxIssuePageLimit)
 
 const (
 	// tokenVersion is the first byte of every token this package writes, the one version

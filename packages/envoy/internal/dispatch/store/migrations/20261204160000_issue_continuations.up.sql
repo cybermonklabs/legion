@@ -17,9 +17,9 @@
 -- (continuation.Life), which the token carries too, so a token whose row is gone still reads as
 -- expired.
 --
--- issue_continuation_keys holds the kept keys in rows of at most 250 (continuation.ChunkSize,
--- contracts.MaxIssuePageLimit): chunk n holds the keys at the places from 250n to 250n + 249, so a
--- page of at most 250 reads at most two rows by its primary key, whatever its place
+-- issue_continuation_keys holds the kept keys in rows of at most 2,500 (continuation.ChunkSize):
+-- chunk n holds the keys at the places from 2500n to 2500n + 2499, so a page of at most 250
+-- (contracts.MaxIssuePageLimit) reads at most two rows by its primary key, whatever its place
 -- (continuation.KeyRowsStatement). One row for each key would write up to 178,000 rows and index
 -- entries at the first page of the largest list at ten times today's data, and one array for each
 -- continuation would make each later page detoast the whole list. A continuation's key rows go
@@ -33,7 +33,7 @@
 -- The checks keep out the rows no first page writes: a route other than the two lists, a path
 -- beside GET /api/v2/issues or none beside the project route, a digest that is not 64 lower-case
 -- hex digits, a continuation of no key or of no project, one that expires before it was made, a
--- negative chunk, and a key row of no key or of more than 250.
+-- negative chunk, and a key row of no key or of more than 2,500.
 --
 -- issue_continuations_expires_at is the sweep's index: the maintenance pass deletes the
 -- continuations whose expires_at is at or before now(), oldest expires_at first and at most 1,000
@@ -67,9 +67,9 @@ create index issue_continuations_expires_at on issue_continuations (expires_at);
 
 create table issue_continuation_keys (
   continuation_id uuid not null references issue_continuations (id) on delete cascade,
-  -- chunk stays integer: it is a place in the list divided by 250, below total.
+  -- chunk stays integer: it is a place in the list divided by 2,500, below total.
   -- squawk-ignore prefer-bigint-over-int
   chunk integer not null check (chunk >= 0),
-  keys text[] not null check (cardinality(keys) between 1 and 250),
+  keys text[] not null check (cardinality(keys) between 1 and 2500),
   primary key (continuation_id, chunk)
 );

@@ -640,8 +640,8 @@ func issueRouteStatusContinuedV2Query() string {
 // limit), and with no row no key row is written.
 //
 // The chunk rows (`chunks`) are cut from `listed.keys` in three levels of array slices — 80 times
-// continuation.ChunkSize (20,000), then 10 times continuation.ChunkSize (2,500), then
-// continuation.ChunkSize (250) — so chunk n holds places 250n to 250n+249. A slice of the largest
+// continuation.ChunkSize (200,000), then 10 times continuation.ChunkSize (25,000), then
+// continuation.ChunkSize (2,500) — so chunk n holds places 2500n to 2500n+2499. A slice of the largest
 // list's array copies the array, so taking each chunk as a direct slice of `listed.keys` costs more
 // than slicing in three levels, where no slice is taken of the whole array more than once a level.
 func issueContinuationWrite(param func() string, more, projects string) string {
