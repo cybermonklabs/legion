@@ -888,6 +888,34 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	return true
 }
 
+// rejoinBlockingAttesters releases an input's implementation agent from any open attesting run
+// that read that input. Its queued join waits until the input passes again. R24 requires the
+// attester to read the corrected input rather than keep its old pass.
+func (st *stepping) rejoinBlockingAttesters(input Task, place int64) {
+	step, ok := stepAt(input, place)
+	if !ok || step.Owner || step.Phase == Merging {
+		return
+	}
+	identity := agentOfStep(step, claimOf(st.s, input, place))
+	for i, t := range st.s.Tasks {
+		other, ok := stepAt(t, t.At)
+		if !ok || t.ID == input.ID || t.State != TaskRunning || t.Wait != "" ||
+			t.AgentHeldByChildren || implements(t) || !slices.Contains(attestedInputs(st.s, t, t.At), input.ID) {
+			continue
+		}
+		if !agentsMatch(identity, startIdentity(st.s, t, other, claimOf(st.s, t, t.At))) {
+			continue
+		}
+		if !slices.ContainsFunc(st.s.OpenRuns, func(run OpenRun) bool {
+			return run.Generation == st.s.Generation && run.Task == t.ID && run.Place == t.At && run.Role == other.Role
+		}) {
+			continue
+		}
+		st.forgetRunningAgent(t.ID)
+		st.rejoinAttester(i)
+	}
+}
+
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)

@@ -33,12 +33,26 @@ type OpenRun struct {
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	st.releaseBlockingAttesters()
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
+}
+
+// releaseBlockingAttesters handles a returned implementation whose agent is held by a run
+// attesting that input. The rejoin queues no work until the corrected input passes.
+func (st *stepping) releaseBlockingAttesters() {
+	if !st.s.Attests || st.s.Lingers {
+		return
+	}
+	for _, input := range st.s.Tasks {
+		if input.State == TaskRunning && input.Wait == WaitAgent && input.At == lastImplementation(input) {
+			st.rejoinBlockingAttesters(input, input.At)
+		}
+	}
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree

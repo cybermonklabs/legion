@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+    When a returned implementation waits for an agent held by a running attester of that input,
+    the daemon ends the attester's stale run and queues its join for after the input passes again.
+    Attesters that do not hold the needed agent continue their runs.
+time: 2026-12-20T18:57:15Z
+custom:
+    Issue: INFRA-6532

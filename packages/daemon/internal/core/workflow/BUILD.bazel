@@ -32,6 +32,7 @@ go_test(
         "approval_after_rejoin_table_test.go",
         "approval_fail_input_test.go",
         "attest_wait_owed_test.go",
+        "attester_agent_cycle_test.go",
         "attester_done_inputs_test.go",
         "await_agent_handoff_test.go",
         "await_agent_opens_test.go",

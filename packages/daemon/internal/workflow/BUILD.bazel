@@ -151,6 +151,7 @@ go_test(
         "accepting_test.go",
         "adopt_member_test.go",
         "after_starts_tx_test.go",
+        "agent_input_cycle_repro_test.go",
         "agent_wait_held_start_test.go",
         "agent_wait_load_test.go",
         "agent_wait_no_hand_off_test.go",
