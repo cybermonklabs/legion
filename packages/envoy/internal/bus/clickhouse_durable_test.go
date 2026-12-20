@@ -147,7 +147,7 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 		t.Fatalf("read the differing durable's own create: %v", err)
 	}
 	before, _ := durableFilters(t, client)
-	err = client.createDurable(t.Context(), ClickHouseDurableConfig())
+	err = client.createDurable(t.Context(), client.Conn, ClickHouseDurableConfig())
 	after, config := durableFilters(t, client)
 	if !slices.Equal(after, before) || config.MaxAckPending != 5 {
 		t.Fatalf("the create changed the durable (answer %v): filters %v (were %v), max_ack_pending %d (was 5)", err, after, before, config.MaxAckPending)
@@ -168,10 +168,10 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	if err := client.JS().DeleteConsumer(Stream, ClickHouseDurable); err != nil {
 		t.Fatalf("delete the differing durable: %v", err)
 	}
-	if err := client.createDurable(t.Context(), ClickHouseDurableConfig()); err != nil {
+	if err := client.createDurable(t.Context(), client.Conn, ClickHouseDurableConfig()); err != nil {
 		t.Fatalf("the first create = %v, want the durable made", err)
 	}
-	if err := client.createDurable(t.Context(), ClickHouseDurableConfig()); err != nil {
+	if err := client.createDurable(t.Context(), client.Conn, ClickHouseDurableConfig()); err != nil {
 		t.Fatalf("a second create of the same declaration = %v, want it answered with the durable", err)
 	}
 }

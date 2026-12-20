@@ -1567,19 +1567,18 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 		}
 	}
 	c.keepSubjects(started, subjects)
-	c.holdRetentionLogged(ctx, js)
 	return nil
 }
 
-// holdRetentionLogged is the retention step an owning client makes after each ensure of the
-// stream (holdRetention, which there also deletes the lower generations' retention durables it
-// covers), with the stream's own hang guard and read limit. Its failure is logged at WARN and
-// returned to no one: the stream works under its earlier retention, and the next keeper pass makes
-// the step again.
-func (c *Client) holdRetentionLogged(ctx context.Context, js nats.JetStreamContext) {
+// holdRetentionLogged is the retention step an owning client makes on conn after each ensure of
+// the stream (holdRetention; at a start it also deletes the lower generations' retention durables
+// its own covers), with the stream's own hang guard and read limit. Its failure is logged at WARN
+// and returned to no one: the stream works under its earlier retention, and the next keeper pass
+// makes the step again.
+func (c *Client) holdRetentionLogged(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) {
 	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
 	defer cancel()
-	if _, err := c.holdRetention(withReadLimit(ctx), js, c.streamConfig, true); err != nil {
+	if _, err := c.holdRetention(withReadLimit(ctx), conn, js, c.streamConfig, at == atStart); err != nil {
 		c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
 			slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
 	}
@@ -1622,7 +1621,12 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	if err != nil {
 		return err
 	}
-	return c.ensureStream(ctx, c.readsOwnRefusals(conn, js), defaultsAnUnsetCap, at)
+	js = c.readsOwnRefusals(conn, js)
+	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
+		return err
+	}
+	c.holdRetentionLogged(ctx, conn, js, at)
+	return nil
 }
 
 // lookOnce is a context already done, for a read of the server version that must not wait: given

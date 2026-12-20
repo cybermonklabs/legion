@@ -162,7 +162,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	}
 	if err == nil {
 		err = c.keeperStep(ctx, func(ctx context.Context) error {
-			_, err := c.holdRetention(ctx, js, cfg, false)
+			_, err := c.holdRetention(ctx, c.Connection(), js, cfg, false)
 			return err
 		})
 		if err != nil && !c.stopped() {

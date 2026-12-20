@@ -66,7 +66,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
 	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		err = c.createDurable(ctx, want)
+		err = c.createDurable(ctx, c.Conn, want)
 		if err == nil {
 			logger.Info("created ClickHouse's durable", "stream", Stream, "durable", ClickHouseDurable, "filters", want.FilterSubjects)
 			return nil
@@ -85,14 +85,14 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	return nil
 }
 
-// createDurable sends the create of a durable (ClickHouse's, a retention durable) with action create, as
+// createDurable sends on nc the create of a durable (ClickHouse's, a retention durable) with action create, as
 // topology's apply makes a consumer (internal/topology, makeConsumer): the server makes the
 // durable when the stream has none of its name, answers with it when one of its name holds the
 // same configuration, and refuses with jetstream.ErrConsumerExists, changing nothing, when one
 // holds another. nats.go's AddConsumer decides on its own read and then sends a create with no
 // action, which the server takes as an update of a durable made after that read. The declaration
 // goes over as its JSON, the API's configuration in both packages' types.
-func (c *Client) createDurable(ctx context.Context, want nats.ConsumerConfig) error {
+func (c *Client) createDurable(ctx context.Context, nc *nats.Conn, want nats.ConsumerConfig) error {
 	body, err := json.Marshal(want)
 	if err != nil {
 		return err
@@ -101,7 +101,7 @@ func (c *Client) createDurable(ctx context.Context, want nats.ConsumerConfig) er
 	if err := json.Unmarshal(body, &config); err != nil {
 		return err
 	}
-	js, err := jetstream.New(c.Conn, c.jetStreamOptions()...)
+	js, err := jetstream.New(nc, c.jetStreamOptions()...)
 	if err != nil {
 		return err
 	}

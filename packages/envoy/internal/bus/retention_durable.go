@@ -77,15 +77,15 @@ type retentionHold struct {
 
 var errRetentionDurableDiffers = errors.New("exists with filters or settings this build does not declare")
 
-// ensureRetentionDurable creates this build's retention durable when the stream has none of its
-// name, and never updates one. The create carries action create (createDurable): two listeners of
-// one build that create together both succeed, since nats-server answers an identical create with
-// the durable, and one of another configuration is refused and changes nothing.
-func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamContext) error {
+// ensureRetentionDurable creates this build's retention durable on nc when the stream has none of
+// its name, and never updates one. The create carries action create (createDurable): two listeners
+// of one build that create together both succeed, since nats-server answers an identical create
+// with the durable, and one of another configuration is refused and changes nothing.
+func (c *Client) ensureRetentionDurable(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext) error {
 	want := RetentionDurableConfig()
 	info, err := js.ConsumerInfo(Stream, RetentionDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		err = c.createDurable(ctx, want)
+		err = c.createDurable(ctx, nc, want)
 		if errors.Is(err, jetstream.ErrConsumerExists) {
 			return fmt.Errorf("the durable %s %w", RetentionDurable, errRetentionDurableDiffers)
 		}
@@ -152,11 +152,11 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 	return nil
 }
 
-// holdRetention creates this build's retention durable, at a start (retire) deletes the lower
-// generations' durables it covers, and then, when cfg asks for interest retention, switches the
-// stream to it. The durable exists before the switch, so the switch removes no non-CI message. A
-// build leaves the durables and the retention alone on a stream another generation stamped.
-func (c *Client) holdRetention(ctx context.Context, js nats.JetStreamContext, cfg *nats.StreamConfig, retire bool) (bool, error) {
+// holdRetention creates this build's retention durable on nc, at a start (retire) deletes the
+// lower generations' durables it covers, and then, when cfg asks for interest retention, switches
+// the stream to it. The durable exists before the switch, so the switch removes no non-CI message.
+// A build leaves the durables and the retention alone on a stream another generation stamped.
+func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, cfg *nats.StreamConfig, retire bool) (bool, error) {
 	if c.retention.refused.Load() {
 		return false, nil
 	}
@@ -168,7 +168,7 @@ func (c *Client) holdRetention(ctx context.Context, js nats.JetStreamContext, cf
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
 		return false, nil
 	}
-	if err := c.ensureRetentionDurable(ctx, js); err != nil {
+	if err := c.ensureRetentionDurable(ctx, nc, js); err != nil {
 		if grantRefused(err) || errors.Is(err, ErrPublishDenied) {
 			c.retention.refused.Store(true)
 			level := slog.LevelInfo
