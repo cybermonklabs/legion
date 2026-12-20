@@ -2445,11 +2445,24 @@ A request is handled for one name of one grant: the password's own grant when th
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
-`github-installations` name holds one placeholder for each account its App is installed on, and
-the proxy swaps the token of the account the request's path names when the grant holds it:
-`/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's
-`/{owner}/{repo}` on `github.com`. GraphQL, search and `/user` get the token of the account whose
-placeholder the request carries. A decrypted
+`github-installations` name holds one placeholder for each account its App is installed on, and a
+routed name (one with `serves`) holds them for each account of its `serves`. For a call to
+GitHub under such a name, the proxy reads the repository or the account the request itself names,
+never the placeholder it carries: the `Cipher-Repository: OWNER/REPO` header (which it strips),
+then the path (`/repos/{owner}/{repo}/…`, `/orgs/{owner}`, `/users/{owner}`, `/repositories/{id}/…`
+on an API host, and git's `/{owner}/{repo}` on `github.com`), then the owners and repositories a
+GraphQL document and its variables name, and the `repo:`, `org:` and `user:` qualifiers of a
+search, and only when none names one, the node ids the request holds of the types GitHub keeps
+inside one repository (a pull request, an issue, their reviews and comments), whose repository's
+owner it asks GitHub once and keeps. It then uses the one name of the grant whose `serves` covers
+that repository (a name of no `serves` covers each account it holds a placeholder for), with the
+installation token of that account. A request it cannot place is refused, and nothing reaches
+GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no account, a node id of another type
+or of the legacy form included (the answer says to name the repository with `-R OWNER/REPO` or the
+header), `400 GITHUB_ACCOUNTS_MIXED` when it names two, `400 GITHUB_REPOSITORY_UNKNOWN` for a
+repository id GitHub answers 404 under every name of the grant, `403 GITHUB_REPOSITORY_NOT_SERVED`
+when no name of the grant serves the repository, and `400 GITHUB_REPOSITORY_SERVED_TWICE` when two
+do; each answer names the repository and the names it read. A decrypted
 connection speaks HTTP/1.1 to a client that offers it, and HTTP/2 to a client that offers nothing
 else, which is how every gRPC client connects. Each HTTP/2 stream is decided on its own, as one
 request, with its `:authority` as its `Host`, so one connection carries no request for another
