@@ -630,6 +630,7 @@ filegroup(
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/agentsession/event:all_files",
+        "//packages/daemon/internal/agentsession/executor:all_files",
         "//packages/daemon/internal/agentsession/sessionlog:all_files",
         "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/answer:all_files",
