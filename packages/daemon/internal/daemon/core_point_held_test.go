@@ -95,6 +95,23 @@ func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	return logged.String()
 }
 
+// duePoints brings every core_point row of issue due an hour ago, as the migration's own points
+// come due a bound after the wait began: the row's next_at, which the lane lists by, and the
+// point's runner time in its payload, which the runner refuses a point before
+// (corerun.ErrPointNotYetDue). It answers how many rows it brought due, so a case whose premise is
+// a due point fails where the migration queued none.
+func duePoints(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	past := time.Now().Add(-time.Hour).UTC()
+	tag, err := pool.Exec(t.Context(), `update outbox set next_at = $3,
+		payload = jsonb_set(payload, '{due}', to_jsonb($4::bigint))
+		where issue = $1 and kind = $2`, issue, string(record.OutboxKindCorePoint), past, past.UnixMilli())
+	if err != nil {
+		t.Fatalf("bring the core points of %s due: %v", issue, err)
+	}
+	return int(tag.RowsAffected())
+}
+
 // corePointRows is how many core_point rows of issue the outbox still holds, and the attempts of
 // the oldest.
 func corePointRows(t *testing.T, pool *store.Pool, issue string) (int, int) {
@@ -127,7 +144,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		queued, _ := corePointRows(t, pool, key)
+		queued := duePoints(t, pool, key)
 		if queued == 0 {
 			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
 		}
@@ -151,7 +168,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		if queued, _ := corePointRows(t, pool, key); queued == 0 {
+		if duePoints(t, pool, key) == 0 {
 			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
 		}
 		logged := corePointLane(t, pool, key)
