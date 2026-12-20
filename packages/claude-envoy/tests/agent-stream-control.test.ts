@@ -4854,20 +4854,24 @@ function liveWithHeldDiscovery(configDir: string) {
   return { found, live }
 }
 
-/** Waits until a frame of the step `step` names `copy` as the message it takes the place of. */
-async function waitForSupersede(live: Running, step: string, copy: string): Promise<void> {
-  await waitFor(
-    async () =>
-      live
-        .frames(SESSION)
-        .some(
-          (frame) =>
-            frame.kind === "message" &&
-            frame.message.id === step &&
-            frame.supersedes?.includes(copy) === true,
-        ),
-    "the step's frame superseding the restored copy",
-  )
+/** The restored copy of the step's row, drawn under its transcript key before the step was known. */
+const RESTORED_COPY = "a:native:msg_answer-row"
+
+/** Asserts the replay's `frames` hold `want`. A replay that holds the restored copy beside the
+ *  live step fails as the defect it is: the response shows under its transcript identity beside
+ *  the live one, once as the copy and once as the step. */
+function expectTheStepOnce(
+  frames: readonly AgentStreamFrame[],
+  want: { at: number; id: string }[],
+): void {
+  const shown = idsAndPlaces(frames)
+  const ids = new Set(shown.map(({ id }) => id))
+  if (ids.has(RESTORED_COPY) && ids.has("a:turn:0")) {
+    throw new Error(
+      `the response shows under its transcript identity beside the live one: ${RESTORED_COPY} beside a:turn:0 in ${JSON.stringify(shown)}`,
+    )
+  }
+  expect(shown).toEqual(want)
 }
 
 /** The conversation once a step's row is in the transcript: the step shows once, as itself. */
@@ -5012,7 +5016,7 @@ test("a restore that drew a step's row before the step was reported keeps the st
     expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual([
       { at: 1_000, id: "e:ready" },
       earlier,
-      { at: 5_100, id: "a:native:msg_answer-row" },
+      { at: 5_100, id: RESTORED_COPY },
     ])
     live.mod.push(
       stepAt("turn", "A draft.", 5_000, false),
@@ -5023,8 +5027,9 @@ test("a restore that drew a step's row before the step was reported keeps the st
       async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
       "the row's identity",
     )
-    await waitForSupersede(live, "a:turn:0", "a:native:msg_answer-row")
-    expect(idsAndPlaces((await replayOf(live, "_INBOX.named")).frames)).toEqual([
+    // The row's identity is noted as the mod's report of the row is handled, and the step's frame
+    // supersedes the copy in that same handling, so the replay after it shows the step once.
+    expectTheStepOnce((await replayOf(live, "_INBOX.named")).frames, [
       { at: 1_000, id: "e:ready" },
       earlier,
       { at: 5_000, id: "a:turn:0" },
@@ -5034,7 +5039,7 @@ test("a restore that drew a step's row before the step was reported keeps the st
       async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
       "the follower's place for the row",
     )
-    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual([
+    expectTheStepOnce((await replayOf(live, "_INBOX.live")).frames, [
       { at: 1_000, id: "e:ready" },
       earlier,
       { at: 5_000, id: "a:turn:0" },
@@ -5079,8 +5084,9 @@ test("a step reported while a restore of its row is applying keeps the step once
       "the row's identity",
     )
     bodies.resolve()
-    await waitForSupersede(live, "a:turn:0", "a:native:msg_answer-row")
-    expect(idsAndPlaces((await replayOf(live, "_INBOX.applied")).frames)).toEqual([
+    // The replay is answered once the restore the watch began has applied, which supersedes the
+    // copy for the step noted while it was applying.
+    expectTheStepOnce((await replayOf(live, "_INBOX.applied")).frames, [
       { at: 1_000, id: "e:ready" },
       { at: 5_000, id: "a:turn:0" },
     ])
