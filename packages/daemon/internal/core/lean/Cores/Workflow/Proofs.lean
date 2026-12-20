@@ -5432,8 +5432,10 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   dsimp only [Id.run, pure, bind]
   split
   · exact KeepsAt.refl i st
-  · rw [clearRejoinedRound_eq]
-    exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+  · split
+    · exact KeepsAt.refl i st
+    · rw [clearRejoinedRound_eq]
+      exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
@@ -5473,10 +5475,18 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
 
+/-- The rerun of the done attesters only appends effects. -/
+theorem rerun_grows (st : Stepping) : Grows st (rerunDone st) :=
+  SettleRepeat.rerunDone_rel Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x ti => (keeps_rejoinAttester 0 x ti).grows) st
+
+/-- One pass of the settle, the rerun then `settlePass`, only appends effects. -/
+theorem passDone_grows (st : Stepping) : Grows st (settlePassDone st) := (rerun_grows st).trans (pass_grows _)
+
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
-    (fun x _ => pass_grows x) st trivial
+    (fun x _ => passDone_grows x) st trivial
 
 /-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
 keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
@@ -5495,20 +5505,38 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
 
-/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
-done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
-    SoFar i st (settleAttestations st) := by
-  refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
-  obtain ⟨m1, e1, h1⟩ := hx
+/-- `SoFar` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept task, keeps `SoFar`. -/
+theorem SoFar.then {i : Nat} {a b c : Stepping} (h1 : SoFar i a b) (hg : Grows b c)
+    (h2 : Kept (b.s.tasks.getD i default) → SoFar i b c) : SoFar i a c := by
+  obtain ⟨m1, e1, h1⟩ := h1
   rcases h1 with h1 | h1
-  · obtain ⟨m2, e2⟩ := pass_grows x
+  · obtain ⟨m2, e2⟩ := hg
     exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
-  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+  · obtain ⟨m2, e2, h2⟩ := h2 h1
     refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
     rcases h2 with h2 | h2
     · exact Or.inl (by simp [h2])
     · exact Or.inr h2
+
+/-- The rerun of the done attesters keeps a task waiting for its attestation, or makes it done, unless it emits: each
+rejoin emits its join. -/
+theorem rerun_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (SoFar i st) (fun y ti hy => hy.step (keeps_rejoinAttester i y ti)) st
+    ⟨[], by simp, Or.inr hK⟩
+
+/-- One pass of the settle, the rerun then `settlePass`, keeps a task waiting for its attestation, or makes it done,
+unless it emits. -/
+theorem passDone_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settlePassDone st) :=
+  (rerun_soFar i st hK).then (pass_grows _) (fun h => pass_soFar i _ h)
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
+done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) :=
+  SettleRepeat.settle_inv (SoFar i st) (fun x hx => hx.then (passDone_grows x) (fun h => passDone_soFar i x h)) st
+    ⟨[], by simp, Or.inr hK⟩
 
 
 
@@ -6240,7 +6268,7 @@ theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   repeat' al_step
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
-  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Al L) (fun _ _ hx => Al.rejoinAttester hx) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 

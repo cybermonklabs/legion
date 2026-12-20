@@ -512,19 +512,25 @@ theorem same_gateQueue (F : Stepping) (t : Task) :
 theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested st ti).2 := by
   unfold mergeAttested
   simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Whole st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
+  have hS := same_gateQueue (finishAttested st) ((finishAttested st).s.tasks.getD ti default)
+  by_cases hon : onMain ((finishAttested st).s.tasks.getD ti default) = true
+  all_goals first
+    | rw [if_pos hon] at hS ⊢
+    | rw [if_neg hon] at hS ⊢
+  all_goals
+    split
+    · rename_i r heq
+      revert heq
+      refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Whole st r.2) _ ?_ _ _ ?_
+      · intro _ x _
+        split
+        · refine ⟨_, Or.inr rfl, fun h => ?_⟩
+          cases h
+          exact (whole_finishAttested st).trans hS.whole
+        · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
+      · intro h
         cases h
-        exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
+    · exact (whole_finishAttested st).trans hS.whole
 
 /-! ### `passAttested`: the pass recorded, then the merge's gate -/
 
@@ -907,11 +913,13 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨Frame.refl _ _, Or.inl rfl⟩
-  · rename_i hc
-    have hi : implements (st.s.tasks.getD j default) = false := by
-      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-      simpa using hc.1
-    refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
+  · split
+    · exact ⟨Frame.refl _ _, Or.inl rfl⟩
+    · rename_i hc
+      have hi : implements (st.s.tasks.getD j default) = false := by
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+        simpa using hc.1
+      refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
 
 /-! ## The settle's loop -/
 
@@ -1114,15 +1122,34 @@ theorem Settled.trans {a b c : Stepping} (h1 : Settled a b) (h2 : Settled b c) :
   exact ⟨a2.trans a1, mv2.trans mv1, id2.trans id1, m ++ l, by rw [hl, hm, List.append_assoc],
     fun j => (hM1 j).trans (hM2 j) (getD_id id1 j)⟩
 
+/-- A rejoin keeps `Settled`: the task it rejoins implements nothing and is named by a `join`. -/
+theorem Settled.rejoin {st0 x : Stepping} (h : Settled st0 x) (ti : Nat) : Settled st0 (rejoinAttester x ti) :=
+  (rejoin_step (S := x.s.tasks) (n := ti) ⟨h, fun _ _ => DoneOrSame.refl _⟩).1
+
+/-- The rerun of the done attesters meets `Settled`: each task it rejoins implements nothing and is named by a `join`. -/
+theorem settled_rerun (st : Stepping) : Settled st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Settled st) (fun _ ti hx => hx.rejoin ti) st (Settled.refl st)
+
+/-- One pass of the settle, the rerun then `settlePass`, meets `Settled`. -/
+theorem settled_passDone (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Settled st (settlePassDone st) := by
+  have h1 := settled_rerun st
+  have hN' : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [h1.2.2.1]; exact hN
+  exact h1.trans (settled_pass _ hN')
+
 /-- The settle, its pass repeated until a pass changes nothing, meets `Settled`. -/
 theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Settled st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
-    (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Settled Settled.refl
-    (fun _ _ _ => Settled.trans) settled_pass st hN
+    (fun x hx => by rw [(settled_passDone x hx).2.2.1]; exact hx) Settled Settled.refl
+    (fun _ _ _ => Settled.trans) settled_passDone st hN
+
+/-- On a plan that does not attest, or a tree that lingers, a pass of the settle changes nothing. -/
+theorem passDone_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePassDone st = st := by
+  show settlePass (rerunDone st) = st
+  rw [SettleRepeat.rerunDone_idle st h, pass_idle st h]
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st :=
-  SettleRepeat.settle_of_pass_eq (pass_idle st h)
+  SettleRepeat.settle_of_pass_eq (passDone_idle st h)
 
 theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved st0 x m j) :
     x.s.tasks.getD j default = st0.s.tasks.getD j default ∨

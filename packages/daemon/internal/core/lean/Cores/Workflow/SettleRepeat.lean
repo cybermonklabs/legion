@@ -42,7 +42,7 @@ pass's output. -/
 theorem settleRounds_stop : ∀ (f : Nat) (st : Stepping),
     ((∀ i, i < f → ¬ PassQuiet (passes i st)) ∧ settleRounds f st = passes f st) ∨
       ∃ k, k < f ∧ PassQuiet (passes k st) ∧ (∀ i, i < k → ¬ PassQuiet (passes i st)) ∧
-        settleRounds f st = settlePass (passes k st)
+        settleRounds f st = settlePassDone (passes k st)
   | 0, _ => Or.inl ⟨fun i hi => absurd hi (Nat.not_lt_zero i), rfl⟩
   | f + 1, st => by
     unfold settleRounds
@@ -84,6 +84,44 @@ theorem settleRounds_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (settleP
 theorem settle_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePassDone x)) (st : Stepping) (h : I st) :
     I (settleAttestations st) :=
   settleRounds_inv I hI _ st h
+
+theorem foldl_inv {α : Type} (f : Stepping → α → Stepping) (I : Stepping → Prop) (hf : ∀ x a, I x → I (f x a)) :
+    ∀ (l : List α) (x : Stepping), I x → I (l.foldl f x)
+  | [], _, h => h
+  | a :: l, x, h => foldl_inv f I hf l (f x a) (hf x a h)
+
+/-- On a plan that does not attest, or a tree that lingers, the rerun changes nothing. -/
+theorem rerunDone_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : rerunDone st = st := by
+  unfold rerunDone
+  rcases h with h | h <;> simp [h]
+
+/-- A property every rejoin keeps, the rerun of the done attesters keeps. -/
+theorem rerunDone_inv (I : Stepping → Prop) (hR : ∀ x ti, I x → I (rejoinAttester x ti)) (st : Stepping)
+    (h : I st) : I (rerunDone st) := by
+  unfold rerunDone
+  split
+  · exact h
+  · refine foldl_inv _ I (fun x t hx => ?_) _ _ h
+    unfold rerunStep
+    split
+    · exact hR _ _ hx
+    · exact hx
+
+/-- A reflexive, transitive relation each rejoin's output stands in to its input holds from the rerun's input to its
+output. -/
+theorem rerunDone_rel (R : Stepping → Stepping → Prop) (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (hR : ∀ x ti, R x (rejoinAttester x ti)) (st : Stepping) : R st (rerunDone st) :=
+  rerunDone_inv (R st) (fun x ti hx => htrans _ _ _ hx (hR x ti)) st (hrefl st)
+
+/-- A property every rejoin and the pass keep, each pass of the settle keeps. -/
+theorem passDone_inv (I : Stepping → Prop) (hR : ∀ x ti, I x → I (rejoinAttester x ti))
+    (hI : ∀ x, I x → I (settlePass x)) (st : Stepping) (h : I st) : I (settlePassDone st) :=
+  hI _ (rerunDone_inv I hR st h)
+
+/-- A property every rejoin and the pass keep, the settle keeps. -/
+theorem settle_inv2 (I : Stepping → Prop) (hR : ∀ x ti, I x → I (rejoinAttester x ti))
+    (hI : ∀ x, I x → I (settlePass x)) (st : Stepping) (h : I st) : I (settleAttestations st) :=
+  settle_inv I (passDone_inv I hR hI) st h
 
 /-- A relation each pass's output stands in to its input, reflexive and transitive over the inputs `I` marks, which
 each pass keeps, holds from the loop's input to its output. -/
@@ -136,5 +174,7 @@ end SettleRepeat
 #guard_msgs in #print axioms SettleRepeat.settle_from
 /-- info: 'Workflow.SettleRepeat.settle_of_pass_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.settle_of_pass_eq
+/-- info: 'Workflow.SettleRepeat.rerunDone_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.rerunDone_inv
 
 end Workflow
