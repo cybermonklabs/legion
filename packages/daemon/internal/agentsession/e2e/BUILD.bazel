@@ -29,12 +29,39 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
-        "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The control patches controls.sh runs against the driver, each applied to a copy of the driver
+# package and the copy compiled (bazel/controls.bzl), so a change to the driver that breaks a
+# patch fails here, naming the control.
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_record",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-record.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_keeps_history",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-keeps-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reads_whole_log",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reads-whole-log.patch",
 )

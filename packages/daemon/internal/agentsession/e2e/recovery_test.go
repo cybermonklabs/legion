@@ -85,9 +85,9 @@ func TestExecutorReconcile(t *testing.T) {
 	})
 }
 
-// startToolThenKillDriver starts a rig, prompts a session with prompt, waits for the tool_started
-// of the call the model makes, and kills the driver with SIGKILL. It answers the rig, the session
-// and the call.
+// startToolThenKillDriver starts a rig, prompts a session with prompt, waits until the tool of the
+// call the model makes has written its start mark to e2e-<rule>.marks, and kills the driver with
+// SIGKILL. It answers the rig, the session and the call.
 func startToolThenKillDriver(t *testing.T, m mode, prompt, rule string) (*rig, uuid.UUID, string) {
 	t.Helper()
 	r := newRig(t, m)
@@ -97,9 +97,8 @@ func startToolThenKillDriver(t *testing.T, m mode, prompt, rule string) (*rig, u
 	c.prompt(sid, prompt+": run the command.", "")
 	started := r.waitEvent(sid, "the tool to start", event.KindToolStarted, nil)
 	call := decode[event.ToolStarted](t, started).CallID
-	testwait.Eventually(t, "the tool's record to say running", func() bool {
-		rec, ok := r.record(sid, call)
-		return ok && rec.State != executor.StateStarting
+	testwait.Eventually(t, "the tool to write its start mark", func() bool {
+		return len(readLines(t, filepath.Join(r.workDir, "e2e-"+rule+".marks"))) == 1
 	})
 	r.kill9(r.driverRole())
 	return r, sid, call

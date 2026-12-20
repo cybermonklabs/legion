@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,9 +137,10 @@ type rig struct {
 	// token is what a client authenticates to the gateway with; tokenFile holds it.
 	token, tokenFile string
 
-	mu      sync.Mutex
-	procs   map[string]*proc
-	started int
+	mu       sync.Mutex
+	procs    map[string]*proc
+	started  int
+	sessions []uuid.UUID
 }
 
 func newRig(t *testing.T, m mode) *rig {
@@ -170,7 +172,7 @@ roles:
   default: [mock/mock-model]
 `, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
-	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
+	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
 	r.executorDir = r.mkdir("executor")
 	r.workDir = r.mkdir("work")
 	r.mkdir("home")
@@ -257,10 +259,12 @@ func (r *rig) args(role string) []string {
 	case "gateway":
 		return []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--listen", r.gatewayAddr, "--token-file", r.tokenFile, "--agent", "worker", "--executor-id", executorID}
 	case "driver":
-		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile, "--executor-url", "http://" + r.executorAddr}
+		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)
 	case "executor":
-		return append([]string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-listen", r.executorAddr}, tools...)
+		args := []string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", executorID,
+			"--executor-listen", r.executorAddr, "--executor-token-file", r.tokenFile}
+		return append(args, tools...)
 	}
 	r.t.Fatalf("no harness role %q", role)
 	return nil
@@ -379,7 +383,31 @@ func (r *rig) stopAll() {
 		for _, path := range entries {
 			r.t.Logf("%s:\n%s", filepath.Base(path), tail(path))
 		}
+		r.mu.Lock()
+		sessions := slices.Clone(r.sessions)
+		r.mu.Unlock()
+		for _, sid := range sessions {
+			r.dumpLog(sid)
+		}
 	}
+}
+
+// dumpLog logs each event of sid's log, its body cut to 400 bytes, for a failed test's reader.
+func (r *rig) dumpLog(sid uuid.UUID) {
+	evs, err := r.log.Range(context.WithoutCancel(r.ctx), sid, 1, math.MaxInt64)
+	if err != nil {
+		r.t.Logf("the log of %s: %v", sid, err)
+		return
+	}
+	var b strings.Builder
+	for _, ev := range evs {
+		body := string(ev.Body)
+		if len(body) > 400 {
+			body = body[:400] + "…"
+		}
+		fmt.Fprintf(&b, "%d %s %s@%d: %s\n", ev.Seq, ev.Kind, ev.Author, ev.Epoch, body)
+	}
+	r.t.Logf("the log of %s:\n%s", sid, b.String())
 }
 
 // killGroup kills a call's toolwrap and its tool's process group.

@@ -12,14 +12,16 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-daemon=$(cd "$here/../../../.." && pwd)
+daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
-# The tests each control must fail, and the message their failure must hold.
+# The tests each control must fail, and the message their failure must hold. The whole-log control
+# runs TestDriverMemory alone: TestStepOverhead's 200 steps on 200 MiB of history would each read
+# the whole log several times against that mutant, for hours.
 declare -A runs=(
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory$'
-	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
+	[driver-reads-whole-log]='^TestDriverMemory$'
 )
 declare -A messages=(
 	[driver-ignores-record]="want the tool's own result"

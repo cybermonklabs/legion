@@ -83,13 +83,17 @@ func (c *client) open(dir string) (uuid.UUID, error) {
 	return uuid.Parse(string(resp.SessionId))
 }
 
-// session opens a session on c whose workspace is the rig's work directory.
+// session opens a session on c whose workspace is the rig's work directory, and dumps its log
+// if the test fails.
 func (r *rig) session(c *client) uuid.UUID {
 	r.t.Helper()
 	sid, err := c.open(r.workDir)
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.mu.Lock()
+	r.sessions = append(r.sessions, sid)
+	r.mu.Unlock()
 	return sid
 }
 
