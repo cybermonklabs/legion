@@ -224,6 +224,21 @@ func TestObserveModeIsNeverFresh(t *testing.T) {
 	}
 }
 
+// The reader's first connect moves the epoch from 0 to 1, so an answer stamped before it, in epoch
+// 0, is not fresh after it: events published before the reader connected never reached it. The
+// control is the same stamp in the epoch of the connect, which is fresh.
+func TestFirstConnectMovesTheEpoch(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, 5*time.Minute)
+	r.cover(t)
+	s := r.reader.Begin(run7)
+	require.Equal(t, uint64(1), s.Epoch, "the first connect's step")
+	require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: a stamp in the epoch of the connect")
+	early := s
+	early.Epoch = 0
+	require.False(t, r.reader.Fresh(run7, early, early.At.Add(time.Minute)), "a stamp taken before the first connect")
+}
+
 // The epoch moves on a disconnect and on the reconnect after it, two steps for a server restart,
 // and on a slow consumer, one step: nats.go's one callback as a subscription enters that state.
 // An answer stamped before either is not fresh after it.
