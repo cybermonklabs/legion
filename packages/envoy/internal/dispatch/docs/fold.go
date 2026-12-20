@@ -480,7 +480,7 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 // the version $2, oldest first.
 const updatesThroughSQL = `
 		select version, update from doc_updates
-		where artifact_id = $1 and version >= ` + historyFloor + ` and version <= $2
+		where artifact_id = $1 and version <= $2
 		order by version asc
 	`
 
