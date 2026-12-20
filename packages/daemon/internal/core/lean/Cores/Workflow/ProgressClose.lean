@@ -255,8 +255,10 @@ of the evidence and the plan give on a state that keeps them (`KeptAll`, `Progre
 move: `finishedAttesterUncovered`, the rerun's guard (a) as LEGION decided it (2026-12-18 15:08Z,
 `Cx.cx_finishedAttesterVerifying`); `workNotStanding`, a wait for attestation of a task that implements at a step whose
 work does not stand (`Cx.cx_workNotStandingImpl`); `nothingToMerge`, the merger at a merge the record holds no pull
-request of, every completion refused 409 MERGE_NO_PULL_REQUEST (LEGION 2026-12-20 11:08:59Z; closed later by plan task
-t-g1-mr; `Witnesses/ReportRefusals.lean`, `NothingToMerge`); `onMain`, temporary, a reviewer's owed report refused 409
+request of, every completion refused 409 MERGE_NO_PULL_REQUEST (LEGION 2026-12-20 11:08:59Z; a real stall on main
+today, closed later by plan task t-g1-mnp, which lands the finish Sami and LEGION decided at 17:31Z, the merge
+finishing on the merger's report or when its linked pull requests merge, and removes rule 16a with it;
+`Witnesses/ReportRefusals.lean`, `NothingToMerge`); `onMain`, temporary, a reviewer's owed report refused 409
 FAILED_INPUTS_ON_MAIN where its task's own work, or every input its step attests, is on main (LEGION 2026-12-20
 13:02:12Z (2); deleted when t-g1-f3's rule, `infra-6532/g1-f3-on-r2-wip` d9909934, is in the copy). One field is a
 premise, not a stall: `runsCurrent`, the open run of an idle task's step is the run the core reads there, with its

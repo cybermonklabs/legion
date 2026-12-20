@@ -12,7 +12,9 @@ step, has started, is owed no start and does not accept, and shows that `report`
 is none of the configurations whose every completion `report` refuses whatever the completion says:
 
 - `NothingToMerge`: rule 16a, 409 MERGE_NO_PULL_REQUEST (the merger at a merge the record holds no pull request of),
-  a named stall the guarantee states (`Close.StatedExcluded`), closed later by plan task t-g1-mr;
+  a named stall the guarantee states (`Close.StatedExcluded`), closed later by plan task t-g1-mnp (the merge finishes
+  on the merger's report, or when its linked pull requests merge); the line's copy still carries rule 16a, which Go
+  will never have;
 - `ReviewOnMainRefused`: rule 14c's first clause, 409 FAILED_INPUTS_ON_MAIN (`AttestRules.OwnOnMain`: a review whose
   row requests changes on a task on main), a temporary exclusion until t-g1-f3's rule is in the copy;
 - `ImplementationPullSettled`, `ReviewFailsOnMain`, `AttestingInputUnpassed`, `ApprovalHeadless`: the other
@@ -32,13 +34,18 @@ open CaseRules
 
 /-! ## The configurations whose every completion `report` refuses -/
 
-/-- **Finding (nothing to merge; plan task t-g1-mr).** The task stands idle at its merge with no start owed, its
+/-- **Finding (nothing to merge; plan task t-g1-mnp).** The task stands idle at its merge with no start owed, its
 merger's run there is open in the generation with its report owed (row not completed), and the record holds no pull
 request of the issue: rule 16a refuses every completion the merger can send, 409 MERGE_NO_PULL_REQUEST, its key
 unspent (`Step.lean:777-778`, `ProofsBase.report_noPull`). No other case of `NextMove` reads it: M8 needs the pull
 request open, and M7's merge notices need it merged or closed. Go reaches it with a task that implements nothing,
 whose needs merged to main and which has no pull request of its own (`infra-6532/mnp-nothing-to-merge-wip` 4a77078a,
-`workflow/merge_nothing_to_merge_test.go`). LEGION 2026-12-20 11:08:59Z. -/
+`workflow/merge_nothing_to_merge_test.go`). Sami ruled on 2026-12-20 at 17:31Z that modelling this as a refusal is
+wrong: a merge with nothing to merge should FINISH on the merger's report (and a merge with only linked pull requests
+finish when they merge); LEGION agreed, and rule 16a is withdrawn. t-g1-mnp (MergerNoPullMain, redone, absorbing
+t-g1-mr) builds that finish in Go and in the copy and removes both rule 16a and this field; the line's copy still
+carries 16a until it does, so the field stays a real stall on main today. LEGION 2026-12-20 11:08:59Z (the field);
+Sami and LEGION 17:31Z (the closer). -/
 def NothingToMerge (s : State) (t : Task) : Prop :=
   Idle t ∧ phaseAt t = Merging ∧ ¬ StartOwed s t ∧ s.pullRequest.state = "" ∧
     ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧ o.role = Merger ∧
