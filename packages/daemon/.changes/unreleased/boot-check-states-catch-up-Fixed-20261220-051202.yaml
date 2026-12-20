@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The boot's catch-up of check states no longer reads every recorded issue that is not done, one
+  after another, before the API serves. It reads only the issues whose Dispatch event log, as the
+  boot's listing shows it, has run past the issue's cursor, and it reads up to 16 of them side by
+  side. On a project with 891 issues not done, where Dispatch answers each read in about a second,
+  the serial catch-up held the API closed for about 15 minutes, past the Kubernetes rollout's
+  progress deadline.
+time: 2026-12-20T05:12:02Z
+custom:
+    Issue: INFRA-3570

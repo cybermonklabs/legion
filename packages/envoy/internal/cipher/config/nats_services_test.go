@@ -307,7 +307,29 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe")
+}
+
+// A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
+// user service, and is refused at the broker's start, naming the entry, when it names a machine id
+// or holds the job to its exchange projects (-), which its grant cannot be held to.
+func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:consumer-age"
+	services, err := ParseNATSServices("consumer-age/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSConsumerAge, services[0].Kind)
+	require.True(t, services[0].AllProjects)
+	require.Equal(t, "consumer-age/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"consumer-age/host-a/*=" + account: "names a machine id, which a consumer-age's grant does not take",
+		"consumer-age/-/-=" + account:      "holds the consumer-age job to its exchange projects",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

@@ -451,7 +451,14 @@ forward_job() {
   [ ${#worlds[@]} -gt 0 ] ||
     refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
   if [ -n "$one_world" ]; then
-    printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
+    # A loop, not printf piped to grep -q: grep -q leaves at its first match, so under pipefail a
+    # writer still writing the rest of the list fails on the closed pipe and the check refuses a
+    # world it holds.
+    local held=
+    for world in "${worlds[@]}"; do
+      [ "$world" != "$one_world" ] || held=1
+    done
+    [ -n "$held" ] ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
     worlds=("$one_world")
   fi

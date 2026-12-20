@@ -172,13 +172,13 @@ const (
 	// ReasonMaxGrantMalformed: max-grant is not a Go duration of at least one second
 	// (ParseMaxGrant).
 	ReasonMaxGrantMalformed = "max-grant-malformed"
-	// ReasonGitHubOwnersMissing: a github-app or github-installations secret has no github-owners
-	// tag, or one that names no account (ParseGitHubOwners). A public App can be installed on any
-	// account, so the broker hands over tokens only for the accounts the deployment lists.
+	// ReasonGitHubOwnersMissing: a secret released as GitHub installation tokens
+	// (ServesGitHubTokens) has no github-owners tag, or one that names no account
+	// (ParseGitHubOwners). A public App can be installed on any account, so the broker hands over
+	// tokens only for the accounts the deployment lists.
 	ReasonGitHubOwnersMissing = "github-owners-missing"
-	// ReasonGitHubOwnersMalformed: a github-app or github-installations secret's github-owners
-	// tag holds a comma, its logins being separated by spaces, or an entry that is not a GitHub
-	// login (ParseGitHubOwners).
+	// ReasonGitHubOwnersMalformed: such a secret's github-owners tag holds a comma, its logins being
+	// separated by spaces, or an entry that is not a GitHub login (ParseGitHubOwners).
 	ReasonGitHubOwnersMalformed = "github-owners-malformed"
 	// ReasonDefaultGrantMalformed: default-grant is set to anything but "session".
 	ReasonDefaultGrantMalformed = "default-grant-malformed"
@@ -268,9 +268,10 @@ const (
 	// profile holds is never released as a stored value.
 	ReasonProfileNameTaken = "profile-name-taken"
 	// ReasonProfileBlockMismatch: a profile's github or google block does not fit its source's
-	// type and tags: a github block on a source that is no github-app or github-installations
-	// secret (ServesGitHubTokens), or naming an account the source's github-owners does not; such a
-	// source's profile with no github block; or a google block on a source that is no
+	// type and tags: a github block on a source that is not released as GitHub installation tokens
+	// (ServesGitHubTokens), or naming an account the source's github-owners does not; a github
+	// block whose value is app on a source that is no github-app secret (blockTypeMismatch); such
+	// a source's profile with no github block; or a google block on a source that is no
 	// google-service-account secret, or naming a scope the source's scopes tag does not. Its detail
 	// says which.
 	ReasonProfileBlockMismatch = "profile-block-mismatch"
@@ -397,6 +398,11 @@ type Loader struct {
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
 	Groups record.Directory
+	// Rosters are groups no secret need name that every full load names to Groups beside the
+	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
+	// (podperson.Persons.RosterGroups), whose members a person's pod may act for.
+	// Groups' Want replaces the groups it reads, and a group a load leaves out admits nobody.
+	Rosters []string
 	// ProjectChecks is true when the broker holds a client of Dispatch's project access
 	// (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
 	// before Evaluate reads it. A loader without one refuses every secret carrying a
@@ -407,6 +413,16 @@ type Loader struct {
 	// one (Profiles.apply), ReasonNameMalformed, so the broker serves dotted names alone. A Loader
 	// that sets nothing serves both forms, as a deployment does while its names move.
 	UppercaseNamesOff bool
+	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
+	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
+	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not
+	// bind its secret to, and for a bound one has Cloud KMS sign the App's JSON Web Token and
+	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
+	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
+	// refuses the value as a decode does; any other is a read that failed, and the next load or
+	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
+	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
