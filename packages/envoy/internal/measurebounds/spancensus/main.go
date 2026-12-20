@@ -225,7 +225,8 @@
 // flag joins with ";", for each span of the API in the order above,
 // name=set:S when an option is a call of a setter S of the span, S as the
 // source spells the callee, else name=unseen:U when the content of an option
-// U cannot be seen, else name=left. A span's setters are nats.MaxWait,
+// U cannot be seen, else name=left; a span with no setter, D2's timeout and
+// D5's connectTimeout, is always left. A span's setters are nats.MaxWait,
 // nats.Context and testnats.MaxWait for D1, jetstream.WithDefaultTimeout and
 // testnats.RequestTimeout for D3, nats.Timeout for D4, bus.WithRequestWait
 // for requestWait, bus.WithStartHangGuard for startGuard,

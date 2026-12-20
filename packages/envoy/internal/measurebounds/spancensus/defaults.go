@@ -430,7 +430,9 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 			for _, s := range a.spans {
 				w := &optionWalk{pk: pk, t: t, f: f, encl: decl, setters: t.setters[s], opt: s.opt, visited: map[*ast.Object]bool{}}
 				for i, o := range opts {
-					w.expr(o, call.Ellipsis.IsValid() && i == len(opts)-1)
+					if len(w.setters) > 0 {
+						w.expr(o, call.Ellipsis.IsValid() && i == len(opts)-1)
+					}
 				}
 				states = append(states, s.name+"="+w.state())
 			}
