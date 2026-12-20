@@ -105,6 +105,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "admin_late_test.go",
         "built_test.go",
@@ -171,6 +172,7 @@ go_test(
 # machine that cannot judge them fails them by name.
 go_test_part(
     name = "storetest_host_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -186,6 +188,7 @@ go_test_part(
 # database.
 go_test_part(
     name = "storetest_quota_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -207,6 +210,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "storetest_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.skip",

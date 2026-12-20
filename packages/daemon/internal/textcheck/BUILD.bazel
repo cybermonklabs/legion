@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 121.3 s
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
@@ -90,6 +91,7 @@ go_export_data(
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 268.4 s
     of = "textcheck_test",
     args = [
         "-test.run",

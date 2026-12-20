@@ -1404,6 +1404,9 @@ _LAYOUT_PROJECT = "chromium-layout"
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
+    # main's timeout kept: main's deadline_test gave its 840 s deadline long, and with no timeout it
+    # ran under short and its deadline was cut to 60 s (run 50527848410, TIMEOUT at 60 s).
+    timeout = "long",
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,

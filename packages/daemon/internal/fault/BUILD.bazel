@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
         "//packages/envoy/tlsalert",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -30,6 +31,7 @@ go_library(
 
 go_test(
     name = "fault_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 279.1 s
     srcs = [
         "boundary_reads_flow_test.go",
         "boundary_reads_forms_r3_test.go",

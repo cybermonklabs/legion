@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "graphstore_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 58.8 s
     srcs = [
         "append_only_test.go",
         "append_segments_test.go",

@@ -17,6 +17,7 @@ go_srcs(
 # the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,
@@ -30,6 +31,7 @@ harness_test(
 
 harness_test(
     name = "no_exit_service_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,

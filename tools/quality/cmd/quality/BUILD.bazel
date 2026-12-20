@@ -37,6 +37,7 @@ go_binary(
 
 go_test(
     name = "quality_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "git_environment_test.go",
         "main_test.go",

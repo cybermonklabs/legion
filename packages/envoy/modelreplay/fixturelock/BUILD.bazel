@@ -40,6 +40,7 @@ go_test(
 # keep
 with_tools_test(
     name = "formal_model_fixture",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 40.6 s
     args = [
         "--",
         "bash",
@@ -69,7 +70,6 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "formal_model_fixture_sim",
-    timeout = "long",
     args = [
         "--",
         "env",

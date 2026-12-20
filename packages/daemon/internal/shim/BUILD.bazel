@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "shim_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 220.2 s
     srcs = [
         "adopt_task_test.go",
         "agentpreload_test.go",

@@ -83,7 +83,7 @@ _DELIVERY_OMP = [
 # it, as every target that uses Docker does.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 602.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
@@ -105,7 +105,7 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 664.5 s
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
@@ -123,7 +123,7 @@ bun_test(
 # `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 679.3 s
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
@@ -140,6 +140,7 @@ bun_test(
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 89.0 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -151,6 +152,7 @@ bun_script_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "scripts/pack-check.sh",
@@ -206,6 +208,7 @@ _STALL_ENV = _STACK_BIN_ENV | {
 # route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/envoy.test.ts"],
     bun_args = [
         "extensions/envoy.test.ts",
@@ -225,6 +228,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
@@ -243,6 +247,7 @@ bun_test(
 # reads neither LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 163.9 s
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",

@@ -48,6 +48,7 @@ nogo(
 
 go_vet_suite_test(
     name = "vet_suite_test",
+    timeout = "short",
     data = ["//:bazel_pins"],
 )
 
@@ -103,6 +104,7 @@ harness_test(
 # deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
 harness_test(
     name = "wrapper_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "wrapper.test.sh",
     data = [
         "wrapper.sh",
@@ -116,6 +118,7 @@ harness_test(
 # without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
     name = "required_cases_check_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )

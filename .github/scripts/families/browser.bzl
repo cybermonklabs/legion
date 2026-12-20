@@ -13,6 +13,7 @@ def browser_targets():
     # alone.
     harness_test(
         name = "dispatch_browser_run_reads_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 47.0 s
         src = "dispatch-browser-run-reads.test.sh",
         data = [
             "dispatch-browser-run-reads.sh",
@@ -30,6 +31,7 @@ def browser_targets():
     # Run metadata reaches an executed browser target without changing its action key.
     harness_test(
         name = "dispatch_browser_run_identity_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-browser-run-identity.test.sh",
         data = [
             "dispatch-browser-run-identity.sh",
@@ -40,6 +42,7 @@ def browser_targets():
     # The browser preparation script prepares only the host inputs its selected targets need.
     harness_test(
         name = "dispatch_e2e_prepare_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-e2e-prepare.test.sh",
         data = [
             "dispatch-e2e-prepare.sh",
@@ -50,6 +53,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's blob attempt selection.
     harness_test(
         name = "dispatch_browser_latest_blobs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-browser-latest-blobs.test.sh",
         data = [
             "dispatch-browser-latest-blobs.sh",
@@ -61,6 +65,7 @@ def browser_targets():
     # workflow.
     harness_test(
         name = "dispatch_browser_reading_rows_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 101.0 s
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
             "dispatch-browser-reading-leg-exits.sh",
@@ -74,6 +79,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's memory and CPU sampler.
     harness_test(
         name = "dispatch_browser_samples_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-browser-samples.test.sh",
         data = [
             "dispatch-browser-samples.sh",
@@ -84,6 +90,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's shard record.
     harness_test(
         name = "dispatch_browser_shard_record_test",
+        timeout = "moderate",
         src = "dispatch-browser-shard-record.test.sh",
         data = [
             "dispatch-browser-run-identity.sh",

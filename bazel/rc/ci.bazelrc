@@ -43,5 +43,3 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the events the
 # Go SDK's test2json (//bazel/go:test2json) makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
-test:ci --test_timeout=60,300,900,4200

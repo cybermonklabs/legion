@@ -75,6 +75,7 @@ go_library(
 
 go_test(
     name = "gcp_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
@@ -233,6 +234,7 @@ _POD_ADDRESS = [
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "gcp_test",
     args = [
         "-test.skip",

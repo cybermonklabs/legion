@@ -18,3 +18,7 @@ test --test_env=LEGION_GH_PATH
 # sandbox and needs it whoever runs it inherits it (env_inherit).
 test --test_env=HOME=
 test --test_output=errors
+# Each timeout category's seconds, everywhere a test runs, so the timeout a test's BUILD call gives
+# (bazel/timeouts.bzl's TIMEOUT_SECONDS) means the same seconds in CI and on a developer's machine.
+# Eternal covers a deadline of up to 4200 seconds.
+test --test_timeout=60,300,900,4200

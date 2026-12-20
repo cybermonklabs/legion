@@ -113,6 +113,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-bot-check:all_files",
@@ -157,6 +158,7 @@ filegroup(
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/internal/alonetest:all_files",
+        "//packages/envoy/internal/bodybudget:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
@@ -244,6 +246,8 @@ filegroup(
         "//packages/envoy/internal/containerhelper:all_files",
         "//packages/envoy/internal/containerhelper/containerlog:all_files",
         "//packages/envoy/internal/contracts:all_files",
+        "//packages/envoy/internal/contracts/contractstest:all_files",
+        "//packages/envoy/internal/contracts/fixturetest:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",
@@ -417,9 +421,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/intake/bodies:all_files",
+        "//packages/envoy/internal/intake/delivery:all_files",
+        "//packages/envoy/internal/intake/importtest:all_files",
+        "//packages/envoy/internal/intake/intaketest:all_files",
+        "//packages/envoy/internal/intake/receiver:all_files",
+        "//packages/envoy/internal/intake/stores:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
+        "//packages/envoy/internal/kvpublish:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
@@ -509,6 +520,7 @@ filegroup(
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
         "//packages/envoy/internal/serverwait:all_files",
+        "//packages/envoy/internal/serviceboot:all_files",
         "//packages/envoy/internal/session:all_files",
         "//packages/envoy/internal/shapetest:all_files",
         "//packages/envoy/internal/shellword:all_files",
@@ -546,6 +558,7 @@ filegroup(
         "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
@@ -557,6 +570,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",
@@ -567,6 +581,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/poolguard:all_files",
+        "//packages/envoy/positions:all_files",
+        "//packages/envoy/presence:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
@@ -635,6 +651,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-seed:context_files",
         "//packages/envoy/cmd/dispatch/nextrelease:context_files",
         "//packages/envoy/cmd/github-native-cost:context_files",
+        "//packages/envoy/cmd/intake-receiver:context_files",
         "//packages/envoy/cmd/listener:context_files",
         "//packages/envoy/cmd/mcp:context_files",
         "//packages/envoy/cmd/merge-bot-check:context_files",
@@ -679,6 +696,7 @@ filegroup(
         "//packages/envoy/infra/seed:context_files",
         "//packages/envoy/infra/topology:context_files",
         "//packages/envoy/internal/alonetest:context_files",
+        "//packages/envoy/internal/bodybudget:context_files",
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
         "//packages/envoy/internal/bus/bustest:context_files",
@@ -766,6 +784,8 @@ filegroup(
         "//packages/envoy/internal/containerhelper:context_files",
         "//packages/envoy/internal/containerhelper/containerlog:context_files",
         "//packages/envoy/internal/contracts:context_files",
+        "//packages/envoy/internal/contracts/contractstest:context_files",
+        "//packages/envoy/internal/contracts/fixturetest:context_files",
         "//packages/envoy/internal/cputest:context_files",
         "//packages/envoy/internal/ctxlock:context_files",
         "//packages/envoy/internal/dedupe:context_files",
@@ -939,9 +959,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:context_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:context_files",
         "//packages/envoy/internal/id:context_files",
+        "//packages/envoy/internal/intake/bodies:context_files",
+        "//packages/envoy/internal/intake/delivery:context_files",
+        "//packages/envoy/internal/intake/importtest:context_files",
+        "//packages/envoy/internal/intake/intaketest:context_files",
+        "//packages/envoy/internal/intake/receiver:context_files",
+        "//packages/envoy/internal/intake/stores:context_files",
         "//packages/envoy/internal/integration:context_files",
         "//packages/envoy/internal/kvchunk:context_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:context_files",
+        "//packages/envoy/internal/kvpublish:context_files",
         "//packages/envoy/internal/kvwatch:context_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:context_files",
         "//packages/envoy/internal/legionagents:context_files",
@@ -1031,6 +1058,7 @@ filegroup(
         "//packages/envoy/internal/routing:context_files",
         "//packages/envoy/internal/runnerlog:context_files",
         "//packages/envoy/internal/serverwait:context_files",
+        "//packages/envoy/internal/serviceboot:context_files",
         "//packages/envoy/internal/session:context_files",
         "//packages/envoy/internal/shapetest:context_files",
         "//packages/envoy/internal/shellword:context_files",
@@ -1068,6 +1096,7 @@ filegroup(
         "//packages/envoy/internal/wirecheck:context_files",
         "//packages/envoy/legiontasks:context_files",
         "//packages/envoy/listenerwire:context_files",
+        "//packages/envoy/listenerwire/native:context_files",
         "//packages/envoy/listenfd:context_files",
         "//packages/envoy/loadtest:context_files",
         "//packages/envoy/loadtest/browsertype:context_files",
@@ -1079,6 +1108,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:context_files",
         "//packages/envoy/migrationid:context_files",
         "//packages/envoy/modelreplay:context_files",
+        "//packages/envoy/modelreplay/deliverypromise:context_files",
         "//packages/envoy/modelreplay/fixturelock:context_files",
         "//packages/envoy/natsconn:context_files",
         "//packages/envoy/natscred:context_files",
@@ -1089,6 +1119,8 @@ filegroup(
         "//packages/envoy/oplimit:context_files",
         "//packages/envoy/pgdsn:context_files",
         "//packages/envoy/poolguard:context_files",
+        "//packages/envoy/positions:context_files",
+        "//packages/envoy/presence:context_files",
         "//packages/envoy/programfile:context_files",
         "//packages/envoy/roleholder:context_files",
         "//packages/envoy/scripts:context_files",
@@ -1177,7 +1209,7 @@ exports_files(
 # keep
 step_test(
     name = "merge_window_image",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 155.3 s
     command = [
         "bash",
         "packages/envoy/merge-window-image.sh",
@@ -1216,6 +1248,96 @@ step_test(
     deps = [":merge_window_image_build"],
 )
 
+# Jobs test-arm64 and test-x86_64: the receiver's image, built on a runner of each architecture
+# from docker/intake-receiver.Dockerfile, the Dockerfile release-envoy-listener.yaml publishes the
+# receiver from, by its wrapper, .github/scripts/test-intake-receiver-image.sh, which runs
+# `docker buildx build --load --provenance=false` under a tag of its own and then requires
+# check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
+# disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
+# intake receiver's image"). Its data are the Dockerfile, the .dockerignore and each COPY source, the
+# command's non-test Go sources among them (intake_receiver_go_srcs), so a change to a test file of
+# those packages builds no image. The wrapper, the checker and the listener are in its deps
+# (intake_receiver_image_check), not its data: no build reads them, and
+# .github/scripts/check-image-trigger-paths.sh lets the data hold only files the build reads. It
+# publishes nothing.
+# keep
+step_test(
+    name = "intake_receiver_image_arm64",
+    timeout = "long",  # the amd64 twin's build ran 154.1 s in CI run 50538808887 (this one 71.1 s): twice it passes moderate's 300 s
+    command = [
+        "bash",
+        ".github/scripts/test-intake-receiver-image.sh",
+        "--file",
+        "packages/envoy/docker/intake-receiver.Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/intake-receiver.Dockerfile",
+        "go.mod",
+        "go.sum",
+        ":intake_receiver_go_srcs",
+        "//:.dockerignore",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    deps = [":intake_receiver_image_check"],
+)
+
+# The same build and check of the receiver's image on x86_64.
+# keep
+step_test(
+    name = "intake_receiver_image_amd64",
+    timeout = "long",  # passing run in CI 2026-12-19 (run 50538808887): 154.1 s; twice it passes moderate's 300 s
+    command = [
+        "bash",
+        ".github/scripts/test-intake-receiver-image.sh",
+        "--file",
+        "packages/envoy/docker/intake-receiver.Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/intake-receiver.Dockerfile",
+        "go.mod",
+        "go.sum",
+        ":intake_receiver_go_srcs",
+        "//:.dockerignore",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    deps = [":intake_receiver_image_check"],
+)
+
+# The wrapper and the checker of the receiver's image targets, and the listener the wrapper copies
+# into the disposable image it requires the checker to refuse.
+# keep
+sh_library(
+    name = "intake_receiver_image_check",
+    srcs = [
+        "//.github/scripts:check-intake-receiver-image.sh",
+        "//.github/scripts:test-intake-receiver-image.sh",
+    ],
+    data = ["//packages/envoy/cmd/listener"],
+)
+
+# The source files of the receiver's command and of every package of this module it imports, which
+# docker/intake-receiver.Dockerfile copies.
+# keep
+go_srcs(
+    name = "intake_receiver_go_srcs",
+    deps = ["//packages/envoy/cmd/intake-receiver"],
+)
+
 # The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
 # keep
 sh_library(
@@ -1228,6 +1350,7 @@ sh_library(
 # keep
 harness_test(
     name = "merge_window_image_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "merge-window-image.test.sh",
     data = ["merge-window-image.sh"],
 )
@@ -1251,7 +1374,7 @@ harness_test(
 # keep
 step_test(
     name = "smoke_image",
-    timeout = "eternal",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "docker",
         "buildx",
@@ -1326,7 +1449,7 @@ step_test(
 # keep
 step_test(
     name = "smoke_image_notices",
-    timeout = "moderate",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
@@ -1349,6 +1472,7 @@ step_test(
 # keep
 harness_test(
     name = "smoke_image_notices_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "smoke-image-notices.test.sh",
     data = ["smoke-image-notices.sh"],
 )
@@ -2838,6 +2962,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 51.9 s
     args = ["packages/envoy"],
     tags = ["x86_64"],
     test = ":gofmt_command",
@@ -2857,7 +2982,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "pack_envoy_binaries",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 201.4 s
     args = [
         "--in",
         "packages/envoy",
@@ -2895,6 +3020,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "operating_limits_linked",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     args = [
         "--",
         "bash",
@@ -2922,6 +3048,7 @@ with_tools_test(
 # keep
 step_test(
     name = "squawk_migrations",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 45.3 s
     command = [
         "bash",
         "packages/envoy/scripts/squawk-migrations-check.sh",
@@ -2950,6 +3077,7 @@ step_test(
 # keep
 step_test(
     name = "edited_migrations",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
@@ -3187,6 +3315,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch-seed",
         "//packages/envoy/cmd/dispatch/nextrelease",
         "//packages/envoy/cmd/github-native-cost",
+        "//packages/envoy/cmd/intake-receiver",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_alone",
         "//packages/envoy/cmd/listener:listener_test_default",
@@ -3220,6 +3349,7 @@ go_srcs(
         "//packages/envoy/going/goingtest",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -3306,6 +3436,8 @@ go_srcs(
         "//packages/envoy/internal/containerhelper",
         "//packages/envoy/internal/containerhelper/containerlog",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dedupe",
@@ -3475,8 +3607,15 @@ go_srcs(
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/bodies",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/importtest",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
+        "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/legionagents",
@@ -3565,6 +3704,7 @@ go_srcs(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/runnerlog",
         "//packages/envoy/internal/serverwait",
+        "//packages/envoy/internal/serviceboot",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/shellword",
@@ -3601,6 +3741,7 @@ go_srcs(
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/loadtest",
         "//packages/envoy/loadtest/browsertype",
@@ -3622,6 +3763,8 @@ go_srcs(
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
+        "//packages/envoy/positions",
+        "//packages/envoy/presence",
         "//packages/envoy/programfile",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -3689,6 +3832,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-seed:go_files",
         "//packages/envoy/cmd/dispatch/nextrelease:go_files",
         "//packages/envoy/cmd/github-native-cost:go_files",
+        "//packages/envoy/cmd/intake-receiver:go_files",
         "//packages/envoy/cmd/listener:go_files",
         "//packages/envoy/cmd/mcp:go_files",
         "//packages/envoy/cmd/merge-bot-check:go_files",
@@ -3711,6 +3855,7 @@ filegroup(
         "//packages/envoy/going/goingtest:go_files",
         "//packages/envoy/httpoutage:go_files",
         "//packages/envoy/internal/alonetest:go_files",
+        "//packages/envoy/internal/bodybudget:go_files",
         "//packages/envoy/internal/buildversion:go_files",
         "//packages/envoy/internal/bus:go_files",
         "//packages/envoy/internal/bus/bustest:go_files",
@@ -3798,6 +3943,8 @@ filegroup(
         "//packages/envoy/internal/containerhelper:go_files",
         "//packages/envoy/internal/containerhelper/containerlog:go_files",
         "//packages/envoy/internal/contracts:go_files",
+        "//packages/envoy/internal/contracts/contractstest:go_files",
+        "//packages/envoy/internal/contracts/fixturetest:go_files",
         "//packages/envoy/internal/cputest:go_files",
         "//packages/envoy/internal/ctxlock:go_files",
         "//packages/envoy/internal/dedupe:go_files",
@@ -3971,9 +4118,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:go_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:go_files",
         "//packages/envoy/internal/id:go_files",
+        "//packages/envoy/internal/intake/bodies:go_files",
+        "//packages/envoy/internal/intake/delivery:go_files",
+        "//packages/envoy/internal/intake/importtest:go_files",
+        "//packages/envoy/internal/intake/intaketest:go_files",
+        "//packages/envoy/internal/intake/receiver:go_files",
+        "//packages/envoy/internal/intake/stores:go_files",
         "//packages/envoy/internal/integration:go_files",
         "//packages/envoy/internal/kvchunk:go_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:go_files",
+        "//packages/envoy/internal/kvpublish:go_files",
         "//packages/envoy/internal/kvwatch:go_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:go_files",
         "//packages/envoy/internal/legionagents:go_files",
@@ -4063,6 +4217,7 @@ filegroup(
         "//packages/envoy/internal/routing:go_files",
         "//packages/envoy/internal/runnerlog:go_files",
         "//packages/envoy/internal/serverwait:go_files",
+        "//packages/envoy/internal/serviceboot:go_files",
         "//packages/envoy/internal/session:go_files",
         "//packages/envoy/internal/shapetest:go_files",
         "//packages/envoy/internal/shellword:go_files",
@@ -4100,6 +4255,7 @@ filegroup(
         "//packages/envoy/internal/wirecheck:go_files",
         "//packages/envoy/legiontasks:go_files",
         "//packages/envoy/listenerwire:go_files",
+        "//packages/envoy/listenerwire/native:go_files",
         "//packages/envoy/listenfd:go_files",
         "//packages/envoy/loadtest:go_files",
         "//packages/envoy/loadtest/browsertype:go_files",
@@ -4111,6 +4267,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:go_files",
         "//packages/envoy/migrationid:go_files",
         "//packages/envoy/modelreplay:go_files",
+        "//packages/envoy/modelreplay/deliverypromise:go_files",
         "//packages/envoy/modelreplay/fixturelock:go_files",
         "//packages/envoy/natsconn:go_files",
         "//packages/envoy/natscred:go_files",
@@ -4121,6 +4278,8 @@ filegroup(
         "//packages/envoy/oplimit:go_files",
         "//packages/envoy/pgdsn:go_files",
         "//packages/envoy/poolguard:go_files",
+        "//packages/envoy/positions:go_files",
+        "//packages/envoy/presence:go_files",
         "//packages/envoy/programfile:go_files",
         "//packages/envoy/roleholder:go_files",
         "//packages/envoy/scripts:go_files",

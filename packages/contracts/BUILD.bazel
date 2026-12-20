@@ -33,6 +33,7 @@ _GENERATED = [
 # the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
     name = "bun_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.5 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -66,6 +67,7 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 54.0 s
     data = [":typecheck_files"],
     tools = ["node"],
 )
@@ -74,6 +76,7 @@ bun_script_test(
 # own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,
@@ -86,6 +89,7 @@ bun_script_test(
 # file.
 bun_script_test(
     name = "check_go",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,

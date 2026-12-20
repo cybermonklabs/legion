@@ -22,6 +22,7 @@ def ci_run_targets():
     # runner signals it at the step's timeout-minutes.
     tool_harness_test(
         name = "ci_leg_test",
+        timeout = "moderate",
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
@@ -43,6 +44,7 @@ def ci_run_targets():
     # go's `go tool test2json`.
     tool_harness_test(
         name = "leg_evidence_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
@@ -54,6 +56,7 @@ def ci_run_targets():
 
     harness_test(
         name = "daily_report_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "daily-report.test.sh",
         data = [
             "daily-report.sh",
@@ -71,6 +74,7 @@ def ci_run_targets():
     # embeds, checked against its sha256.
     harness_test(
         name = "ci_run_reading_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 49.4 s
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
@@ -88,6 +92,7 @@ def ci_run_targets():
     # over manifests written as the targets job writes them.
     harness_test(
         name = "leg_selection_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "leg_selection.test.sh",
         data = ["leg_selection.py"],
     )
@@ -111,6 +116,7 @@ def ci_run_targets():
     # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "postgres-service-settings.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -123,6 +129,7 @@ def ci_run_targets():
     # under scripts/e2e.
     harness_test(
         name = "select_e2e_proofs_test",
+        timeout = "moderate",
         src = "select-e2e-proofs.test.sh",
         data = [
             "select-e2e-proofs.sh",
@@ -136,6 +143,7 @@ def ci_run_targets():
     # //bazel/go:defs.bzl's go_code_rules_vet runs for each set, with the declared go.
     tool_harness_test(
         name = "go_build_tags_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "go-build-tags.test.sh",
         data = [
             "go-vet-tool.sh",
@@ -155,6 +163,7 @@ def ci_run_targets():
     # declared go.
     tool_harness_test(
         name = "go_name_lists_test",
+        timeout = "moderate",
         src = "go-name-lists.test.sh",
         data = [
             "go_build_tags.py",
@@ -170,6 +179,7 @@ def ci_run_targets():
     # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 42.8 s
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -183,6 +193,7 @@ def ci_run_targets():
     # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
     harness_test(
         name = "with_legion_base_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "with-legion-base.test.sh",
         data = [
             "test-lib.sh",
@@ -195,6 +206,7 @@ def ci_run_targets():
     # pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "fetch-main-history.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -206,6 +218,7 @@ def ci_run_targets():
     # over test files of its own.
     tool_harness_test(
         name = "bun_test_reports_test",
+        timeout = "moderate",
         src = "bun_test_reports.test.sh",
         data = [
             "bun_test_record.py",
@@ -225,6 +238,7 @@ def ci_run_targets():
     # (LEGION_PLATFORM), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "disk_watch.test.sh",
         data = [
             "disk_watch.py",
@@ -242,6 +256,7 @@ def ci_run_targets():
     # the Go go.work selects, the one the jobs install from the daemon's and Envoy's go.mod.
     tool_harness_test(
         name = "go_cache_working_set_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "go-cache-working-set.test.sh",
         data = [
             "go-cache-working-set.sh",
@@ -270,7 +285,7 @@ def ci_run_targets():
     # Job test-arm64: the platform identity setup-bazel exports into every test's key
     # (platform-identity.sh), over the runner's own Debian package database, whose programs that
     # identity keys. It runs the script about thirteen times, each over the runner's packages and
-    # gcc's search directories: 135.6 s for about seven runs (run 50343972360), so the long timeout.
+    # gcc's search directories.
     harness_test(
         name = "platform_identity_test",
         src = "platform-identity.test.sh",
@@ -278,7 +293,7 @@ def ci_run_targets():
             "platform-identity.sh",
             "test-lib.sh",
         ],
-        timeout = "long",
+        timeout = "long",  # passing run in CI 2026-12-19 (run 50538808887): 394.9 s
     )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
@@ -286,6 +301,7 @@ def ci_run_targets():
     # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
     harness_test(
         name = "workflow_expressions_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 44.7 s
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -309,6 +325,7 @@ def ci_run_targets():
     # through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
+        timeout = "moderate",
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
@@ -332,10 +349,11 @@ def ci_run_targets():
     # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
-    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # invocation with the base's tests it writes, over a fixture graph a fake `bazel query` answers
+    # and a fake bazel-diff over a scratch git repository.
     harness_test(
         name = "ci_targets_test",
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 190.8 s
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",
@@ -347,12 +365,30 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: timeout_raises.py, the targets job's check that a test whose timeout rose says
+    # why on the line that sets it: unchanged and lowered timeouts, a raise with its reason on the
+    # line or above it and without one, a new test, a manual one, the line found through a rule's
+    # instantiation stack past the macros under bazel/, and an answer with no base or no test.
+    harness_test(
+        name = "timeout_raises_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts/ci-targets",
+            "timeout_raises_test",
+        ],
+        data = [
+            "ci-targets/timeout_raises.py",
+            "ci-targets/timeout_raises_test.py",
+        ],
+    )
+
     # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
     # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
     # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
     # and label runs crossed with a change of head among them.
     harness_test(
         name = "ci_gate_test",
+        timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
         src = "ci-targets/gate.test.sh",
         data = [
             "ci-targets/cancel-runs.sh",
@@ -371,6 +407,7 @@ def ci_run_targets():
     # (--rules) it hands every check, a new one for each run.
     harness_test(
         name = "graph_checks_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
@@ -381,6 +418,7 @@ def ci_run_targets():
     # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
     harness_test(
         name = "graph_inputs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "graph-inputs.test.sh",
         data = [
             "ci-targets/packing.py",
