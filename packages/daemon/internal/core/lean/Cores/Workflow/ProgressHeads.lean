@@ -8288,7 +8288,7 @@ theorem write_keptOrEnded {s s' : State} {Q R : List (String × Int64)} (hw : En
     (h : HeadsKept s ∨ EndedState s) (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup)
     (hout : s.outOfWorkflow = false)
     (hr : RowsSorted s'.rows) (hC : Contract s') : (HeadsKept s' ∨ EndedState s') ∧ StartsKept s' := by
-  have hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n := hC.2.2.2.2.2.2.2.2.2.1
+  have hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n := hC.2.2.2.2.2.2.2.2.2.2.1
   rcases h with hk | he
   · rcases narrowed_or_endTasks hw with hn | ⟨ts, leave, hl, hkk, hm, rfl⟩
     · exact ⟨Or.inl (write_headsKept hw hn hk hS hN hr hC.1), write_startsKept hw hn hk hS hN⟩
