@@ -21,8 +21,12 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
+also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
+install reads), the install's workspace list, beside which the runner finds node_modules, and
+their package's own package.json, not every workspace's manifest: an edit to a field no install
+reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
+those of its package and those that read it by path, which name it. A deadline bounds
+the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
 bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
 their build copy.
 
@@ -54,10 +58,33 @@ _PINS = [
     "//:bazel_pins",
 ]
 
+# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
+# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
+# it), and the install's workspace list, which the runner finds node_modules beside and whose
+# bytes change only when the workspaces do.
 _INSTALL = [
-    "@bun_deps//:package.json",
-    "//:bun_install_inputs",
+    "@bun_deps//:workspaces.txt",
+    "//:bun_install_key",
 ]
+
+# Each manifest of the install (//:bun_install_inputs), by the directory that holds it: a Bun test
+# holds the one of the directory it runs in, whose scripts `bun run` reads.
+_MANIFESTS = {
+    ".": "//:package.json",
+    "docs/site": "//docs/site:package.json",
+    "packages/cipher-client": "//packages/cipher-client:package.json",
+    "packages/claude-envoy": "//packages/claude-envoy:package.json",
+    "packages/contracts": "//packages/contracts:package.json",
+    "packages/dispatch": "//packages/dispatch:package.json",
+    "packages/dispatch/e2e": "//packages/dispatch:e2e/package.json",
+    "packages/envoy-client": "//packages/envoy-client:package.json",
+    "packages/envoy/internal/dispatch/pmdoc/gen": "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
+    "packages/pi-envoy": "//packages/pi-envoy:package.json",
+    "packages/pi-legion": "//packages/pi-legion:package.json",
+    "packages/pi-shared": "//packages/pi-shared:package.json",
+    "packages/proof-editor": "//packages/proof-editor:package.json",
+    "packages/test-fixtures": "//packages/test-fixtures:package.json",
+}
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
@@ -106,6 +133,15 @@ _tracked_paths = rule(
     implementation = _tracked_paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
 )
+
+def _canonical(label):
+    """A label of the calling package written whole (//<package>:<name>), so two ways of writing
+    one label compare equal; a label of another repository, or not a string, as it is."""
+    if type(label) != "string" or label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        return label if ":" in label else "%s:%s" % (label, label.split("/")[-1])
+    return "//%s:%s" % (native.package_name(), label.removeprefix(":"))
 
 def _rlocationpath(ctx, file):
     """file's path in the runfiles tree, as $(rlocationpath) gives it."""
@@ -182,9 +218,17 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.
         tags.append("bun-no-install")
-    # A file a target names twice (a package glob and a shared list both holding it) is named
-    # once: Bazel refuses a label given twice in one attribute.
-    data = list({label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys())
+    # The manifest of the directory the command runs in, where it is one of the install's.
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+
+    # A file a target names twice (a package glob and a shared list both holding it, or the run
+    # directory's manifest as a file of the package and as the label above) is named once: Bazel
+    # refuses a label given twice in one attribute, however each is written.
+    named = {}
+    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+        named.setdefault(_canonical(label), label)
+    data = list(named.values())
     for service in services:
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
@@ -236,7 +280,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:package.json)" if install else "-",
+        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
         # The root is `.`: Bazel's tokenizing of args drops an empty word.
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command

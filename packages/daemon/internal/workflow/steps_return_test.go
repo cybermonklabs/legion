@@ -329,10 +329,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("the hook fired %d prompts after 3 returns, want none before the 5th", len(prompts))
 		}
 		testsFail(t, pool, engine, root.Key, 2)
-
-		if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.Contains(blocked[0].Reason, "review_round_cap=3") {
-			t.Fatalf("the pr-blocked notices = %+v, want one naming review_round_cap=3", blocked)
-		}
 		prompts := hookPrompts(t, pool)
 		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
 			t.Fatalf("the hook prompted %v at the 5th return, want %v", promptRoles(prompts), want)
@@ -345,7 +341,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	})
 
-	t.Run("the owner's failed acceptance returns to the tester and counts no round", func(t *testing.T) {
+	t.Run("the owner's failed acceptance returns to the tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -369,15 +365,15 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
 			t.Fatalf("the implementer's entry is %d after the owner's move back to testing, want %d: the implementer is started nothing", got, entry)
 		}
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 0 || counts.Pass != 1 || counts.BackwardMoves["accepting-testing"] != 1 {
-			t.Fatalf("the task counts %+v, want one pass under accepting-testing and no round: the owner's own failed acceptance is no review round", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 || counts.BackwardMoves["accepting-testing"] != 1 {
+			t.Fatalf("the task counts %+v, want one pass under accepting-testing", counts)
 		}
 	})
 
-	// The owner's move back from accepting to the implementer counts a pass and no review round:
-	// only a review that requests changes counts one (recordRound). The review before it is the
-	// control: it raises the round count, so a read that cannot see the count fails there.
-	t.Run("the owner's move back to the implementer counts a pass and no round", func(t *testing.T) {
+	// The owner's move back from accepting to the implementer counts a pass and its pair. The
+	// review before it is the control: it raises the pass, so a read that cannot see the counts
+	// fails there.
+	t.Run("the owner's move back to the implementer counts a pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -385,8 +381,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		reviewRequestsChanges(t, pool, engine, root.Key)
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 1 || counts.Pass != 1 {
-			t.Fatalf("after the review's request for changes the task counts %+v, want one round and one pass", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 {
+			t.Fatalf("after the review's request for changes the task counts %+v, want one pass", counts)
 		}
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -397,8 +393,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 		after := taskOf(t, pool, engine, root.Key).Counts
-		if after.Rounds != before.Rounds || after.Pass != before.Pass+1 || after.BackwardMoves["accepting-implementing"] != 1 {
-			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want the same rounds, one more pass and accepting-implementing 1", before, after)
+		if after.Pass != before.Pass+1 || after.BackwardMoves["accepting-implementing"] != 1 {
+			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want one more pass and accepting-implementing 1", before, after)
 		}
 	})
 }
@@ -461,7 +457,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if end := writes[len(writes)-1]; !isEnd(end) || end.Kind != "step" || end.Role != "reviewer" || resultOf(end) != "failed" || end.ReturnedTo != nil {
 		t.Fatalf("the last step record write = %+v (result %q), want the reviewer's end, failed and returned nowhere", end, resultOf(end))
 	}
-	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
+	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 {
 		t.Fatalf("the task counts %+v after a stop, want nothing: no work went back", counts)
 	}
 }
@@ -533,7 +529,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		pool, engine, root := planned(t)
 		planners, implementers := len(roleStartsOf(t, pool, root.Key, claim.RolePlanner)), len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
 
-		if result := applyFacts(t, pool, engine)("fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
 		}
 
@@ -542,9 +538,10 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		if len(starts) != planners+1 {
 			t.Fatalf("the return wrote %d starts of the planner, want one", len(starts)-planners)
 		}
-		report := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " ") + " " + testerVerdictLabel + ": fail."
-		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, report) {
-			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's report %q", start, report)
+		handoff, verdict := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " "), testerVerdictLabel+": fail."
+		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, handoff) ||
+			!strings.Contains(start.Task, "```json tester's report\n") || !strings.Contains(start.Task, verdict) {
+			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's handoff %q, its report and %q", start, handoff, verdict)
 		}
 		if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got > implementers {
 			t.Fatalf("the return wrote %d starts of the implementer, want none: the report named the planner", got-implementers)
@@ -577,14 +574,13 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, root := planned(t)
 			before := standingOf(t, pool, engine, root.Key, true)
-			apply := applyFacts(t, pool, engine)
 
-			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", failedTest(t, root.Key, tc.returnTo, "test-1")), tc.want, before)
+			assertRefusedReturnTo(t, pool, engine, root.Key, complete(t, pool, engine, "fail-refused", failedTest(t, root.Key, tc.returnTo, "test-1")), tc.want, before)
 
 			// The refusal moved nothing and left its handoff record unused, so the tester reports
 			// again with the same record, naming no step, which is a new key, and that report
 			// returns to the implementer, the step of the type implementation before it.
-			if result := apply("fail-again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
+			if result := complete(t, pool, engine, "fail-again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
 				t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -598,7 +594,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		seedAt(t, pool, root, phase.Admitted)
 		before := standingOf(t, pool, engine, root.Key, false)
 
-		assertRefusedReturnTo(t, pool, engine, root.Key, applyFacts(t, pool, engine)("fail-refused", failedTest(t, root.Key, 1, "test-1")),
+		assertRefusedReturnTo(t, pool, engine, root.Key, complete(t, pool, engine, "fail-refused", failedTest(t, root.Key, 1, "test-1")),
 			"returnTo is 1, and LEGION-208 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing", before)
 	})
 
@@ -608,7 +604,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
 
-		if result := applyFacts(t, pool, engine)("fail", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "fail", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail without returnTo was refused: %+v", result.Refusal)
 		}
 		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.Hold != nil {
@@ -623,7 +619,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 // A tester's fail can arrive after a later version of the plan took its step off the task's line:
 // the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
 // the task again at its implementer. The fail is a report of a run the daemon ended without it
-// (leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
+// (the workflow core's leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
 // with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
 // is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
 // the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.
@@ -656,16 +652,20 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	before := standingOf(t, pool, engine, root.Key, true)
 
-	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", failedTest(t, root.Key, 1, "test-1")),
+	assertRefusedReturnTo(t, pool, engine, root.Key, complete(t, pool, engine, "late fail", failedTest(t, root.Key, 1, "test-1")),
 		"returnTo is 1, and task a of LEGION-208 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
 		before)
 
-	if result := apply("late fail again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
+	if result := complete(t, pool, engine, "late fail again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); !row.Completed() || row.HandoffRecord != "test-1" {
-		t.Fatalf("the tester's row = %+v, want its late fail recorded, naming test-1", row)
+	// A role's rows are kept by place: the late fail is recorded on the tester's row of step 2,
+	// the step it ran, which version 3 took off the line.
+	var recorded string
+	if err := pool.QueryRow(t.Context(), `select handoff_record from phases where issue = $1 and role = 'tester' and step_task = 'a' and step_place = 2`,
+		root.Key).Scan(&recorded); err != nil || recorded != "test-1" {
+		t.Fatalf("the tester's row of step 2 records %q (%v), want its late fail recorded, naming test-1", recorded, err)
 	}
 }
 

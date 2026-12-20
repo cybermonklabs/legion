@@ -20,6 +20,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
 # pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
 # the daemon's prompts.
@@ -83,7 +89,7 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
     overlay = API_GENERATED,
@@ -112,9 +118,10 @@ bun_test(
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
 # server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
 # person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
-# the binary in a tmux of its own: the declared tmux tool, first on PATH, which the session also
-# runs from inside its pane. session-surface-omp.test.ts needs a process where no file mocked the
-# `nats` package before it, as envoy.test.ts does; this lane holds no such file.
+# the binary in a tmux of its own: the declared tmux tool, which names its wrapper in
+# LEGION_TEST_TMUX, the tmux the case runs and links first on the pane's PATH for the session.
+# session-surface-omp.test.ts needs a process where no file mocked the `nats` package before it, as
+# envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
@@ -148,7 +155,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
     tags = ["x86_64"],
 )
 
@@ -260,10 +267,11 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

@@ -27,6 +27,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
     "//packages/daemon/internal/prompts:markdown",
@@ -110,10 +116,11 @@ _PLUGIN_TESTS = glob(
     exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
 )
 
-# What every lane reads beside its test files: the plugin's pack and its sources, the skills'
-# guard, the test helpers of pi-shared, envoy-client and test-fixtures, pi-envoy's extensions
-# (extensions/legion.test.ts imports them), the e2e pack (scripts/prepack.test.ts runs
-# scripts/e2e/lib/pack-plugin.sh), the contracts' fixtures the capability report reads, and the
+# What every lane reads beside its test files: the plugin's pack and its sources, with every
+# workspace manifest the pack resolves (_PACKS), the skills' guard, the test helpers of pi-shared,
+# envoy-client and test-fixtures, pi-envoy's extensions (extensions/legion.test.ts imports them),
+# the e2e pack (scripts/prepack.test.ts, and rig.sh's profile through install-plugin-profile.sh,
+# run scripts/e2e/lib/pack-plugin.sh), the contracts' fixtures the capability report reads, and the
 # Dispatch CLI (bin/dispatch.ts), which the phase-stall rows run and rig.sh's pack of pi-envoy
 # bundles. Each lane but the scorer runs the pinned Oh My Pi (LEGION_TEST_OMP) and jj, each a
 # declared tool.
@@ -121,7 +128,7 @@ _PLUGIN_TESTS = glob(
 # and CI's checkout is a git repository: each copy is one too, whose index holds the declared source
 # files it holds (git_index), committed once before the tests, and whose git ignores what the
 # checkout's does (//:.gitignore).
-_PLUGIN_DATA = _PACK_DATA + _GUARD_DATA + [
+_PLUGIN_DATA = _PACK_DATA + _PACKS + _GUARD_DATA + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
     "//packages/envoy-client:dispatch_cli",
@@ -511,7 +518,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -562,10 +569,11 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
