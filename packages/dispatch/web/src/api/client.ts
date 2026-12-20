@@ -1494,6 +1494,28 @@ export class DispatchApiClient {
     );
   }
 
+  /** `path`'s `text/event-stream` response, with the headers every read carries, from the event
+   *  after `lastEventId` where one is given (`Last-Event-ID`); `readEventStream` reads it. The
+   *  stream may stay silent for as long as its writer waits, so no silence deadline holds it:
+   *  `signal` ends it. */
+  eventStream(
+    path: string,
+    signal: AbortSignal | undefined,
+    lastEventId?: string
+  ): Promise<Response> {
+    return this.response(
+      path,
+      {
+        headers: {
+          Accept: "text/event-stream",
+          ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
+        },
+        ...(signal === undefined ? {} : { signal }),
+      },
+      null
+    );
+  }
+
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
     return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
   }

@@ -88,7 +88,6 @@ export function TableBlock({
               {rows.map((row, index) => (
                 <TableRow
                   // The rows are the read's, in its order, and carry no key of their own.
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a block's rows never reorder.
                   key={index}
                 >
                   {columns.map((column, at) => {

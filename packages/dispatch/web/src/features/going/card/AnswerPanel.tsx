@@ -1,16 +1,14 @@
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
-  GOING_ERROR_ANSWER_SUPERSEDED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
-  GOING_ERROR_SERVER_RESTARTED,
-} from "@legion/contracts/going";
+} from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -19,13 +17,14 @@ import {
   linkText,
   secondaryButtonCompact,
   textMutedOnSurface,
-} from "../../theme/shell-classes";
-import { endWords } from "../going/run-states";
-import { useWaitWords } from "../going/useWaitWords";
-import { ItemChip } from "../refs/ItemChip";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { nodeRouteFromHref } from "../refs/routes";
-import { AnswerBlock } from "./blocks/AnswerBlock";
+} from "../../../theme/shell-classes";
+import { ItemChip } from "../../refs/ItemChip";
+import { MarkdownBody } from "../../refs/MarkdownBody";
+import { nodeRouteFromHref } from "../../refs/routes";
+import { WHOLE_TEXT } from "../../refs/task-comments";
+import { AnswerBlock } from "../../search/blocks/AnswerBlock";
+import { endWords } from "../run-states";
+import { useWaitWords } from "../useWaitWords";
 import { answerSettled, type GoingAnswer } from "./useGoingAnswer";
 
 const noteClassName = `text-xs ${textMutedOnSurface}`;
@@ -40,73 +39,43 @@ const RUN_FAILURES: Readonly<Record<string, string>> = {
   [GOING_ERROR_NO_MODEL_CONFIGURED]: "NO_MODEL",
 };
 
-/** The one next step a failed short answer offers: the run of the words, which the line Ask
- *  starts. */
+/** The one next step a failed short answer offers where the card offers Open in panel: the run
+ *  of the words, which that button starts. */
 const FULL_ANSWER_STEP = "Ask for the full answer.";
 
-/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: the run's window, as long as
- *  four model calls of a background run may take (spec R16), ended while a model call waited on
- *  its reply, which only a model service that does not reply reaches. A run whose window ended
- *  while no model call waited on a reply ends with `GOING_ERROR_SERVER_BUSY`, whatever its time;
- *  and a run whose server died ends with `GOING_ERROR_SERVER_RESTARTED`. The card says it in words
- *  of its own: a run's `MODEL_CALL_TIME` words say that one model call passed its own time. */
-const NO_REPLY_WORDS = "The model did not reply.";
-
-/** The sentence of a short answer its server ended as it shut down
- *  (`GOING_ERROR_SERVER_RESTARTED`): no person stopped it, and asking again answers it on a
- *  server that runs, so it offers no full answer. */
-const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
-
-/** The sentence of a short answer that ended with no model call waiting on its reply
- *  (`GOING_ERROR_SERVER_BUSY`): its window ended while it waited for a model-call slot or on the
- *  quota's pacer, a read the model asked for ran out of time, or its window was spent before its
- *  next model call; or the quota's pacer, or a 429 the model service answered that agentloop did
- *  not or could not wait out, left its call no time. Dispatch was too busy to finish the answer,
- *  and asking again answers it once Dispatch has room, so it offers no full answer. */
-const BUSY_WORDS = "Dispatch was too busy to finish this answer. Ask again.";
-
-/** The sentence of a short answer a newer question of the same person replaced
- *  (`GOING_ERROR_ANSWER_SUPERSEDED`): the newer question is the one being answered, so it offers
- *  no full answer. */
-const SUPERSEDED_WORDS = "A newer question replaced this answer.";
-
 /** The failures of the short answer the card says in its own sentence, rather than a run's
- *  (`endWords`), by the code its `error` frame carries: the model that did not reply, with the
- *  full answer as its step, and the server that restarted, the server too busy to finish the
- *  answer and the newer question, with none. */
-const CARD_FAILURES: Readonly<Record<string, string>> = {
-  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`,
-  [GOING_ERROR_ANSWER_SUPERSEDED]: SUPERSEDED_WORDS,
-  [GOING_ERROR_SERVER_BUSY]: BUSY_WORDS,
-  [GOING_ERROR_SERVER_RESTARTED]: RESTARTED_WORDS,
+ *  (`endWords`), by the code its `error` frame carries, and whether the full answer is its step.
+ *  The run's window ended while a model call waited on its reply, which only a model service
+ *  that does not reply reaches (`GOING_ERROR_ANSWER_DID_NOT_ARRIVE`), and a run's
+ *  `MODEL_CALL_TIME` words would say that one model call passed its own time. The window ended
+ *  with no model call waiting (`GOING_ERROR_SERVER_BUSY`): asking again answers it once
+ *  Dispatch has room, so it offers no full answer. */
+const CARD_FAILURES: Readonly<Record<string, { readonly text: string; readonly step: boolean }>> = {
+  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: { step: true, text: "The model did not reply." },
+  [GOING_ERROR_SERVER_BUSY]: {
+    step: false,
+    text: "Dispatch was too busy to finish this answer. Ask again.",
+  },
 };
 
-/** The note of an answer the person stopped, with the card's Stop, Esc in the box, or on another
- *  page or tab (`GOING_ERROR_ANSWER_STOPPED`), once Dispatch took the stop. */
+/** The note of an answer the person stopped. */
 const STOPPED_WORDS = "You stopped this answer.";
-
-/** The note of an answer the person stopped here whose stop did not reach Dispatch
- *  (`stopCancel`): its cancel failed twice, or the request that starts its run failed with no
- *  refusal of Dispatch's. The card no longer follows the answer, which Dispatch may still be
- *  writing. */
-const STOP_LOST_WORDS = "Your stop did not reach Dispatch, so this answer may go on.";
 
 /**
  * A failed short answer in the reader's words (design v3, rules 1 and 7), by the code its `error`
  * frame carries: why, in the sentence a run's same failure says (`endWords`), or in the card's own
- * where the model did not reply, then its one next step, the full answer. A code this page does
- * not know, one a later Dispatch added, is said in words too, never as the code. A Dispatch with
- * no answering model says the one sentence of state 13 and offers no step, as a run does; an
- * answer its server ended as it shut down, or was too busy to finish, says to ask again, and one a
- * newer question replaced says so, each with no step.
+ * where the model did not reply or Dispatch was too busy, then, where the card `offered` Open in
+ * panel, its one next step, the full answer. A code this page does not know, one a later Dispatch
+ * added, is said in words too, never as the code. A Dispatch with no answering model says the one
+ * sentence of state 13 and offers no step, as a run does.
  */
-function errorText(code: string): string {
+function errorText(code: string, offered: boolean): string {
   const own = CARD_FAILURES[code];
-  if (own !== undefined) return own;
   const reason = RUN_FAILURES[code];
   const words = reason === undefined ? undefined : endWords("failed", reason, "", "");
   if (words?.noModel === true) return words.text;
-  return `${words?.text ?? "Dispatch could not write a short answer."} ${FULL_ANSWER_STEP}`;
+  const text = own?.text ?? words?.text ?? "Dispatch could not write a short answer.";
+  return offered && own?.step !== false ? `${text} ${FULL_ANSWER_STEP}` : text;
 }
 
 /** What the server did to the answer, in the reader's words: `dropped` pieces of it - a link, an
@@ -145,9 +114,8 @@ function issueOf(href: string): string | undefined {
  * the line Ask does. Beside it, while the answer to the words in the box is asked or streams,
  * `Stop` (`onStop`) cancels its run, as Esc in the box does - on a `stale` card too, which shows
  * the answer typed past in that answer's place: the card keeps the text, links and block it drew,
- * settled, and says the person stopped it once Dispatch took the cancel, or that the stop did not
- * reach Dispatch where it did not (`stopCancel`). Nothing the card draws writes anything or opens
- * the panel by itself.
+ * settled, and says the person stopped it. Nothing the card draws writes anything or opens the
+ * panel by itself.
  *
  * The text is the stream's `text` frames drawn through the page's markdown renderer as plain
  * text: the server escaped every punctuation byte of it, so no link, image, tag or code span
@@ -160,9 +128,9 @@ function issueOf(href: string): string | undefined {
  * run's own reads. Each line below says what the stream said about the answer: that it waits for
  * the model service until a time, while it does and answers the words in the box now, until that
  * time has passed (`useWaitWords`), that it was cut, that the server changed it, that the model
- * wrote none, that it rests on no source, how fresh the roster it read was, or that it failed - or
- * that the person stopped it, or that their stop did not reach Dispatch. A failure says why and its
- * own next step (`errorText`), which the button is.
+ * wrote none, that it rests on no source, that it failed, or that the person stopped it. A
+ * failure says why and, where the card offers Open in panel, its one next step (`errorText`),
+ * which that button is.
  *
  * An answer to words the person has typed past (`stale`) is drawn as it stood when they typed
  * on, its links, block and lines with it, inside a dashed outline with its text muted, under a
@@ -171,8 +139,6 @@ function issueOf(href: string): string | undefined {
  * answer has something of its own to draw. That line is a status, so a screen reader hears it
  * once, and the answer, which is in no live region, is not read out again; the panel is not busy
  * while it shows, as nothing more of it is coming.
- *
- * The decision the stream carries is no part of the answer, so nothing of it shows here.
  */
 export function AnswerPanel({
   answer,
@@ -212,7 +178,7 @@ export function AnswerPanel({
         className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${offered || stoppable ? "pb-1" : "pb-3"}`}
         data-testid="going-answer-body"
       >
-        <AnswerBody answer={answer} stale={stale} />
+        <AnswerBody answer={answer} offered={offered} stale={stale} />
       </div>
       {offered || stoppable ? (
         <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
@@ -248,9 +214,12 @@ export function AnswerPanel({
 
 function AnswerBody({
   answer,
+  offered,
   stale,
 }: {
   readonly answer: GoingAnswer;
+  /** Whether the card offers Open in panel, the step a failure names. */
+  readonly offered: boolean;
   readonly stale: boolean;
 }): ReactNode {
   const stopped = stale && !answerSettled(answer);
@@ -326,6 +295,7 @@ function AnswerBody({
                 referenceText={inText.join(" ")}
                 softBreaks="line"
                 surface="agent-turn-text"
+                taskComments={WHOLE_TEXT}
               />
             </div>
           </div>
@@ -397,30 +367,14 @@ function AnswerBody({
               This answer rests on no source.
             </p>
           ) : null}
-          {answer.roster === undefined ? null : (
-            <p className={noteClassName} data-testid="going-answer-roster">
-              {answer.roster.source === "stored"
-                ? "live roster unavailable"
-                : `roster ${Math.round(answer.roster.age_ms / 1000)} s old`}
-            </p>
-          )}
-          {answer.state === "stopped" && answer.stopCancel === undefined ? (
+          {answer.state === "stopped" ? (
             <p className={noteClassName} data-testid="going-answer-stopped" role="status">
               {STOPPED_WORDS}
             </p>
           ) : null}
-          {answer.stopCancel === "failed" ? (
-            <p
-              className={`text-xs ${dangerText}`}
-              data-testid="going-answer-stop-failed"
-              role="alert"
-            >
-              {STOP_LOST_WORDS}
-            </p>
-          ) : null}
           {answer.error === undefined ? null : (
             <p className={`text-xs ${dangerText}`} data-testid="going-answer-error" role="alert">
-              {errorText(answer.error)}
+              {errorText(answer.error, offered)}
             </p>
           )}
           {answer.unreachable === undefined ? null : (
