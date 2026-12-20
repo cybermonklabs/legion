@@ -2,8 +2,9 @@
  * The view of the edits this browser keeps and cannot send (`KeptEdits.tsx`): the panel of one
  * document's kept rows under the heading of the state they wait in, each client's run of rows one
  * entry with Copy text and Discard; the list of their documents; the Inbox's line, shown while any
- * document's kept rows wait; and the line a document's connection dot shows. Rows are real rows of
- * the pending-edit store, written as a page writes them, over the web app's fake IndexedDB.
+ * document's kept rows wait; and the line and the fill of a document's connection dot. Rows are
+ * real rows of the pending-edit store, written as a page writes them, over the web app's fake
+ * IndexedDB.
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -33,7 +34,14 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
+import {
+  connectionDotConnected,
+  connectionDotConnecting,
+  pageWaitingBg,
+} from "../../theme/classes";
+import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { KeptEditsLine, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptEditsPath, keptGroups } from "./kept-rows";
 
@@ -369,6 +377,50 @@ test("a document's connection dot links to its kept rows, and its read-only noti
   expect(screen.getByRole("status").contains(notice)).toBe(false);
   expect(screen.queryByTestId("kept-edits-link")).toBeNull();
   readOnly.view.unmount();
+});
+
+test("a connected document's dot draws the healthy fill only while no notice or kept edits' line stands beside it", () => {
+  const surfaces = [
+    {
+      healthy: connectionDotConnected,
+      warning: connectionDotConnecting,
+      wrap: (node: ReactNode) => node,
+    },
+    {
+      healthy: pageSegmentDoneBg,
+      warning: pageWaitingBg,
+      wrap: (node: ReactNode) => <NoTooltips>{node}</NoTooltips>,
+    },
+  ];
+  const cases: [string, transport.PendingState | undefined, "healthy" | "warning"][] = [
+    ["nothing pending", undefined, "healthy"],
+    ["the kept edits' line", { count: 0, kept: 2, readOnly: false, stored: true }, "warning"],
+    ["a read-only notice", { count: 2, kept: 0, readOnly: true, stored: true }, "warning"],
+    [
+      "edits that will not survive a reload",
+      { count: 0, kept: 0, readOnly: false, stored: false },
+      "warning",
+    ],
+  ];
+  for (const { healthy, warning, wrap } of surfaces) {
+    for (const [what, pending, fill] of cases) {
+      const { view } = renderSignedIn(
+        "alice",
+        wrap(<ConnectionDot artifactId="doc-1" connection="connected" pending={pending} />)
+      );
+      const classes = screen.getByRole("status").firstElementChild?.className.split(" ") ?? [];
+      expect({
+        healthy: classes.includes(healthy),
+        warning: classes.includes(warning),
+        what,
+      }).toEqual({
+        healthy: fill === "healthy",
+        warning: fill === "warning",
+        what,
+      });
+      view.unmount();
+    }
+  }
 });
 
 test("keptGroups keeps every row of a removed or deleted document, and of a read that said nothing only the signed-in login's own", () => {

@@ -96,6 +96,12 @@ export function ConnectionDot({
   const readOnlyNotice = notice !== undefined && pending?.readOnly === true;
   const keptLink =
     pending !== undefined && pending.kept > 0 ? <KeptEditsLink artifactId={artifactId} /> : null;
+  // The healthy fill never stands beside words that say the person's edits did not or cannot all
+  // go through: a connected document with a notice or the kept edits' line draws the warning fill.
+  const fill: ConnectionState =
+    connection === "connected" && (notice !== undefined || keptLink !== null)
+      ? "connecting"
+      : connection;
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
   // say which state it is in. The socket's state and the count of unacknowledged edits are
@@ -114,7 +120,7 @@ export function ConnectionDot({
     >
       <span
         aria-hidden
-        className={`h-2.5 w-2.5 rounded-full ${(tooltips ? DOT_CLASS_BY_STATE : PAGE_DOT_CLASS_BY_STATE)[connection]}`}
+        className={`h-2.5 w-2.5 rounded-full ${(tooltips ? DOT_CLASS_BY_STATE : PAGE_DOT_CLASS_BY_STATE)[fill]}`}
       />
       {notice === undefined || readOnlyNotice ? null : (
         // Inside `NoTooltips` the notice is a reading of the document, a value, so it keeps

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A document's connection dot no longer draws the healthy green beside words that say the person's
+  edits did not or cannot all go through: while the line to the unsent edits, a read-only notice or
+  any other pending-edit notice stands beside a connected document's dot, the dot draws the warning
+  colour.
+time: 2026-12-21T03:00:00Z
+custom:
+    Issue: LINUX-3230
