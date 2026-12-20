@@ -744,6 +744,40 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 
+	// The merge bot's runner, only with mergeBotRunnerImage (dispatch_merge_bot_runner.go): one
+	// ServiceAccount for both architectures, which automounts no token, and for each architecture a
+	// StatefulSet of one pod on a node of that architecture, its Service, and a policy that admits
+	// the app's pods alone to the API port, which has no authentication of its own, and the archive
+	// peer alone to the public port, which serves signed archive URLs. Each StatefulSet waits for
+	// the account its pod runs under, and takes the priority class as every Deployment does.
+	var mergeBotRunnerPeers networkingv1.NetworkPolicyPeerArray
+	if runner := s.mergeBotRunner; runner != nil {
+		accountName := dispatchMergeBotRunnerAccount(s)
+		account, err := corev1.NewServiceAccount(ctx, accountName, &corev1.ServiceAccountArgs{Metadata: metadata(accountName), AutomountServiceAccountToken: pulumi.Bool(false)}, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		for _, arch := range dispatchMergeBotRunnerArches {
+			runnerName := dispatchMergeBotRunnerName(s, arch)
+			pod := runner.pod(s, arch, accountName, natsURL, socks5Proxy)
+			pod.PriorityClassName = priorityClassName
+			opts := append([]pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{account})}, priorityClassWait...)
+			if _, err := appsv1.NewStatefulSet(ctx, runnerName, runner.statefulSet(metadata(runnerName), runnerName, pod), append(opts, child...)...); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			if _, err := corev1.NewService(ctx, runnerName, runner.service(metadata(runnerName), runnerName), child...); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			if err := policy(runnerName, networkingv1.NetworkPolicyIngressRuleArray{
+				ingressFrom(dispatchMergeBotRunnerAPIPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)}),
+				ingressFrom(dispatchMergeBotRunnerPublicPort, runner.archivePeers()),
+			}); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			mergeBotRunnerPeers = append(mergeBotRunnerPeers, podPeer(runnerName))
+		}
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
 	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
 	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
@@ -783,7 +817,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 		// Whatever reaches the proxy gets tailnet egress as a front-door node, on every front-door
-		// pod, so only the two workloads that dial the hub through it may. With natsInCluster no
+		// pod, so only the workloads that dial the hub through it may: the app, the listener and,
+		// with mergeBotRunnerImage, each runner, which publishes its run events. With natsInCluster no
 		// proxy runs and the front door admits nothing at all: the Service is not registered, and
 		// port 1055 being the policy's only rule today, the policy is still created with an empty
 		// Ingress, which denies every source.
@@ -794,7 +829,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				return dispatchAccountUIDs{}, err
 			}
 			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
-			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}))
+			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, append(networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}, mergeBotRunnerPeers...)))
 		}
 		if err := policy(tailnetName, frontDoorIngress); err != nil {
 			return dispatchAccountUIDs{}, err

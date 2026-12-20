@@ -193,6 +193,21 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
+		{"mergeBotRunnerImage", func(a *gcp.DispatchArgs) { a.MergeBotRunnerImage = dispatchMergeBotRunnerImage }},
+		{"mergeBotRunnerRepo", func(a *gcp.DispatchArgs) { a.MergeBotRunnerRepo = "owner-a/repo-a" }},
+		{"mergeBotRunnerBazelrcSecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerBazelrcSecret = "example-runner-bazelrc" }},
+		{"mergeBotRunnerURLKeySecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerURLKeySecret = "example-runner-url-key" }},
+		{"mergeBotRunnerPublicURLs", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerPublicURLs = map[string]string{"x86_64": "https://a.example.com", "arm64": "https://b.example.com"}
+		}},
+		{"mergeBotRunnerArchivePeer", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerArchivePeer = &gcp.DispatchMergeBotRunnerArchivePeerArgs{Namespace: "example-edge"}
+		}},
+		{"mergeBotRunnerProjectToken", func(a *gcp.DispatchArgs) { a.MergeBotRunnerProjectToken = "legion" }},
+		{"mergeBotRunnerExcludeTags", func(a *gcp.DispatchArgs) { a.MergeBotRunnerExcludeTags = []string{"external"} }},
+		{"mergeBotRunnerVolumeGiB", func(a *gcp.DispatchArgs) { a.MergeBotRunnerVolumeGiB = pulumi.IntRef(200) }},
+		{"mergeBotRunnerCPU", func(a *gcp.DispatchArgs) { a.MergeBotRunnerCPU = pulumi.IntRef(16) }},
+		{"mergeBotRunnerMemoryGiB", func(a *gcp.DispatchArgs) { a.MergeBotRunnerMemoryGiB = pulumi.IntRef(48) }},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")

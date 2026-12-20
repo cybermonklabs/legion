@@ -277,6 +277,51 @@ type DispatchArgs struct {
 	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
 	// variable. Refused with clusterOnly.
 	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
+	// MergeBotRunnerImage is the merge bot's runner, a release's envoy-merge-bot-runner image
+	// (cmd/merge-bot-runner), a multi-architecture index pinned by digest. Set, the component runs
+	// one runner for each architecture, x86_64 and arm64, each a StatefulSet of one pod on a node of
+	// its architecture with a PersistentVolumeClaim of its own (dispatch_merge_bot_runner.go);
+	// unset, it runs none, and every other mergeBotRunner input is refused. It needs natsAudience:
+	// each runner publishes its run events as its own NATS identity, the projected token of
+	// ServiceAccount <hostname>-merge-bot-runner for that audience. Refused with clusterOnly.
+	MergeBotRunnerImage string `pulumi:"mergeBotRunnerImage,optional"`
+	// MergeBotRunnerRepo is the repository the runners test, owner/name, rendered as
+	// MERGE_BOT_RUNNER_REPO. Required with mergeBotRunnerImage.
+	MergeBotRunnerRepo string `pulumi:"mergeBotRunnerRepo,optional"`
+	// MergeBotRunnerBazelrcSecret names the existing Kubernetes Secret, in the component's
+	// namespace, whose key bazelrc holds the operator's file: the Bazel rc file that names the
+	// executor service and its credential, which the repository never names. Each runner mounts
+	// that key read-only at MERGE_BOT_RUNNER_BAZELRC. The deployment creates the Secret; the
+	// component holds its name alone. Required with mergeBotRunnerImage.
+	MergeBotRunnerBazelrcSecret string `pulumi:"mergeBotRunnerBazelrcSecret,optional"`
+	// MergeBotRunnerURLKeySecret names the existing Kubernetes Secret, in the component's
+	// namespace, whose key key holds the key the runners sign their archive URLs with, mounted
+	// read-only at MERGE_BOT_RUNNER_URL_KEY_FILE. Required with mergeBotRunnerImage.
+	MergeBotRunnerURLKeySecret string `pulumi:"mergeBotRunnerURLKeySecret,optional"`
+	// MergeBotRunnerPublicURLs is each architecture's public base URL, keyed x86_64 and arm64:
+	// the https origin, a host and an optional port with no path, that the deployment routes from
+	// the internet to that runner's public archive listener, rendered as its
+	// MERGE_BOT_RUNNER_PUBLIC_URL. Both are required with mergeBotRunnerImage, and they differ.
+	MergeBotRunnerPublicURLs map[string]string `pulumi:"mergeBotRunnerPublicURLs,optional"`
+	// MergeBotRunnerArchivePeer is the source each runner's NetworkPolicy admits to its public
+	// archive listener: the deployment's entrance, which serves mergeBotRunnerPublicURLs. Required
+	// with mergeBotRunnerImage.
+	MergeBotRunnerArchivePeer *DispatchMergeBotRunnerArchivePeerArgs `pulumi:"mergeBotRunnerArchivePeer,optional"`
+	// MergeBotRunnerProjectToken is the Legion project token of the runners' event subjects,
+	// notifications.legion.<token>.mergebot.run.<event>, rendered as
+	// MERGE_BOT_RUNNER_PROJECT_TOKEN. Required with mergeBotRunnerImage.
+	MergeBotRunnerProjectToken string `pulumi:"mergeBotRunnerProjectToken,optional"`
+	// MergeBotRunnerExcludeTags are the Bazel tags of the tests the runners leave out, rendered
+	// comma-joined as MERGE_BOT_RUNNER_EXCLUDE_TAGS. Empty by default, it renders no variable.
+	MergeBotRunnerExcludeTags []string `pulumi:"mergeBotRunnerExcludeTags,optional"`
+	// MergeBotRunnerVolumeGiB is the size of each runner's volume in GiB, 200 by default: its
+	// checkout, Bazel's output base, its run records and its archive spool, whose limit,
+	// MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB, is half of it.
+	MergeBotRunnerVolumeGiB *int `pulumi:"mergeBotRunnerVolumeGiB,optional"`
+	// MergeBotRunnerCPU is each runner pod's CPU, 16 by default.
+	MergeBotRunnerCPU *int `pulumi:"mergeBotRunnerCPU,optional"`
+	// MergeBotRunnerMemoryGiB is each runner pod's memory in GiB, 48 by default.
+	MergeBotRunnerMemoryGiB *int `pulumi:"mergeBotRunnerMemoryGiB,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -972,6 +1017,24 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchLegionStateToken")
 }
 
+// DispatchMergeBotRunnerArchivePeerArgs is the one source mergeBotRunnerArchivePeer admits to the
+// runners' public archive listener: every pod of a namespace, the deployment's in-cluster
+// entrance, or a load balancer's ranges, exactly one of the two.
+type DispatchMergeBotRunnerArchivePeerArgs struct {
+	// Namespace is a namespace of the cluster whose pods are admitted, by the
+	// kubernetes.io/metadata.name label Kubernetes sets on it.
+	Namespace string `pulumi:"namespace,optional"`
+	// Cidrs are the ranges a load balancer reaches the runners' pods from, each written as its
+	// network and longer than /0.
+	Cidrs []string `pulumi:"cidrs,optional"`
+}
+
+// Annotate names the type gcp:DispatchMergeBotRunnerArchivePeer in the schema, for the reason
+// NATSUserArgs's gives.
+func (p *DispatchMergeBotRunnerArchivePeerArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchMergeBotRunnerArchivePeer")
+}
+
 // dispatchLegionStateTokens is the project key of each entry of legionStateTokens, in its order,
 // and the value of DISPATCH_LEGION_STATE_TOKEN_URLS binding each key to its entry's stateUrl as
 // Dispatch stores a Legion setting's URL (statetoken.StateURL, statetoken.Format). A key that is no
@@ -1022,6 +1085,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotRunnerImage", args.MergeBotRunnerImage},
+		{"mergeBotRunnerRepo", args.MergeBotRunnerRepo},
+		{"mergeBotRunnerBazelrcSecret", args.MergeBotRunnerBazelrcSecret},
+		{"mergeBotRunnerURLKeySecret", args.MergeBotRunnerURLKeySecret},
+		{"mergeBotRunnerProjectToken", args.MergeBotRunnerProjectToken},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1087,6 +1155,28 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeBotStacks {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	// A key is an architecture's name, so a seed in either half of an entry is named by the input
+	// alone.
+	for arch, base := range args.MergeBotRunnerPublicURLs {
+		if bus.HoldsSeed(arch) || bus.HoldsSeed(base) {
+			return "mergeBotRunnerPublicURLs", true
+		}
+	}
+	if peer := args.MergeBotRunnerArchivePeer; peer != nil {
+		if bus.HoldsSeed(peer.Namespace) {
+			return "mergeBotRunnerArchivePeer.namespace", true
+		}
+		for i, cidr := range peer.Cidrs {
+			if bus.HoldsSeed(cidr) {
+				return fmt.Sprintf("mergeBotRunnerArchivePeer.cidrs[%d]", i), true
+			}
+		}
+	}
+	for i, tag := range args.MergeBotRunnerExcludeTags {
+		if bus.HoldsSeed(tag) {
+			return fmt.Sprintf("mergeBotRunnerExcludeTags[%d]", i), true
 		}
 	}
 	for i, entry := range args.MergeGroupCancels {
@@ -1363,6 +1453,8 @@ type dispatchSettings struct {
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
 	natsSeedGrantsByName, natsSeedGrantsByUID   bool
+	// mergeBotRunner is the merge bot's runner, nil without mergeBotRunnerImage.
+	mergeBotRunner *dispatchMergeBotRunner
 }
 
 // socks5Proxy is the address of the front door's SOCKS5 proxy, the one the app and the listener
@@ -1719,6 +1811,17 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotRunnerImage", args.MergeBotRunnerImage != ""},
+		{"mergeBotRunnerRepo", args.MergeBotRunnerRepo != ""},
+		{"mergeBotRunnerBazelrcSecret", args.MergeBotRunnerBazelrcSecret != ""},
+		{"mergeBotRunnerURLKeySecret", args.MergeBotRunnerURLKeySecret != ""},
+		{"mergeBotRunnerPublicURLs", len(args.MergeBotRunnerPublicURLs) > 0},
+		{"mergeBotRunnerArchivePeer", args.MergeBotRunnerArchivePeer != nil},
+		{"mergeBotRunnerProjectToken", args.MergeBotRunnerProjectToken != ""},
+		{"mergeBotRunnerExcludeTags", len(args.MergeBotRunnerExcludeTags) > 0},
+		{"mergeBotRunnerVolumeGiB", args.MergeBotRunnerVolumeGiB != nil},
+		{"mergeBotRunnerCPU", args.MergeBotRunnerCPU != nil},
+		{"mergeBotRunnerMemoryGiB", args.MergeBotRunnerMemoryGiB != nil},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2801,6 +2904,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeBotStacks(args.MergeBotStacks, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	mergeBotRunner, err := resolveDispatchMergeBotRunner(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3006,6 +3113,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
+	s.mergeBotRunner = mergeBotRunner
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

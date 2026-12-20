@@ -1,0 +1,332 @@
+{
+  "networkPolicy": {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "name": "example-dispatch-merge-bot-runner-arm64",
+      "namespace": "dispatch"
+    },
+    "spec": {
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "app": "example-dispatch"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 8790
+            }
+          ]
+        },
+        {
+          "from": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "example-edge"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 8791
+            }
+          ]
+        }
+      ],
+      "podSelector": {
+        "matchLabels": {
+          "app": "example-dispatch-merge-bot-runner-arm64"
+        }
+      },
+      "policyTypes": [
+        "Ingress"
+      ]
+    }
+  },
+  "service": {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "name": "example-dispatch-merge-bot-runner-arm64",
+      "namespace": "dispatch"
+    },
+    "spec": {
+      "ports": [
+        {
+          "name": "api",
+          "port": 8790,
+          "targetPort": 8790
+        },
+        {
+          "name": "public",
+          "port": 8791,
+          "targetPort": 8791
+        }
+      ],
+      "selector": {
+        "app": "example-dispatch-merge-bot-runner-arm64"
+      }
+    }
+  },
+  "statefulSet": {
+    "apiVersion": "apps/v1",
+    "kind": "StatefulSet",
+    "metadata": {
+      "name": "example-dispatch-merge-bot-runner-arm64",
+      "namespace": "dispatch"
+    },
+    "spec": {
+      "replicas": 1,
+      "selector": {
+        "matchLabels": {
+          "app": "example-dispatch-merge-bot-runner-arm64"
+        }
+      },
+      "serviceName": "example-dispatch-merge-bot-runner-arm64",
+      "template": {
+        "metadata": {
+          "annotations": {
+            "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
+          },
+          "labels": {
+            "app": "example-dispatch-merge-bot-runner-arm64"
+          }
+        },
+        "spec": {
+          "automountServiceAccountToken": false,
+          "containers": [
+            {
+              "env": [
+                {
+                  "name": "MERGE_BOT_RUNNER_REPO",
+                  "value": "owner-a/repo-a"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_ARCH",
+                  "value": "arm64"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_WORKDIR",
+                  "value": "/var/lib/merge-bot-runner"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_BAZELRC",
+                  "value": "/etc/merge-bot-runner/bazelrc/bazelrc"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_URL_KEY_FILE",
+                  "value": "/etc/merge-bot-runner/url-key/key"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_PUBLIC_URL",
+                  "value": "https://runner-arm64.example.com:8443"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB",
+                  "value": "100"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_EXCLUDE_TAGS",
+                  "value": "external,manual"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_LISTEN",
+                  "value": ":8790"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_PUBLIC_LISTEN",
+                  "value": ":8791"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_PROJECT_TOKEN",
+                  "value": "legion"
+                },
+                {
+                  "name": "MERGE_BOT_RUNNER_NATS_TOKEN_FILE",
+                  "value": "/var/run/secrets/envoy/nats-token"
+                },
+                {
+                  "name": "NATS_URLS",
+                  "value": "nats://example-hub.example-tailnet.ts.net:4222"
+                },
+                {
+                  "name": "ENVOY_ALLOW_REMOTE_NATS",
+                  "value": "1"
+                },
+                {
+                  "name": "ENVOY_NATS_SOCKS5_PROXY",
+                  "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
+                }
+              ],
+              "image": "example.invalid/envoy-merge-bot-runner@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+              "livenessProbe": {
+                "failureThreshold": 6,
+                "periodSeconds": 10,
+                "tcpSocket": {
+                  "port": 8790
+                }
+              },
+              "name": "merge-bot-runner",
+              "ports": [
+                {
+                  "containerPort": 8790,
+                  "name": "api"
+                },
+                {
+                  "containerPort": 8791,
+                  "name": "public"
+                }
+              ],
+              "readinessProbe": {
+                "failureThreshold": 2,
+                "periodSeconds": 5,
+                "tcpSocket": {
+                  "port": 8790
+                }
+              },
+              "resources": {
+                "limits": {
+                  "cpu": "16",
+                  "ephemeral-storage": "4Gi",
+                  "memory": "48Gi"
+                },
+                "requests": {
+                  "cpu": "16",
+                  "ephemeral-storage": "4Gi",
+                  "memory": "48Gi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "readOnlyRootFilesystem": true
+              },
+              "startupProbe": {
+                "failureThreshold": 60,
+                "periodSeconds": 5,
+                "tcpSocket": {
+                  "port": 8790
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/lib/merge-bot-runner",
+                  "name": "work"
+                },
+                {
+                  "mountPath": "/etc/merge-bot-runner/bazelrc",
+                  "name": "bazelrc",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/etc/merge-bot-runner/url-key",
+                  "name": "url-key",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/secrets/envoy",
+                  "name": "nats-token",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                }
+              ]
+            }
+          ],
+          "enableServiceLinks": false,
+          "nodeSelector": {
+            "kubernetes.io/arch": "arm64"
+          },
+          "securityContext": {
+            "fsGroup": 10001,
+            "fsGroupChangePolicy": "OnRootMismatch",
+            "runAsGroup": 10001,
+            "runAsNonRoot": true,
+            "runAsUser": 10001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "serviceAccountName": "example-dispatch-merge-bot-runner",
+          "volumes": [
+            {
+              "name": "bazelrc",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "bazelrc",
+                    "path": "bazelrc"
+                  }
+                ],
+                "secretName": "example-runner-bazelrc"
+              }
+            },
+            {
+              "name": "url-key",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "key",
+                    "path": "key"
+                  }
+                ],
+                "secretName": "example-runner-url-key"
+              }
+            },
+            {
+              "name": "nats-token",
+              "projected": {
+                "sources": [
+                  {
+                    "serviceAccountToken": {
+                      "audience": "example-nats-audience",
+                      "expirationSeconds": 3600,
+                      "path": "nats-token"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "emptyDir": {},
+              "name": "tmp"
+            }
+          ]
+        }
+      },
+      "volumeClaimTemplates": [
+        {
+          "metadata": {
+            "name": "work"
+          },
+          "spec": {
+            "accessModes": [
+              "ReadWriteOnce"
+            ],
+            "resources": {
+              "requests": {
+                "storage": "200Gi"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1005,12 +1005,14 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
+With `mergeBotRunnerImage`, the merge bot's runner runs on one StatefulSet for each architecture, `x86_64` and `arm64` ([The merge bot's runner](#the-merge-bots-runner)).
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
 Service on port 1055, which only a deployment without `natsInCluster` has, and the listener's
-Service on port 9020 are reachable only from the workloads their own policies name: the app and
-the listener may dial the proxy, and the app alone may dial the listener. The front door is built
+Service on port 9020 are reachable only from the workloads their own policies name: the app, the
+listener and, with `mergeBotRunnerImage`, the runners may dial the proxy, and the app alone may
+dial the listener. The front door is built
 only where the tailnet inputs are set: with that whole group unset the component builds none, and
 Dispatch is then reached at `publicOrigin`, whose entrance is the deployment's own (the public
 origin, below), or, without it, at the app's own Service inside the cluster, by the namespaces
@@ -1034,10 +1036,11 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the front door's pods publish and seed from ([The front door](#the-front-door)). The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
-| Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
+| Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app, the listener and, with `mergeBotRunnerImage`, the two runners, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
+| With `mergeBotRunnerImage` only: ServiceAccount `<hostname>-merge-bot-runner`, and for each architecture a StatefulSet, its PersistentVolumeClaim, a ClusterIP Service and a NetworkPolicy `<hostname>-merge-bot-runner-x86-64` or `<hostname>-merge-bot-runner-arm64` | The merge bot's runners, `merge-bot-runner` from the image `mergeBotRunnerImage` pins by digest, one pod on a node of each architecture with a volume of its own; the API port 8790 is reachable from the app's pods alone and the public archive port 8791 from `mergeBotRunnerArchivePeer` alone ([The merge bot's runner](#the-merge-bots-runner)). `clusterOnly` refuses every `mergeBotRunner*` input. | Not built |
 
 Five inputs change what the first four rows register:
 
@@ -1379,6 +1382,104 @@ Both are plain booleans, and `clusterOnly` refuses both by name. With both unset
 registers what it registered before they existed: `gcp/testdata/production-render.golden`, which
 holds each request production's calls make, gains only the new output in each call's state.
 
+### The merge bot's runner
+
+`mergeBotRunnerImage`, unset by default, runs the merge bot's runner, `cmd/merge-bot-runner`
+(`packages/envoy/README.md`, "Merge bot runner"): one runner for each architecture, `x86_64` and
+`arm64`, each a Bazel client on a node of its own architecture that tests the merge bot's staging
+pushes on the executor service the operator's file names, from a checkout of the whole history on
+a volume of its own. The image is a release's `envoy-merge-bot-runner` index, pinned by digest,
+which holds the runner for both architectures with Bazelisk as `bazel`, git, bash, python3, Bun
+and the client tools the runner's checks run. Without `mergeBotRunnerImage` the component
+registers nothing of the runner and refuses every other `mergeBotRunner*` input by name, and
+`clusterOnly` refuses each of them.
+
+With it, the component registers ServiceAccount `<hostname>-merge-bot-runner`, which automounts
+no token and which both runners run under, and for each architecture these objects, each named
+`<hostname>-merge-bot-runner-x86-64` or `<hostname>-merge-bot-runner-arm64`:
+
+| Object | What it is |
+| --- | --- |
+| StatefulSet | One pod under that ServiceAccount, with the node selector `kubernetes.io/arch: amd64` or `kubernetes.io/arch: arm64`, `mergeBotRunnerCPU` CPU and `mergeBotRunnerMemoryGiB` GiB of memory (16 and 48 by default) and 4Gi of ephemeral storage, each request equal to its limit. It runs as the image's user 10001 with a read-only root filesystem and an `emptyDir` at `/tmp`, names `priorityClassName` when that input is set, and carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, since an eviction ends the run it holds. Its startup, liveness and readiness probes only open a TCP connection to port 8790: `GET /v1/health` asks the executor service, and an outage of the executor service must not restart the runner. |
+| PersistentVolumeClaim `work-<name>-0` | Made from the StatefulSet's claim template: `mergeBotRunnerVolumeGiB` GiB (200 by default), `ReadWriteOnce`, of the cluster's default StorageClass, mounted at `/var/lib/merge-bot-runner`. It holds the checkout, Bazel's output base, the run records and the archive spool, so a restarted pod keeps them. The pod's `fsGroup` is 10001 with `fsGroupChangePolicy: OnRootMismatch`, so a start does not walk the whole volume. |
+| ClusterIP Service | Port 8790 (`api`), the runner's private API, which the merge bot calls, and port 8791 (`public`), its public archive listener. |
+| NetworkPolicy | Admits the app's pods alone to port 8790, since the API has no authentication of its own, and `mergeBotRunnerArchivePeer` alone to port 8791. |
+
+Without `natsInCluster` the front door's policy also admits both runners to its SOCKS5 proxy on
+port 1055, through which they publish their run events. Each runner's container gets this
+environment:
+
+| Variable | Value |
+| --- | --- |
+| `MERGE_BOT_RUNNER_REPO` | `mergeBotRunnerRepo` |
+| `MERGE_BOT_RUNNER_ARCH` | `x86_64` or `arm64` |
+| `MERGE_BOT_RUNNER_WORKDIR` | `/var/lib/merge-bot-runner`, the volume |
+| `MERGE_BOT_RUNNER_BAZELRC` | `/etc/merge-bot-runner/bazelrc/bazelrc`: the key `bazelrc` of the Secret `mergeBotRunnerBazelrcSecret` names, mounted read-only with mode `0440` |
+| `MERGE_BOT_RUNNER_URL_KEY_FILE` | `/etc/merge-bot-runner/url-key/key`: the key `key` of the Secret `mergeBotRunnerURLKeySecret` names, mounted the same way |
+| `MERGE_BOT_RUNNER_PUBLIC_URL` | that architecture's entry of `mergeBotRunnerPublicURLs` |
+| `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB` | half of `mergeBotRunnerVolumeGiB`, rounded down: 100 by default |
+| `MERGE_BOT_RUNNER_EXCLUDE_TAGS` | `mergeBotRunnerExcludeTags` joined by commas; not rendered while the list is empty |
+| `MERGE_BOT_RUNNER_LISTEN` | `:8790` |
+| `MERGE_BOT_RUNNER_PUBLIC_LISTEN` | `:8791` |
+| `MERGE_BOT_RUNNER_PROJECT_TOKEN` | `mergeBotRunnerProjectToken` |
+| `MERGE_BOT_RUNNER_NATS_TOKEN_FILE` | `/var/run/secrets/envoy/nats-token`: the projected token of `<hostname>-merge-bot-runner` for `natsAudience`, which lives an hour and which the kubelet rewrites before it lapses |
+| `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS` and `ENVOY_NATS_SOCKS5_PROXY` | the app's own: `natsUrl`, `1`, and the front door's proxy, which is not rendered with `natsInCluster` |
+
+The component renders neither `MERGE_BOT_RUNNER_DETECT_BOUND` nor `MERGE_BOT_RUNNER_RUN_BOUND`, so
+the runner keeps its own bounds, 120 seconds and 60 minutes.
+
+The inputs:
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `mergeBotRunnerImage` | unset | The image, pinned by digest. It needs `natsAudience`, since each runner publishes its run events as its own NATS identity, the projected token above; the component refuses it without `natsAudience`. |
+| `mergeBotRunnerRepo` | required with the image | The repository the runners test, `owner/name`, held to GitHub's rule for each part. |
+| `mergeBotRunnerBazelrcSecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `bazelrc` holds the operator's file. |
+| `mergeBotRunnerURLKeySecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `key` holds the key the runners sign their archive URLs with. |
+| `mergeBotRunnerPublicURLs` | required with the image | A map with exactly the keys `x86_64` and `arm64`: each runner's public base URL, an `https` origin, a host and an optional port, with no path, a trailing `/` included, since the public listener serves `/a/<digest>` at its root, and no user, password, query or fragment. The two must differ. A refusal never quotes a URL. |
+| `mergeBotRunnerArchivePeer` | required with the image | Exactly one of `namespace`, a DNS label, whose every pod the policy admits to port 8791, and `cidrs`, a load balancer's ranges, each written as the network it names and longer than `/0`, one `ipBlock` source each. |
+| `mergeBotRunnerProjectToken` | required with the image | The Legion project token of the runners' event subjects, `notifications.legion.<token>.mergebot.run.<event>`: lowercase letters and digits. |
+| `mergeBotRunnerExcludeTags` | empty | The Bazel tags of the tests the runners leave out, each not empty and with no comma, whitespace or control character. |
+| `mergeBotRunnerVolumeGiB` | `200` | Each runner's volume in GiB, from 2 to 65536. |
+| `mergeBotRunnerCPU` | `16` | Each runner pod's CPU, at least 1. |
+| `mergeBotRunnerMemoryGiB` | `48` | Each runner pod's memory in GiB, at least 1. |
+
+The deployment supplies what the repository never names:
+
+- The operator's file, in the Secret `mergeBotRunnerBazelrcSecret` names, under the key `bazelrc`:
+  a Bazel rc file with the executor service's address, its instance name, its credential and the
+  property pairs its pools serve, as [The operator's file](../../../bazel/remote/README.md#the-operators-file)
+  says. The runner passes it to Bazel as `--bazelrc` and refuses to start without a readable one.
+- The URL key, in the Secret `mergeBotRunnerURLKeySecret` names, under the key `key`. The
+  component makes neither Secret and holds their names alone; while a Secret or its key is
+  missing, the pod does not start.
+- A route from the internet to each runner: each entry of `mergeBotRunnerPublicURLs` reaches port
+  8791 of that architecture's Service through the entrance `mergeBotRunnerArchivePeer` names.
+- The runners' NATS identity: the broker that runs the hub's NATS auth service lists their
+  ServiceAccount under an entry of kind `merge-bot-runner`, with no machine id and `*`, `natsAudience`
+  is the broker's `BROKER_NATS_K8S_AUDIENCE`, and the broker's `BROKER_K8S_OIDC_ISSUER` is the
+  cluster's issuer, as for Dispatch's own pods (`natsAudience`, below). Add the entry, and let the
+  broker roll out with it, before the update that sets `mergeBotRunnerImage`:
+
+  ```text
+  merge-bot-runner/-/*=system:serviceaccount:<namespace>:<hostname>-merge-bot-runner
+  ```
+
+- Nodes of both architectures: the cluster must place a pod of the requested size with
+  `kubernetes.io/arch: amd64` and one with `kubernetes.io/arch: arm64`, and its default
+  StorageClass must be one that the nodes of both architectures can attach.
+- A public image: the component renders no image pull secret, and the release's first push creates
+  the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-bot-runner` private, so an
+  organization owner sets that package public after that first push; until then the pods' pull
+  fails and so does the update that renders them.
+
+Kubernetes refuses a change of a StatefulSet's claim template, so a change of
+`mergeBotRunnerVolumeGiB` replaces both StatefulSets, and the new pods take the existing claims at
+their old size: expand each claim where its StorageClass allows it, or delete it so that the new pod
+makes one of the new size on an empty volume. Unsetting `mergeBotRunnerImage` deletes the
+StatefulSets, the Services, the policies and the account, and Kubernetes keeps each claim and its
+disk until you delete `work-<name>-0`.
+
 ### Inputs
 
 The schema requires `region` and `hostname` alone. Fourteen inputs that configure Dispatch itself
@@ -1467,6 +1568,8 @@ Until a repository is in it, land mode leaves every layer of a GitHub stack, its
 Name a repository only after one asynchronous squash merge of a stack's top layer, made as land mode makes it, landed every layer as tested in a throwaway repository with the same rules.
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
+
+The `mergeBotRunner*` inputs run the merge bot's runner, one for each architecture ([The merge bot's runner](#the-merge-bots-runner)).
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 

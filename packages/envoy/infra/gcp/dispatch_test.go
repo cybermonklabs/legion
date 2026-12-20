@@ -973,6 +973,23 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
 		}},
+		{"a seed in the merge bot runner's image", "mergeBotRunnerImage", func(a *gcp.DispatchArgs) { a.MergeBotRunnerImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's repository", "mergeBotRunnerRepo", func(a *gcp.DispatchArgs) { a.MergeBotRunnerRepo = "owner-a/" + seed }},
+		{"a seed as the runner's operator's file Secret", "mergeBotRunnerBazelrcSecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerBazelrcSecret = lower }},
+		{"a seed as the runner's URL key Secret", "mergeBotRunnerURLKeySecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerURLKeySecret = lower }},
+		{"a seed inside a runner's public URL", "mergeBotRunnerPublicURLs", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerPublicURLs = map[string]string{"x86_64": "https://a.example.com", "arm64": "https://" + lower + ".example.com"}
+		}},
+		{"a seed as the runner's archive peer namespace", "mergeBotRunnerArchivePeer.namespace", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerArchivePeer = &gcp.DispatchMergeBotRunnerArchivePeerArgs{Namespace: lower}
+		}},
+		{"a seed in a runner's archive peer CIDR", "mergeBotRunnerArchivePeer.cidrs[1]", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerArchivePeer = &gcp.DispatchMergeBotRunnerArchivePeerArgs{Cidrs: []string{"130.211.0.0/22", seed}}
+		}},
+		{"a seed as the runner's project token", "mergeBotRunnerProjectToken", func(a *gcp.DispatchArgs) { a.MergeBotRunnerProjectToken = lower }},
+		{"a seed in a runner's excluded tag", "mergeBotRunnerExcludeTags[1]", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerExcludeTags = []string{"external", lower}
+		}},
 		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
