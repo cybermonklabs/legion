@@ -120,7 +120,6 @@ export function AskBlockFooter({
           <AskCard
             ask={choice.ask}
             frame="block"
-            markRead
             onAnswered={onAnswered}
             owner={owner}
             thread="collapsed"
