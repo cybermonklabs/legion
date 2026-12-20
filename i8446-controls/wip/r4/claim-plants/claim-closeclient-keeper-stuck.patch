@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/bus/keeper.go
++++ b/packages/envoy/internal/bus/keeper.go
+@@ -114,12 +114,12 @@
+ 	for {
+ 		select {
+ 		case <-c.stopCh:
+-			return
++			select {}
+ 		case <-ticks.C():
+ 			ticks.Took()
+ 		}
+ 		if c.stopped() {
+-			return
++			select {}
+ 		}
+ 		if c.Connected() {
+ 			c.keepPass(&cfg, buckets)
+--- a/packages/envoy/internal/bus/publish_physical_payload_test.go
++++ b/packages/envoy/internal/bus/publish_physical_payload_test.go
+@@ -391,6 +391,7 @@
+ 		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
+ 			len(data), headerBytes, ack, err, want)
+ 	}
++	t.Error("FORCED claim-closeclient-keeper-stuck: the test fails before its cleanup closes the client")
+ }
+ 
+ // A forward (StartRequestStoredWithin) of an envelope past the max payload its connection

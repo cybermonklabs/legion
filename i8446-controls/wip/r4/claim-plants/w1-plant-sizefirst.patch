@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -504,6 +494,16 @@
+ // request sends item as Request describes and returns what waits for its answer.
+ func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
+ 	if err := w.expired(); err != nil {
++		if w.conn != nil {
++			if data, merr := json.Marshal(item); merr == nil {
++				ctx, cancel := context.WithTimeout(context.Background(), publishAcknowledgementTimeout)
++				serr := checkEnvelopePayload(ctx, w.conn, &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {opts.MsgID}, nats.ExpectedStreamHdr: {Stream}}})
++				cancel()
++				if serr != nil {
++					return nil, serr
++				}
++			}
++		}
+ 		return nil, err
+ 	}
+ 	if opts.MsgID == "" {

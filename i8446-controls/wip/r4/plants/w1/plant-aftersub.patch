@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -532,18 +522,20 @@
+ 			nats.ExpectedStreamHdr: {Stream},
+ 		},
+ 	}
++	replies := make(chan *nats.Msg, requestReplies)
++	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
++	if err != nil {
++		return nil, w.unsent(err, msg)
++	}
+ 	sizeErr := w.checkPayload(msg)
+ 	if err := w.expired(); err != nil {
++		_ = inboxSub.Unsubscribe()
+ 		return nil, err
+ 	}
+ 	if sizeErr != nil {
++		_ = inboxSub.Unsubscribe()
+ 		return nil, sizeErr
+ 	}
+-	replies := make(chan *nats.Msg, requestReplies)
+-	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
+-	if err != nil {
+-		return nil, w.unsent(err, msg)
+-	}
+ 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
+ 		(*subscribed)()
+ 	}

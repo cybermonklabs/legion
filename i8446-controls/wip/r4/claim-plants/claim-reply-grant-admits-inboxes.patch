@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/session_relay_reply_session_test.go
++++ b/packages/envoy/cmd/listener/session_relay_reply_session_test.go
+@@ -58,6 +58,9 @@
+ 	if err != nil {
+ 		panic(err)
+ 	}
++	if strings.HasPrefix(s.id, "ses_one_") {
++		grant.Publish = append(grant.Publish, "_INBOX.>")
++	}
+ 	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
+ }
+ 

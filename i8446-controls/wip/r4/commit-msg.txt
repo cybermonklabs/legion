@@ -1,0 +1,22 @@
+INFRA-8446: a window's deadline outranks its size verdict, and every send's size check has a cell
+
+A publish window's send and request read the connection's max payload under nats.go's connection
+lock, which can wait past the window's deadline. The send answered ErrTooLarge when that deadline
+passed during the read, so the outbox counted a send outside its window as a refused message. Both
+now read the deadline again after the size read and answer ErrWindowDeadline when it passed, and a
+request whose deadline passed there subscribes no reply inbox.
+
+TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext asks every send path
+with a size check of its own under a condition where nats.go's own refusal would not answer first:
+an ended context, a held pending limit, or a handshake held at the request's subscribe, with the
+account's subscription count read across the refusal; each header a check weighs has a cell whose
+body fits only without it.
+
+The live wrong-subscription row and its non-live sibling make a round trip on the replica's NATS
+connection (an unsubscribe and a ping) before the server's subscription list and the no-responders
+request, so neither read can overtake a stray SUB. The relay socket tests' worker joins and the bus
+tests' closeClient wait on the shared give-up while the test passes and at most
+testwait.CleanupShare once it has failed, so a worker that a failure left stuck is reported. Test
+comments and failure messages that claimed more than their test catches now say what it observes.
+The Envoy and Envoy listener architecture notes name the components their code reaches that their
+front matter left out.

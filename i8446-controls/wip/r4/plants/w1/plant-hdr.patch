@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -532,7 +522,7 @@
+ 			nats.ExpectedStreamHdr: {Stream},
+ 		},
+ 	}
+-	sizeErr := w.checkPayload(msg)
++	sizeErr := w.checkPayload(&nats.Msg{Subject: msg.Subject, Data: msg.Data})
+ 	if err := w.expired(); err != nil {
+ 		return nil, err
+ 	}

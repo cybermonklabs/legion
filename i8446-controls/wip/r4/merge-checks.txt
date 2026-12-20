@@ -1,0 +1,7 @@
+vet exit=0 473s
+vet natslive exit=0 85s
+compile listener exit=0 236s
+compile bus exit=0 118s
+architecture-check: architecture-check: /legion/workspaces/cybermonklabs/legion/infra-8446/.dispatch/architecture: 73 notes, the set is valid
+gazelle exit=0 176s
+after gazelle: 4 files changed, 16 insertions(+), 157 deletions(-)

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -3844,9 +3844,6 @@
+ 	}
+ 	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
+ 	size := int(encoded) - 1
+-	if msgID != "" && !c.UsesCoreTransport(item.Topic) {
+-		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
+-	}
+ 	if int64(size) <= cached {
+ 		return nil
+ 	}

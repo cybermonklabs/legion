@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -715,9 +715,6 @@
+ // of the socket's session alone, never the connection probe, is held for the client (enqueue),
+ // whose queue is the bound on what the socket holds, and the pump writes it.
+ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
+-	if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe {
+-		return
+-	}
+ 	if !relayReceiptOf(msg.Reply, socket.session) {
+ 		socket.stray(msg)
+ 		return

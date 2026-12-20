@@ -1,0 +1,14 @@
+# One key and one value per line. No shell expansion, secrets or pod-only inputs. Paths have no spaces.
+# final_head is the pushed final source commit, not a controls tag or the unfinished working tree.
+final_head <40-hex-final-source-commit>
+# control_commit is final_head's child, with changes under i8446-controls/ alone, publicly fetchable.
+control_commit <40-hex-controls-commit>
+# Optional: the git directory that holds control_commit, if it is not in R4_REPO's git directory.
+# control_git_dir /absolute/path/to/controls.git
+# callers.py <final_head> <callers_dir> writes these four files: callers.log, callers-group1.txt,
+# callers-listener.txt and callers-docker.txt. The wrapper refuses another head in callers.log.
+callers_dir <absolute-path-to-final-head-callers>
+# Optional defaults below. These paths stay on the submitting machine, not in the Job.
+gvisor_skips /legion/scratch/tmp/i8446/r4ctl/i8446-controls/gvisor-skips.txt
+row_tests /legion/scratch/tmp/i8446/r4jobs/row-tests.txt
+out_dir /legion/scratch/tmp/i8446/jobs

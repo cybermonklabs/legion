@@ -1,0 +1,33 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -66,6 +66,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+@@ -398,6 +399,9 @@
+ 	return true
+ }
+ 
++// forcedM584 prints the forcing's mark once per run (M-584-stop).
++var forcedM584 sync.Once
++
+ // stop closes every open socket with 1012, so each client opens it again at once on another
+ // replica, and refuses every later upgrade with 503. It waits for each end call to return, once
+ // its close frame is written or its connection dropped, then closes the sockets' own NATS
+@@ -420,7 +424,11 @@
+ 	s.mu.Unlock()
+ 	var ends sync.WaitGroup
+ 	for _, socket := range open {
+-		ends.Go(func() { socket.end(websocket.CloseServiceRestart, relaySocketReasonStopping) })
++		ends.Go(func() {
++			forcedM584.Do(func() { fmt.Println("FORCED M-584-stop") })
++			socket.end(websocket.CloseServiceRestart, relaySocketReasonStopping)
++			<-socket.pumped
++		})
+ 	}
+ 	ends.Wait()
+ 	s.client.Close()

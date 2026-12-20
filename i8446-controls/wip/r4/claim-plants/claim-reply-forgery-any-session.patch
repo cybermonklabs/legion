@@ -1,0 +1,26 @@
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -3361,23 +3361,6 @@
+ 		m.framesMu.Unlock()
+ 		return
+ 	}
+-	if frame.run.sessionID != sessionID {
+-		now := m.clk().Now()
+-		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+-		held := m.refusedHeld
+-		if logLine {
+-			m.refusedLoggedAt, m.refusedHeld = now, 0
+-		} else {
+-			m.refusedHeld++
+-		}
+-		m.framesMu.Unlock()
+-		if logLine {
+-			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+-				slog.String("session_id", frame.run.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+-				slog.Int("held", held))
+-		}
+-		return
+-	}
+ 	if isClass {
+ 		now := m.clk().Now()
+ 		evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))

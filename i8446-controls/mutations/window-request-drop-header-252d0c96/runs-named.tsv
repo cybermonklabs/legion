@@ -1,0 +1,2 @@
+head	test	outcome	seconds	detail
+3bd920b6ae84f565708dcfc68ed80822b90c9d49	TestAWindowRequestPastThePhysicalLimitIsRefusedBeforeItsHandshakeWait	passed	4.6	

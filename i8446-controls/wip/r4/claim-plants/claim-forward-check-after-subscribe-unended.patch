@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -4721,14 +4721,14 @@
+ 		Data:    data,
+ 		Header:  headers,
+ 	}
+-	if err := checkEnvelopePayload(ctx, conn, forward); err != nil {
+-		return nil, err
+-	}
+ 	inbox := conn.NewInbox()
+ 	replies, err := conn.SubscribeSync(inbox)
+ 	if err != nil {
+ 		return nil, c.refusedAtSend(subject, err)
+ 	}
++	if err := checkEnvelopePayload(ctx, conn, forward); err != nil {
++		return nil, err
++	}
+ 	forward.Reply = inbox
+ 	requestCtx, stopWatching := watch.bound(ctx)
+ 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)

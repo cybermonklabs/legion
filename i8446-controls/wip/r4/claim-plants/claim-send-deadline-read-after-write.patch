@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -247,13 +247,14 @@
+ 		msg.Header.Set(nats.MsgIdHdr, msgID)
+ 	}
+ 	sizeErr := w.checkPayload(msg)
+-	if err := w.expired(); err != nil {
+-		return nil, err
+-	}
+ 	if sizeErr != nil {
+ 		return nil, sizeErr
+ 	}
+-	return w.sendJetStream(msg)
++	wait, err := w.sendJetStream(msg)
++	if err := w.expired(); err != nil {
++		return nil, err
++	}
++	return wait, err
+ }
+ 
+ // checkPayload weighs msg against the max payload of the window's connection

@@ -1,0 +1,12 @@
+[
+  {
+    "Start": 14860,
+    "End": 14926,
+    "Text": ""
+  },
+  {
+    "Start": 14984,
+    "End": 14984,
+    "Text": "\tif err := w.checkPayload(msg); err != nil {\n\t\treturn nil, err\n\t}\n"
+  }
+]

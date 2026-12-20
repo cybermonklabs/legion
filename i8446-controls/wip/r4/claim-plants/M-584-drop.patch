@@ -1,0 +1,30 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -66,6 +66,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+@@ -919,6 +920,9 @@
+ 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
+ }
+ 
++// forcedM584 prints the forcing's mark once per run (M-584-drop).
++var forcedM584 sync.Once
++
+ // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
+ // held and had not begun to write (drop; the pump settles the one it is writing once its write
+ // returns).
+@@ -956,7 +960,8 @@
+ 		// itself, in the grace) is not sent, and the connection is dropped at once.
+ 		deadline := time.Now().Add(socket.sockets.closeGrace)
+ 		if err := socket.sockets.writeControl(socket.conn, websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
+-			_ = socket.conn.Close()
++			forcedM584.Do(func() { fmt.Println("FORCED M-584-drop") })
++			socket.sockets.clock.AfterFunc(socket.sockets.closeGrace, func() { _ = socket.conn.Close() })
+ 			return
+ 		}
+ 		time.AfterFunc(time.Until(deadline), func() { _ = socket.conn.Close() })

@@ -1,0 +1,30 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -66,6 +66,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+@@ -1009,6 +1010,9 @@
+ 	}
+ }
+ 
++// forcedM584 prints the forcing's mark once per run (M-584-ping).
++var forcedM584 sync.Once
++
+ // ping writes a ping to the client on a goroutine of its own, one at a time: gorilla/websocket
+ // writes it once the fragment being written has ended (write), which on a client that reads
+ // nothing is up to relaySocketWriteWait later. A ping that cannot be written within
+@@ -1018,7 +1022,8 @@
+ 	if !socket.pinging.CompareAndSwap(false, true) {
+ 		return
+ 	}
+-	go func() {
++	forcedM584.Do(func() { fmt.Println("FORCED M-584-ping") })
++	func() {
+ 		defer socket.pinging.Store(false)
+ 		if err := socket.sockets.writeControl(socket.conn, websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+ 			socket.end(0, "")

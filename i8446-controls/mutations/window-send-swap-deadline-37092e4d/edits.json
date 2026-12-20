@@ -1,0 +1,7 @@
+[
+  {
+    "Start": 14377,
+    "End": 14377,
+    "Text": "\n\t\tif w.lifeEnded() != nil {\ndata, err := json.Marshal(item)\nif err != nil {\n\t\treturn nil, err\n\t}\nmsg := \u0026nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {Stream}}}\nif msgID != \"\" {\n\t\tmsg.Header.Set(nats.MsgIdHdr, msgID)\n\t}\nif err := w.checkPayload(msg); err != nil {\n\t\treturn nil, err\n\t}\n\t\t}\n"
+  }
+]

@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/missing_buckets.go
++++ b/packages/envoy/cmd/listener/missing_buckets.go
+@@ -379,6 +379,9 @@
+ 
+ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
+ 	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
++	if _, err := js.StreamInfo("KV_" + optionalCopiedBucket); err != nil {
++		_ = clk.Sleep(ctx, 10*time.Second)
++	}
+ 	var logged time.Time
+ 	for {
+ 		reads := readBuckets(ctx, js, buckets)

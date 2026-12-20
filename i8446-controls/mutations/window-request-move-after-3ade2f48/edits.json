@@ -1,0 +1,12 @@
+[
+  {
+    "Start": 28592,
+    "End": 28658,
+    "Text": ""
+  },
+  {
+    "Start": 28815,
+    "End": 28815,
+    "Text": "\tif err := w.checkPayload(msg); err != nil {\n\t\t_ = inboxSub.Unsubscribe()\n\t\treturn nil, err\n\t}\n"
+  }
+]

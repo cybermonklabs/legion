@@ -1,0 +1,17 @@
+# Round 4's inputs to rebuild-controls.py. Copy to params.txt and fill each <...> once the final
+# head and its base commits exist. Tags are names under refs/tags/preserve/INFRA-8446/; the builder
+# refuses another name. <F12> is the final head's first 12 hex digits.
+final_head <final head, 40 hex>
+merge_base c2d5629723e750109bab17842fb8af5263079aa8
+join_old 74a34f89692e2a9581320efed9597b15ef2b4957
+# On the merge base, each changing only cmd/listener/api.go (the two refuseTooLargeToPublish calls removed):
+c413_api_base <40 hex> C-413-routes-api-base-c2d5629723e7
+c413_keep_base <40 hex> C-413-routes-keep-base-c2d5629723e7
+# On the merge base, and on the final head: the two unlock() lines moved above restartedAt.Store, session_relay.go only:
+b1755_base <40 hex> 1755-restart-mark-base-c2d5629723e7
+b1755_head_base <40 hex, parent the final head> 1755-restart-mark-head-base-<F12>
+# On the merge base: rig_helpers_test.go as the final head's, session_relay_reply_session_test.go's loop cut back:
+c217_late_base <40 hex> C-217-late-base-c2d5629723e7-<F12>
+# The final head with only the window request's size verdict removed from internal/bus/async.go
+# (its sizeErr read and the if that returns it; the deadline check between them stays):
+c5701_request_base <40 hex, parent the final head> C-5701-request-base-<F12>

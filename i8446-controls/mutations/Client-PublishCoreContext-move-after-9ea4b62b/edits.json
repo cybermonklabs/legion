@@ -1,0 +1,12 @@
+[
+  {
+    "Start": 258192,
+    "End": 258270,
+    "Text": ""
+  },
+  {
+    "Start": 258329,
+    "End": 258329,
+    "Text": "\tif err := checkEnvelopePayload(ctx, conn, msg); err != nil {\n\t\treturn err\n\t}\n"
+  }
+]
