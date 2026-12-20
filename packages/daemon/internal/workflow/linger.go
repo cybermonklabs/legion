@@ -613,7 +613,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && (madeInRun(own, true, issue, run) || own.MergedAsOwn) {
+	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
 		merges = append(merges, own)
 	}
 	for at := range set {
@@ -720,6 +720,14 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 // madeInRun says whether GitHub made the merge of pr in issue's run.
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
 	return changedInRun(pr.MergedAt, own, issue, run)
+}
+
+// ownMergeOfRun says whether pr, the issue's own merged row, is a merge of issue's run: GitHub made
+// it in the run (madeInRun), or it merged as its task's own whatever its date
+// (record.PullRequest.MergedAsOwn). The leave (mergesOfRun) and the door of a done
+// (mergedThisGeneration) both count the own row by it.
+func ownMergeOfRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+	return madeInRun(pr, true, issue, run) || pr.MergedAsOwn
 }
 
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.

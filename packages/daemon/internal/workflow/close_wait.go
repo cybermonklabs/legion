@@ -1822,16 +1822,14 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // time counts in the run; the issue's own merge that GitHub made while its run had no start is
 // recorded, and the start its first phase, or its retro step where the record holds no row of the
 // run, writes is one at which that merge counts (runStart). The row's merge counts by the leave's
-// rule of the issue's own merge (mergesOfRun): where GitHub made it in the run (madeInRun, own), in
-// the second of the run's start or later (changedInRun; record.RunRetro, a carried start included),
-// where no merged_at is known, or whenever it did in a run the record holds no start of, and where
-// it merged as its task's own whatever its date (record.PullRequest.MergedAsOwn). Where neither
-// counts it, the row counts where the leave would take it: the merged row the issue's snapshot
-// names, while the record holds it (heldSnapshotMerge, the one rule of the leave and of this door;
-// decision dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row
-// a release before this one wrote reaches where its known merged_at is before the run's start;
-// main's rule decides there, so an architect's done on such a child is set back as on main. A row
-// whose merge was recorded as one into another issue's branch
+// rule of the issue's own merge (ownMergeOfRun). A merged own row a release before this one wrote
+// counts by it too: migration 20261204192929 set merged_as_own on every merged row not into
+// another issue's branch, so the door counts it and an architect's done on such a child is set
+// back. Where the rule does not count the row, the row counts where the leave would take it: the
+// merged row the issue's snapshot names, while the record holds it (heldSnapshotMerge, the one rule
+// of the leave and of this door; decision
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). A row whose merge was
+// recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no phase, and its
 // architect ends the issue with done (otherIssueBaseReason). It is the one statement of the rule
 // for a child's architect's done (closesByChecks) and a root's close_root (closeRootRefusal, which
@@ -1852,7 +1850,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(&row, true, issue, run) || row.MergedAsOwn {
+	if ownMergeOfRun(&row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
