@@ -324,7 +324,11 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, body 
 			return githubAccount{}, notServed(name, routed)
 		}
 	}
-	return githubAccount{Account: first.account, Repository: first.repository, Secret: serving[0].Name, Source: first.source, RepositoryID: first.repositoryID}, nil
+	picked := githubAccount{Account: first.account, Secret: serving[0].Name, Source: first.source, RepositoryID: first.repositoryID}
+	if first.repository != "" {
+		picked.Repository = githubname.Entry(first.account, first.repository)
+	}
+	return picked, nil
 }
 
 // notServed is GITHUB_REPOSITORY_NOT_SERVED for name, naming the grant's routed secrets.
