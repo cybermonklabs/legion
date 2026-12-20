@@ -439,3 +439,59 @@ exit 0
 		t.Errorf("the push from a blobless clone whose shared check fetches the destination's main: %v, want it to pass, as from a full clone", err)
 	}
 }
+
+// A push from a shallow clone of a fork's parent, relisted after the shared check
+// (Guard.relistPush), stops where its first listing stopped. The parent's main is the base and
+// four commits; the clone, two deep, lacks the base, which is the fork's main. The push is one
+// clean commit W on the parent's main, which the parent's tips reach. The stand-in shared check
+// fetches the fork's main, as the real check fetches the destination's default branch, so the
+// clone holds one more of the destination's tips after it. The push passes from a blobless clone
+// as from a clone that is not partial: a walk without the parent's exclusions would reach the
+// shallow boundary and refuse the push as one past it.
+func TestARelistAfterTheSharedCheckStopsWhereTheFirstListingStopped(t *testing.T) {
+	t.Parallel()
+	for _, filter := range []bool{false, true} {
+		name := "not partial"
+		if filter {
+			name = "blobless"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newForkHarness(t)
+			for _, file := range []string{"c1.md", "c2.md", "c3.md", "c4.md"} {
+				h.commit(t, h.clone, file, "an ordinary line\n")
+			}
+			h.run(h.clone, "push", "--quiet", h.parent, "main")
+			repo := filepath.Join(t.TempDir(), "shallow")
+			argv := []string{"clone", "--quiet", "--depth", "2"}
+			if filter {
+				argv = append(argv, "--filter=blob:none")
+			}
+			h.run(h.root, append(argv, forkFileURL(h.parent), repo)...)
+			noAutoMaintenance(h.fixture, h.git, repo)
+			lacksBase := func() bool {
+				_, err := h.fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, h.git, "cat-file", "-e", h.base+"^{commit}")
+				return err != nil
+			}
+			if !lacksBase() {
+				t.Fatalf("the shallow clone holds the base %s, so the case would prove nothing", h.base)
+			}
+			h.run(repo, "switch", "--quiet", "-c", "work")
+			head := h.commit(t, repo, "work.md", "a clean line of the branch\n")
+			opts := h.options(t)
+			opts.Check = leakguardtest.Write(t, t.TempDir(), `cat >/dev/null
+git fetch --quiet --no-tags "$2" refs/heads/main || exit 2
+exit 0
+`)
+			err := New(opts).Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: forkDestinationURL, Updates: []Update{{
+				LocalRef: "refs/heads/work", LocalSHA: head, RemoteRef: "refs/heads/probe", RemoteSHA: strings.Repeat("0", len(head)),
+			}}})
+			if lacksBase() {
+				t.Fatalf("the stand-in shared check did not fetch the fork's main, so the case would prove nothing")
+			}
+			if err != nil {
+				t.Errorf("the push from a %s shallow clone: %v, want it to pass", name, err)
+			}
+		})
+	}
+}
