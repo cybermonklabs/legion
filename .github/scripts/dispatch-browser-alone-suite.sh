@@ -122,8 +122,11 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
 # e2e/test-results/<target> (`--output`), for the reason that script gives too.
+#
+# Playwright runs through `bun x`, the bun the target declares (its bun tool, first on PATH), over
+# the install its bun_checkout tool publishes: never a `bunx` of the machine's.
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bun x playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")

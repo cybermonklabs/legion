@@ -1115,7 +1115,8 @@ tool_step_test(
 # with them the webhook listener with its fixturebuckets and the test-only IAP server
 # (_VERIFIED_GITHUB_BUILT). Each run starts its own stack, runs Chromium with one worker, retries
 # no row and writes under its own directory beneath e2e/test-results (--output), so it empties no
-# other target's results when it starts. It carries neither slow nor
+# other target's results when it starts. Playwright runs through `bun x`, the declared bun of its
+# bun tool, never a `bunx` of the machine's. It carries neither slow nor
 # merge-group-placement, so a pull request whose change reaches it runs it, as it runs
 # :e2e_multiprocess.
 tool_step_test(
@@ -1125,17 +1126,17 @@ tool_step_test(
         "bash",
         "-c",
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
-        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
         "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
-        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
         "--output e2e/test-results/e2e_verified_github/ui " +
         "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
-        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
         "e2e/github-snippet-cache.multiprocess.e2e.ts && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
-        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
         "--output e2e/test-results/e2e_verified_github/cache " +
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
     ],
