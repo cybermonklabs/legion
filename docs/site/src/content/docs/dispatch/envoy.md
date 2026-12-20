@@ -146,7 +146,9 @@ quoted: the `github sender` line `target_type`, `target_id` and `delivery`
 line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
-`checks_requested`).
+`checks_requested`). A CI copy's `github published` line also names, after `resent`, the
+delivery's `object_id` and `change_key`, as its `github delivery identity` line does: for a
+`workflow_job`, the job's id and its status and conclusion.
 
 For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
 with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,

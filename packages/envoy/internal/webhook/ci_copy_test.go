@@ -428,3 +428,31 @@ func TestCICopyOnInterestRetentionWaitsForBothReaders(t *testing.T) {
 		t.Fatalf("the pull request left with the CI copy: %v", err)
 	}
 }
+
+// A workflow_job copy's github published line names the App that delivered it and the job's id
+// and status, as the github delivery identity line does, so a reader can tell two deliveries of one
+// job apart on the copy path too.
+func TestACICopyLineNamesItsAppAndItsJob(t *testing.T) {
+	logged := captureLog(t)
+	rig := newCILaneRig(t, smallStream)
+	delivery := uuid.NewString()
+	if rec := rig.postFrom(t, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed"), "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	const topic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
+	var lines []string
+	for _, line := range linesStarting(logged.String(), "github published ") {
+		if slices.Contains(logFields(line), "topic="+topic) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("github published lines for the copy = %q, want one on %s", lines, topic)
+	}
+	fields := logFields(lines[0])
+	for _, want := range []string{`key="github-ci.` + delivery + `"`, `target_id="` + ciCopyStatusApp + `"`, `object_id="1000001"`, `change_key="completed:success"`} {
+		if !slices.Contains(fields, want) {
+			t.Errorf("the copy's line %q has no field %s", lines[0], want)
+		}
+	}
+}

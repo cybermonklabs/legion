@@ -191,6 +191,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+		// A copy's github published line names the delivery's object and change, as the github
+		// delivery identity line does, beside the App it already names (target_id).
+		copyIdentity := fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey))
 		// A pull request's CI events update durable state, and are published on GitHub's lane only
 		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
 		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
@@ -232,7 +235,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o)
 				recorded++
 			}
-			copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, body, targetType, targetID, publishedLine)
+			copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine)
 			if !ok {
 				return
 			}
@@ -273,7 +276,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
-		copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, body, targetType, targetID, publishedLine)
+		copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine)
 		if !ok {
 			return
 		}
@@ -448,6 +451,16 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")

@@ -47,8 +47,9 @@ func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
 // being its body as GitHub sent it, where the route carries it (carriesCopy, from the delivery's
 // hook targetType and targetID), and reports whether it published a copy and whether the route
 // may go on to answer the delivery: true unless
-// the publish failed. published gives, for the copy's dedupe key and no further fields, what is told
-// of each topic the copy was put on, as the route's other publishes are. A copy past the connected
+// the publish failed. published gives, for the copy's dedupe key and identity (the delivery's
+// object_id and change_key fields), what is told of each topic the copy was put on, as the route's
+// other publishes are. A copy past the connected
 // server's max payload (bus.ErrTooLarge) is published as the marker that names the delivery without
 // its body (contracts.GithubCICopyMarker), since the same body would fail again on every
 // redelivery. A publish that fails is logged and answered as the route's own publish is, as
@@ -56,7 +57,7 @@ func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
 // alarms count it and GitHub's redelivery can send the delivery again, which the stream's
 // duplicate window keeps to one copy.
 func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, publisher Publisher,
-	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID string,
+	input contracts.GithubEnvelopeInput, identity string, raw []byte, targetType, targetID string,
 	published func(key, fields string) func(topic string, duplicate, resent bool)) (copied, ok bool) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return false, true
@@ -66,10 +67,10 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	if !copied {
 		return false, true
 	}
-	err := publisher.PublishEachWithin(ctx, item, published(item.DedupeKey, ""))
+	err := publisher.PublishEachWithin(ctx, item, published(item.DedupeKey, identity))
 	if errors.Is(err, bus.ErrTooLarge) {
 		marker := contracts.GithubCICopyMarker(input, len(raw), err.Error())
-		err = publisher.PublishEachWithin(ctx, marker, published(marker.DedupeKey, ""))
+		err = publisher.PublishEachWithin(ctx, marker, published(marker.DedupeKey, identity))
 	}
 	if err != nil {
 		failures.deliveryFailed(w, input.Delivery, githubPublishAction, err)
