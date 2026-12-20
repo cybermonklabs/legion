@@ -108,6 +108,10 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_action_pins holds only the files this list keeps, as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this check
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 targets = [
     path

@@ -1,0 +1,17 @@
+The second page of dismissed threads loses its first row. It fails done.e2e.ts
+"c-nothing-lost census at 1440x900: every action of main's Dismissed view and Answered by you page
+is reached in Done" and "c-nothing-lost census at 390x844: ... @phone @phone-only", at "D12 Show
+200 more: the Dismissed read's next page", where the one walk of the loaded list no longer
+reaches the total.
+
+--- a/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
+@@ -311,3 +311,7 @@
+   // query cache keeps for it. Either is undefined only while it has no answer.
+-  const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
++  // Planted fault (INFRA-8839 B5): the second page of dismissed threads loses its first row.
++  const paged = useMemo(
++    () => pages?.flatMap((page, index) => (index === 1 ? (page.rows ?? []).slice(1) : (page.rows ?? []))),
++    [pages]
++  );
+   const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);

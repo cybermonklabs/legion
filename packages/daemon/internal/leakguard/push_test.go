@@ -718,11 +718,11 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	t.Helper()
 	var commits []string
 	ctx := bound(t)
-	not, objects, err := guard.advertised(ctx, req.Dir, req.URL)
+	read, err := guard.readPush(ctx, req, PushName(req.Remote), "")
 	if err != nil {
-		t.Fatalf("the destination's refs: %v", err)
+		t.Fatalf("what the push adds: %v", err)
 	}
-	err = guard.pushRecords(ctx, req, not, objects, parentHistory{}, func(record Record) error {
+	err = guard.pushRecords(ctx, req, read, func(record Record) error {
 		if commit, ok := strings.CutSuffix(record.Label, " author"); ok {
 			commits = append(commits, strings.TrimPrefix(commit, "commit "))
 		}

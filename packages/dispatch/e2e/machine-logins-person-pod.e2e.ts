@@ -83,7 +83,7 @@ test("the machine logins section shows a person's pod login as that person's own
     // The pod's row is alice's own pod, and no text in it names the pod's login service.
     await expect(podRow.getByRole("cell").nth(0)).toHaveText("people/alice (your pod)");
     await expect(podRow.getByRole("cell").nth(2)).toHaveText(
-      "No one: BROKER_POD_OPERATORS maps system:serviceaccount:people:alice to you"
+      "No one: your pod's token login, as system:serviceaccount:people:alice"
     );
     await expect(podRow).not.toContainText(alicePodService);
     await expect(section).toContainText(
@@ -91,7 +91,7 @@ test("the machine logins section shows a person's pod login as that person's own
     );
     const podQuestion = await revokeQuestion(page, podRow);
     expect(podQuestion).toBe(
-      "Revoke the machine login for people/alice (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker's BROKER_SERVICE_LOGINS names its Kubernetes account, and that login is yours while BROKER_POD_OPERATORS maps the account to you."
+      "Revoke the machine login for people/alice (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker still lets it act for you, and that new login is yours."
     );
     expect(podQuestion).not.toContain(alicePodService);
 

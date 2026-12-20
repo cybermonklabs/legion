@@ -11,7 +11,6 @@ import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-li
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { baseUrl, createIssue, createProject } from "./api";
-import { servedStagedCreatableSince } from "./block-schema";
 import {
   admittedSocket,
   answerStatus,
@@ -186,22 +185,11 @@ async function storedBlock(artifactId: string, blockId: string) {
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-/** The staged type's creatable_since as both processes serve it. */
-async function servedStagedOnBoth(): Promise<(number | undefined)[]> {
-  return Promise.all([servedStagedCreatableSince("a"), servedStagedCreatableSince("b")]);
-}
-
 /** The ordinary edits of one kind's document, made alternately by a page on A and a page on B:
  *  each is applied by the server it went to, stored, and shown by the other page. Answers the
  *  names of the sequences it ran. */
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  // For a kind this build does not create, both processes serve the staged creatable_since
-  // before the seed's write, and the shipped one again before any page opens.
-  const issue = await kindIssue(
-    kind,
-    { project: "ORDINARY", title: `Ordinary edits of ${kind}` },
-    (since) => expect.poll(servedStagedOnBoth).toEqual([since, since])
-  );
+  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });

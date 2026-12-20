@@ -1,5 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
+import { putTheBoxAt } from "../features/doc/readers-place";
+
 /**
  * The layers of the foot of the screen, from the bottom up. Everything fixed or stuck at the foot
  * of the screen stacks through them, so no float lies over a foot element and no float leaves the
@@ -335,10 +337,13 @@ import { type RefObject, useLayoutEffect } from "react";
  *   scroll asked for the pass or the update - once it settled, or for a box the last pass had not
  *   read - and it gives more room to a box whose own scroll is the latest that moved it since the
  *   last pass, and whose reader holds it at its end, off its start, it scrolls that box to its new
- *   end, as if the room had been there when the reader arrived. A scroll of the document, or of a
- *   box that holds it, moves the box whole, and from then on the reader is wheeling the page, not
- *   the box: room the box gains as the page carries it toward the foot moves nothing in it, and
- *   goes again as the page carries it back, since the reader never stood in it. Room a
+ *   end, as if the room had been there when the reader arrived. That scroll is the page's own, so
+ *   it goes through `putTheBoxAt` (`features/doc/readers-place.ts`), which records it as the
+ *   page's for each watch that tells the page's scroll from the reader's
+ *   (`refocus-when-settled.ts`). A scroll of the document, or of a box that holds it, moves the
+ *   box whole, and from then on the reader is wheeling the page, not the box: room the box gains
+ *   as the page carries it toward the foot moves nothing in it, and goes again as the page
+ *   carries it back, since the reader never stood in it. Room a
  *   float gives when it shows, with no scroll asking, moves no one: a float that shows after the
  *   reader reached the end - the chord indicator - adds room below them and moves no content. The
  *   document's scroller is left out: its room is padding the page can give way to (the issues
@@ -1048,7 +1053,9 @@ function giveRoom(
     if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
   }
   for (const [scroller, taken] of next) if (!kept.has(scroller)) mark(scroller, taken);
-  for (const scroller of toEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  for (const scroller of toEnd) {
+    putTheBoxAt(scroller, scroller.scrollHeight - scroller.clientHeight);
+  }
 }
 
 /**

@@ -7,7 +7,7 @@ The `legion` binary carries no private-name rule.
 A deployment names its own rule file, in gitleaks' rule format.
 Each is the operator's to name, so every write the guard runs over gets one of four guards (a pod's push that can only write to a local path gets none, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
 
-- a shared check and a rule file named: the check runs, then the visibility read, then the rules over a public destination;
+- a shared check and a rule file named: the check runs, then the visibility read, then the rules over a public destination; in a partial clone the visibility read and the read of what the push adds come before the check (the paragraph on partial clones, below);
 
 - a rule file and no shared check: the visibility read, then the rules over a public destination;
 
@@ -126,7 +126,7 @@ A push has these records:
   So `-diff`, `binary` and the rest of `.gitattributes` change nothing for a file with no zero byte, whether the pushed commit adds the file or the tree holds it already.
   A file with a zero byte is binary where git's own diff calls it binary, and text where git's diff calls it text, which its `diff` attribute, a driver's `diff.<name>.binary` or git's fallback driver `default` can do: git decides each side's blob on its own, through `git --literal-pathspecs diff-tree -r -z --numstat --no-renames <empty tree> <commit>` over the commit's paths whose blob holds a zero byte, then the same against `<commit>^` for the compared files whose blob holds one, only where the commit's file has a line left to compare, in the repository the push is made from, in more calls where the paths pass 64 KiB, and a path git prints with line counts is text.
   Those calls run with `-c core.bigFileThreshold=33554432`, so git calls a blob above the bound binary from its size where no driver decides, and with `GIT_GLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` at 0, since git refuses `--literal-pathspecs` beside either, and `GIT_NOGLOB_PATHSPECS` at 0, which git accepts beside `--literal-pathspecs` and which changes no answer there, so that the call's pathspec settings are its command line's alone.
-  The guard reads no attribute and no config of its own, and where only the file the commit's file is compared with is binary, every line of the commit's file is added.
+  The guard reads no attribute of its own, and no config of its own but which remotes the clone fetches a missing object from (below), and where only the file the commit's file is compared with is binary, every line of the commit's file is added.
   A commit's records of its files come in the listing's order, the record of a path it adds or renames just before that file's line records, except the line records of the files git is asked about, which come last: first those held on the commit's file, then those held on the files it is compared with, each in the listing's order, so the order can differ from that of git's patch of the commit.
   A line is added where the file it is compared with does not hold it anywhere: the parent's file at the same path, or the file a rename moved, and nothing for an added file.
   So a line that the parent's file already holds at another place adds no record, and a pure rename or a change of mode adds none.
@@ -139,6 +139,16 @@ A path at which no parent has anything is a path record, and the merge's file th
 The files go through the same `git cat-file --batch` reader, text rule and 32 MiB bound as a commit's, and git's own diff decides a parent's file with a zero byte against that parent.
 A text file above the bound, the merge's own, or a parent's file it is compared with where the merge's file still has a line that no parent's file read before it holds, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the merge, the path, the size and the bound.
 A merge's records come in the same order as a commit's, its listing being its diff against its first parent.
+
+In a partial clone, such as a `git clone --filter=blob:none`, git fetches a file the clone lacks when a read asks for it, one fetch from the clone's promisor remote for each file, and the shared check reads the push's files too.
+The guard reads the rule file first in any clone; where a usable one is named, it reads which remotes the clone fetches a missing object from with one `git config -z --show-scope --get-regexp` for each push that adds anything, and a push under `GIT_NO_LAZY_FETCH` reads none.
+In a clone with such a promisor remote, the guard reads the destination's visibility and what the push adds before the shared check runs, and then fetches every file its reads ask for that the clone lacks, in one `git fetch --stdin` from the clone's promisor remote, the fetch git itself makes for an object a read lacks (`Guard.prefetch`, `packages/daemon/internal/leakguard/prefetch.go`).
+The shared check and the guard's own reads then find those files present.
+The shared check can fetch a tip of the destination the clone lacks, such as its default branch's, so after it the guard reads again which advertised tips the clone holds and, where that changed, keeps of each update only the commits that a listing with the new exclusions finds; that listing also excludes the parents of the first listing's commits that the first listing left out, so it walks no commit the first listing did not (`Guard.relistPush`): the push is read as in a clone with no promisor remote.
+A failure of the visibility read or of the read of what the push adds then refuses the push before the shared check runs, where in a clone with no promisor remote it refuses it after; a rule file that cannot be used refuses it after the shared check in any clone.
+The guard lists the files with its reads' own walk of the push: one `git diff-tree --stdin -r --raw -z --no-renames --root` of every commit of at most one parent, the listing above of each merge, and one `git diff-tree` of each tree a ref is at; it finds the ones the clone lacks with one `git cat-file --batch-check` under `GIT_NO_LAZY_FETCH=1`, and fetches only full object ids.
+A partial clone that lacks none of the files fetches nothing.
+The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which each file the clone lacks is fetched as it is read.
 
 A gh call has these records:
 
