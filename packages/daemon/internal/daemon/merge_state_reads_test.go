@@ -108,11 +108,22 @@ func (rig *readRig) follows(t *testing.T) []map[string]any {
 }
 
 // ladders is how many ladders w marks as running, of one pull request and of a base's batch, and
-// how many issues and bases wait for one.
+// how many issues and bases wait for one. A pull request waits from the moment
+// queueMergeStateRead puts it in mergeStateQueued, under mergeStateMu, until readMergeStates takes
+// it out under the same lock that marks its ladder running. So it is counted before its key
+// reaches mergeStates and after readMergeStates has taken the key, and one in both counts once.
 func ladders(w *workflowRuntime) (running, waiting int) {
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
-	return len(w.mergeStateRunning) + len(w.baseReads), w.mergeStates.waiting() + w.baseWake.waiting()
+	w.mergeStates.mu.Lock()
+	queued := len(w.mergeStates.keys)
+	for read := range w.mergeStateQueued {
+		if !w.mergeStates.keys[read] {
+			queued++
+		}
+	}
+	w.mergeStates.mu.Unlock()
+	return len(w.mergeStateRunning) + len(w.baseReads), queued + w.baseWake.waiting()
 }
 
 // moveLadderTo waits until the only timer armed on the ladders' clock ends at at, then moves the
