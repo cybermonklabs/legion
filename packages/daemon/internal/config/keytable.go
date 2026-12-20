@@ -408,7 +408,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began, or of a turn/send hold on working-copy adoption. A report that nothing runs ends that count. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -662,6 +662,8 @@ var nestedKeys = []memberGroup{
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
 			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look in the live session while the issue's other claims retire, or `off`, which opens none."},
+		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
+			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
 			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
 		{Name: "watched_workflows", Default: "`[]`: no workflow is watched", RequiredBy: "no",

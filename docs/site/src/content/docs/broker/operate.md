@@ -284,16 +284,28 @@ live` at WARN, naming the caller's account, the accounts the token is bound to a
 never the token. That is how two Dispatches that share one broker each read back only their own
 deployment's tokens: nothing else in a token names which Dispatch may take it, and its holder
 signs the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since
-a Dispatch and the Envoy listener its sessions call each introspect them. An entry the setting does
-not name mints tokens every listed caller reads back, as before, and the NATS auth service, which
-reads a token inside the broker, is held to no binding. A token records its binding when it is
-minted, so a change reaches the tokens minted after it, and a broker of an earlier build neither
-records nor checks one: the binding holds once every replica runs this release. The boot logs
-`introspection bindings` with the number of bound entries, and one `introspection binding` line
-for each. It refuses to start, naming the entry, on an entry of another form, an account no
-exchange entry lists, an API account `BROKER_API_ACCOUNTS` does not list or lists as
-`access-review`, which reads no token back, an account bound twice, and an API account named twice
-for one account.
+a Dispatch and the Envoy listener its sessions call each introspect them.
+
+The word `nats` among an entry's accounts names this broker's own NATS auth service, which reads
+a session's token as the reader `nats:auth`. A session whose token's entry leaves `nats` out is
+refused at the hub, and the broker logs the same WARN line with `nats:auth` as the account; one
+whose entry names `nats` is admitted as before. So a deployment whose sessions connect to this
+broker's hub lists `nats` in its entries, and one whose sessions must not, a test deployment
+beside production's hub, leaves it out:
+
+```sh
+BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:example-ns:example-worker=system:serviceaccount:example-ns:example-dispatch,system:serviceaccount:example-ns:example-listener,nats system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
+```
+
+An entry the setting does not name mints tokens every listed caller and the NATS auth service read
+back, as before. A token records its binding when it is minted, so a change reaches the tokens
+minted after it, and a broker of an earlier build neither records nor checks one: the binding holds
+once every replica runs this release. The boot logs `introspection bindings` with the number of
+bound entries, and one `introspection binding` line for each, `nats` spelled as written. It refuses
+to start, naming the entry, on an entry of another form, an account no exchange entry lists, an API
+account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which reads no token back,
+`nats` on a broker that runs no NATS auth service (`BROKER_NATS_URLS` unset), an account bound
+twice, and an API account, or `nats`, named twice for one account.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
