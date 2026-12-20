@@ -980,7 +980,9 @@ export const HANDOFF_PHASE_RULE_WORDS =
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-function isJsonObjectText(text: string): boolean {
+/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
+ *  the Legion daemon's completion `report` refuse any other text. */
+export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
@@ -4249,6 +4251,9 @@ export const dispatchToolSpecs = [
       "answered and each model with its calls and its share of the step's calls in whole " +
       "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
+      "A run whose record names the role profile its agent's launch ran then prints " +
+      "`profile <profile>`, and one whose record names the pull request the run worked on then " +
+      "prints `pr <owner>/<name>#<number>`. " +
       "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
       "task's head was at when it started and when it ended, each its first 10 characters, or - " +
       "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +
