@@ -191,9 +191,10 @@ func HoldsSeed(text string) bool {
 	return holdsSeed(text, &work)
 }
 
-// holdsSeed is HoldsSeed, adding to *work each byte its scans and decodings read and each letter
-// its checksums read, so that a test can bound the growth of that count with the input's length
-// (TestHoldsSeedCostIsLinear), which no machine's speed or load changes.
+// holdsSeed is HoldsSeed, adding to *work the steps of its scans (seedInRuns), their checksums
+// (checksumHolds) and its decodings (percentDecoded), so that a test can bound the growth of that
+// count with the input's length (TestHoldsSeedCostIsLinear), which no machine's speed or load
+// changes.
 func holdsSeed(text string, work *uint64) bool {
 	for decodes := 0; ; decodes++ {
 		if seedInRuns(text, work) {
@@ -211,8 +212,8 @@ func holdsSeed(text string, work *uint64) bool {
 }
 
 // seedInRuns reports whether a window of seedTextLength or pqSeedTextLength letters of a base32 run
-// of text, read as HoldsSeed says, is an nkey seed, adding to *work each byte it reads and each
-// letter its checksums read.
+// of text, read as HoldsSeed says, is an nkey seed, adding to *work one for each byte it reads,
+// one step of its loop each, and the steps of its checksums.
 func seedInRuns(text string, work *uint64) bool {
 	// The run's letters, uppercase, the last pqSeedTextLength of them ending at n. When it fills,
 	// the last pqSeedTextLength-1 move to its start, so each letter is copied at most once more.
@@ -260,7 +261,7 @@ func seedInRuns(text string, work *uint64) bool {
 // nkeys v0.5.1 also requires those two masked bits and the last two bits to be zero (strkey.go
 // decode and decodeSeedRaw), so it refuses a third letter 'B' to 'D' and a last letter other than
 // the canonical one, which nkeys v0.4 reads as the same seed: windowIsSeed does not ask it. Its
-// checksum adds to *work each letter it reads.
+// checksum adds its steps to *work.
 func windowIsSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] < 'A' || window[2] > 'D' {
@@ -275,7 +276,7 @@ func windowIsSeed(window []byte, work *uint64) bool {
 // the algorithm's letter and an 'A' its zero bits spell, and the checksum over the 36 bytes before
 // it. Only a window that meets those is decoded by nkeys, which also holds the algorithm to one
 // its type may take; nkeys v0.5 is the oldest reader of such a seed, and it reads only the
-// canonical spelling. Its checksum adds to *work each letter it reads.
+// canonical spelling. Its checksum adds its steps to *work.
 func windowIsPQSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] != 'P' || window[3] != 'Q' || window[5] != 'A' || !checksumHolds(window, 36*8, work) {
@@ -298,8 +299,8 @@ var crcTable = [32]uint16{
 // checksumHolds reports whether the CRC-16/XMODEM of window's first checked bits, as base32 spells
 // them, five bits a letter, most significant first, equals the 16 bits after them read as nkeys
 // writes it, little-endian (nkeys v0.4.15 strkey.go:132-152). It reads the letters themselves,
-// without decoding the window or allocating, and adds to *work each letter it reads: one for each
-// whole letter and one for each bit it reads alone.
+// without decoding the window or allocating, and adds to *work one for each step of its loops:
+// each whole letter it reads, and each bit it reads alone.
 func checksumHolds(window []byte, checked int, work *uint64) bool {
 	var crc uint16
 	var read uint64
@@ -336,7 +337,8 @@ func base32Value(c byte) byte {
 
 // percentDecoded decodes each %XX in text, keeping every other byte, a % that encodes nothing
 // included, and reports whether it decoded any. It copies text only when it does. It adds to
-// *work each byte it reads.
+// *work one for each step of its loops: each position its search for the first %XX looks at, and
+// each byte or %XX its copy writes.
 func percentDecoded(text string, work *uint64) (string, bool) {
 	var read uint64
 	first := -1

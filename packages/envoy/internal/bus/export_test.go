@@ -227,8 +227,8 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	return c.connEvents, c.hookedEvents
 }
 
-// HoldsSeedWork is HoldsSeed's answer for text, and the work it did: each byte its scans and
-// decodings read and each letter its checksums read (holdsSeed), counted for this call alone.
+// HoldsSeedWork is HoldsSeed's answer for text, and the work it did: the steps of its scans,
+// their checksums and its decodings (holdsSeed), counted for this call alone.
 func HoldsSeedWork(text string) (found bool, work uint64) {
 	found = holdsSeed(text, &work)
 	return found, work
