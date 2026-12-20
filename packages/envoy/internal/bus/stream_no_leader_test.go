@@ -334,3 +334,58 @@ func TestAStartWhoseMigrationPurgeMeetsNoLeaderRetriesIt(t *testing.T) {
 		t.Fatal("the start returned nil without an error")
 	}
 }
+
+// A create-only open must not say another client created the bucket when its own first create
+// landed but a member answered 10008. The relay redirects that create to a responder which sends
+// the original request to the cluster, waits for it to create the stream, and answers 10008.
+// The next create finds that stream and the error must say this call may have made it.
+func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	subject := createSubject(SessionBucket)
+	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), subject)
+	conn := testnats.Connect(t, relay.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetStreamOn(conn, RequestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
+	responder := testnats.Connect(t, cluster.URL())
+	t.Cleanup(responder.Close)
+	const redirected = "test.create-answered-no-leader"
+	first := make(chan error, 1)
+	ctx := testnats.Context(t)
+	sub, err := responder.Subscribe(redirected, func(msg *nats.Msg) {
+		answer, requestErr := responder.RequestWithContext(ctx, subject, msg.Data)
+		if requestErr == nil {
+			var result struct {
+				DidCreate bool `json:"did_create"`
+			}
+			requestErr = json.Unmarshal(answer.Data, &result)
+			if requestErr == nil && !result.DidCreate {
+				requestErr = errors.New("the first create did not confirm creation")
+			}
+		}
+		first <- requestErr
+		_ = msg.Respond(noLeaderReply("create"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	relay.Misdirect(0, 1, redirected)
+	_, err = CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 3)
+	if firstErr := testwait.Receive(t, "the first create to land before the 10008 answer", first); firstErr != nil {
+		t.Fatalf("control: first create: %v", firstErr)
+	}
+	if !errors.Is(err, ErrBucketExists) || !errors.Is(err, ErrStreamCreateSent) {
+		t.Fatalf("create after 10008 = %v, want ErrBucketExists marked ErrStreamCreateSent", err)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want the redirected create and the retry", sends)
+	}
+}
