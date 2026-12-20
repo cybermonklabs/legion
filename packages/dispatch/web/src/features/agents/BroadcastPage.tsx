@@ -112,7 +112,6 @@ function BroadcastRecipientRow({
   // (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), so early is safe.
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
-  const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
@@ -140,9 +139,7 @@ function BroadcastRecipientRow({
         // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
         // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
         <DeliveryRetry
-          canAside={capabilities?.includes("aside") !== false}
-          canBtw={capabilities?.includes("btw") !== false}
-          canSteer={capabilities?.includes("steer") !== false}
+          capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}
           onRetry={retry.mutate}
           retrying={retry.isPending}
