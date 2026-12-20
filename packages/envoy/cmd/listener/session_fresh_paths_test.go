@@ -243,27 +243,31 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if line != waits {
 		t.Fatalf("the relay's last floor write that lost its connection ended with %q, want it to wait for the connection:\n%s", line, rig.harness.logs.String())
 	}
-	reads := make(chan *natsgo.Msg, 16)
-	if _, err := admin.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket, reads); err != nil {
-		t.Fatal(err)
+	// The read and the frame are read as one ordered stream: both subjects deliver into one channel
+	// on one connection, which nats.go fills from its read loop in the order the server sent them
+	// (processMsg), so the first value is the first of the two the relay sent. Two subscriptions
+	// read apart cannot tell that order: a check of the read that finds none, followed by a wait on
+	// the frame, reports the frame first whenever both arrive while that wait runs, however the
+	// relay ordered them. The relay sends them in one goroutine on one connection, the read of the
+	// selection bucket its write begins with before the frame its pull after that write publishes
+	// (sessionRelays.relayNATS, sessionRelays.sendFrame), and on a loaded machine both can land
+	// within a millisecond of each other.
+	readSubject := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	frameSubject := bus.DeliverSubject(sessionID)
+	ordered := make(chan *natsgo.Msg, 64)
+	for _, subject := range []string{readSubject, frameSubject} {
+		if _, err := admin.ChanSubscribe(subject, ordered); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := admin.FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
 	hold.Restore()
-	again := testwait.Until(t, "the relay's read of the selection bucket that its write made again begins with, or its frame of the second message", func() (string, bool) {
-		select {
-		case <-reads:
-			return "read", true
-		default:
-		}
-		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
-		}
-		return "", false
-	})
-	if again != "read" {
-		t.Fatalf("once the connection was back the relay sent a %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s", again, rig.harness.logs.String())
+	earliest := testwait.Receive(t, "the relay's read of the selection bucket that its write made again begins with, or its frame of the second message", ordered)
+	if earliest.Subject != readSubject {
+		t.Fatalf("once the connection was back the relay sent a frame of seq %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s",
+			earliest.Header.Get(relayHeaderStreamSeq), rig.harness.logs.String())
 	}
 	var record consumernames.Record
 	testwait.Until(t, "the session's record to hold the relay's last floor once the connection was back", func() (string, bool) {
