@@ -498,8 +498,9 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 // whose counts' file is missing, so that such a kill cannot be ruled out. In each, a failed test
 // //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown, for the group
 // and for #8 alone, so no member leaves. The controls, a compile error with its log line, with
-// the counts unchanged or with one of them unread and the other unchanged, name #7 and #8, and the
-// file records an unread count as null, never as 0.
+// the counts unchanged or with one of them unread and the other unchanged, and two failed tests
+// beside a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and
+// #8, and the file records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -586,6 +587,10 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		{name: "control: the action's own error", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`, kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "control: the machine's count unchanged, the job cgroup's unread", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
 			oom: `{"vmstat":{"before":3,"after":3},"cgroup":{"before":null,"after":null}}`, kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":0,"cgroup":null}`},
+		{name: "control: a kill beside failed tests alone", oom: `{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":0}}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":1,"cgroup":0}`},
+		{name: "control: the counts unread beside failed tests alone", oom: `{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":null,"cgroup":null}`},
 	}
 	members := []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"b/BUILD.bazel"}}}
 	for _, tc := range paths {
