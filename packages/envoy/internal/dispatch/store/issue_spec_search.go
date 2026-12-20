@@ -76,19 +76,20 @@ const owedIssueSearchClaim = `
 const issueSearchRowsTake = `select key from issues where key = any($1::text[]) for no key update skip locked`
 
 // issueSearchWholeRewrite writes each issue's vector whole from its newest spec, the write a spec
-// version made in its own transaction before 20261220105300, where it differs.
+// version made in its own transaction before 20261220105300; as that write did, it writes an
+// unchanged vector too, which queues the issue's search table row for the spec's new text.
 const issueSearchWholeRewrite = `
 	update issues i set search = v.search
 	from (select key, issue_search_vector(key, title, issue_embedding_spec(key)) as search
 	      from issues where key = any($1::text[])) v
-	where i.key = v.key and i.search is distinct from v.search`
+	where i.key = v.key`
 
-// issueSpecRowsWrite writes each issue's spec row from its newest spec.
+// issueSpecRowsWrite writes each issue's spec row from its newest spec, an unchanged one too, so its
+// trigger queues the issue's search table row for the spec's new text after the cutover.
 const issueSpecRowsWrite = `
 	insert into issue_spec_search (issue_key, search)
 	select k, issue_spec_vector(issue_embedding_spec(k)) from unnest($1::text[]) k
-	on conflict (issue_key) do update set search = excluded.search
-	where issue_spec_search.search is distinct from excluded.search`
+	on conflict (issue_key) do update set search = excluded.search`
 
 // issueSearchSettle, after the cutover, makes each issue row with a spec row what the issues
 // trigger writes: the head where the spec row holds a vector and the row is still whole, the whole

@@ -191,9 +191,11 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // spec, and a project's specs are long. The per-term join does its work inside the index and is
 // bounded by the picker's own relatedMatchBudget.
 //
-// A term that matches both a candidate's title and its spec counts once: the two arms are joined
-// with `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a function of
-// the lexeme.
+// A term that matches both a candidate's title and its spec counts once: the arms are joined with
+// `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a function of the
+// lexeme. The issue's own vector holds its spec too until the issue spec table's narrowing makes it
+// the key and the title alone (migration 20261220105300); the spec row's arm reads only an issue
+// whose own row is narrowed, so a whole row answers alone, as issue_search_effective does.
 //
 // A candidate's snippet is its title as written, with a word marked where its lexemes, or the
 // lexemes of one of its parts, are among the terms the check matched against that candidate: the
@@ -216,6 +218,13 @@ hits as (
     from term_weights w
     join issues i on i.search @@ w.tq
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+  union
+  select i.key, w.lexeme, w.idf
+    from term_weights w
+    join issue_spec_search s on s.search @@ w.tq
+    join issues i on i.key = s.issue_key
+   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+     and not issue_search_whole(i.search)
   union
   select i.key, w.lexeme, w.idf
     from term_weights w

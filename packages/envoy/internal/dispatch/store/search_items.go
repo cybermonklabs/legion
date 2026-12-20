@@ -156,8 +156,8 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       coalesce(issue_search_effective(i.search, s.search), ''::tsvector)::text
+		  from issues i left join issue_spec_search s on s.issue_key = i.key`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 		sized: `

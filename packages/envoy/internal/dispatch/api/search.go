@@ -261,22 +261,35 @@ const (
 )
 
 // buildSearchKeywordLegs emits only the arms admitted by kinds for the given project and date scope.
+// An issue arm matches and ranks the issue's effective vector (issue_search_effective, migration
+// 20261220105300): its own row, or once that row holds the key and the title alone, the row joined
+// with its spec row. Its candidates come from both GINs, the spec row's only for an issue whose own
+// row is narrowed; for the related check's query, an OR of single lexemes (relatedTerms.TSQuery),
+// the union of the two matches is the match of the joined vector.
 func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
+         false as own, ` + rank("e.search") + ` as r
+    from q, issues i
+    left join issue_spec_search s on s.issue_key = i.key
+    cross join lateral (select issue_search_effective(i.search, s.search) as search) e
+   where i.key in (select h.key from issues h where h.search @@ q.tsq
+                   union
+                   select hs.issue_key from issue_spec_search hs join issues h on h.key = hs.issue_key
+                    where hs.search @@ q.tsq and not issue_search_whole(h.search))
+     and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ` + rank("i.search") + `
+         true, ` + rank("e.search") + `
     from q, unnest(q.own_keys) as named(key), issues i
+    left join issue_spec_search s on s.issue_key = i.key
+    cross join lateral (select issue_search_effective(i.search, s.search) as search) e
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
 	document := searchDocumentKeywordLegIn(rank, projects, window)
