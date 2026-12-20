@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A search at a past time (`as_of`) now holds its transaction's settings and its read of the
+  embeddings `project_key` fill's progress to the whole bound of a search at a past time (15 s),
+  and sets the statement's own share of that bound right before the statement. Before, the meaning
+  statement's share (9 s) was set first, so it also bounded each of those settings, which a search
+  at a cut sends one at a time, and that read, and a loaded server could end one of them. The
+  search then answered by keywords, marked `meaning_timeout`, without running its meaning
+  statement, or, when the read was the one ended, ran the meaning statement that reads every
+  project's windows in place of the one scoped to its project. A search at a past time sends one
+  more statement for this. A search of the present is unchanged.
+time: 2026-12-20T05:15:32Z
+custom:
+  Issue: INFRA-8087

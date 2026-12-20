@@ -809,8 +809,8 @@ var searchMeaningBoundAtACutSetting = store.StatementTimeoutSetting(9 * time.Sec
 // apart is how the code under test sent the settings. With apart false they must all be in one
 // `set local` statement, separated by "; ", as beginSearchScan sends its settings at the present
 // in one Exec. With apart true each may be in a statement of its own between the begin and the
-// statement, as beginSearchScan sends them at a cut, where the store refuses a list of
-// statements. With one setting the two are the same.
+// statement, as a search at a cut sends them (beginSearchScan, boundStatementAtACut), where the
+// store refuses a list of statements. With one setting the two are the same.
 func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
@@ -848,6 +848,17 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+// statementBefore is the statement the backend of seen[at] ran right before it, or "" where it
+// ran none.
+func statementBefore(seen []backendStatement, at int) string {
+	for earlier := at - 1; earlier >= 0; earlier-- {
+		if seen[earlier].pid == seen[at].pid {
+			return seen[earlier].sql
+		}
+	}
+	return ""
 }
 
 // refusingQueryEmbedder is fakeEmbedder with one query it answers no embedding for, as a model
@@ -1240,8 +1251,11 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
 // (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
 // the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
-// there: a scan whose settings went in one Exec would fail to begin here. Each scan is begun on a
-// context that carries a cut, and the bound and the check are read with `show` inside it, the
+// there: a scan whose settings went in one Exec would fail to begin here. The bound the scan sets
+// ahead of them there is the whole bound at a cut, 15 s, and the search sets its statement's own
+// right before the statement (boundStatementAtACut), so a share shorter than the whole bounds no
+// setting. Each scan is begun on a context that carries a cut, and the bound and the check are
+// read with `show` inside it, once the scan has begun and once the statement's bound is set, the
 // meaning scan's two index settings with them, and the server's own defaults on the pool after
 // it: every setting is local to the transaction.
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
@@ -1257,19 +1271,20 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	cutSearch := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
 		versions: &store.TextVersions{Cut: cut.Time()}}
 	served := directServer(deps)
+	meaningBound, _ := served.searchBounds(atCut)
 	for _, scan := range []struct {
 		name    string
 		begin   func(context.Context) (pgx.Tx, error)
+		timeout time.Duration
 		bound   string
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
 			return served.beginKeywordRead(ctx, cutSearch, searchStatementBound)
-		}, "15s", false},
+		}, searchStatementBound, "15s", false},
 		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
-			bound, _ := served.searchBounds(ctx)
-			return served.beginMeaningRead(ctx, cutSearch, bound)
-		}, "9s", true},
+			return served.beginMeaningRead(ctx, cutSearch, meaningBound)
+		}, meaningBound, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)
@@ -1277,6 +1292,13 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 				t.Fatalf("begin the %s scan at a cut: %v", scan.name, err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
+			if timeout, check := showSearchScanSettings(t, tx, "once the "+scan.name+" scan at a cut has begun"); timeout != "15s" || check != "1s" {
+				t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q once the %s scan at a cut has begun, "+
+					"want the whole bound at a cut, 15s, which the scan's settings run under, and 1s", timeout, check, scan.name)
+			}
+			if err := boundStatementAtACut(atCut, tx, scan.timeout); err != nil {
+				t.Fatalf("bound the %s statement at a cut: %v", scan.name, err)
+			}
 			if timeout, check := showSearchScanSettings(t, tx, "inside the "+scan.name+" scan at a cut"); timeout != scan.bound || check != "1s" {
 				t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q in the %s statement's "+
 					"transaction at a cut, want %s and 1s", timeout, check, scan.name, scan.bound)
@@ -1593,7 +1615,9 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // as TestEverySearchStatementRunsInsideItsBoundedTransaction holds it over search's own: each text,
 // for each of the 32 sets of kinds and for a search that ranks first and one that reads whole,
 // runs inside a transaction that, after its begin, ran both its bound and the 1 s check that the
-// client is still connected. The bound is the server's 15 s for a keyword statement, and 9 s for
+// client is still connected, and whose statement right before it on its backend is its bound
+// (boundStatementAtACut, statementBefore), so no setting and no read of the fill's progress before
+// it runs under that bound. The bound is the server's 15 s for a keyword statement, and 9 s for
 // a meaning statement, which leaves the keyword statement its meaning timeout falls back to the
 // other 6 s (searchBoundsAtACut). At a cut beginSearchScan sends each setting in an
 // Exec of its own, so the two are read across the setting statements after the begin
@@ -1769,6 +1793,8 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 				ran[name]++
 				if why := unboundedBecause(seen, at, true, text.bound, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
+				} else if before := statementBefore(seen, at); before != text.bound {
+					t.Errorf("%s, run %d of this search: its backend ran %q right before it, want its bound %q", name, ran[name], before, text.bound)
 				} else {
 					covered[name] = true
 				}
@@ -1934,10 +1960,12 @@ func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int 
 
 // searchTimeoutBefore is the statement_timeout the transaction of the statement whose start is at
 // position at of events ran under: the newest setting (store.StatementTimeoutSetting) its own
-// backend started before it and after that transaction's begin, which beginSearchScan sends after
-// each begin, alone at a cut and first of a list at the present. False where that transaction set
-// none: the walk stops at the begin, as unboundedBecause's does, so a transaction that set no
-// bound does not read the bound an earlier transaction on the same backend set.
+// backend started before it and after that transaction's begin: first of the list beginSearchScan
+// sends after each begin at the present, and at a cut the one boundStatementAtACut sends right
+// before the statement, after the whole bound at a cut that beginSearchScan sends first. False
+// where that transaction set none: the walk stops at the begin, as unboundedBecause's does, so a
+// transaction that set no bound does not read the bound an earlier transaction on the same backend
+// set.
 func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, bool) {
 	const setting = "set local statement_timeout = "
 	for earlier := at - 1; earlier >= 0; earlier-- {

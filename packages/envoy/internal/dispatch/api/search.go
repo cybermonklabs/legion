@@ -1140,7 +1140,9 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 
 // searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
-// server's bound, ahead of the list (searchScanSettings), and the list holds the rest:
+// server's bound, ahead of the list (searchScanSettings), and the list holds the rest; at a cut
+// that bound is the whole bound at a cut (cutBound), and the search sets its statement's own share
+// right before the statement (boundStatementAtACut):
 //
 //   - statement_timeout: the only bound the server itself holds on a meaning query,
 //     searchStatementBound, and at a cut the meaning share of it (searchBoundsAtACut). The
@@ -1247,14 +1249,22 @@ const searchTimeoutFallbackBudget = time.Second
 // beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
 const searchKeywordBudgetAtACut = 6 * time.Second
 
-// searchBoundsAtACut splits s's whole bound at a cut (server.cutStatementBound, or statementBound
-// when unset) between its meaning statement and the keyword statement its timeout falls back to.
+// cutBound is s's whole bound on a search at a cut: server.cutStatementBound, or statementBound
+// when unset. searchBoundsAtACut splits it between a search's two statements, and beginSearchScan
+// holds every statement of a transaction at a cut to it until the search sets its statement's own
+// share (boundStatementAtACut).
+func (s *server) cutBound() time.Duration {
+	return cmp.Or(s.cutStatementBound, s.statementBound())
+}
+
+// searchBoundsAtACut splits s's whole bound at a cut (cutBound) between its meaning statement and
+// the keyword statement its timeout falls back to.
 // The keyword statement keeps s's budget at a cut, searchKeywordBudgetAtACut unless a test set its
 // own (server.searchCutKeywordBudget), and the meaning statement has the rest, so the two statements
 // together stay within the bound. A bound no longer than the keyword budget, which only a test
 // sets, is split in half so both statements keep a share.
 func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
-	bound := cmp.Or(s.cutStatementBound, s.statementBound())
+	bound := s.cutBound()
 	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1431,10 +1441,14 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // of them failed; Postgres's own message still does, since it quotes the parameter it refused.
 //
 // At a cut the store refuses a list of statements, since the simple protocol would run every
-// statement after the first unbound (asof.Bind), so each setting goes in an Exec of its own: a
-// search at a cut runs under the bound its caller passes, a meaning statement under its share of
-// searchStatementBound (searchBounds), and the same connection check as a search of the present,
-// and pays one round trip for each setting.
+// statement after the first unbound (asof.Bind), so each setting goes in an Exec of its own, with
+// the same connection check as a search of the present, and each pays a round trip. The bound ahead
+// of them there is the whole bound at a cut (cutBound), not the bound the caller passes: the
+// search sets that one, a meaning statement's share of the whole (searchBounds), right before its
+// one statement (boundStatementAtACut). So the share bounds that statement alone, and not these
+// settings or the fill-progress read (embeddingProjectKeysFilled) before it, which a loaded server
+// can hold past a share as short as a test's 100 ms, while every statement still runs under a
+// bound the server holds.
 //
 // A search of the present runs three statements in this transaction, the bm25 read (readBM25), the
 // capped count (countBM25) and the statement that ranks the page from their answers, so the
@@ -1450,13 +1464,12 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // cut runs one statement and keeps the default isolation, read only as the store opens every
 // transaction at a cut.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
-	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		tx, err := s.deps.Store.Pool.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for _, setting := range settings {
+		for _, setting := range searchScanSettings(scan, s.cutBound()) {
 			if _, err := tx.Exec(ctx, setting); err != nil {
 				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return nil, err
@@ -1468,11 +1481,23 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
+	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(scan, bound), "; ")); err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		return nil, err
 	}
 	return tx, nil
+}
+
+// boundStatementAtACut sets bound, the statement's own bound at a cut (a meaning statement's share
+// of the whole, searchBounds), on tx, a transaction beginSearchScan opened at a cut under the whole
+// bound (cutBound), right before the one statement the search runs in it (runKeywordSearch,
+// runMeaningSearch). At the present beginSearchScan has set bound already, and this sends nothing.
+func boundStatementAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil
+	}
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound))
+	return err
 }
 
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
@@ -3265,6 +3290,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
+	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3395,6 +3423,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
+	}
+	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
