@@ -1079,6 +1079,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		if err := json.Unmarshal(reviewDecision, &pr.ReviewDecision); err != nil {
 			return nil, fmt.Errorf("decode the review decision: %w", err)
 		}
+		readStoredDecision(pr.ReviewDecision)
 	}
 	return &scanned, nil
 }

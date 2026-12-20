@@ -330,8 +330,8 @@ func scanListedPhase(row scanner) (PhaseRow, error) {
 	return phase, nil
 }
 
-// decodeDecision is a phases row's decision column as the row holds it: nil for a null column,
-// which is a row no review has decided.
+// decodeDecision is a phases row's decision column as the record reads it (readStoredDecision):
+// nil for a null column, which is a row no review has decided.
 func decodeDecision(column []byte) (*ReviewDecision, error) {
 	if column == nil {
 		return nil, nil
@@ -340,5 +340,6 @@ func decodeDecision(column []byte) (*ReviewDecision, error) {
 	if err := json.Unmarshal(column, decision); err != nil {
 		return nil, fmt.Errorf("decode the review decision: %w", err)
 	}
+	readStoredDecision(decision)
 	return decision, nil
 }

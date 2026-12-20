@@ -2320,8 +2320,9 @@ These arrive as messages on the Dispatch issue:
   decides nothing: the daemon logs `workflow: a review decides nothing: a person's approval names no
   commit: its webhook carried no commit_id, so it approves no head`, and where the reviewer completes
   the round after it, the stuck notice names that approval as set aside. A person's approval of the
-  head, with its `commit_id`, or the reviewer's own review
-  then ends the round. A person's
+  head, with its `commit_id`, or the reviewer's own review then ends the round. Such an approval that
+  an earlier release already stored as a round's decision reads the same way, as set aside, so its
+  round no longer waits quietly after the reviewer completes. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends

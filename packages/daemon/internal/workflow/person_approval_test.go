@@ -355,9 +355,10 @@ func TestTheReviewersOwnApprovalWithNoCommitIDDecidesOnTheDaemonsRecord(t *testi
 }
 
 // A person's approval that names no commit decides nothing on a linked pull request either: the
-// linked pull request keeps the approval's refusal as its own decision, the reviewer's completion
-// leaves the round stuck with one notice that names that pull request and the approval set aside,
-// and a person's approval of the linked head, its commit_id given, then ends the round.
+// linked pull request keeps the approval's refusal as its own decision, written so in its row and
+// not as an approval the record reads as a refusal, the reviewer's completion leaves the round
+// stuck with one notice that names that pull request and the approval set aside, and a person's
+// approval of the linked head, its commit_id given, then ends the round.
 func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply, root := reviewingWithLink(t)
@@ -369,6 +370,14 @@ func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *
 	if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
 		pr.ReviewDecision.Head != "" || pr.ReviewDecision.Person || !strings.Contains(pr.ReviewDecision.Refused, "a person's approval names no commit") {
 		t.Errorf("%s = %+v, want no decision and the approval's refusal", linkedPR, pr)
+	}
+	var cell string
+	if err := pool.QueryRow(t.Context(), `select coalesce(review_decision::text, '') from pull_requests where lower(repo) = lower($1) and number = $2`,
+		deployLink.Repo, deployLink.Number).Scan(&cell); err != nil {
+		t.Fatalf("read %s's stored decision: %v", linkedPR, err)
+	}
+	if strings.Contains(cell, `"approved"`) || !strings.Contains(cell, "a person's approval names no commit") {
+		t.Errorf("%s's stored decision = %s, want the approval's refusal and no approval", linkedPR, cell)
 	}
 	mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
 	stillOpen(t, pool, root.Key, phase.Reviewing, "the reviewer's completion with no decision of "+linkedPR)
@@ -382,8 +391,9 @@ func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *
 }
 
 // legacyHeadlessApproval is a person's approval with no commit_id as a release before this one
-// stored it on the round's decision: the cell the engine's review handler wrote, exported byte for
-// byte from a Job that ran that handler (the same cell as legion-v30.25.4's).
+// stored it as the round's decision: approved, at no head, a person's, with the review's body. The
+// test stores that very cell, rather than one built from the Go type, so that it reads what
+// earlier releases left in the database.
 const legacyHeadlessApproval = `{"body": "Approved by an agent on its owner's account.", "state": "approved", "person": true}`
 
 // A person's approval that an earlier release stored at no head decides nothing either: the record

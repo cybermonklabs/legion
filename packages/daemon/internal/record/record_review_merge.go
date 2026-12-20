@@ -67,6 +67,27 @@ type DeferredReviewStuck struct {
 	HandoffVersion int    `json:"handoffVersion"`
 }
 
+// HeadlessApprovalRefused is why a person's approval whose review event named no commit (GitHub's
+// commit_id empty) decides no round: it approves no head. The review handler sets such an approval
+// aside with this reason (workflow's refusesRound), and the record reads one an earlier release
+// stored as that same refusal (readStoredDecision).
+const HeadlessApprovalRefused = "a person's approval names no commit: its webhook carried no commit_id, so it approves no head"
+
+// readStoredDecision is d as the record reads a stored decision, on a reviewer's row and on a linked
+// pull request alike. A person's approval at no head, which a release before the review handler set
+// such approvals aside stored as the round's decision, reads as the refusal that handler writes for
+// it today: no state, no body, no person, and HeadlessApprovalRefused. Held as an approval it never
+// stood, since an approval stands only at the head it names, and it kept the round from reading as
+// undecided, so a reviewer's completion left the round open and told nobody. Every reader of a
+// decision reads it through this record (the engine, the workflow core's load and the state), so
+// they all agree, and the row is written in the new form at its next write. The marks of a stuck
+// round and a deferred notice stay as they are.
+func readStoredDecision(d *ReviewDecision) {
+	if d != nil && d.State == "approved" && d.Head == "" && d.Person {
+		d.State, d.Body, d.Person, d.Refused = "", "", false, HeadlessApprovalRefused
+	}
+}
+
 // StuckTold is one finding a review-stuck notice told for a head (ReviewDecision.ToldStuck): what
 // held the head when GitHub's merge state was beside a hold, or else the state itself.
 type StuckTold struct {

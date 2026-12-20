@@ -1037,11 +1037,12 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 // ends the round only once the reviewer has completed it (reviewRound). A person's approval whose
 // event carried no commit_id names no head, so it approves no code and decides nothing: the
 // round's rules weigh an approval at the head it names (classify.ApprovalStands), and one recorded
-// at no head would hold the round open with no notice.
+// at no head would hold the round open with no notice. The record reads such an approval that an
+// earlier release stored as this same refusal (record.HeadlessApprovalRefused).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
 		if review.CommitID == "" && strings.EqualFold(review.State, "approved") {
-			return RoundRefusal{Reason: "a person's approval names no commit: its webhook carried no commit_id, so it approves no head", Lasts: RefusedAtThisHead}
+			return RoundRefusal{Reason: record.HeadlessApprovalRefused, Lasts: RefusedAtThisHead}
 		}
 		return RoundRefusal{}
 	}
