@@ -25,23 +25,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners is the owner accounts the addressing of every launch of a role names as the ones its
-// own GitHub App is installed on (specs.appOwners, daemon.RepositoriesClause): the owners that App
-// was last read installed on (appauth.Installed: its last gh bundle, or, while none has been
-// built, the boot's proof of its key), which costs the launch no read of its own, less every one
-// a mint of that App left out (appauth.LeftOut) and every login that is no directory's name.
-// Those are the directories the role's container holds under either runtime: a tmux pane holds
-// its own role's bundle, and each role of a Kubernetes issue pod projects its own App's bundle
-// into its own gh volume, so the pod's other App is no part of the answer. The rule is
-// appauth.AddressingDirs for that one App and the zero repository, which also names one directory
-// for each owner a configured rename moved a repository away from; that is no installed owner,
-// so it is never one of these.
+// appOwners is the owner accounts the addressing of every launch of a claim names as the ones its
+// role's own GitHub App is installed on (specs.appOwners, daemon.RepositoriesClause): the owners
+// that App was last read installed on (appauth.Installed: its last gh bundle, or, while none has
+// been built, the boot's proof of its key), which costs the launch no read of its own, less every
+// one a mint of that App left out (appauth.LeftOut), every login that is no directory's name, and
+// every one the claim's container holds no directory for. So it never names an owner the role
+// holds no token for.
+//
+// A tmux pane holds its own role's bundle. A Kubernetes launch that makes the issue's pod projects
+// the App's bundle into the slot's gh volume, while a launch that keeps the pod keeps the slot's
+// projection, fixed when the pod was made, from the App the slot ran as then: pods, where the
+// runtime makes such pods (runtime.IssuePodGitHubOwners), answers it for the claim's issue and
+// slot, and the owners it does not project are left out. A launch that then makes a new pod
+// after all, as a round's replacement does, is named no more than the old pod held. The rule is
+// appauth.AddressingDirs for the role's App and the zero repository, which also names one
+// directory for each owner a configured rename moved a repository away from; that is no
+// installed owner, so it is never one of these.
 //
 // app is the App the claim's role acts as on its issue, which the launch resolved once
 // (resolveClaimRole). A role that acts as no App (app "") holds no bundle, and an App no bundle
-// or proof has read yet has no read to report, so the addressing of either names no owner.
+// or proof has read yet has no read to report, so the addressing of either names no owner. The
+// controller's claim names no issue, and its pod, which no round covers, is replaced at its launch
+// for an owner it lacks (sandbox's movedInPod), so it is named its App's owners.
 func (p plan) appOwners(pods runtime.IssuePodGitHubOwners) func(app appauth.AppRole, c supervise.Claim) []string {
-	return func(app appauth.AppRole, _ supervise.Claim) []string {
+	return func(app appauth.AppRole, c supervise.Claim) []string {
 		if app == "" {
 			return nil
 		}
@@ -49,7 +57,12 @@ func (p plan) appOwners(pods runtime.IssuePodGitHubOwners) func(app appauth.AppR
 		if !read {
 			return nil
 		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, []appauth.AppRole{app}, ghrepo.Repository{})
+		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, app, ghrepo.Repository{})
+		if slot, ok := c.Token.Slot(); ok && pods != nil && c.Issue != "" {
+			if projected, live := pods.SlotGitHubOwners(c.Issue, slot); live {
+				held = slices.DeleteFunc(held, func(dir string) bool { return !slices.Contains(projected, dir) })
+			}
+		}
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }

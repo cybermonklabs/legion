@@ -22,9 +22,10 @@ type DriftKind string
 // and launcher leave a workspace read's merged heads out where the issue's record names a merged
 // head (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two kinds:
 // the drift under which a launch into the pod is refused until a round replaces it, and every
-// other drift of it. A GitHub owner a pod lacks is two kinds too: one the pod's slot's App reaches
-// although the pod was made under the narrowed-github-credentials window, whose gh volumes held
-// only the task's owners, and every other owner the daemon newly serves.
+// other drift of it. A GitHub owner a slot's App reaches and the slot's gh volume lacks is two
+// kinds too: one the slot was never handed — its pod made under the narrowed-github-credentials
+// window, whose gh volumes held only the task's owners, or its role moved to the other App since
+// the pod was made — and an owner its own App was installed on since.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -127,11 +128,12 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
-	{Kind: DriftGhNarrowedOwner, Reason: "A pod made from the narrowed-github-credentials entry up to the " +
-		"installation-wide-github-credentials entry projects a gh directory only for each owner of its task's " +
-		"repositories, and the projection is fixed for the pod's life: a role whose App now reaches another " +
-		"owner holds no token for it, so its reads and pushes of that owner's repositories fail until the " +
-		"pod is replaced."},
+	{Kind: DriftGhNarrowedOwner, Reason: "A slot's gh volume projects the bundle its pod was made with, fixed for " +
+		"the pod's life. A pod made from the narrowed-github-credentials entry up to the " +
+		"installation-wide-github-credentials entry projects a directory only for each owner of its task's " +
+		"repositories, and a slot whose role has moved to the other App projects the bundle of the App it was " +
+		"built with: either way a role whose App reaches an owner the slot was never handed holds no token for " +
+		"it, so its reads and pushes of that owner's repositories fail until the pod is replaced."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

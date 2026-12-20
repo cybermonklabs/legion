@@ -2618,9 +2618,10 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // which its container projects at GHConfigDir.
 //
 // The Secret holds the role's own directories, which its gh volume projects (l.gitHubDirs,
-// gitHubBundles), and the refresher keeps them current (refreshGitHubCredential).
-// Record the launching slot's role and generation. Every other slot's process ended with
-// the old pod, so it has no launch record until it starts.
+// gitHubBundles), and the refresher keeps them current (refreshGitHubCredential), and it records
+// the App whose bundle those directories are (builtAppAnnotation), which the projection stays for
+// the pod's life. Record the launching slot's role and generation. Every other slot's process
+// ended with the old pod, so it has no launch record until it starts.
 func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launch) error {
 	bundles, err := r.gitHubBundles(ctx, l)
 	if err != nil {
@@ -2652,6 +2653,9 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			launched = launchedRecord(l.spec.Generation, l.spec.Role)
 		}
 		meta.Annotations[launchedRoleAnnotation] = launched
+		if bundle.Default != "" {
+			meta.Annotations[builtAppAnnotation] = bundle.Dirs[bundle.Default].App
+		}
 		if err := r.upsertSecret(ctx, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,

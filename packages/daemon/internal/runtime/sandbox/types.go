@@ -490,8 +490,8 @@ type Options struct {
 	// own Apps found GitHub refuses a lease for, which no bundle of those Apps holds and so no pod
 	// of them projects (appauth.LeftOut). A running pod's projection is fixed at the directories of
 	// its creation (manifest's volumes), so an owner directory this answers that the pod's volume
-	// does not name is a pod whose gh lacks it (movedGhDirs, and narrowedGhOwners, which asks it
-	// for one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// does not name is a pod whose gh lacks it (movedGhDirs, and slotGhOwners, which asks it for
+	// one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
 	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found

@@ -487,11 +487,12 @@ func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles
 // driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
 // claim or an issue, in an error.
 //
-// A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
-// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
-// claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
-// gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
-// no read beyond the stored objects, as before.
+// Each role's gh volume is also read against the App of the slot's current role (slotGhOwners),
+// which reads the slot's Secret, the stored claims of the pod's issue once, and a plan where the
+// role is one, only where the volume lacks an owner one of the Apps reaches; a slot that lacks one
+// of its App's owners gives that reading's kind in place of the owner kind its facets read, which
+// compares every slot with the owners all the pod's Apps share. A pod that holds every owner both
+// Apps reach costs no read beyond the stored objects, as before.
 func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
@@ -568,14 +569,14 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
-		if narrowed && !lacked {
-			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+		if !lacked {
+			dirs, kind, lacks, err := r.slotGhOwners(ctx, pod, u.GetUID(), role, narrowed, readHolders)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}
 			if lacks {
 				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
-				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+				facets = append(facets, driftedFacet{kind, dirs})
 			}
 		}
 		for _, facet := range facets {

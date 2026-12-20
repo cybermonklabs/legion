@@ -254,12 +254,12 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 // (appauth.GitHubDirs over the pod's kind's roles, podAppRoles). The project controller's pod
 // runs the review App alone: an owner that App reaches is one its pod must hold a directory
 // for, however the implement App's installation answers, and a controller launched before that
-// owner was served holds no token for it until its pod is replaced. An issue pod is the other
-// case: each role projects its own App's bundle, and the drift check names the directories both
-// Apps would hold for its repository, so an owner either App is refused is no owner to replace
-// the pod for. Were the record read for every App at once, the implement App's refusal would hide
-// the controller's drift for as long as it stood — and in a project with no live issue pod
-// nothing mints for that App to clear it.
+// owner was served holds no token for it until its pod is replaced. An issue pod's slot is read
+// for its own App alone (slotGhOwners): the tester's review App now reaches acme, which its slot,
+// built with that App while GitHub refused it, never projected, and that drains, as a new
+// installation of the slot's own App does, however the implement App answers. Were the record read
+// for every App at once, the implement App's refusal would hide the controller's drift for as long
+// as it stood — and in a project with no live issue pod nothing mints for that App to clear it.
 func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testing.T) {
 	t.Parallel()
 	var implement, review atomic.Bool
@@ -291,8 +291,9 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 	if len(named) != 1 || !strings.Contains(named[0], "acme") {
 		t.Errorf("the controller's pod holds %q, want one reason naming acme: the review App, which is the controller's own, reaches it", named)
 	}
-	if named := ghDriftReasons(t, g, issue, claim.RoleTester); len(named) != 0 {
-		t.Errorf("the issue pod reads %q as drift, want none: the implement App reaches no acme repository, so no pod of both Apps projects acme", named)
+	issueNamed := ghVolumeReasons(driftReasonsOf(t, g, g.r, issue), claim.RoleTester)
+	if len(issueNamed) != 1 || !strings.Contains(issueNamed[0].Text, "acme") || issueNamed.OpensRound() {
+		t.Errorf("the issue pod's tester slot reads %+v, want one draining reason naming acme: its own review App reaches it", issueNamed)
 	}
 }
 

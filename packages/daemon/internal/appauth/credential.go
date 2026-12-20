@@ -417,9 +417,11 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 	return gitHubDirs(served, renames, installed, left, roles, repo, false)
 }
 
-// AddressingDirs also uses the boot's installation proof before the first bundle is built.
-func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository) []string {
-	return gitHubDirs(served, renames, installed, left, roles, repo, true)
+// AddressingDirs is GitHubDirs for the one App a launch's role acts as, which also uses the boot's
+// installation proof of that App's key before the first bundle of it is built: the directories a
+// launch's addressing names its owners against (internal/daemon's plan.appOwners).
+func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, role AppRole, repo ghrepo.Repository) []string {
+	return gitHubDirs(served, renames, installed, left, []AppRole{role}, repo, true)
 }
 
 // gitHubDirs is GitHubDirs and AddressingDirs, which differ only in proofs: whether the boot's

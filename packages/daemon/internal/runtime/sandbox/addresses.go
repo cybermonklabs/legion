@@ -765,77 +765,115 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
-// narrowedGhOwners is role's gh volume of pod read for a pod made under the
-// narrowed-github-credentials window (Contracts.NarrowedGitHub), the issue pod of the Sandbox
-// whose uid is uid: the owner directories the App of the slot's current role reaches now
-// (r.gitHubDirs for that App alone) that the volume projects none of, and whether it lacks any.
-// That daemon's bundles held a directory only for each owner of the claim's repositories, so a
-// directory such a pod lacks is no owner newly served but one its roles were never handed, and the
-// drift is of a kind that breaks (runtime.DriftGhNarrowedOwner): a round replaces the pod, where
-// the owner kind of movedGhDirsOfKind drains. That kind compares every slot with the owners all
-// the pod's Apps share, which hides an owner only the slot's own App reaches; this one compares
-// each slot with its own App's, as each slot projects its own App's bundle.
+// builtAppAnnotation records on a slot's role Secret the GitHub App whose bundle the slot's gh
+// volume projects: the App the slot ran as when its pod was made (writeLauncherSecrets, from the
+// bundle gitHubBundles built for it). The projection is fixed for the pod's life, while the App a
+// slot's agent runs as moves as the agent re-roles (claim.Token's slot), so slotGhOwners reads it
+// to tell an owner the slot's App gained since the pod was made from one the slot was never handed.
+// A Secret written before the record existed carries none.
+const builtAppAnnotation = "legion.dev/github-built-app"
+
+// slotGhOwners is role's gh volume of pod, the issue pod of the Sandbox whose uid is uid, read
+// against the App of the slot's current role: the owner directories that App reaches now
+// (r.gitHubDirs for that App alone) that the volume projects none of, the kind of drift that is,
+// and whether the volume lacks any. Each slot projects the bundle of the App it ran as when its pod
+// was made, so this, and not movedGhDirsOfKind's reading against the owners all the pod's Apps
+// share, which hides an owner only one App reaches, is the reading of an issue pod's slot.
+//
+// The kind says what the lack is. An owner the slot's own App was installed on after the pod was
+// made drains (runtime.DriftGhOwner): every repository the pod works keeps its token. An owner the
+// slot was never handed breaks (runtime.DriftGhNarrowedOwner), since its role's reads and pushes
+// there fail until the pod is replaced: in a pod made under the narrowed-github-credentials window
+// (narrowed, Contracts.NarrowedGitHub), whose bundles held only the claim's owners, and in a slot
+// whose role moved to another App than the one it was built with (builtAppAnnotation), whose
+// projection is the other App's bundle.
 //
 // The slot's role is chosen as its refresh chooses it (refreshGitHubCredential): the launch record
 // on the slot's Secret against the stored claims of the pod's issue (slotAppRole over holders),
 // and that role's App on the issue the Secret records, whose plan can define the role
-// (appauth.RoleApps.Of). A slot whose role names no App (appauth.ErrRoleNotDefined), whose Secret
-// is gone or another Sandbox's, or whose volume holds a layout from before contract 152
-// (movedGhDirsOfKind's two breaking kinds) has no such reason. A read that fails is the error,
-// since nothing then shows the projection is complete. The comparison runs one way, as
-// movedGhDirsOfKind's does.
-func (r *Runtime) narrowedGhOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
-	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
+// (appauth.RoleApps.Of). Those reads are made only where the volume lacks an owner one of the
+// Apps reaches, so a pod that holds every owner both Apps reach costs no read. A slot whose role
+// names no App (appauth.ErrRoleNotDefined), whose Secret is gone or another Sandbox's, or whose
+// volume holds a layout from before contract 152 (movedGhDirsOfKind's two breaking kinds) has no
+// such reason. A read that fails is the error, since nothing then shows the projection is
+// complete. The comparison runs one way, as movedGhDirsOfKind's does.
+func (r *Runtime) slotGhOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
+	holders func() (map[slotKey]slotHolder, error)) (movedAddress, runtime.DriftKind, bool, error) {
 	projected, found := ghProjectionOf(pod, role)
 	if !found || (projected.secret && !projected.pairs) ||
 		slices.ContainsFunc(projected.dirs, func(dir string) bool { return strings.Contains(dir, "/") }) {
-		return movedAddress{}, false, nil
+		return movedAddress{}, "", false, nil
 	}
 	held := slices.Clone(projected.dirs)
 	slices.Sort(held)
 	owned := ghOwnerDirs(held)
+	lacks := func(dir string) bool {
+		_, found := slices.BinarySearch(owned, dir)
+		return !found
+	}
+	repo, _ := fetchRepository(pod)
+	if !slices.ContainsFunc(appauth.Roles, func(app appauth.AppRole) bool {
+		return slices.ContainsFunc(ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app})), lacks)
+	}) {
+		return movedAddress{}, "", false, nil
+	}
 	slot := slotOf(role)
 	reading, cancel := call(ctx)
 	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
 	cancel()
 	switch {
 	case err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
-		return movedAddress{}, false, nil
+		return movedAddress{}, "", false, nil
 	case err != nil:
-		return movedAddress{}, false, fmt.Errorf("read the %s slot's Secret: %w", slot, err)
+		return movedAddress{}, "", false, fmt.Errorf("read the %s slot's Secret: %w", slot, err)
 	case !ownedBySandbox(secret.OwnerReferences, uid):
-		return movedAddress{}, false, nil
+		return movedAddress{}, "", false, nil
 	}
 	stored, err := holders()
 	if err != nil {
-		return movedAddress{}, false, fmt.Errorf("read the stored claims of the %s slot's issue: %w", slot, err)
+		return movedAddress{}, "", false, fmt.Errorf("read the stored claims of the %s slot's issue: %w", slot, err)
 	}
 	current := r.slotAppRole(stored, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
 	app, err := r.roleApps.Of(ctx, secret.Annotations[annotationIssue], current)
 	if errors.Is(err, appauth.ErrRoleNotDefined) {
-		return movedAddress{}, false, nil
+		return movedAddress{}, "", false, nil
 	}
 	if err != nil {
-		return movedAddress{}, false, fmt.Errorf("read the App of the %s slot's role %s: %w", slot, current, err)
+		return movedAddress{}, "", false, fmt.Errorf("read the App of the %s slot's role %s: %w", slot, current, err)
 	}
-	repo, _ := fetchRepository(pod)
 	served := ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
-	lacking := slices.ContainsFunc(served, func(dir string) bool {
-		_, found := slices.BinarySearch(owned, dir)
-		return !found
-	})
-	if !lacking {
-		return movedAddress{}, false, nil
+	if !slices.ContainsFunc(served, lacks) {
+		return movedAddress{}, "", false, nil
 	}
-	return movedAddress{where: roleVolume(claim.SlotVolumeGH, role) + " of a pod made under narrowed-github-credentials, for the " + string(app) + " App,",
-		held: ghDirsName(owned), handed: ghDirsName(served)}, true, nil
+	where, kind := roleVolume(claim.SlotVolumeGH, role), runtime.DriftGhOwner
+	switch built := appauth.AppRole(secret.Annotations[builtAppAnnotation]); {
+	case narrowed:
+		where, kind = where+" of a pod made under narrowed-github-credentials, for the "+string(app)+" App,", runtime.DriftGhNarrowedOwner
+	case built != "" && built != app:
+		where, kind = where+" built for the "+string(built)+" App, now its role's "+string(app)+" App,", runtime.DriftGhNarrowedOwner
+	}
+	return movedAddress{where: where, held: ghDirsName(owned), handed: ghDirsName(served)}, kind, true, nil
 }
 
 var _ runtime.IssuePodGitHubOwners = (*Runtime)(nil)
 
-// SlotGitHubOwners satisfies runtime.IssuePodGitHubOwners. Not read yet.
+// SlotGitHubOwners satisfies runtime.IssuePodGitHubOwners: the owner directories, sorted, that the
+// gh volume of slot projects in the issue's live pod (liveIssuePod, the pod a launch would keep),
+// and true; nil and false where the issue has no Sandbox, no live pod, or a pod built without that
+// slot. A launch that keeps the pod hands its role those directories and no other, which a launch's
+// addressing names (internal/daemon's plan.appOwners). It reads the informers' stores alone.
 func (r *Runtime) SlotGitHubOwners(issue string, slot claim.Agent) ([]string, bool) {
-	return nil, false
+	_, pod, live := r.liveIssuePod(issue)
+	if !live {
+		return nil, false
+	}
+	projected, found := ghProjectionOf(pod, launcherOf(slot))
+	if !found {
+		return nil, false
+	}
+	owners := ghOwnerDirs(projected.dirs)
+	slices.Sort(owners)
+	return owners, true
 }
 
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are

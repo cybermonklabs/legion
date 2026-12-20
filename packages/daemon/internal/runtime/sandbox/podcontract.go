@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -108,7 +109,7 @@ func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 // GitHubNarrowed up to c's GitHubInstallationWide: by a daemon whose role bundles held a gh
 // directory only for each owner of the claim's repositories. Such a pod's gh volumes project those
 // owners alone for its life, so a slot lacking an owner its App reaches now drifts on a kind that
-// breaks (runtime.DriftGhNarrowedOwner, Runtime.narrowedGhOwners) rather than on the owner kind,
+// breaks (runtime.DriftGhNarrowedOwner, Runtime.slotGhOwners) rather than on the owner kind,
 // which drains. A pod with no record, or one that cannot be read, is not read as narrowed: both
 // count below the floor (Below), which already stands above GitHubNarrowed. A zero bound holds no
 // pod in the window.
@@ -250,19 +251,29 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 // launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return PodContract{}, false
-	}
-	u, err := r.storedObject(name)
-	if err != nil || u == nil {
-		return PodContract{}, false
-	}
-	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
-	pod := r.storedPod(name)
-	if liveness := r.podLiveness(pod, u.GetUID(), mode == modeSuspended, storedOwnsKeptVolume(u)); !liveness.live || liveness.stuck {
+	u, pod, live := r.liveIssuePod(issue)
+	if !live {
 		return PodContract{}, false
 	}
 	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
 	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
+}
+
+// liveIssuePod is the issue's stored Sandbox and its pod, and whether that pod is one a launch
+// would keep (IssuePodContract says by which reading). It reads the informers' stores alone.
+func (r *Runtime) liveIssuePod(issue string) (*unstructured.Unstructured, *corev1.Pod, bool) {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil, nil, false
+	}
+	u, err := r.storedObject(name)
+	if err != nil || u == nil {
+		return nil, nil, false
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	pod := r.storedPod(name)
+	if liveness := r.podLiveness(pod, u.GetUID(), mode == modeSuspended, storedOwnsKeptVolume(u)); !liveness.live || liveness.stuck {
+		return nil, nil, false
+	}
+	return u, pod, true
 }

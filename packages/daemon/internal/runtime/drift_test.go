@@ -24,11 +24,12 @@ var (
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks, an exchange identity its roles are still served a credential under and the roles
-// a pod was built without (every role it was built with keeps working in it) drain. The account,
-// the two gh layouts from before contract 152, a GitHub owner a pod made under the
-// narrowed-github-credentials window lacks although its slot's App reaches it, the enrollment, the
-// exchange identity a launch into the pod is refused
+// the slot's own App was installed on since the pod was made, an exchange identity its roles are
+// still served a credential under and the roles a pod was built without (every role it was built
+// with keeps working in it) drain. The account, the two gh layouts from before contract 152, a
+// GitHub owner a slot's App reaches that the slot was never handed (a pod made under the
+// narrowed-github-credentials window, or a slot whose role moved to the other App), the
+// enrollment, the exchange identity a launch into the pod is refused
 // for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
 // a repository the issue's record has left and a pod made below the workspace-merged-heads entry
 // whose issue's record names a merged head break. The roles a pod was built without (a role of
