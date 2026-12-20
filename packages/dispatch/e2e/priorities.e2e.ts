@@ -3629,7 +3629,9 @@ test("a person places an issue under a priority from the issue and takes it off 
 
     // The picker after the chips in the Advances row of the header's Details, as the labels' is
     // after theirs: a tick stages the set and the close writes it.
-    const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
+    const picker = chipsLine(page).getByRole("button", {
+      name: /^(Edit priorities|Add a priority to )/,
+    });
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
       .getByRole("option", { exact: true, name: `#2 ${seed.titles[1]}` });
