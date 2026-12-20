@@ -322,11 +322,11 @@ func checkDeploymentRoleKeys(cfg Config) ([]string, error) {
 // steps this release carries out. The projects are judged in the order of their keys, and a
 // refusal names the key, then gives every reason of both checks. Steps it takes that leave the
 // task with a step of the type implementation that no step attests (plan.Unattested) give one
-// warning line, naming the key and the last step of that type, which boot logs and `legion config
-// check` prints (Config.Warnings): this release takes such steps, so a deployment learns what a
-// release that refuses them would refuse before it does. The line names only a step to add after
-// it, since a task that needs `default` is no fix a list of steps can hold. A refusal gives no
-// warnings.
+// warning line naming the key, which boot logs and `legion config check` prints (Config.Warnings):
+// this release takes such steps, so a deployment learns what a release that refuses them would
+// refuse before it does. The line names only a step to add after the last step of the type
+// implementation, since a task that needs `default` is no fix a list of steps can hold. A refusal
+// gives no warnings.
 func checkDefaultSteps(cfg Config) ([]string, error) {
 	deployment := cfg.Deployment()
 	var warnings []string
@@ -344,15 +344,10 @@ func checkDefaultSteps(cfg Config) ([]string, error) {
 			}
 			return nil, fmt.Errorf("%s.default_steps: %s", field, strings.Join(reasons, " "))
 		}
-		if len(plan.Unattested(task, deployment)) == 0 {
-			continue
+		if len(plan.Unattested(task, deployment)) > 0 {
+			warnings = append(warnings, field+".default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. "+
+				"A later release refuses these default steps.")
 		}
-		roles, last := plan.RolesOf(task, deployment), len(steps)-1
-		for last > 0 && roles[steps[last].Role].Type != plan.TypeImplementation {
-			last--
-		}
-		warnings = append(warnings, fmt.Sprintf("%s.default_steps: no step attests the work of the task default: add a tester or reviewer step after %s at step %d. A later release refuses these default steps.",
-			field, steps[last].Role, last+1))
 	}
 	return warnings, nil
 }

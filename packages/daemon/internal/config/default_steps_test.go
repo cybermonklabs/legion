@@ -144,12 +144,12 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 
 // Default steps that leave the task default with no step that attests its work load, and the
 // loader warns of them (Config.Warnings, which boot logs and `legion config check` prints): one
-// line naming the key, the step to add after its last step of the type implementation, and that a
-// later release refuses them. It names no task that needs default, since a list of steps holds
-// none. The control is Legion's own default steps and implementer then reviewer, each of which
-// loads with no such line.
+// line naming the key, that a tester or reviewer step goes after the last step of the type
+// implementation, and that a later release refuses them. It names no task that needs default,
+// since a list of steps holds none. The control is Legion's own default steps and implementer then
+// reviewer, each of which loads with no such line.
 func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
-	const warned = "projects.ACME.default_steps: no step attests the work of the task default: add a tester or reviewer step after implementer at step 1. " +
+	const warned = "projects.ACME.default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. " +
 		"A later release refuses these default steps."
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
 	if err != nil {

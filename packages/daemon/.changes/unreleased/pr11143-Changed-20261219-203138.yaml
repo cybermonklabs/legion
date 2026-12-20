@@ -24,8 +24,8 @@ body: |-
   `plan_would_refuse`, naming the issue, its run, the document, the version, each such task and the
   reason, the first 20 such tasks named and the rest counted in `left_out`. A project's
   `default_steps` that check nothing, such as `[implementer]`, still load; boot logs, and
-  `legion config check` prints, a warning naming the key and the reason. Legion's own default steps,
-  and `[implementer, reviewer]`, raise none.
+  `legion config check` prints, a warning naming the key and the step to add after the last step of
+  the type implementation. Legion's own default steps, and `[implementer, reviewer]`, raise none.
 
   The sentence that heads the plan guidance in each owner's prompt, which said Legion refuses no
   plan for a step it lacks, now says it refuses a plan for its own rules alone.
