@@ -49,7 +49,7 @@ const (
 	auditRestoreResponseType = "io.nats.jetstream.api.v1.stream_restore_response"
 	// auditNoClient is the client bucket of an advisory with no client: one with no client
 	// object, and one whose client is the server's own JetStream (kind JetStream, no name and
-	// no user), which is what nats-server v2.15.3 sends for a request it makes itself.
+	// no user), which is what nats-server v2.15.4 sends for a request it makes itself.
 	auditNoClient = "no-client"
 	// auditJetStreamKind is the client kind of a request the server makes itself.
 	auditJetStreamKind = "JetStream"
@@ -229,7 +229,7 @@ func ParseAuditAdvisory(wireSubject string, payload []byte, markerToken string, 
 }
 
 // auditRestoreAnswerOperation is the operation of an advisory with no subject. In a cluster,
-// nats-server v2.15.3's stream leader answers a stream restore through processStreamRestore with
+// nats-server v2.15.4's stream leader answers a stream restore through processStreamRestore with
 // an empty subject (server/jetstream_cluster.go), and that answer counts in api.total like any
 // other: the tally files it under STREAM.RESTORE. Any other advisory with no subject is unknown.
 func auditRestoreAnswerOperation(id, response string) (string, error) {

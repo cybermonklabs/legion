@@ -197,7 +197,7 @@ func ParseJszPage(data []byte) (JszPage, error) {
 	return p, nil
 }
 
-// IsTerminalPage is whether the page ends the account pages: v2.15.3 echoes neither offset nor
+// IsTerminalPage is whether the page ends the account pages: v2.15.4 echoes neither offset nor
 // limit, and answers an offset past its last account with a page of no account_details.
 func (p JszPage) IsTerminalPage() bool {
 	return len(p.AccountDetails) == 0

@@ -186,8 +186,8 @@ func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 	t.Parallel()
 	next := strings.ReplaceAll(natsserver.JSApiRequestNextT, "%s", "*")
 	reset := strings.ReplaceAll(natsserver.JSApiConsumerResetT, "%s", "*")
-	// Each subject constant of nats-server's server/jetstream_api.go (v2.15.1, linked here, has the
-	// constants of v2.15.3), with a subject a request sends.
+	// Each subject constant of nats-server's server/jetstream_api.go (v2.15.4, linked here), with a
+	// subject a request sends.
 	rows := []struct {
 		constant, pattern, example, operation string
 		excluded                              bool
@@ -267,7 +267,7 @@ func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 	}
 	for pattern := range committed {
 		if !covered[pattern] {
-			t.Errorf("the committed form %s is no subject constant of nats-server v2.15.3", pattern)
+			t.Errorf("the committed form %s is no subject constant of nats-server v2.15.4", pattern)
 		}
 	}
 
