@@ -97,6 +97,7 @@ with_tools_test(
         "12",
     ],
     data = [
+        "//:bazel_pins",
         "//tests/models:manifest_reads",
         "//tools/models/cmd/models",
     ],
