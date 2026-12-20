@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressClose
+import Cores.Workflow.ProgressReportOpen
 
 /-!
 # The route to `MergeMissingAttestationHead` of a waiting merge task now moves (INFRA-6532)
@@ -169,7 +170,8 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
   intro _ x ⟨hx, hF⟩
   refine three_tasks (P := fun x => Finished x = false → NextMove reaches r0 x) (by decide +kernel)
     (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
-    (fun _ => .report (by decide +kernel) (by decide +kernel) (by decide +kernel)) x hx hF
+    (fun _ => .report (by decide +kernel) (by decide +kernel) (Progress.Close.reportOpen_of_by (by decide +kernel)))
+    x hx hF
 
 /-! ## Fact 1: `t`'s tester passes `w` at `t`'s joined head `h` -/
 

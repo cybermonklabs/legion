@@ -4399,3 +4399,27 @@ func TestLean_Faults_LateReportJoinWait_head_required_cx(t *testing.T) {
 func TestLean_Faults_LateReportJoinWait_refutes(t *testing.T) {
 	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.refutes")
 }
+
+var progressReportOpen = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportOpen",
+	"Workflow.Progress.Close.report_taken_open",
+	"Workflow.Progress.Close.report_open")
+
+func TestLean_Progress_Close_report_taken_open(t *testing.T) {
+	progressReportOpen.Check(t, "Workflow.Progress.Close.report_taken_open")
+}
+
+func TestLean_Progress_Close_report_open(t *testing.T) {
+	progressReportOpen.Check(t, "Workflow.Progress.Close.report_open")
+}
+
+var faultsReportRefusedM3 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReportRefusedM3",
+	"Workflow.Faults.ReportRefusedM3.nextMove_before",
+	"Workflow.Faults.ReportRefusedM3.progressing_before")
+
+func TestLean_Faults_ReportRefusedM3_nextMove_before(t *testing.T) {
+	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.nextMove_before")
+}
+
+func TestLean_Faults_ReportRefusedM3_progressing_before(t *testing.T) {
+	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.progressing_before")
+}

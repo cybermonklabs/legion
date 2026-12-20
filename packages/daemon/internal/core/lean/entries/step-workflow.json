@@ -7817,6 +7817,26 @@
       "name": "Workflow.Faults.LateReportJoinWait.head_required_cx",
       "module": "Cores.Workflow.Faults.LateReportJoinWait",
       "test": "TestLean_Faults_LateReportJoinWait_head_required_cx"
+    },
+    {
+      "name": "Workflow.Progress.Close.report_taken_open",
+      "module": "Cores.Workflow.ProgressReportOpen",
+      "test": "TestLean_Progress_Close_report_taken_open"
+    },
+    {
+      "name": "Workflow.Progress.Close.report_open",
+      "module": "Cores.Workflow.ProgressReportOpen",
+      "test": "TestLean_Progress_Close_report_open"
+    },
+    {
+      "name": "Workflow.Faults.ReportRefusedM3.nextMove_before",
+      "module": "Cores.Workflow.Faults.ReportRefusedM3",
+      "test": "TestLean_Faults_ReportRefusedM3_nextMove_before"
+    },
+    {
+      "name": "Workflow.Faults.ReportRefusedM3.progressing_before",
+      "module": "Cores.Workflow.Faults.ReportRefusedM3",
+      "test": "TestLean_Faults_ReportRefusedM3_progressing_before"
     }
   ],
   "faults": [

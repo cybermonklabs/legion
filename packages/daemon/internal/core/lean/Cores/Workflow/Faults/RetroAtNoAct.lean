@@ -1,4 +1,5 @@
 import Cores.Workflow.RetroStart
+import Cores.Workflow.ProgressReportOpen
 
 /-!
 # The retro beside the merge left open under a task waiting at no act: M3 no longer counts its report (INFRA-6532)
@@ -123,7 +124,8 @@ move. -/
 theorem control (reaches : Notice → Prop) :
     (Idle needTask ∧ ReportOwed atNoAct needTask) ∧ (Idle needTask ∧ ¬ Unstarted needTask ∧ ReportOwed atNoAct needTask) ∧
       NextMove reaches atNoAct needTask :=
-  ⟨by decide +kernel, by decide +kernel, .report (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+  ⟨by decide +kernel, by decide +kernel,
+    .report (by decide +kernel) (by decide +kernel) (Progress.Close.reportOpen_of_by (by decide +kernel))⟩
 
 /-- **`a` still moves, by its need** (M6, `needsWait`): `b` is not done and moves by its report. -/
 theorem moves_by_need (reaches : Notice → Prop) : NextMove reaches atNoAct stoppedTask :=

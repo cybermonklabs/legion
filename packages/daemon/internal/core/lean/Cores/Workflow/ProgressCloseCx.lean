@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressWhole
 import Cores.Workflow.ProgressKept
+import Cores.Workflow.ProgressReportOpen
 
 /-!
 # The close of a fact against progress: a state for each finding `ProgressClose.lean` names (INFRA-6532)
@@ -149,7 +150,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   cases h with
   | owed _ ho => exact hO ho
   | held _ _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
-  | report _ _ hr => exact hR hr
+  | report _ _ hr => exact hR (reportOpen_owed hr)
   | read ha _ =>
     rcases ha with ha | ha
     · exact hnp ha
@@ -277,17 +278,19 @@ theorem cx_mergeAtClosedPull :
       (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The merger's report while the issue holds no pull request is refused** (merger-no-pull-refused, merged into
-`infra-6532/progress-b` at f790b3b4). From `mergeOwed`, which keeps the invariant and where task `m` has M3 (its report
-is owed), the merger's report is refused (`MERGE_NO_PULL_REQUEST`): it writes no row and no task, so `m`'s report stays
+`infra-6532/progress-b` at f790b3b4). From `mergeOwed`, which keeps the invariant and where task `m`'s merger report is
+owed, the merger's report is refused (`MERGE_NO_PULL_REQUEST`): it writes no row and no task, so `m`'s report stays
 owed. At `infra-6532/progress-b` 35ed9316 the copy took it, and the fact's close left `mergeAtRest`; the route is
-planted against that copy in `Faults/MergeAtClosedPull.lean`. -/
+planted against that copy in `Faults/MergeAtClosedPull.lean`. Restated 2026-12-20 (LEGION 11:08:59Z, M3 bound to a
+completion the core takes): its second conjunct was `NextMove (fun _ => True) mergeOwed mergeTask`, by the M3 before
+it, which the bound M3 no longer gives, every completion of the merger being refused: `m` there is the named stall
+`Close.NothingToMerge` (`Witnesses/ReportRefusals.lean`, `NothingToMerge`; `Faults/ReportRefusedM3.lean`). -/
 theorem merger_report_refused :
-    Inv mergeOwed ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
+    Inv mergeOwed ∧ ReportOwed mergeOwed mergeTask ∧
       (step mergeOwed (NewReport 200 mergerReport)).1.rows = [] ∧
       (step mergeOwed (NewReport 200 mergerReport)).1.tasks = mergeOwed.tasks ∧
       (step mergeOwed (NewReport 200 mergerReport)).2.map (·.refuse.code) = ["MERGE_NO_PULL_REQUEST"] :=
-  ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel) (by decide +kernel), by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
+  ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- `mergeOwed` with the issue's own pull request open at `hp`. -/
 def mergeOwedOpen : State :=
@@ -329,7 +332,8 @@ theorem fact_mergeAtClosedPull :
       factOf step mergeOwedOpen clearFact 300 [] [] = pullCleared mergeTaken ∧
       Inv (pullCleared mergeTaken) ∧ ¬ NoMergeAtClosedPull (pullCleared mergeTaken) ∧
       ¬ Progressing (fun _ => True) (pullCleared mergeTaken) := by
-  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel) (by decide +kernel), rfl,
+  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel)
+    (Close.reportOpen_of_by (by decide +kernel)), rfl,
     fun _ h _ => absurd h (by decide +kernel), pullCleared_write, gitHub_clear_refused, by decide +kernel,
     by inv_dec (fun _ => 0), by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
