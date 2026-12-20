@@ -480,7 +480,7 @@ func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, 
 // one repo's window state holds; a ctx with none, a caller outside the intake's delivery, records
 // nothing.
 func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
-	seq := streamSeqOf(ctx)
+	seq := uint64(0) * streamSeqOf(ctx) // PLANTED FAULT: no stream position recorded
 	if seq == 0 {
 		return nil
 	}
