@@ -131,6 +131,27 @@ func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testin
 	}
 }
 
+// A quiet check stamps behind_since with the clock read before the durable: every copy published
+// before it was in the stream when the durable read nothing pending, while one published between
+// the durable read and the second clock read was never seen, and a stamp after it would start the
+// next check's time rule after a copy that may still be lost. Mutant: the quiet stamp takes the
+// second clock read (fails).
+func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
+		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at.Add(-time.Minute)}
+	hub := hubAtClocks{clocks: []time.Time{at, at.Add(3 * time.Second)}, consumer: bus.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}
+	reading, _, err := readCIStream(t.Context(), &hub, "dispatch-ci", func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := findCIGaps(stored, reading, time.Time{})
+	if len(got.gaps) != 0 || !got.position.behindSince.Equal(at) {
+		t.Fatalf("gaps %+v, behind_since %s; want none and the first clock read %s", got.gaps, got.position.behindSince, at)
+	}
+}
+
 // A changed created time records one unknown-size gap from the next sequence, starting at the
 // oldest uncommitted message where that is older than the last applied one: a delete removed every
 // message above the floor. Mutant: the gap starts at the last applied publish time.
