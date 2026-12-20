@@ -68,7 +68,8 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // The drift check names the directories of repo alone (GitHubDirs), and compares one way: a pod
 // that holds more than that is no pod to replace. So a pod made before its claim recorded a
 // repository of a new owner — a pull request opened in another account's repository, a child of
-// the architect's tree on another account — lacks that owner's directory until a new pod replaces
+// the architect's tree on another account, a blocker of the claim's issue in another account's
+// repository — lacks that owner's directory until a new pod replaces
 // it for some other reason, while a repository of an owner it already projects reaches it at the
 // next refresh.
 //
