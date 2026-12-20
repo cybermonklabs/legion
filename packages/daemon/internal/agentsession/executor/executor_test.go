@@ -576,4 +576,13 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	if res := r.result("remote"); res.Status != event.StatusCancelled {
 		t.Fatalf("result %+v, want cancelled", res)
 	}
+	r.log.lease(t, r.sid, 2)
+	run := r.command("cancelled", shellArgs{Command: `touch cancelled-ran`})
+	r.log.cancel(t, r.sid, 1)
+	if err := client.Run(ctx, run); !errors.Is(err, sessionlog.ErrCancelled) {
+		t.Fatalf("a Run of a call whose turn was cancelled answered %v, want ErrCancelled", err)
+	}
+	if fileExists(r.file("cancelled-ran")) || r.record("cancelled") != nil {
+		t.Fatal("a Run of a cancelled turn's call ran its tool or left its record")
+	}
 }
