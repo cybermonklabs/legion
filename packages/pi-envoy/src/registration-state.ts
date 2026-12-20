@@ -706,9 +706,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (!result.claimed && !options.soft) {
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
-      if (!result.claimed && result.conditioned === true) {
-        throw new Error(`role ${role} is held by session ${result.holder}`);
-      }
       if (!result.claimed) {
         // A refusal naming this task's own session id is the standing claim of another process
         // under that id, which the listener grants the moment that process stops renewing it.

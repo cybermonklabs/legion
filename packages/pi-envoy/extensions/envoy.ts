@@ -6867,7 +6867,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // The launch's role is claimed at every pass that registered the session the launch named,
     // below, rather than read as held between two registrations: the launch named this session
     // its holder.
-    const launched = desired === sessionRole && host === sessionRoleSession;
+    const launched =
+      sessionRole !== undefined &&
+      listenerRoleKey(desired) === listenerRoleKey(sessionRole) &&
+      host === sessionRoleSession;
     if (
       !launched &&
       !registrationState.holdIsUnconfirmed() &&
