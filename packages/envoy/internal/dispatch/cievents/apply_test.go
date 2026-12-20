@@ -23,7 +23,8 @@ import (
 // handler exists and never through Default.
 
 // fakeKind is the kind these tests register their handlers on: check_suite, a kind on dispatch-ci's
-// filters (so the intake does not refuse its subject) that the build's own registry does not handle.
+// filters (so the intake does not refuse its subject). Each test applies it through a registry of its
+// own, never the build's (Default), which handles it with CheckSuiteHandler.
 const fakeKind = "check_suite"
 
 // applyEpoch is the stream epoch of every message these tests apply unless a row names another.

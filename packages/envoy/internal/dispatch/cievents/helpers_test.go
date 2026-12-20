@@ -107,27 +107,33 @@ func restAnswer(t *testing.T, body []byte) json.RawMessage {
 // at is the publish time of the stream's message seq, one second a sequence after testStart.
 func at(seq uint64) time.Time { return testStart.Add(time.Duration(seq) * time.Second) }
 
-// delivery is the GitHub-lane copy of body, as the listener publishes it and the intake reads it:
-// GitHub's body whole under the delivery's GUID, on its copy subject (copyTopic), at (testEpoch,
-// seq), published at(seq), its claim the delivery's GUID.
+// delivery is the GitHub-lane copy of the check_run delivery body (deliveryOf).
 func delivery(t *testing.T, body []byte, seq uint64) Message {
+	t.Helper()
+	return deliveryOf(t, contracts.GithubCheckRun, body, seq)
+}
+
+// deliveryOf is the GitHub-lane copy of body, a delivery of event, as the listener publishes it and
+// the intake reads it: GitHub's body whole under the delivery's GUID, on its copy subject
+// (copyTopic), at (testEpoch, seq), published at(seq), its claim the delivery's GUID.
+func deliveryOf(t *testing.T, event string, body []byte, seq uint64) Message {
 	t.Helper()
 	decoded := map[string]any{}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
 	guid := fmt.Sprintf("delivery-%d", seq)
-	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded}, body)
-	envelope.Topic = copyTopic(t, decoded, body)
+	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: guid, Body: decoded}, body)
+	envelope.Topic = copyTopic(t, event, decoded, body)
 	return Message{
-		Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+		Subject: envelope.Topic, Kind: event, StreamEpoch: testEpoch, StreamSeq: seq,
 		PublishedAt: at(seq), ID: guid, Envelope: envelope,
 	}
 }
 
-// copyTopic is the copy subject of the check_run delivery decoded, whose bytes are body: its
+// copyTopic is the copy subject of the delivery of event decoded, whose bytes are body: its
 // repository's owner and name, and its action.
-func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
+func copyTopic(t *testing.T, event string, decoded map[string]any, body []byte) string {
 	t.Helper()
 	repository, _ := decoded["repository"].(map[string]any)
 	fullName, _ := repository["full_name"].(string)
@@ -135,7 +141,7 @@ func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
 	if !ok {
 		t.Fatalf("the delivery names no repository: %s", body)
 	}
-	return CICopySubject(owner, repo, contracts.GithubCheckRun, copyToken(contracts.GithubCheckRun, body))
+	return CICopySubject(owner, repo, event, copyToken(event, body))
 }
 
 // repairOf is the CI-lane message of a repair answer built from in (contracts.GithubCIRepairEnvelope)
@@ -221,19 +227,26 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	return r, true
 }
 
-// markerOf is the marker envelope (contracts.GithubCIMarkerEnvelope) the listener publishes for the
-// delivery body when the lane cannot take it whole, at (testEpoch, seq), published at(seq).
+// markerOf is the marker envelope of the check_run delivery body (markerOfKind).
 func markerOf(t *testing.T, body []byte, seq uint64) Message {
+	t.Helper()
+	return markerOfKind(t, contracts.GithubCheckRun, body, seq)
+}
+
+// markerOfKind is the marker envelope (contracts.GithubCIMarkerEnvelope) the listener publishes for
+// the delivery body of event when the lane cannot take it whole, at (testEpoch, seq), published
+// at(seq).
+func markerOfKind(t *testing.T, event string, body []byte, seq uint64) Message {
 	t.Helper()
 	decoded := map[string]any{}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
 	guid := fmt.Sprintf("delivery-%d", seq)
-	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded},
+	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: guid, Body: decoded},
 		2_000_000, "past the hub's max payload of 1048576 bytes")
-	envelope.Topic = copyTopic(t, decoded, body)
-	return Message{Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+	envelope.Topic = copyTopic(t, event, decoded, body)
+	return Message{Subject: envelope.Topic, Kind: event, StreamEpoch: testEpoch, StreamSeq: seq,
 		PublishedAt: at(seq), ID: guid, Envelope: envelope}
 }
 
