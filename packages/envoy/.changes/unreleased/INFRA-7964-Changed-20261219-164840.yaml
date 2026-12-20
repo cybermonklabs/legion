@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The merge window and the merge bot count an approval as GitHub counts it under rules that
+  neither dismiss an approval on a push nor require an approval of the last push: an approving
+  review that GitHub has not dismissed counts at every later head of its pull request, after an
+  ordinary commit, a merge of the base or of another branch, a merge of three or more parents, or
+  a force push. A code owner's approval counts for that owner's paths at the current head, a
+  standing request for changes still holds the pull request back until its reviewer approves or
+  GitHub dismisses it, and every required check must still pass at the current head. The window no
+  longer asks the conflict worker about approvals: its approval carry, the pass line's carries and
+  carries_unanswered counts, the `approved at <sha7>, carried across merges of <base>` basis, the
+  `the approval carry of #<n>` unread fact and the merge bot's approval-carry left-out fact are
+  gone. An owner's acceptance still carries across merges of the base alone.
+time: 2026-12-19T16:48:40Z
+custom:
+  Issue: INFRA-7964

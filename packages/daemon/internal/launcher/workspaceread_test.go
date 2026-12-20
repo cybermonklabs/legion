@@ -50,22 +50,26 @@ type workspaceReadHelperPlan struct {
 
 // useContainedWorkspaceRead has the launcher's workspace reads of a case run as the pod runs them,
 // in the read's own namespace (workspaceReadInNamespace), with the test binary re-entered as the
-// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it.
-func useContainedWorkspaceRead(t *testing.T) {
+// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it. It answers the
+// TMPDIR each read is given, a scratch directory outside /tmp that the read's namespace leaves as it
+// is, so a case can see what a read leaves there.
+func useContainedWorkspaceRead(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmp := namespaceScratch(t, "")
 	previous := workspaceReadLaunch
 	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
 		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, MergedHeads: mergedHeads, SystemRoot: roleSystemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
-		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body)}, nil
+		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body), "TMPDIR=" + tmp}, nil
 	}
 	t.Cleanup(func() { workspaceReadLaunch = previous })
+	return tmp
 }
 
 // TestWorkspaceReadHelper is the read itself, as `legion launcher workspace-read` runs it: the
@@ -114,7 +118,7 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
-	useContainedWorkspaceRead(t)
+	tmp := useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -148,6 +152,10 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	}
 	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
 		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
+	}
+	// Each of the three reads made a home of its own under its TMPDIR, and removed it as it ended.
+	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
+		t.Errorf("the reads left their homes %v (%v) in their TMPDIR", left, err)
 	}
 }
 

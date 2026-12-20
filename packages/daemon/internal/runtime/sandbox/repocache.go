@@ -20,13 +20,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -345,13 +345,13 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	for {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			manifest, err := encodeSandbox(r.cacheManifest(repo))
 			if err != nil {
 				return nil, err
 			}
 			created, err := r.sandboxClient().Create(ctx, manifest, metav1.CreateOptions{})
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -381,7 +381,7 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 		uid := u.GetUID()
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != uid, err
@@ -416,7 +416,7 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		return fmt.Errorf("mint the token for %s: %w", repo, err)
 	}
 	existing, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, cacheSecretName(s.Name), metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class != fault.Gone {
 		return err
 	}
 	bearer := ""
@@ -714,24 +714,11 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 		}
 		return CacheStatus{}, false
 	}
-	status := CacheStatus{Repo: held, Sandbox: name, State: cacheStarting}
+	status := CacheStatus{Repo: held, Sandbox: name}
 	pod := r.storedPod(name)
-	switch {
-	case !ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil:
-	case pod.Status.Phase == corev1.PodFailed:
-		status.State, status.Reason = cacheFailing, fmt.Sprintf("pod %s Failed: %s %s", pod.Name, pod.Status.Reason, pod.Status.Message)
-	default:
-		ready := podCondition(pod, corev1.PodReady)
-		container := containerStatus(pod, cacheContainer)
-		switch {
-		case ready != nil && ready.Status == corev1.ConditionTrue:
-			status.State, status.Ready, status.Address = cacheReady, true, r.cacheURL(name)
-		case container != nil && container.State.Waiting != nil && slices.Contains(cacheFailures, container.State.Waiting.Reason):
-			status.State = cacheFailing
-			status.Reason = fmt.Sprintf("container %s %s: %s (restarted %d times)", cacheContainer, container.State.Waiting.Reason, container.State.Waiting.Message, container.RestartCount)
-		case pod.Status.Phase == corev1.PodRunning:
-			status.State = cacheCloning
-		}
+	status.State, status.Reason = cachePodState(pod, ownedBy(pod, s.UID))
+	if status.State == cacheReady {
+		status.Ready, status.Address = true, r.cacheURL(name)
 	}
 	switch refusal, made := r.cacheServiceRefusal(name, s.UID); {
 	case refusal != "":
@@ -743,6 +730,31 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 		status.RetainedUntil = at.Add(r.cacheConfig.Retain)
 	}
 	return status, true
+}
+
+// cachePodState is the state RepositoryCache gives a cache from its pod alone, before its Service
+// is read: starting while the cache's Sandbox owns no live pod (owned false, or the pod is going)
+// or the pod is not yet running; failing, with the kubelet's reason, while the pod has failed or
+// its container waits on one of cacheFailures; ready once the pod's Ready condition is True (the
+// readiness probe passed); and cloning otherwise.
+func cachePodState(pod *corev1.Pod, owned bool) (state, reason string) {
+	if !owned || pod.DeletionTimestamp != nil {
+		return cacheStarting, ""
+	}
+	if pod.Status.Phase == corev1.PodFailed {
+		return cacheFailing, fmt.Sprintf("pod %s Failed: %s %s", pod.Name, pod.Status.Reason, pod.Status.Message)
+	}
+	ready := podCondition(pod, corev1.PodReady)
+	container := containerStatus(pod, cacheContainer)
+	switch {
+	case ready != nil && ready.Status == corev1.ConditionTrue:
+		return cacheReady, ""
+	case container != nil && container.State.Waiting != nil && slices.Contains(cacheFailures, container.State.Waiting.Reason):
+		return cacheFailing, fmt.Sprintf("container %s %s: %s (restarted %d times)", cacheContainer, container.State.Waiting.Reason, container.State.Waiting.Message, container.RestartCount)
+	case pod.Status.Phase == corev1.PodRunning:
+		return cacheCloning, ""
+	}
+	return cacheStarting, ""
 }
 
 // RepositoryCaches is every cache the stores hold whose repository parses, sorted by repository,
