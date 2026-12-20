@@ -200,23 +200,17 @@ readonly script_dir
 envoy_dir="$(cd "${script_dir}/.." && pwd)"
 readonly envoy_dir
 
-nats_port="${E2E_REFILL_NATS_PORT:-14232}"
+readonly nats_port="${E2E_REFILL_NATS_PORT:-14232}"
 listener_port="${E2E_REFILL_PORT:-19030}"
 if [[ "$shard_index" == 1 ]]; then
-  # Standalone shards may share a network namespace. On non-Linux hosts both NATS servers use
-  # 127.0.0.1, so give both NATS and the listeners distinct ports.
+  # Standalone shards share a network namespace and both listeners use 127.0.0.1.
   if [[ ! "$listener_port" =~ ^[0-9]+$ ]] || ((10#$listener_port < 1 || 10#$listener_port > 65535)); then
     printf 'ERR: invalid E2E_REFILL_PORT: %s\n' "$listener_port" >&2
     exit 2
   fi
   listener_port=$((10#$listener_port == 65535 ? 65534 : 10#$listener_port + 1))
-  if [[ ! "$nats_port" =~ ^[0-9]+$ ]] || ((10#$nats_port < 1 || 10#$nats_port > 65535)); then
-    printf 'ERR: invalid E2E_REFILL_NATS_PORT: %s\n' "$nats_port" >&2
-    exit 2
-  fi
-  nats_port=$((10#$nats_port == 65535 ? 65534 : 10#$nats_port + 1))
 fi
-readonly nats_port listener_port
+readonly listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
 # NATS listens on a loopback address of its own (127.0.0.1 off Linux), claimed for this script
 # (lib/nats-host.sh) and passed to natsd at every start (-a), so while the interrupt and refuse

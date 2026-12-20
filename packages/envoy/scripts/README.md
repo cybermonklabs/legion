@@ -243,9 +243,9 @@ It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with 
 
 The Bazel target `//packages/envoy/scripts:e2e_refill` runs two shards: one runs `reread`, both
 `interrupt` modes and `recreate-live`; the other runs `refuse`. Each shard checks that it recorded
-every verdict assigned to it. Shard 1 uses the NATS and listener base ports (14232 and 19030 by
-default); shard 2 uses the next port for each, or the preceding port when the base is 65535. This
-also keeps standalone shards apart on hosts where all loopback claims use 127.0.0.1. A direct
+every verdict assigned to it. The target is Linux-only because the script needs `setsid` and `flock`.
+Each shard claims its own NATS loopback address; shard 1 uses the listener base port (19030 by
+default), and shard 2 uses the next port, or the preceding port when the base is 65535. A direct
 script invocation still runs all selected scenarios.
 
 `--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
