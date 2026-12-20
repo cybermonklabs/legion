@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    An owed start can carry its original obligation identity and issue generation through its
+    outbox request, including when resent; a mismatched episode or missing generation is rejected.
+    Claim storage can retain that identity with a parked start across a daemon restart.
+    Claim storage can record a sanitized failure against the exact live obligation and launch.
+    A real launch failure records against that episode and retries if the store is briefly down,
+    without blocking the next launch. Store migration 20261217084903_core_runner's way back takes
+    the `obligation` and `obligationGeneration` keys off each queued start.
+time: 2026-12-15T01:28:11Z
+custom:
+    Issue: INFRA-3570

@@ -1,4 +1,5 @@
 -- 20261218043224_graph_edges_block_ref_probe_by_source.up.sql
+-- replaces: 20261218043224_graph_edges_block_ref_probe_by_source.up.sql sha256:94cdeafb7b4c30052cb1d41c9c8e016bfed5a0fef634bb685329df17c4f1d71e
 --
 -- `graph_edges` restated as 20261126050007 left it, but for one arm of the tuple arm's `projects`
 -- case: the `block_ref` probe reads block_refs by the tuple's source alone, in a sub-select that
@@ -32,6 +33,8 @@
 -- the column list and the order of the arms are 20261126050007's, word for word. This is a new
 -- migration rather than an edit of 20261126050007 because a database that ran that file keeps the
 -- definition it wrote until a later version restates it.
+-- A database runs it after every other restatement and ends on its definition, the arm list a
+-- later migration re-states from.
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
 -- for one release, as 20261125163553 keeps them: the root's own pull request deletes them.

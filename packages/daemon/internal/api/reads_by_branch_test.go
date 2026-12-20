@@ -135,8 +135,8 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			}
 
 			implementer := newLiveClaim(t, h, tc.key, claim.RoleImplementer)
-			written := implementer.writeHandoff("implement", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+			written := implementer.report("implement", 1)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
 
 			applied := facts.recorded()
 			var opened []intake.PullRequestOpened
@@ -201,8 +201,8 @@ func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testi
 	}
 
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	written := implementer.report("implement", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
 
 	var set []record.PullRequest
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

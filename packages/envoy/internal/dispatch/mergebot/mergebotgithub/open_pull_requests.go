@@ -3,7 +3,6 @@ package mergebotgithub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -34,14 +33,13 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
 const openPullRequestPages = 100
 
 // OpenPullRequests lists every open pull request of repo, by its number and its head now, with the
-// merge-bot check of the reads' App at that head as the list's page holds it (mergeBotCheckOf).
-// A list it cannot read whole is an error: the start sweep that asks for it must reach every open
-// head. A client that knows no App id cannot tell the App's runs from another's, so it answers an
-// error, as MergeBotCheck does.
+// merge-bot check of the App that posts the bot's check (checkApp) at that head as the list's page
+// holds it (mergeBotCheckOf). A list it cannot read whole is an error: the start sweep that asks
+// for it must reach every open head.
 func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.HeadCheck, error) {
-	app := r.client.AppID()
-	if app <= 0 {
-		return nil, errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+	app, err := r.checkApp()
+	if err != nil {
+		return nil, err
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

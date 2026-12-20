@@ -17,10 +17,11 @@ import (
 // document reach the store when this build's reconciliation drains the mark, and the census
 // reaches zero.
 //
-// The order is the one a rollback gives, where the README calls the backfill safe to run: the
-// release before this one serves, the backfill runs and marks each document it named the nodes
-// of (store_owed_at), and a person then edits one of those documents through that release. The
-// edit drops the innermost callout, whose paragraph holds the document's mention of CORE-2, and
+// This is the order after a rollback, when the backfill is safe to run (see
+// docs/site/src/content/docs/dispatch/server/backfills.md, "Backfilling the node and tuple store").
+// The previous release serves, the backfill marks each document whose nodes it wrote
+// (store_owed_at), and a person then edits one of those documents through that release.
+// The edit drops the innermost callout, whose paragraph holds the document's mention of CORE-2, and
 // gives the mention to the middle paragraph instead. That release's index pass inserts the
 // block_refs row of the link the version adds naming no node, deletes the rows of the blocks the
 // version drops and of the dropped paragraph's link, and states nothing in the store. Once this

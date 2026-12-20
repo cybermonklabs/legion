@@ -39,14 +39,6 @@ controller: operator                   # who runs the controller: operator (legi
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
-# controller_only_exchange: true       # give only the daemon-launched controller a broker-traded
-#                                      # Dispatch credential for its actual session; reuse
-#                                      # agent_secrets.url and exchange_audience. Requires
-#                                      # pod.controller_service_account, another account than
-#                                      # pod.service_account; without the global broker, keeps
-#                                      # envoy_token_file required.
-#                                      # Beside dispatch_token_broker: true it changes nothing.
-#                                      # Off by default; issue pods and daemon keep their credentials
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -85,9 +77,9 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
 #                                      # no task may go with no recorded step before the daemon sends it
-#                                      # its phase's task again; 30 by default, and a value under 16 is
-#                                      # refused, since a healthy worker that says it is waiting stays
-#                                      # quiet for 15 minutes before its own reminder comes again
+#                                      # its phase's task again; 30 by default, and a value under 6 is
+#                                      # refused, since a healthy worker that has not completed its phase
+#                                      # stays quiet for 5 minutes before its own reminder comes again
 # worker_background_hours: 4           # age of a running activity report or a turn/send hold on
 #                                      # working-copy adoption before the daemon tells the architect.
 #                                      # The notice does not release the hold. Default 4.
@@ -100,7 +92,9 @@ operator_token_file: ./operator-token  # the operator's bearer, in a file only y
 #                                      # route. The same value goes in Dispatch's legionStateTokens
 #                                      # for this project, with this daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
+                                      # at the secrets broker for its own Dispatch token, and each role
+                                      # trades its pod's identity for its own (agent_secrets below)
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
@@ -579,6 +573,10 @@ runtime:
     #                                  # nothing until a daemon hands it settings again (docs/kubernetes.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
+    agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
+      url: https://secrets.example.com # needs exchange_audience, the audience of the projected token
+      token_file: /var/run/legion/agent-secrets-token/token # each role trades for its own Dispatch token
+      exchange_audience: legion-broker-exchange
     # plugins:                         # the exact pi-legion/pi-envoy pair a stale-plugin relaunch installs
     #   pi_legion: 9.7.0               # into a kept pod from npm (bun add --exact), in place of the pod's
     #   pi_envoy: 9.6.1                # image's own copies. Each value is an exact version (never a dist-tag
@@ -675,8 +673,8 @@ runtime:
 # overlay, read by the image probe) and every pod's reservation (resources above, which the
 # daemon's defaults fill for every pod, so that row is present on every Kubernetes deployment). A
 # gap never stops the daemon; it is yours to close, or to decide here, by name and with the reason,
-# which the report then shows in the gap's place. This example configures no broker, so it decides
-# that one.
-capabilities:
-  decided:
-    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"
+# which the report then shows in the gap's place. This example configures the broker above, which
+# dispatch_token_broker needs, so the secrets row is boot's to measure.
+# capabilities:
+#   decided:
+#     secrets: "<why this deployment leaves the secrets broker open>"
