@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/internal/webhookseries"
 )
 
 func typeName(value any) string {
@@ -67,7 +68,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			return
 		}
 		if !verify.Slack(secret, body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), options.slackClock.Now()) {
-			series.refusal(routeSlack, reasonInvalidSignature)
+			series.refusal(webhookseries.RouteSlack, reasonInvalidSignature)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
@@ -77,7 +78,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 		result := ""
 		var payload map[string]any
 		defer func() {
-			series.delivery(routeSlack, contracts.SlackKind(payload), labelNone, labelNone, result, len(body))
+			series.delivery(webhookseries.RouteSlack, contracts.SlackKind(payload), webhookseries.None, webhookseries.None, result, len(body))
 		}()
 		if err := json.Unmarshal(body, &payload); err != nil {
 			result = resultRefused

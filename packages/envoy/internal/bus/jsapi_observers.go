@@ -95,6 +95,17 @@ func tracedJetStream(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt
 	return conn.JetStream(observedBy(bank, opts)...)
 }
 
+// JetStreamCountedIn is conn's legacy JetStream context, built with opts and bank's trace, with
+// nothing else around it (tracedJetStream): each SDK attempt and answer by its code counts in
+// bank, and no operation does. A program that dials with Dial calls it, since no Client owns its
+// connection for WithJetStreamAPIBank or JetStreamOn to find: the webhook intake receiver
+// (cmd/intake-receiver), whose every API request is an SDK request of this context. It keeps the
+// SDK's own errors, which the receiver's store classifies itself, where the client contexts'
+// wrapper (namedRequests) names a reconnect's.
+func JetStreamCountedIn(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	return tracedJetStream(bank, conn, opts...)
+}
+
 // jetStreamObservedBy is JetStreamOn with the bank named: the client's own contexts, which a
 // constructor builds before the client is registered (install, clientOwning), and a handle's,
 // whose client it found once (KeyValue.owner), name their client's bank. A bucketCreateWait that

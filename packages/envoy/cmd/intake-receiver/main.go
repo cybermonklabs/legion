@@ -59,6 +59,10 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 2
 	}
 	registry := metrics.New()
+	process := metrics.NewProcessIdentity()
+	metrics.RegisterProcessLifetime(registry, process)
+	bank := bus.NewJetStreamAPIBank(process)
+	bank.Register(registry)
 	server := receiver.NewServer(values.Listen, values.MetricsListen, registry, logger, clock.Real())
 	if err := server.Open(); err != nil {
 		logger.Error("receiver listen failed", "error", err)
@@ -67,7 +71,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	go func() { boot <- open(ctx, values, server, registry, logger) }()
+	go func() { boot <- open(ctx, values, server, registry, bank, logger) }()
 	failed := false
 	select {
 	case err := <-boot:
@@ -103,7 +107,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	return 0
 }
 
-func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
+func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, bank *bus.JetStreamAPIBank, logger *slog.Logger) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	// This service stores only to the NATS_URLS its operator supplied. Its closed
@@ -124,7 +128,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err := conn.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("NATS connection: %w", err)
 	}
-	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))
+	js, err := bus.JetStreamCountedIn(bank, conn, nats.MaxWait(7*time.Second))
 	if err != nil {
 		return err
 	}

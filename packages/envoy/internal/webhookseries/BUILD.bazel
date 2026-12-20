@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "webhookseries",
+    srcs = [
+        "githubactions.go",
+        "series.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/webhookseries",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
+    ],
+)
+
+go_test(
+    name = "webhookseries_test",
+    srcs = [
+        "githubactions_test.go",
+        "series_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # TestTheAppManifestEventsAreAmongTheAppsLiveEvents reads the App's manifest.
+        "//scripts/github-apps:all_files",  # keep
+    ],
+    embed = [":webhookseries"],
+    deps = ["//packages/envoy/internal/metrics"],
+)

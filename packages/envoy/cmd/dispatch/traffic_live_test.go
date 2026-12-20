@@ -106,6 +106,8 @@ func TestEachTrafficSeriesChangesByItsScriptedEvents(t *testing.T) {
 	r := newTrafficRig(t)
 	t.Run("series", r.series)
 	t.Run("session_consumer_error", r.deletedConsumerError)
+	t.Run("unanswered_writes", r.unansweredWrites)
+	t.Run("intake_receiver", r.intakeReceiverDeliveries)
 	t.Run("W1", r.oneDeliveryManyEnvelopes)
 	t.Run("local_no_send", r.localNoSend)
 	t.Run("keep_boundaries", r.keepBoundaries)
@@ -1195,7 +1197,7 @@ func (r *trafficRig) deliver(t *testing.T, listener *listenertest.Listener, d tr
 }
 
 // trafficListedActions is the action list's actions of the events the steps deliver, as
-// internal/webhook/githubactions.go holds them at the commit it names (docs/architecture.md, "The
+// internal/webhookseries/githubactions.go holds them at the commit it names (docs/architecture.md, "The
 // action list"): each action a step sends that the schema names, and none of the one it does not.
 var trafficListedActions = map[string][]string{
 	"issues":        {"opened"},

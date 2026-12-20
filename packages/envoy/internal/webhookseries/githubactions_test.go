@@ -1,4 +1,4 @@
-package webhook
+package webhookseries
 
 import (
 	"encoding/json"

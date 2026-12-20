@@ -36,16 +36,22 @@ body: |-
   (`envoy_live_sessions`) and held-role (`envoy_roles_held`) gauges contribute only while the
   process owns its machine's durable binding, has positive binding evidence less than 90 seconds
   old and has not begun stopping.
-  Native lifecycle counts include successful calls whose callers stopped waiting; renewals, refused
-  calls, repeated absent stops and local expiry do not create lifecycle events. Bucket MaxAge expiry
-  is uncounted, so starts minus ends is not a live-session count. Each role send logs its caller
-  class and principal or session.
+  Starts and ends count writes the server answered; a sent write no answer reached (a context's
+  end, or its connection lost or closed) counts in `envoy_session_unanswered_writes_total{kind}`
+  instead, so starts and ends are lower bounds and the unanswered count of the same kind gives the
+  upper bound.
+  Renewals, refused calls, repeated absent stops and local expiry do not create lifecycle events.
+  Bucket MaxAge expiry is uncounted, so starts minus ends is not a live-session count. Each role
+  send logs its caller class and principal or session.
 
   The listener counts verified webhook deliveries (`envoy_webhook_deliveries_total`), header and
   signature refusals (`envoy_webhook_refused_total`), body sizes (`envoy_webhook_body_bytes`)
   and their 2-minute maximum (`envoy_webhook_body_bytes_max`), and the CI record's check
   observations (`envoy_ci_observations_total`). Relay replies count by word in
-  `envoy_relay_replies_total`.
+  `envoy_relay_replies_total`. The webhook intake receiver serves the same deliveries counter, by
+  the listener's labels with its own results (`stored`, `duplicate`, `refused`, `ignored`), the
+  body-size histogram and its maximum, and a JetStream API request bank with its process lifetime,
+  on `ENVOY_INTAKE_METRICS_LISTEN`.
 
   Client-chosen labels have length and form checks. Registration and live-session metrics share
   a limit of 1,024 plugin/version pairs, and the webhook delivery counter admits at most 64

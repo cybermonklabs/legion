@@ -69,6 +69,7 @@ var countedModes = []countedMode{
 	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", onPlainHub(nil, serveSweepMode(true))},
 	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", serveBridgeMode},
 	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", onPlainHub(nil, serveTailMode)},
+	{"github.com/sjawhar/envoy/cmd/intake-receiver", "envoy-intake-receiver", serveIntakeReceiverMode},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra topology check", serveTopologyMode("check")},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra topology apply", serveTopologyMode("apply")},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets check", serveBucketsMode("", "check", "--first-deployment")},

@@ -7,7 +7,6 @@ go_library(
         "config.go",
         "github.go",
         "github_failures.go",
-        "githubactions.go",
         "series.go",
         "slack.go",
         "webhook.go",
@@ -25,6 +24,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
+        "//packages/envoy/internal/webhookseries",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -42,7 +42,6 @@ go_test(
         "github_log_lines_test.go",
         "github_payload_digest_test.go",
         "github_test.go",
-        "githubactions_test.go",
         "main_test.go",
         "publishes_test.go",
         "publishes_unresolved_test.go",
@@ -59,8 +58,6 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
         "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
-        # TestTheAppManifestEventsAreAmongTheAppsLiveEvents reads the App's manifest.
-        "//scripts/github-apps:all_files",  # keep
     ],
     embed = [":webhook"],
     deps = [
@@ -76,6 +73,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhookseries",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",

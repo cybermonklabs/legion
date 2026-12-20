@@ -111,6 +111,15 @@ There are no admin routes.
 | `envoy_intake_answer_seconds` | `route` |
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
+It also serves, under the listener's names, labels and forms (`packages/envoy/docs/architecture.md`, "Webhook deliveries" and "JetStream API requests"):
+
+| Metric | Labels |
+| --- | --- |
+| `envoy_webhook_deliveries_total` | `route`, `event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused`, `ignored`), for each delivery whose signature verified, counted once after its answer |
+| `envoy_webhook_body_bytes` and its 2-minute maximum `envoy_webhook_body_bytes_max` | `route` |
+| `envoy_jetstream_api_attempts_total`, `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total`, `envoy_jetstream_operation_outcomes_total`, `envoy_jetstream_api_unresolved_balance`, `envoy_jetstream_api_cut_timestamp_seconds`, `envoy_jetstream_api_cut_valid` | the bank's; every request of the receiver is an SDK request under its inbox prefix |
+| `envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds` | `part`; the process lifetime the bank counts in, from before the receiver dials NATS |
+
 All logs are JSON through `slog`, including dependency logs bridged from the standard logger.
 Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
 Before its signature checks, a GitHub refusal's `sender_id` holds at most the first 128 bytes of `X-GitHub-Delivery`.

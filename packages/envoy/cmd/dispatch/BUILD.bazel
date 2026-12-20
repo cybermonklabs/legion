@@ -135,8 +135,9 @@ _LISTENER_BUILDS = {
 # flags. The unstamped envoy-dispatch is cmdtest.Build's, with no flags, and github-native-cost is
 # the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped build's
 # flags are cmdtest.StampedCommand's. envoy-dispatch-acks is acks_live_test.go's Dispatch, the
-# listener's builds are _LISTENER_BUILDS, and envoy-infra, envoy-mcp and natstail are the commands
-# jsapi_commands_test.go runs.
+# listener's builds are _LISTENER_BUILDS, envoy-infra, envoy-mcp and natstail are the commands
+# jsapi_commands_test.go runs, and envoy-intake-receiver is the receiver of
+# intake_receiver_live_test.go (intakeReceiverBuild).
 # keep
 _TEST_BINARIES = [
     {
@@ -162,6 +163,16 @@ _TEST_BINARIES = [
             "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
         }],
         "command": "envoy-infra",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-ldflags",
+                "-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=10s",
+            ],
+            "path": "$(rlocationpath //packages/envoy/cmd/intake-receiver:intake-receiver_test_traffic)",
+        }],
+        "command": "envoy-intake-receiver",
     },
     {
         "binaries": [
@@ -433,8 +444,9 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy:tree",
     "//packages/envoy/cmd/github-native-cost",
     # The builds of other commands the tests ask cmdtest for (_LISTENER_BUILDS, _TEST_BINARIES):
-    # the listener's, through listenertest.Binary, and envoy-mcp's, natstail's and envoy-infra's
-    # (jsapi_commands_test.go).
+    # the receiver's (intake_receiver_live_test.go), the listener's, through listenertest.Binary,
+    # and envoy-mcp's, natstail's and envoy-infra's (jsapi_commands_test.go).
+    "//packages/envoy/cmd/intake-receiver:intake-receiver_test_traffic",
     "//packages/envoy/cmd/listener",
     "//packages/envoy/cmd/listener:listener_test_dispatch_acks",
     "//packages/envoy/cmd/listener:listener_test_observation_counts_off",
@@ -594,6 +606,9 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
@@ -614,6 +629,8 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/verify",
+        "//packages/envoy/internal/webhookseries",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",

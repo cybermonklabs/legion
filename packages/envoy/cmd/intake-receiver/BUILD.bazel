@@ -22,6 +22,17 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The receiver cmd/dispatch's live tests run (intake_receiver_live_test.go), with the maximum
+# gauges' 10 s window of l-v-traffic's listener build; cmd/dispatch's BUILD declares it to cmdtest
+# (_TEST_BINARIES).
+# keep
+go_binary(
+    name = "intake-receiver_test_traffic",
+    embed = [":intake-receiver_lib"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/metrics.maxWindowBuild": "10s"},
+)
+
 go_test(
     name = "intake-receiver_test",
     srcs = [

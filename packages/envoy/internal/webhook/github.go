@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/internal/webhookseries"
 )
 
 // githubEvent returns true for event types where sender logging and bot filtering apply.
@@ -154,12 +155,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		event := r.Header.Get("X-GitHub-Event")
 		signature := r.Header.Get("X-Hub-Signature-256")
 		if delivery == "" || event == "" {
-			series.refusal(routeGitHub, reasonMissingHeaders)
+			series.refusal(webhookseries.RouteGitHub, reasonMissingHeaders)
 			http.Error(w, "missing github headers", http.StatusBadRequest)
 			return
 		}
 		if !verify.Github(secret, body, signature) {
-			series.refusal(routeGitHub, reasonInvalidSignature)
+			series.refusal(webhookseries.RouteGitHub, reasonInvalidSignature)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
@@ -168,15 +169,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Its event and its hook (X-GitHub-Hook-ID, the webhook that delivered it) are kept whole
 		// within their bounds (Series.delivery).
 		hook := r.Header.Get("X-GitHub-Hook-ID")
-		result, actionLabel := "", labelNone
-		defer func() { series.delivery(routeGitHub, event, actionLabel, hook, result, len(body)) }()
+		result, actionLabel := "", webhookseries.None
+		defer func() { series.delivery(webhookseries.RouteGitHub, event, actionLabel, hook, result, len(body)) }()
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
 			result = resultRefused
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		actionLabel = actionOf(event, payload)
+		actionLabel = webhookseries.ActionOf(event, payload)
 		// The hook target is the resource whose webhook sent the delivery: for an App's webhook,
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")

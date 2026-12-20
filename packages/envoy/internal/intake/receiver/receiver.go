@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/internal/webhookseries"
 )
 
 // Route is one route of the receiver's table: the path it serves and the route its deliveries
@@ -165,6 +166,7 @@ type Receiver struct {
 	github, slack        *bodybudget.Partition
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
+	webhook              *webhookseries.Deliveries
 }
 
 // New constructs a receiver. Startup checks of provisioned stores belong to the
@@ -203,6 +205,7 @@ func New(config Config) (*Receiver, error) {
 		deliveries: config.Metrics.NewCounter(DeliveriesMetric, "Webhook deliveries by route, hook and outcome."),
 		refusals:   config.Metrics.NewCounter(RefusalsMetric, "Refused webhook deliveries by route, hook and reason."),
 		answers:    config.Metrics.NewHistogram(AnswerSecondsMetric, "Webhook answer time in seconds.", metrics.DefaultBuckets),
+		webhook:    webhookseries.NewDeliveries(config.Metrics, resultStored, resultDuplicate, resultRefused, resultIgnored),
 	}, nil
 }
 
@@ -266,6 +269,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		return
 	}
+	// counted is the delivery once its signature verifies (deliveryCount). Its count runs after
+	// the handler's own release of the body's charge on a path that keeps it.
+	var counted *deliveryCount
+	defer func() {
+		if counted != nil {
+			counted.count()
+		}
+	}()
 	owned := true
 	defer func() {
 		if owned {
@@ -285,6 +296,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	} else {
 		hook = ""
 	}
+	counted = newDeliveryCount(r.webhook, route, request.Header, body)
 	event := request.Header.Get("X-GitHub-Event")
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
@@ -306,6 +318,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]json.RawMessage{"challenge": payload["challenge"]})
+			counted.result = resultIgnored
 			return
 		}
 		sender = stringField(payload, "event_id")
@@ -403,6 +416,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if answer.duplicate {
 		outcome = "duplicate"
 	}
+	counted.result = outcome
 	r.count(route, hook, outcome)
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,

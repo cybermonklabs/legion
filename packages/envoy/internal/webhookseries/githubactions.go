@@ -1,4 +1,4 @@
-package webhook
+package webhookseries
 
 import (
 	"slices"
@@ -31,10 +31,10 @@ type appEvent struct {
 
 // appEvents is the action list: the union of the GitHub events the App's webhook delivers and the
 // events an approved spec subscribes the App to, each with its source and its actions. The
-// `action` label of envoy_webhook_deliveries_total takes its values from it (actionOf), and a
-// corpus of webhook deliveries that takes its mix of events and actions from it reads the same
-// source as the label. TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent holds it
-// to the schema's files and the App's live events.
+// `action` label of envoy_webhook_deliveries_total takes its values from it (ActionOf,
+// BodyAction), and a corpus of webhook deliveries that takes its mix of events and actions from it
+// reads the same source as the label. TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent
+// holds it to the schema's files and the App's live events.
 var appEvents = []appEvent{
 	{"check_run", sourceLiveEvents, []string{"completed", "created", "requested_action", "rerequested"}},
 	{"check_suite", sourceLiveEvents, []string{"completed", "requested", "rerequested"}},

@@ -1852,6 +1852,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 		dispatchPrefix,
 		offPrefix, offPrefix + "_fixture",
 		offPrefix + "_j5_draining", offPrefix + "_j5_max_payload", offPrefix + "_j5_reconnect_buffer", offPrefix + "_j5_validation",
+		bus.IntakeReceiverInbox,
 	}
 	recorder := testnats.RecordJSAPI(t, server.AdminURL, allPrefixes...)
 	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
@@ -2114,6 +2115,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 		r.everyResetRequest(t, adminJS)
 		r.endLifetime(t, "J10 the restarted listener lifetime's end")
 	})
+	t.Run("J11/intake_receiver", func(t *testing.T) { liveAPIIntakeReceiver(t, server.AdminURL, recorder) })
 }
 
 func requireNoInFlightBalanceSeries(t *testing.T, metricsText string) {

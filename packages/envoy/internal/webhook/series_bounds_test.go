@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/webhookseries"
 )
 
 func postGitHubWithHook(t *testing.T, rig *seriesRig, event, hook string) {
@@ -158,7 +159,7 @@ func TestWebhookDeliveryLabelFormsAndCombinationLimit(t *testing.T) {
 					return true
 				})
 				// A form failure logs nothing, so in both scenarios the one warning is the cap's.
-				if record.Level != slog.LevelWarn || fields["metric"] != deliveriesMetric || fields["cause"] != "limit" || fields["refused.route"] != "github" || fields["refused.event"] != "ping" || fields["refused.hook"] != first {
+				if record.Level != slog.LevelWarn || fields["metric"] != webhookseries.DeliveriesMetric || fields["cause"] != "limit" || fields["refused.route"] != "github" || fields["refused.event"] != "ping" || fields["refused.hook"] != first {
 					t.Errorf("warning level %s fields %v; want cause=limit event=ping hook=%q", record.Level, fields, first)
 				}
 			}

@@ -301,7 +301,10 @@ func TestAFirstDeliveryOfAnEventServesItsWholeBlockAtZeroButTheCountedCell(t *te
 	if code := rig.postGitHub(t, "issues", "d-1", issuesOpened, true); code != http.StatusOK {
 		t.Fatalf("the issues delivery answered %d; want 200", code)
 	}
-	actions := append(schemaActions(t)["issues"], "none", "other")
+	// The actions octokit/webhooks' schema names for issues at the commit the action list follows
+	// (internal/webhookseries/testdata/octokit-webhooks-aa80c24a-actions.json).
+	actions := []string{"assigned", "closed", "deleted", "demilestoned", "edited", "labeled", "locked", "milestoned",
+		"opened", "pinned", "reopened", "transferred", "unassigned", "unlabeled", "unlocked", "unpinned", "none", "other"}
 	var want []string
 	for _, action := range actions {
 		for _, result := range []string{"published", "ci_recorded", "ignored", "refused", "failed", "other"} {
