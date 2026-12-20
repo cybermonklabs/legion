@@ -60,6 +60,8 @@ It carries:
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
   from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the pod's `role-homes` volume, at its first OMP run;
 
+- watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
+
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
   — jj's git backend requires git >= 2.42 (bookworm's 2.39.5 made every `jj git clone` in the init container fail), so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and its last step refuses a git anywhere but `/usr/bin/git`;
 
@@ -200,8 +202,8 @@ It carries:
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
-  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
-  Neither line refuses the push or counts as one of the three answers.
+  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, one if it could not remove a scratch repository, and one if, in a partial clone, it could not fetch in one batch the files of the push that the clone lacks.
+  No such line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
   For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.
@@ -406,6 +408,11 @@ So the wrapper, `packages/daemon/docker/agent-browser/agent-browser`, sets `AGEN
 It reaches nothing else: every other HTTPS request the CLI makes keeps the compiled-in roots, among them the Chrome release feed it reads to warn of an outdated browser (`AGENT_BROWSER_NO_VERSION_CHECK=1` stops that read), a remote browser's endpoint under `--cdp` or `connect`, a `--provider`'s API and a flow replay's requests, and the pages the browser opens are the browser's to verify, against the Chrome Root Store revision the pinned Chrome for Testing carries.
 A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
 The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
+
+`/usr/local/bin/kubectl` is the client; `/opt/legion/bin/kubectl`, earlier on `PATH`, is a wrapper for one case.
+A `kubectl --request-timeout` call loses client-go's in-cluster fallback and dials `localhost:8080` (kubernetes/kubernetes#93474), so for an otherwise unconfigured such call the wrapper points the client at the pod's own cluster.
+It selects a read-only kubeconfig for `https://kubernetes.default.svc:443` with the projected service-account token, only for a built-in API command (or `create -f` or a built-in `create` subcommand) that gives `--request-timeout`, no connection flag and no unknown flag, with no `$HOME/.kube/config`, `.kubeconfig` or `kuberc`, no `KUBECONFIG`, `KUBERNETES_MASTER` or non-`off` `KUBERC`, and the service-account token and CA present under `KUBERNETES_SERVICE_PORT=443`.
+Any explicit server, token, context, user, certificate or kubeconfig, any `config` subcommand, any unknown flag or plugin, and the direct `/usr/local/bin/kubectl`, bypass it, so the wrapper never sends the projected token to a caller-named server and writes no kubeconfig.
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).

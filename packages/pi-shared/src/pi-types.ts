@@ -1,5 +1,4 @@
 import type { ExtensionAgentsApi } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
 
 /**
  * Oh My Pi host surface shared by both extension entries.
@@ -734,25 +733,40 @@ export interface MessageRenderOptions {
   readonly expanded: boolean;
 }
 
+/** The rounded box-drawing glyphs a bordered card is drawn with. */
+export interface CardGlyphs {
+  readonly topLeft: string;
+  readonly topRight: string;
+  readonly bottomLeft: string;
+  readonly bottomRight: string;
+  readonly horizontal: string;
+  readonly vertical: string;
+}
+
 /**
- * The slice of the host `Theme` a message renderer needs to paint a bordered
- * card: color/style helpers for exactly the tokens this package renders
- * with, and the rounded box-drawing glyphs.
+ * The slice of the host theme a message renderer needs to paint a bordered card: color and style
+ * helpers for exactly the tokens this package renders with, and the rounded box-drawing glyphs,
+ * which our fork's theme names `boxRound` and upstream Oh My Pi's `symbols.box`
+ * (`packages/tui/src/theme/contract.ts` at v19.8.2, where `symbols` and `box` are required). A
+ * renderer returns `undefined` for a theme some other host passes with neither, so that host draws
+ * its own card.
  */
-export interface MessageRendererTheme {
+export type MessageRendererTheme = {
   readonly fg: (
     color: "borderMuted" | "customMessageLabel" | "customMessageText",
     text: string
   ) => string;
   readonly bold: (text: string) => string;
-  readonly boxRound: {
-    readonly topLeft: string;
-    readonly topRight: string;
-    readonly bottomLeft: string;
-    readonly bottomRight: string;
-    readonly horizontal: string;
-    readonly vertical: string;
-  };
+} & ({ readonly boxRound: CardGlyphs } | { readonly symbols: { readonly box: CardGlyphs } });
+
+/**
+ * What a message renderer returns: its rows drawn at a width. Our fork takes it
+ * as a pi-tui `Component` and upstream Oh My Pi as an `ExtensionRows` object
+ * (`extensibility/extensions/render-types.ts` at v19.8.2), so it needs nothing from either host's
+ * `@oh-my-pi/pi-tui`.
+ */
+export interface RenderedRows {
+  readonly render: (width: number) => readonly string[];
 }
 
 /**
@@ -768,7 +782,7 @@ export type MessageRenderer = (
   message: RenderableMessage,
   options: MessageRenderOptions,
   theme: MessageRendererTheme
-) => Component | undefined;
+) => RenderedRows | undefined;
 
 export type { ExtensionAgentsApi };
 
