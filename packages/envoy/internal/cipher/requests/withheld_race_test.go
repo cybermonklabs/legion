@@ -145,8 +145,9 @@ func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 	}
 	// Postgres looks for a deadlock only once a lock wait has lasted deadlock_timeout, 1 s by
 	// default, so tx lowers it to 10 ms where its role may: the setting is local to tx, and the
-	// server's own interval stays what its settings make it. CI's role (postgres, a
-	// superuser) may set it and the pods' legion_test role may not; a refused statement would end
+	// server's own interval stays what its settings make it. CI's role (postgres, a superuser)
+	// may set it, and so may the pods' legion_test role once its test server has started with
+	// legion-testpg's grant of SET on it; a role without either would have a refused statement end
 	// tx, so the test asks first, and otherwise keeps the server's deadlock_timeout.
 	var maySetDeadlockTimeout bool
 	if err := m.Store.Pool.QueryRow(ctx, `select has_parameter_privilege('deadlock_timeout', 'SET')`).Scan(&maySetDeadlockTimeout); err != nil {
