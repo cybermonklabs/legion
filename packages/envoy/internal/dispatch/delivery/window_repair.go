@@ -305,7 +305,7 @@ func (r *WindowReconcile) repairRepository(ctx context.Context, full string, cau
 		return err
 	}
 	var readAt *time.Time
-	if caughtUp && whole {
+	if true { // PLANTED FAULT: read_at stamped whether or not the events are caught up
 		readAt = &queue.started
 	}
 	apps := rules.checkApps
