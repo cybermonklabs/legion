@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`GET /api/v1/issues/{key}/handoffs/bodies` with `Dispatch-Trees: 1` answers the first id asked whole, with its `field_trees`, whatever their size. It sent a first entry whose body and trees passed the limit without its trees, and the issue page parsed that body itself. A later entry that would pass the limit is left, with each id after it, as before.'
+time: 2026-12-18T20:42:26.388717229Z
+custom:
+  Issue: INFRA-7366
