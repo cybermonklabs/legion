@@ -608,7 +608,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
     show AddsOwes a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact AddsOwes.returnMoved hp
+    · split
+      · exact AddsOwes.waitVerifying hp
+      · exact AddsOwes.returnMoved hp
     · split
       · exact AddsOwes.rejoinAttester hp
       · exact hp
@@ -627,15 +629,17 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+/-- C5 at a run's end over a whole `Settle`: the end of the waits for a verifying, the attestation pass and the join pass
+emit no run-end effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed
+for its run; and the release, join and return passes after it owe a task only by an owe effect of theirs
+(`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleAttestations
+    (AddsOwes.releaseVerifying (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
+  generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))

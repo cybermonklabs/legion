@@ -114,8 +114,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     attestations settle: the key applied with its body, `movedAt` the time, every task at its place,
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
-    T still waits for its attestation or is done, unless the settle emitted something: every move the
-    settle makes ends a run, and every rejoin tells its attester (`settle_soFar`). So a step that
+    T still waits for its attestation, waits for a verifying that holds it, or is done, unless the settle
+    emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
+    task verifies the settle moves no task but to wait for that verifying (`settle_soFar`). So a step that
     takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
@@ -5332,8 +5333,9 @@ theorem grows_of_frame {a b : Stepping} (h : AttestFrame a b) : Grows a b := by
   obtain ⟨-, -, -, -, -, l, hl, -⟩ := h
   exact ⟨l, hl⟩
 
-/-- A kept task: waiting for its attestation, or done. -/
-def Kept (t : Task) : Prop := t.wait = WaitAttestation ∨ t.state = TaskDone
+/-- A kept task: waiting for its attestation, waiting for a verifying that holds it (`waitVerifying`: nothing re-attests
+while a task verifies, LEGION's rule, INFRA-3570), or done. -/
+def Kept (t : Task) : Prop := t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone
 
 /-- `b` grows `a`'s effects, and where it emits nothing it keeps task `i` kept. -/
 def KeepsAt (i : Nat) (a b : Stepping) : Prop :=
@@ -5354,7 +5356,7 @@ theorem keeps_doneAt {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneAt a.s
   refine ⟨m, hm, fun _ hh => ?_⟩
   rcases hd with hd | hd
   · rw [hd]; exact hh
-  · rw [hd]; exact Or.inr rfl
+  · rw [hd]; exact Or.inr (Or.inr rfl)
 
 /-- What the settle keeps so far from `st0`: it grew `st0`'s effects, and where it emitted nothing task `i` is kept. -/
 def SoFar (i : Nat) (st0 x : Stepping) : Prop :=
@@ -5420,7 +5422,7 @@ theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttes
       exact hK
   · rcases hF.2.2 i hj with hd | hd
     · rw [hd]; exact hK
-    · rw [hd]; exact Or.inr rfl
+    · rw [hd]; exact Or.inr (Or.inr rfl)
 
 theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : KeepsAt i a (emit b e).2 := by
   obtain ⟨m, hm⟩ := h
@@ -5433,6 +5435,11 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   dsimp only [Id.run, pure, bind]
   split
   · exact KeepsAt.refl i st
+  split
+  · refine ⟨[], by rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> simp, fun _ hK => ?_⟩
+    rcases waitVerifying_getD st ti i with e | ⟨-, -, -, e⟩
+    · rw [e]; exact hK
+    · rw [e]; exact Or.inr (Or.inl rfl)
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
@@ -5457,7 +5464,8 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact hk rfl
 
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
+waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every move it makes
+ends a run, and while a task verifies it moves no task but to wait for that verifying. -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
     SoFar i st (settleAttestations st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
