@@ -1,0 +1,80 @@
+package workflow
+
+import (
+	"reflect"
+	"testing"
+)
+
+// twoTesterSteps is task a of LEG-7 on a line whose tester works two testing steps, 3 and 4. The
+// tester's pass of step 3, its run of entry 1, was taken at 150, and the task stands at step 4, whose
+// run of entry 2 the tester's claim was given. The pull request stands at h2.
+func twoTesterSteps() State {
+	return with(atTesting(), func(s *State) {
+		l := line()
+		s.Tasks[0].Line = append(append(l[:3:3], LineStep{Phase: Testing, Role: Tester, Claim: cTester}), l[3:]...)
+		s.Tasks[0].At = 4
+		s.Runs = append(s.Runs, run(4, Tester, cTester, 2))
+		s.Rows = append(s.Rows, testedRow(150))
+		s.MovedAt = 150
+	})
+}
+
+// returnedToStepThree is twoTesterSteps once the tester's fail of step 4, its run of entry 2, was
+// taken at 200 and returned the work to step 3, which the tester's claim was given again at entry 3.
+func returnedToStepThree() State {
+	return with(twoTesterSteps(), func(s *State) {
+		s.Tasks[0].At = 3
+		s.Runs[2].Entry = 3
+		failed := testedRow(200)
+		failed.Place, failed.Verdict, failed.Summary = 4, VerdictFail, "tests fail"
+		s.Rows = append(s.Rows, failed)
+		s.MovedAt = 200
+	})
+}
+
+// A report is judged at the step of its own run, the run of its claim and role at its entry: entry
+// numbers count per issue and role, so the entry a tester's claim still serves can be its run of the
+// other testing step of the same task, whose task of the step the task stands at has not reached it.
+// Such a report is of a step the task left, whatever its commit, and is refused, spent: it changed
+// nothing. Read against the run of the step the task stands at instead (rolePlace), the report is one
+// entry behind that run, at the head the pull request stands at, and rule 8 takes it as that step's.
+func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start State
+		r     Report
+		words string
+	}{
+		{"of the earlier step", twoTesterSteps(), testerReport(func(r *Report) { r.Key = "tester-step-3-again" }),
+			"the tester's completion is of step 3 of task a of LEG-7, and the task stands at step 4; this completion changed nothing"},
+		{"of the later step the work returned from", returnedToStepThree(), testerReport(func(r *Report) { r.Key = "tester-step-4-again"; r.Entry = 2 }),
+			"the tester's completion is of step 4 of task a of LEG-7, and the task stands at step 3; this completion changed nothing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, effects := Step(tc.start, NewReport(300, tc.r))
+			if want := []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", tc.words)}; !reflect.DeepEqual(effects, want) {
+				t.Errorf("the report emitted\n%s\nwant\n%s", encoded(effects), encoded(want))
+			}
+			if want := spent(tc.start, 1, tc.r); !reflect.DeepEqual(got, want) {
+				t.Errorf("after the report the state is\n%s\nwant\n%s", encoded(got), encoded(want))
+			}
+		})
+	}
+}
+
+// The control: a report whose own run is the run of the step the task stands at is that step's, and
+// is taken: the tester's pass of entry 2 moves task a from step 4 to step 5.
+func TestAReportOfTheStepItsTaskStandsAtIsTaken(t *testing.T) {
+	t.Parallel()
+	got, effects := Step(twoTesterSteps(), NewReport(300, testerReport(func(r *Report) { r.Key = "tester-step-4"; r.Entry = 2 })))
+	for _, e := range effects {
+		if e.Kind == EffectRefuse {
+			t.Fatalf("the pass of the step the task stands at was refused %s: %s", e.Refuse.Code, e.Refuse.Words)
+		}
+	}
+	if got.Tasks[0].At != 5 || len(got.Applied) != 1 {
+		t.Fatalf("after the pass task a stands at step %d with %d keys spent; want step 5 and the pass's key", got.Tasks[0].At, len(got.Applied))
+	}
+}
