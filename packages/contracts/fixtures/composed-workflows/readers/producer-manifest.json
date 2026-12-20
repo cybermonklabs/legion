@@ -1,9 +1,9 @@
 {
-  "production_source": "8ece5e924e4870cf89316f42adebccf15d6c07cd",
+  "production_source": "fdc25b062b6e5d65cf1cc0711baa0db628be3c18",
   "previous_source": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
-  "harness_revision": "8ece5e924e4870cf89316f42adebccf15d6c07cd",
+  "harness_revision": "fdc25b062b6e5d65cf1cc0711baa0db628be3c18",
   "harness_file": "packages/daemon/internal/daemon/composed_workflows_capture_test.go",
-  "harness_file_sha256": "d79fe254b03fa20754efddbabfb8705e78e7e3dd685167cc4a3c7c1203f307cc",
+  "harness_file_sha256": "84b50ff78eac77395184fb2431471bb784d1f553de8f4c2bd0b843acb6be624b",
   "previous_readers_on_current_server": {
     "cli": "packages/envoy-client/bin/dispatch.ts of previous_source, unchanged, under bun",
     "daemon_client": "PlanDocument of previous_source packages/daemon/internal/dispatch, unchanged",
