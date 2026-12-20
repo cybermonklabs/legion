@@ -1832,12 +1832,26 @@ func (g *stepGen) workPoint() workflow.Event {
 }
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
-// whose implementer completed and is held at implementing, at the commit that completion reported.
+// whose implementer completed and is held at implementing, at the commit that completion reported,
+// and else, a third of the time, of a task that stands at its merge (held.go's atMergePull), so the
+// tell of its merger's open run, that run's end and the merger's start are drawn too.
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
 	commit := ""
+	atMerge := false
+	if r.IntN(3) == 0 {
+		for _, u := range s.Tasks {
+			if u.At >= 1 && u.At <= int64(len(u.Line)) && u.Line[u.At-1].Phase == workflow.Merging {
+				t, atMerge = u, true
+				break
+			}
+		}
+	}
 	for _, u := range s.Tasks {
+		if atMerge {
+			break
+		}
 		place := slices.IndexFunc(u.Line, func(l workflow.LineStep) bool { return l.Role == workflow.Implementer }) + 1
 		if place == 0 {
 			continue
