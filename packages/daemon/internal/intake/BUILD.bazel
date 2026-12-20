@@ -122,6 +122,7 @@ go_test(
         "giveup_test.go",
         "giveup_undecodable_test.go",
         "giveup_untrusted_text_test.go",
+        "github_caught_up_test.go",
         "handler_order_test.go",
         "handlerlimit_test.go",
         "handoff_test.go",
