@@ -272,7 +272,7 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	const short = 6 * time.Second
 	cluster := StartCluster(t, 3)
 	await := func(at time.Time) string {
-		recorder := deadlineRecorder{&fatalRecorder{TB: t}, at}
+		recorder := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: at}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)

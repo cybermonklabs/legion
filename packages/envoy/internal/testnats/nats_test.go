@@ -164,9 +164,11 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		}
 	}
 
-	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait
-	// ends at that deadline, never after it, so its failure names a moment the binary has reached
-	// and no wait of it outlasts the binary's own alarm (testDeadline clamps what is left at zero).
+	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait's
+	// end is that deadline itself, never after it, so a check that a failure names no moment past
+	// the deadline the call was given holds whatever the stall was (testDeadline clamps what is
+	// left at zero). The wait gives up at once either way; the clamp decides only the moment the
+	// failure names, which TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline reads.
 	passed := time.Now().Add(-time.Second)
 	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
 	if end := boundOf(stalled); !end.end.Equal(passed) {
@@ -380,6 +382,16 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+// deadlineRecorder is fatalRecorder with a test binary deadline of its own, which testDeadline and
+// the shared wait read in place of the test's: the package's one handle for a row that says what
+// deadline a wait is given.
+type deadlineRecorder struct {
+	*fatalRecorder
+	deadline time.Time
+}
+
+func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
 // A test gets one account however often it asks, so every connection it makes reaches the streams
 // any other made; a subtest gets an account of its own, where none of its parent's streams is.

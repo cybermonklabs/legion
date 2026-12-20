@@ -104,14 +104,6 @@ func (d *droppedUpdates) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*n
 	return nil, d.err
 }
 
-// deadlineRecorder is fatalRecorder with a test binary deadline of its own.
-type deadlineRecorder struct {
-	*fatalRecorder
-	deadline time.Time
-}
-
-func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
-
 // givingUpAt is a deadlineRecorder of t whose shared waits give up at end: its deadline is end and
 // the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so this file
 // keeps no copy of that margin.

@@ -995,7 +995,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	if deadline, bounded = timed.Deadline(); !bounded {
 		return time.Time{}, false
 	}
-	// remaining is clamped at zero: a deadline already passed ends the wait at the deadline
+	// remaining is clamped at zero: a deadline already passed puts the wait's end at the deadline
 	// itself, never after it.
 	remaining := max(time.Until(deadline), 0)
 	return deadline.Add(-min(startMargin, remaining/2)), true
