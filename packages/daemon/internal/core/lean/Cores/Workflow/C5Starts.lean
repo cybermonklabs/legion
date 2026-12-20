@@ -752,6 +752,11 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
+theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (waitVerifying x ti) := by
+  rw [RejoinVerifyingFrame.waitVerifying_frame]; exact h
+
 theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]

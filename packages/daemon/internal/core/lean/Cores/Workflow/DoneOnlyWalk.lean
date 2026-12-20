@@ -579,6 +579,11 @@ theorem KeepsDone.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem KeepsDone.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kd_step
+
 theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
     KeepsDone a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]

@@ -479,6 +479,10 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
+theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
+  rw [RejoinVerifyingFrame.waitVerifying_frame]; exact h
+
 theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
     AddsOwes a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]

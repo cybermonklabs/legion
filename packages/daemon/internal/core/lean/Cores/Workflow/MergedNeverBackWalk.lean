@@ -1068,6 +1068,11 @@ theorem KeepsMerged.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem KeepsMerged.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' km_step
+
 /-- A rejoin of a task not on main. -/
 theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
     (hm : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (rejoinAttester x ti) := by

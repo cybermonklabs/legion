@@ -24,8 +24,9 @@ otherwise as before.
 
 - `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
   implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
-  `rejoinsUnread` names (`RejoinedBy`) where no task verifies, and leaves it as it was where one does (`rejoinAttester`
-  rejoins nothing while a task verifies); leaves every other task as it was; and makes no task verify, nor ends a
+  `rejoinsUnread` names (`RejoinedBy`) where no task verifies, and holds it waiting for that verifying where one does
+  (`waitedTask`: `rejoinAttester` rejoins nothing while a task verifies, LEGION's (B') of 2026-12-20 00:57:40Z); leaves
+  every other task as it was; and makes no task verify, nor ends a
   verification. `returnLacking_returns` is the statement over a pass (`ReturnsLacking`), which the copy's meets.
 - `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input for a task whose own pull request
   did not merge to main: where it opens, the task's own head's read found every input (`gate_opens_on_own_head_read`).
@@ -266,7 +267,7 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     · simp [rejoinedFrom, List.getD_eq_getElem?_getD, hn]
     · simp only [rejoinedFrom, Rows.starts, Rows.count, List.countP_append]
       omega
-  · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
+  · rw [rejoin_noop x n hv (Bool.eq_false_iff.mpr hok)]
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
 
 /-- Two lists of tasks of one length that agree at each index on whether the task verifies agree on whether any task
@@ -304,8 +305,9 @@ theorem rejoinsUnread_verifying {s : State} {t : Task} (h : rejoinsUnread s t = 
 passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task it
 rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's decision of 2026-12-17
 08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z) stands rejoined (`RejoinedBy`) where no task
-verifies, and as it was where one does (`rejoinAttester` rejoins nothing while a task verifies); every other task is as
-it was; no start is removed; and a task verifies after the pass where one did before it. -/
+verifies, and held waiting for that verifying where one does (`waitedTask`; `rejoinAttester` rejoins nothing while a
+task verifies, LEGION's (B') of 2026-12-20 00:57:40Z); every other task is as it was; no start is removed; and a task
+verifies after the pass where one did before it. -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -316,7 +318,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         ((st.s.tasks.any fun t => t.state == TaskVerifying) = false →
           RejoinedBy (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
         ((st.s.tasks.any fun t => t.state == TaskVerifying) = true →
-          out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
+          out.s.tasks.getD j default = waitedTask (st.s.tasks.getD j default))) ∧
       (returnsLacking st.s (st.s.tasks.getD j default) = false →
         rejoinsUnread st.s (st.s.tasks.getD j default) = false →
         out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
@@ -331,7 +333,8 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     (∀ j < st.s.tasks.length,
       (j < n → returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
       (j < n → rejoinsUnread st.s (X j) = true →
-        (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧ (V = true → x.s.tasks.getD j default = X j)) ∧
+        (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+          (V = true → x.s.tasks.getD j default = waitedTask (X j))) ∧
       (¬ (j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)) →
         x.s.tasks.getD j default = X j)) ∧
     (∀ i, Rows.starts i st ≤ Rows.starts i x) ∧
@@ -341,7 +344,8 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       (∀ j < st.s.tasks.length,
         (returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
         (rejoinsUnread st.s (X j) = true →
-          (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧ (V = true → x.s.tasks.getD j default = X j)) ∧
+          (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+            (V = true → x.s.tasks.getD j default = waitedTask (X j))) ∧
         (returnsLacking st.s (X j) = false → rejoinsUnread st.s (X j) = false → x.s.tasks.getD j default = X j)) ∧
       (∀ i, Rows.starts i st ≤ Rows.starts i x) ∧ (x.s.tasks.any fun t => t.state == TaskVerifying) = V := by
     rintro x ⟨-, hids, hall, hst, hv⟩
@@ -461,18 +465,46 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         rw [hstepEq]
         cases hV : V
         case true =>
-          -- a task verifies: the rejoin changes nothing (`rejoinAttester`'s guard)
+          -- a task verifies: the rejoin holds the task waiting for that verifying (`waitVerifying`)
           rw [rejoin_verifying x n (by rw [hvx]; exact hV)]
-          refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst, hvx⟩
+          have hfr := RejoinVerifyingFrame.waitVerifying_frame x n
+          have hfe : (waitVerifying x n).effects = x.effects := by
+            have := congrArg Stepping.effects hfr
+            exact this
+          have hwn : (waitVerifying x n).s.tasks.getD n default = waitedTask (X n) := by
+            rw [waitVerifying_getD_waited, hxn]
+          have hlen' := RejoinVerifyingFrame.waitVerifying_length x n
+          have hcy := contract_congr hcx hlen' fun j hj => by
+            by_cases hjn : j = n
+            · subst hjn
+              rw [hwn, hxn]
+              unfold waitedTask; split <;> exact ⟨rfl, rfl⟩
+            · rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n j hjn]
+              exact ⟨rfl, rfl⟩
+          have hvy : ((waitVerifying x n).s.tasks.any fun t => t.state == TaskVerifying) = V := by
+            refine (lacking_any_congr hlen' fun j hj => ?_).trans hvx
+            by_cases hjn : j = n
+            · subst hjn
+              rw [hwn, hxn]
+              unfold waitedTask; split <;> exact Iff.rfl
+            · rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n j hjn]
+          refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
+            fun i => Nat.le_trans (hst i) (Nat.le_of_eq (by simp only [Rows.starts, Rows.count, hfe])), hvy⟩
           · by_cases hjn' : j = n
             · subst hjn'; exact absurd hrj hr
-            · exact (hall j hj).1 (by omega) hrj
+            · obtain ⟨r1, r2, r3⟩ := (hall j hj).1 (by omega) hrj
+              rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n j hjn']
+              refine ⟨r1, ?_, r3⟩
+              simp only [Rows.starts, Rows.count, hfe]
+              exact r2
           · by_cases hjn' : j = n
-            · subst hjn'; exact ⟨fun h => absurd (hV.symm.trans h) (by decide), fun _ => hxn⟩
-            · exact (hall j hj).2.1 (by omega) huj
+            · subst hjn'; exact ⟨fun h => absurd (hV.symm.trans h) (by decide), fun _ => hwn⟩
+            · rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n j hjn']
+              exact (hall j hj).2.1 (by omega) huj
           · by_cases hjn' : j = n
-            · subst hjn'; exact hxn
-            · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+            · subst hjn'; exact absurd ⟨Nat.lt_succ_self _, Or.inr hu⟩ hnot
+            · rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n j hjn']
+              exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         case false =>
         obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
           (by rw [hvx]; exact hV)

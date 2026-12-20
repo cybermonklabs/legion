@@ -781,9 +781,10 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
   by_cases hwa : (s.tasks.getD k default).wait = WaitAgent
   · -- it waited for its agent: now idle at that step, which is no merge
     have hr : (s.tasks.getD k default).state = TaskRunning := by
-      rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩
+      rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩ | ⟨-, h0⟩
       · rw [hwa] at h0; exact absurd h0 (by decide)
       · exact hr
+      · rw [hwa] at h0; exact absurd h0 (by decide)
     obtain ⟨i, hi⟩ := (Ledger.held hL (getD_mem hkl)) hr hwa
     have hr' : (s'.tasks.getD k default).state = TaskRunning := hstt.trans hr
     have hw' : (s'.tasks.getD k default).wait = "" := by rw [hw, hwa, carriedWait_agent]
@@ -876,7 +877,8 @@ theorem carried_joinWaiting {s : State} {t : Task} (hu : Unstarted t) (hs : (ste
   have hni : ¬ Idle (joinWaiting t) := fun h => absurd (h.2.symm.trans hw) (by decide)
   refine (carried_iff s _).2 ⟨?_, fun h => absurd h hni, fun h => absurd h hni,
     fun _ h => absurd (h.symm.trans hw) (by decide)⟩
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  refine ⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inr (Or.inl hw)⟩), fun _ => Or.inl hs, fun h => ?_, fun h => ?_,
+    fun h => ?_⟩
   · rcases h with h | h
     · exact absurd (hr.symm.trans h) (by decide)
     · exact absurd (hw.symm.trans h) (by decide)
