@@ -23,6 +23,7 @@ go_library(
         "continuation_cost.go",
         "continuation_counters.go",
         "continuation_db.go",
+        "continuation_filtered.go",
         "continuation_judge.go",
         "continuation_quiet.go",
         "continuation_summary.go",
