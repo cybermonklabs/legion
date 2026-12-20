@@ -1,13 +1,16 @@
 kind: Fixed
 body: |-
-  The merge window lists a pull request's changed files again once its recorded list is six hours
-  old, with the reads a pass leaves after every pull request whose files are not recorded at its
-  head and base, the oldest first, so a merge base that moved under an unchanged head, by a forced
-  push to the base or an ordinary merge into it, leaves code owners stale for up to about six hours
-  instead of until the head moves. The old list answers meanwhile. Reading the move from GitHub's
-  push events is left to the merge window's event consumer; neither the base branch's head commit,
-  some 80 to 120 commits a day on main, nor GitHub's counts of the change, 4 to 7 s more for each
-  page of 100 pull requests on the list read, key the list.
+  A complete pass of the merge window lists again the changed files of at most ten pull requests,
+  across all its repositories, whose recorded list is more than six hours old, the oldest first,
+  after every repository's read is recorded and with the time the pass has left; a deadline or a
+  failure there fails neither the pass nor any repository's read, and a listing that fails waits an
+  hour before its row is tried again. So a merge base that moved under an unchanged head, by a
+  forced push to the base or an ordinary merge into it, no longer leaves code owners stale until the
+  head moves: six hours makes a row a candidate, and the row answers until a slot reaches it, some
+  four and a half hours for a backlog of 530. The approval refresh lists no row for its age. Reading
+  the move from GitHub's push events is left to the merge window's event consumer; neither the base
+  branch's head commit, some 80 to 120 commits a day on main, nor GitHub's counts of the change, 4 to
+  7 s more for each page of 100 pull requests on the list read, key the list.
 time: 2026-12-20T02:22:40Z
 custom:
   Issue: INFRA-7964

@@ -3,6 +3,7 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -13,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // codeOwnersGitHub is a fake of what a complete pass and a refresh read of each repository of the
@@ -43,7 +47,7 @@ type codeOwnersGitHub struct {
 	filesRefused      map[int]bool
 	fileReads         map[int]int
 	listed            map[string]int // reads of each pull request's files, by "owner/repo#number"
-	listings          []int
+	listings          []string       // the reads of the files, by "owner/repo#number", in their order
 	listing           map[int][]byte
 	paged             map[int][]any
 	failOnce          map[int][]byte
@@ -169,8 +173,9 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.fileReads[number]++
-		g.listed[fmt.Sprintf("%s/%s#%d", req.PathValue("owner"), req.PathValue("repo"), number)]++
-		g.listings = append(g.listings, number)
+		key := fmt.Sprintf("%s/%s#%d", req.PathValue("owner"), req.PathValue("repo"), number)
+		g.listed[key]++
+		g.listings = append(g.listings, key)
 		if g.filesRefused[number] {
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
@@ -260,13 +265,22 @@ func codeOwnersSnapshot(t *testing.T, r *WindowReconcile) map[int]mergewindow.Pu
 	return pulls
 }
 
-// codeOwnersListed answers the pull requests whose files g listed since it last answered, in the
-// order it listed them.
-func codeOwnersListed(g *codeOwnersGitHub) []int {
+// codeOwnersListed answers the pull requests whose files g listed since it last answered, by
+// "owner/repo#number", in the order it listed them.
+func codeOwnersListed(g *codeOwnersGitHub) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	listed := g.listings
 	g.listings = nil
+	return listed
+}
+
+// listedIn is numbers of repo as codeOwnersListed answers them.
+func listedIn(repo string, numbers ...int) []string {
+	listed := make([]string, len(numbers))
+	for i, n := range numbers {
+		listed[i] = fmt.Sprintf("%s#%d", repo, n)
+	}
 	return listed
 }
 
@@ -570,14 +584,14 @@ func readCounts(counts map[int]int) string {
 }
 
 // A pull request's file list is that head's answer whatever its size, so no later pass lists it
-// again while the head and base stand: #8's page holds one file with a 2 MiB patch, past the 1 MiB
-// bound of a single GitHub read, and is read whole; #10's eleven files of 1.5 MiB each pass the
-// page bound (githubapp.PollResponseLimit) at 100 to a page and are read 10 to a page, the owned
-// file on the second page; #9's one file passes the bound at either page size and is recorded
-// unread at its head, with that bound as its reason. A refusal past the bound is no answer: #11's
-// first listing is an oversized 422 and the second pass reads its files. Fails at the commit before
-// this change: #8, #9 and #10 are each refused at 1 MiB, recorded nowhere, and listed again on the
-// second pass.
+// again while the head and base stand and the row is younger than windowFilesMaxAge: #8's page
+// holds one file with a 2 MiB patch, past the 1 MiB bound of a single GitHub read, and is read
+// whole; #10's eleven files of 1.5 MiB each pass the page bound (githubapp.PollResponseLimit) at
+// 100 to a page and are read 10 to a page, the owned file on the second page; #9's one file passes
+// the bound at either page size and is recorded unread at its head, with that bound as its reason.
+// A refusal past the bound is no answer: #11's first listing is an oversized 422 and the second
+// pass reads its files. Fails at the commit before this change: #8, #9 and #10 are each refused at
+// 1 MiB, recorded nowhere, and listed again on the second pass.
 func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	t.Parallel()
 	page := func(name string, bytes int) []byte {
@@ -676,21 +690,19 @@ func TestARetargetListsAPullRequestsFilesAgain(t *testing.T) {
 	g.mu.Unlock()
 	retarget("main")
 	requireOwners(t, "the pass after #9's retarget to main", codeOwnersPass(t, r)[9], owned, sjawharOwns("skills/x/SKILL.md"), false)
-	if got := codeOwnersListed(g); !slices.Equal(got, []int{9}) {
+	if got := codeOwnersListed(g); !slices.Equal(got, listedIn("acme/widgets", 9)) {
 		t.Fatalf("the pass after #9's retarget to main listed the files of %v; want #9's", got)
 	}
 }
 
 // A files row older than windowFilesMaxAge still answers for its head row, so the window judges its
-// code owners from it, but a pass lists its files again with the listings windowFileReads leaves
-// after every pull request whose files are not read at its head and base: a merge base that moved
-// under an unchanged head, by a forced push to the base or by the base taking in the head's
-// commits, is read within about that age, and no such listing waits for it. Here #7's row was read
-// seven hours ago, as one the release before this change wrote may have been, and #8 to #108, 101
-// pull requests whose files no listing recorded, are more than one pass's listings: the first pass
-// lists #8 to #107 and not #7, the second lists #108 and then #7, and the third lists nothing.
-// Fails at the commit before this change: no pass lists #7 again.
-func TestAnOldFilesRowWaitsForTheListingsLeft(t *testing.T) {
+// code owners from it, and a pass lists its files again after every repository's complete read,
+// never with one of the windowFileReads listings a repository's read spends on the pull requests
+// whose files are not read at its head and base. Here #7's row was read seven hours ago, as one the
+// release before this change wrote may have been, and #8 to #108, 101 pull requests whose files no
+// listing recorded, are more than one repository read's listings: the first pass lists #8 to #107
+// and then #7, the second lists #108, and the third lists nothing.
+func TestAnOldFilesRowIsListedAfterTheMissingOnes(t *testing.T) {
 	t.Parallel()
 	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
@@ -709,11 +721,11 @@ func TestAnOldFilesRowWaitsForTheListingsLeft(t *testing.T) {
 		values ('acme/widgets', 7, 'head-7', 'main', '{skills/x/SKILL.md}', '', now() - interval '7 hours')`); err != nil {
 		t.Fatal(err)
 	}
-	missing := make([]int, 0, windowFileReads)
+	first := make([]int, 0, windowFileReads+1)
 	for n := 8; n < last; n++ {
-		missing = append(missing, n)
+		first = append(first, n)
 	}
-	for pass, want := range [][]int{missing, {last, 7}, nil} {
+	for pass, want := range [][]string{listedIn("acme/widgets", append(first, 7)...), listedIn("acme/widgets", last), nil} {
 		requireOwners(t, fmt.Sprintf("pass %d", pass+1), codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
 		if got := codeOwnersListed(g); !slices.Equal(got, want) {
 			t.Fatalf("pass %d listed the files of %v; want %v", pass+1, got, want)
@@ -738,7 +750,7 @@ func TestOldFilesRowsAreListedAgainOldestFirst(t *testing.T) {
 	g.pulls = append(g.pulls, windowTestPull(9, "main"))
 	g.mu.Unlock()
 	codeOwnersPass(t, r)
-	if got := codeOwnersListed(g); !slices.Equal(got, []int{7, 8, 9}) {
+	if got := codeOwnersListed(g); !slices.Equal(got, listedIn("acme/widgets", 7, 8, 9)) {
 		t.Fatalf("the first pass listed the files of %v; want #7's, #8's and #9's", got)
 	}
 	if _, err := r.pool.Exec(t.Context(), `
@@ -751,45 +763,166 @@ func TestOldFilesRowsAreListedAgainOldestFirst(t *testing.T) {
 		requireOwners(t, fmt.Sprintf("#%d while its row waits", n), pulls[n], owned, sjawharOwns(path), false)
 	}
 	codeOwnersPass(t, r)
-	if got := codeOwnersListed(g); !slices.Equal(got, []int{8, 7}) {
+	if got := codeOwnersListed(g); !slices.Equal(got, listedIn("acme/widgets", 8, 7)) {
 		t.Fatalf("the pass after the rows aged listed the files of %v; want #8's, then #7's", got)
 	}
 }
 
-// A pass lists at most windowAgedFileReads of the rows older than windowFilesMaxAge again, the
-// oldest, so the time a backlog of old rows costs a pass stays bounded. Here twelve rows are made
-// seven to eighteen hours old; the next pass lists the ten oldest, oldest first, and the pass after
-// it the last two.
+// A pass lists at most windowAgedFileReads of the rows older than windowFilesMaxAge again, across
+// all its repositories, the oldest first, so the time a backlog of old rows costs a pass stays
+// bounded; and a list GitHub answers differently at the same head and base changes the owners the
+// window judges. Here acme/widgets and acme/other each hold eight such rows, #7 to #14, aged so
+// that the ten oldest alternate between them and the oldest of all is acme/other's #14, the last a
+// pull request listed in number order. The next pass lists those ten, oldest first, and the pass
+// after it the other six; acme/widgets' #7, whose GitHub list gains an owned file at the same
+// head, holds no owner before the pass and that file's owner after it.
 func TestAPassListsAtMostTenOldFilesRows(t *testing.T) {
 	t.Parallel()
-	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
-		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	repos := []string{"acme/widgets", "acme/other"}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
+	r := newCodeOwnersReconcileOf(t, g, repos...)
+	g.mu.Lock()
+	for n := 7; n <= 14; n++ {
+		if n > 8 {
+			for _, repo := range repos {
+				seedWindowHead(t, t.Context(), r.pool, repo, n, "main")
+			}
+			g.pulls = append(g.pulls, windowTestPull(n, "main"))
+		}
+		g.files[n] = []any{file(fmt.Sprintf("docs/%d.md", n), "")}
+	}
+	g.mu.Unlock()
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); len(got) != 16 {
+		t.Fatalf("the first pass listed the files of %v; want all sixteen", got)
+	}
+	if _, err := r.pool.Exec(t.Context(), `
+		update pull_request_window_files f set read_at = now() - make_interval(hours => aged.hours)
+		from (values ('acme/other', 14, 30), ('acme/widgets', 7, 29), ('acme/other', 13, 28), ('acme/widgets', 8, 27),
+			('acme/other', 12, 26), ('acme/widgets', 9, 25), ('acme/other', 11, 24), ('acme/widgets', 10, 23),
+			('acme/other', 10, 22), ('acme/widgets', 11, 21), ('acme/widgets', 12, 12), ('acme/widgets', 13, 11),
+			('acme/widgets', 14, 10), ('acme/other', 7, 9), ('acme/other', 8, 8), ('acme/other', 9, 7)) aged (repo, number, hours)
+		where f.repo = aged.repo and f.number = aged.number`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "acme/widgets#7 before the pass", codeOwnersSnapshot(t, r)[7], owned, nil, false)
+	g.mu.Lock()
+	g.files[7] = append(g.files[7], file("skills/7/SKILL.md", ""))
+	g.mu.Unlock()
+	want := []string{"acme/other#14", "acme/widgets#7", "acme/other#13", "acme/widgets#8", "acme/other#12",
+		"acme/widgets#9", "acme/other#11", "acme/widgets#10", "acme/other#10", "acme/widgets#11"}
+	requireOwners(t, "acme/widgets#7 after the pass", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/7/SKILL.md"), false)
+	if got := codeOwnersListed(g); !slices.Equal(got, want) {
+		t.Fatalf("the pass after the rows aged listed the files of %v; want %v", got, want)
+	}
+	codeOwnersPass(t, r)
+	if got, want := codeOwnersListed(g), []string{"acme/widgets#12", "acme/widgets#13", "acme/widgets#14", "acme/other#7", "acme/other#8", "acme/other#9"}; !slices.Equal(got, want) {
+		t.Fatalf("the next pass listed the files of %v; want %v", got, want)
+	}
+}
+
+// The old rows are listed after every repository's complete read is recorded, with the time the
+// pass has left: a pass whose old rows take the rest of its deadline still records both
+// repositories' reads (merge_window_repositories' read_at and reviews_read), fails nothing, and
+// logs the old rows' stage with the deadline that ended it. Fails at the commit before this change,
+// where the first repository's read listed its old rows and the deadline ended that read before
+// its record and the second repository's read altogether.
+func TestAPassRecordsEveryRepositoryBeforeItsOldFilesRows(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{7: {file("docs/7.md", "")}, 8: {file("docs/8.md", "")}}}
+	r := newCodeOwnersReconcileOf(t, g, repos...)
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	codeOwnersPass(t, r)
+	readAt := func() map[string]time.Time {
+		t.Helper()
+		rows, err := r.pool.Query(t.Context(), `select repo, read_at from merge_window_repositories where repo = any($1)`, repos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := map[string]time.Time{}
+		var repo string
+		var at time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&repo, &at}, func() error { read[repo] = at; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
+	before := readAt()
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_files set read_at = now() - interval '7 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	clock := r.clock.(*clocktest.Fake)
+	g.mu.Lock()
+	g.slow = func() { clock.Advance(windowPassTimeout) }
+	g.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass whose old rows took the rest of its deadline failed: %v", err)
+	}
+	after := readAt()
+	for _, repo := range repos {
+		if !after[repo].After(before[repo]) {
+			t.Errorf("%s's complete read is recorded at %v, as before the pass (%v); want this pass's read recorded", repo, after[repo], before[repo])
+		}
+	}
+	if read := windowReviewsRead(t, r, repos...); !read["acme/widgets"] || !read["acme/other"] {
+		t.Errorf("after the pass reviews_read = %v; want both repositories read", read)
+	}
+	if lines := logs.Lines("dispatch: merge window old file listings"); !strings.Contains(lines, "deadline") {
+		t.Errorf("the pass logged its old rows' stage as %q; want the deadline that ended it", lines)
+	}
+}
+
+// A listing of an old row that fails, for a reason other than a rate limit, waits an hour before a
+// pass lists that row again, so the rows behind it get their turn: the ten oldest rows' listings
+// are refused, and the pass after the one that tried them lists the eleventh instead of trying the
+// ten again; an hour later they are listed again. Fails at the commit before this change: every
+// pass lists the same ten.
+func TestAFailedOldFilesListingWaitsAnHour(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
 	r := newCodeOwnersReconcile(t, g)
 	g.mu.Lock()
-	for n := 7; n <= 18; n++ {
+	for n := 7; n <= 17; n++ {
 		if n > 8 {
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
 			g.pulls = append(g.pulls, windowTestPull(n, "main"))
 		}
-		g.files[n] = []any{file(fmt.Sprintf("skills/%d/SKILL.md", n), "")}
+		g.files[n] = []any{file(fmt.Sprintf("docs/%d.md", n), "")}
 	}
 	g.mu.Unlock()
 	codeOwnersPass(t, r)
-	if got := codeOwnersListed(g); len(got) != 12 {
-		t.Fatalf("the first pass listed the files of %v; want all twelve", got)
-	}
-	// #7 is the oldest, 18 hours; #18 the youngest, 7 hours.
+	codeOwnersListed(g)
+	// #7 is the oldest, 23 hours; #17 the youngest, 13 hours.
 	if _, err := r.pool.Exec(t.Context(), `
-		update pull_request_window_files set read_at = now() - make_interval(hours => (25 - number)::integer)
+		update pull_request_window_files set read_at = now() - make_interval(hours => (30 - number)::integer)
 		where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
+	ten := listedIn("acme/widgets", 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+	g.mu.Lock()
+	g.filesRefused = map[int]bool{}
+	for n := 7; n <= 16; n++ {
+		g.filesRefused[n] = true
+	}
+	g.mu.Unlock()
 	codeOwnersPass(t, r)
-	if got, want := codeOwnersListed(g), []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16}; !slices.Equal(got, want) {
-		t.Fatalf("the pass after the rows aged listed the files of %v; want %v", got, want)
+	if got := codeOwnersListed(g); !slices.Equal(got, ten) {
+		t.Fatalf("the pass after the rows aged listed the files of %v; want the ten oldest, %v", got, ten)
 	}
 	codeOwnersPass(t, r)
-	if got, want := codeOwnersListed(g), []int{17, 18}; !slices.Equal(got, want) {
-		t.Fatalf("the next pass listed the files of %v; want %v", got, want)
+	if got, want := codeOwnersListed(g), listedIn("acme/widgets", 17); !slices.Equal(got, want) {
+		t.Fatalf("the pass after the ten were refused listed the files of %v; want %v", got, want)
+	}
+	g.mu.Lock()
+	g.filesRefused = nil
+	g.mu.Unlock()
+	r.clock.(*clocktest.Fake).Advance(time.Hour + time.Minute)
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); !slices.Equal(got, ten) {
+		t.Fatalf("an hour later a pass listed the files of %v; want the ten again, %v", got, ten)
 	}
 }

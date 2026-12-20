@@ -146,6 +146,10 @@ type WindowReconcile struct {
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
 	mergeableMore       bool
+	// oldFilesFailed is, for each row whose listing as an old row failed (listOldFiles), when it
+	// failed on the reconcile's clock; only Pass, which never runs beside another Pass or Refresh,
+	// touches it.
+	oldFilesFailed map[windowOldFilesKey]time.Time
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
@@ -658,16 +662,18 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. It gives the first turn to the repository whose last first turn was longest
-// ago, from a shared record, so a repository started near a deadline still gets a full first turn
-// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
-// Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and share one GraphQL pace. A failure does not stop another unless the
-// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
-// started. Each repository logs its result and failed stage; every call is counted under the
-// window caller.
+// Pass reads each repository, then repairs stale mergeability with what time is left, then lists
+// again the oldest changed-file rows older than windowFilesMaxAge that the repositories' reads
+// answered (listOldFiles), within one windowPassTimeout, so the first repository of a pass has the
+// whole budget; the repair also runs at each refresh, and the old rows' listing never does. It
+// gives the first turn to the repository whose last first turn was longest ago, from a shared
+// record, so a repository started near a deadline still gets a full first turn after a lease
+// handoff. An attempt is recorded before its read starts and is not a complete read. Where the
+// order cannot be read, the repositories are read in configuration order. The reads remain
+// sequential and share one GraphQL pace. A failure does not stop another unless the deadline ends;
+// a repository the deadline left unstarted is a failure of the pass, logged as not started. The old
+// rows' listing fails nothing, and logs its own line. Each repository logs its result and failed
+// stage; every call is counted under the window caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -682,6 +688,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
 		repos = r.repos
 	}
+	var aged []windowOldFiles
 	for i, full := range repos {
 		if ctx.Err() != nil {
 			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
@@ -696,15 +703,18 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
 		}
-		if err := r.repository(ctx, full, &cost); err != nil {
+		var repoAged []windowOldFiles
+		if err := r.repository(ctx, full, &cost, &repoAged); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		}
+		aged = append(aged, repoAged...)
 	}
 	if ctx.Err() == nil {
 		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	r.listOldFiles(ctx, aged, &cost)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
@@ -730,8 +740,10 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 }
 
 // repository reads one repository completely, and records the read in
-// merge_window_repositories only once every step of it has succeeded.
-func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost) (err error) {
+// merge_window_repositories only once every step of it has succeeded. It adds to aged the rows
+// older than windowFilesMaxAge its read of the changed files answered (readCodeOwners), which the
+// pass lists after every repository's read (listOldFiles).
+func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost, aged *[]windowOldFiles) (err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	defer func() {
@@ -794,9 +806,11 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return errors.Join(err, retainedErr)
 	}
 	stage = "code owners and changed files"
-	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
+	old, err := r.readCodeOwners(ctx, repo, queue.base, rules, cost)
+	if err != nil {
 		return err
 	}
+	*aged = append(*aged, old...)
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one.
 	stage = "prune checks"
