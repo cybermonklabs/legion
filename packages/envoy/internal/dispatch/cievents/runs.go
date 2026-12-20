@@ -187,21 +187,6 @@ func (r *runRow) values() []any {
 		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
 }
 
-// nullableText scans a nullable text column into a string, "" for null.
-type nullableText struct{ into *string }
-
-func (n nullableText) Scan(src any) error {
-	switch v := src.(type) {
-	case nil:
-		*n.into = ""
-	case string:
-		*n.into = v
-	default:
-		return fmt.Errorf("cievents: scan %T into a nullable text", src)
-	}
-	return nil
-}
-
 // lockRun reads run id's row for update, and whether the record holds one.
 func lockRun(ctx context.Context, tx pgx.Tx, id int64) (runRow, bool, error) {
 	var r runRow
