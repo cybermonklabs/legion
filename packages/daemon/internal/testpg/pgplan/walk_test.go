@@ -10,21 +10,14 @@ import (
 
 // captured is the plan of a fixture of testdata/, captured from PostgreSQL 18 with the command its
 // first comment line names (each file's first two lines are comments: the command and the
-// server's version). A .out file also holds the lines psql printed around the plan, which
-// capturedLines reads.
+// server's version).
 func captured(t *testing.T, name string) json.RawMessage {
-	t.Helper()
-	plan, _ := capturedWithLines(t, name)
-	return plan
-}
-
-func capturedWithLines(t *testing.T, name string) (json.RawMessage, []string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatalf("read the fixture %s: %v", name, err)
 	}
-	var plan, other []string
+	var plan []string
 	inPlan := false
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		switch {
@@ -37,11 +30,9 @@ func capturedWithLines(t *testing.T, name string) (json.RawMessage, []string) {
 			if line == "]" {
 				inPlan = false
 			}
-		case strings.TrimSpace(line) != "":
-			other = append(other, line)
 		}
 	}
-	return OnePlan(t, []byte(strings.Join(plan, "\n"))), other
+	return OnePlan(t, []byte(strings.Join(plan, "\n")))
 }
 
 // A lossy scan breaks every bound, though the index entries it read are within its key's rows: its

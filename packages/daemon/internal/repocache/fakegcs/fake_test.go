@@ -33,10 +33,10 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// testBucket is the bucket the tests' objects live in: the placeholder bucket the fixtures name.
+// testBucket is the bucket the tests' objects live in.
 const testBucket = "example-legion-packs"
 
-// packPrefix is the repository prefix the tests' packs live under, the fixtures' placeholder one.
+// packPrefix is the repository prefix the tests' packs live under.
 const packPrefix = "acme/widgets/objects/pack/"
 
 // TestCloudStorageResponseFixtures drives the double through real HTTP and holds its answers to
@@ -313,15 +313,12 @@ func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	return double, running
 }
 
-// put makes an object of the double hold content, failing the test where it cannot, and answers
-// its generation.
-func put(t *testing.T, double *Server, name string, content []byte) int64 {
+// put makes an object of the double hold content, failing the test where it cannot.
+func put(t *testing.T, double *Server, name string, content []byte) {
 	t.Helper()
-	generation, err := double.Put(testBucket, name, bytes.NewReader(content), nil)
-	if err != nil {
+	if _, err := double.Put(testBucket, name, bytes.NewReader(content), nil); err != nil {
 		t.Fatal(err)
 	}
-	return generation
 }
 
 // answer is what one request a test sent was answered: its status and body, or the error that
@@ -331,17 +328,6 @@ type answer struct {
 	header http.Header
 	body   []byte
 	err    error
-}
-
-// request builds a request bound to the test's context, its body a payload built by the caller.
-func request(t *testing.T, method, target string, payload payload) *http.Request {
-	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), method, target, bytes.NewReader(payload.body))
-	if err != nil {
-		t.Fatalf("build %s %s: %v", method, target, err)
-	}
-	maps.Copy(req.Header, payload.header)
-	return req
 }
 
 // send sends req with a client that carries no credential and reads its whole answer; it fails no
@@ -360,31 +346,24 @@ func send(req *http.Request) answer {
 // and body, failing the test where no answer came.
 func call(t *testing.T, method, target string, header http.Header, body io.Reader) (int, http.Header, []byte) {
 	t.Helper()
-	p := payload{header: header}
+	var content []byte
 	if body != nil {
 		read, err := io.ReadAll(body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.body = read
+		content = read
 	}
-	return callPayload(t, method, target, p)
-}
-
-// callPayload is call with a payload's headers and body.
-func callPayload(t *testing.T, method, target string, p payload) (int, http.Header, []byte) {
-	t.Helper()
-	got := send(request(t, method, target, p))
+	req, err := http.NewRequestWithContext(testwait.Context(t), method, target, bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("build %s %s: %v", method, target, err)
+	}
+	maps.Copy(req.Header, header)
+	got := send(req)
 	if got.err != nil {
 		t.Fatalf("%s %s: %v", method, target, got.err)
 	}
 	return got.status, got.header, got.body
-}
-
-// payload is a request's headers and body.
-type payload struct {
-	header http.Header
-	body   []byte
 }
 
 // signBlobCall asks the double's signBlob to sign payload as email, with token as its bearer where
@@ -483,41 +462,18 @@ func decode[T any](t *testing.T, body []byte) T {
 
 // requireFixtureShape fails the test unless status is want and body has the shape of
 // testdata/name: the same keys at every level, the same nesting and the same JSON types, with no
-// value compared. Each of extra is a dotted path (keys, and "[]" for an array's elements) of a key
-// body may hold beyond the fixture's.
-func requireFixtureShape(t *testing.T, name string, status, want int, body []byte, extra ...string) {
+// value compared.
+func requireFixtureShape(t *testing.T, name string, status, want int, body []byte) {
 	t.Helper()
 	if status != want {
 		t.Fatalf("the double answered %d, not %d as Google did (testdata/%s): %s", status, want, name, body)
 	}
 	got := decode[any](t, body)
-	for _, path := range extra {
-		dropKey(got, strings.Split(path, "."))
-	}
 	wantShape, gotShape := jsonShape(decode[any](t, fixture(t, name))), jsonShape(got)
 	if !reflect.DeepEqual(gotShape, wantShape) {
 		gotJSON, _ := json.Marshal(gotShape)
 		wantJSON, _ := json.Marshal(wantShape)
 		t.Fatalf("the double's answer has the shape\n%s\nnot testdata/%s's\n%s", gotJSON, name, wantJSON)
-	}
-}
-
-// dropKey removes the key path names from the decoded JSON value v, in each element of an array
-// where the path says "[]".
-func dropKey(v any, path []string) {
-	switch v := v.(type) {
-	case map[string]any:
-		if len(path) == 1 {
-			delete(v, path[0])
-			return
-		}
-		dropKey(v[path[0]], path[1:])
-	case []any:
-		if path[0] == "[]" {
-			for _, element := range v {
-				dropKey(element, path[1:])
-			}
-		}
 	}
 }
 

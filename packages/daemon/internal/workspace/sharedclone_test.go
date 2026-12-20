@@ -341,36 +341,29 @@ func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 // clone that already holds a marker, here the one `gh repo fork --remote` leaves on the remote it
 // renames origin to, keeps it at its next provision and gets no origin line beside it: the clone
 // and the issue's workspace each read one gh-resolved line, `remote.upstream.gh-resolved base`.
+// Each is read with `git config --get-regexp '^remote\..*\.gh-resolved$'`, the read gh makes of
+// every remote's default marker (cli/cli git/client.go, populateResolvedRemotes); git exits 1,
+// printing nothing, where no key matches.
 func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
 	t.Parallel()
-	// readsOnly fails the test unless the shared clone and the issue's workspace each print the
-	// one line want from `git config --get-regexp '^remote\..*\.gh-resolved$'`, the read gh makes
-	// of every remote's default marker (cli/cli git/client.go, populateResolvedRemotes). git exits
-	// 1, printing nothing, where no key matches.
-	readsOnly := func(t *testing.T, working Workspace, want string) {
-		t.Helper()
-		for _, place := range []struct{ name, dir string }{
-			{"the shared clone", working.Clone},
-			{"the issue's workspace", working.Dir},
-		} {
-			if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
-				t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
-			}
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(context.Background(), run, request)
+	if err != nil {
+		t.Fatalf("first provision: %v", err)
+	}
+	runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
+	runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
+	if _, err := Provision(context.Background(), run, request); err != nil {
+		t.Fatalf("provision the existing workspace: %v", err)
+	}
+	const want = "remote.upstream.gh-resolved base\n"
+	for _, place := range []struct{ name, dir string }{
+		{"the shared clone", working.Clone},
+		{"the issue's workspace", working.Dir},
+	} {
+		if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
+			t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
 		}
 	}
-	t.Run("over a marker the clone holds", func(t *testing.T) {
-		t.Parallel()
-		run := newLocalRunner(t)
-		request := provisionRequest(t)
-		working, err := Provision(context.Background(), run, request)
-		if err != nil {
-			t.Fatalf("first provision: %v", err)
-		}
-		runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
-		runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
-		if _, err := Provision(context.Background(), run, request); err != nil {
-			t.Fatalf("provision the existing workspace: %v", err)
-		}
-		readsOnly(t, working, "remote.upstream.gh-resolved base\n")
-	})
 }

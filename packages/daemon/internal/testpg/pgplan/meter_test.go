@@ -47,18 +47,15 @@ func liveTemplate(t *testing.T, seed ...string) string {
 	return dsn
 }
 
-// onePool is a pool of one connection on dsn with meter as its tracer (none where meter is nil),
-// so a measurement on it finds no other backend of the test's own.
-func onePool(t *testing.T, dsn string, meter *Meter) *pgxpool.Pool {
+// onePool is a pool of one connection on dsn, so a measurement on it finds no other backend of
+// the test's own.
+func onePool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.MaxConns, config.MinConns = 1, 0
-	if meter != nil {
-		config.ConnConfig.Tracer = meter
-	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -76,11 +73,7 @@ func inTx(t *testing.T, pool *pgxpool.Pool, meter *Meter, body func(pgx.Tx)) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if meter != nil {
-		body(meter.Tx(tx))
-		return
-	}
-	body(tx)
+	body(meter.Tx(tx))
 }
 
 func exec(t *testing.T, tx pgx.Tx, sql string, args ...any) {
@@ -156,7 +149,7 @@ func TestAnExtraRowInOneProbeFailsABoundThePlansAveragesPass(t *testing.T) {
 			('b1', 'p', 'T', 'B', 'idle'), ('b2', 'p', 'T', 'B', 'idle'),
 			('c1', 'p', 'T', 'C', 'idle'), ('c2', 'p', 'T', 'C', 'idle'), ('c3', 'p', 'T', 'C', 'gone')`))
 	meter := New(t, "claims")
-	pool := onePool(t, dsn, nil)
+	pool := onePool(t, dsn)
 	inTx(t, pool, meter, func(tx pgx.Tx) {
 		exec(t, tx, "set local enable_seqscan = off")
 		exec(t, tx, "set local enable_bitmapscan = off")
@@ -192,7 +185,7 @@ func TestAProbeKeyedByTheProjectAloneFailsThoughTheTotalPasses(t *testing.T) {
 	dsn := Copy(t, liveTemplate(t, `insert into claims (token, project, tree, issue, state) values
 		('x1', 'p', 'T', 'X', 'idle'), ('y1', 'p', 'T', 'Y', 'idle')`))
 	meter := New(t, "claims")
-	pool := onePool(t, dsn, nil)
+	pool := onePool(t, dsn)
 	inTx(t, pool, meter, func(tx pgx.Tx) {
 		exec(t, tx, "set local enable_seqscan = off")
 		query(t, tx, `select (select count(*) from claims where project = $1),
@@ -225,7 +218,7 @@ func pointTemplate(t *testing.T) string {
 func writesTemplate(t *testing.T) string {
 	t.Helper()
 	dsn := pointTemplate(t)
-	pool := onePool(t, dsn, nil)
+	pool := onePool(t, dsn)
 	Roomy(t, pool, "claims")
 	pool.Close()
 	return dsn
@@ -262,7 +255,7 @@ func TestAWriteThatIsNotHOTAllowsItsOldVersionAndNoMore(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			meter := New(t, "claims", WritesOn(writesOn(template)))
-			pool := onePool(t, Copy(t, template), nil)
+			pool := onePool(t, Copy(t, template))
 			inTx(t, pool, meter, func(tx pgx.Tx) {
 				exec(t, tx, upsert, "t000042", "p", c.tree, "I-8", "working")
 				query(t, tx, "select state from claims where token = $1", "t000042")
@@ -324,7 +317,7 @@ func TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims(t *testing.T) {
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
 		meter.afterCacheFilled = invalidate
-		pool := onePool(t, Copy(t, template), nil)
+		pool := onePool(t, Copy(t, template))
 		inTx(t, pool, meter, func(tx pgx.Tx) { query(t, tx, "select token from claims where token > $1", "t999990") })
 		if failures := recorded.all(); !strings.Contains(failures, "planned it again") {
 			t.Fatalf("a run planned again with a probe of the index's end passed: %q", failures)
@@ -335,7 +328,7 @@ func TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims(t *testing.T) {
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
 		meter.afterCacheFilled = invalidate
-		pool := onePool(t, Copy(t, template), nil)
+		pool := onePool(t, Copy(t, template))
 		inTx(t, pool, meter, func(tx pgx.Tx) { query(t, tx, "select state from claims where token = $1", "t000042") })
 		if failures := recorded.all(); failures != "" {
 			t.Fatalf("a lookup planned again with no read of claims failed: %s", failures)
@@ -384,7 +377,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 				}
 			})
 		}
-		pool := onePool(t, dsn, nil)
+		pool := onePool(t, dsn)
 		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
@@ -413,7 +406,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 		pid := other.PgConn().PID()
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
-		pool := onePool(t, dsn, nil)
+		pool := onePool(t, dsn)
 		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)

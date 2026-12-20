@@ -95,9 +95,6 @@ type Measurement struct {
 	// RowsRead and HeapRowsFetched are the counters' exact counts of the relation (the package
 	// comment).
 	RowsRead, HeapRowsFetched int64
-	// LeaderRowsRead is RowsRead as this backend's own transaction counters give it, without its
-	// workers' reads, which a parallel execution's RowsRead adds.
-	LeaderRowsRead int64
 	// Workers is the workers the execution launched; Isolated whether it ran under the lock with
 	// no backend connected that can move the counters (otherBackends).
 	Workers  int64
@@ -688,7 +685,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	}
 	measured.Workers = int64(workers)
 	rows, fetched, searches := second.returned-first.returned, second.fetched-first.fetched, second.searches-first.searches
-	measured.LeaderRowsRead = rows
 	if measured.Workers > 0 {
 		if !measured.Isolated {
 			return measured, fmt.Errorf("the execution launched %d workers while other backends were connected (%s), so its counts cannot be told from theirs",

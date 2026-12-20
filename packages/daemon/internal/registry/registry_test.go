@@ -342,16 +342,11 @@ func startProbe(t *testing.T, path string) int {
 	})
 
 	testwait.Eventually(t, "the probe at "+path+" to exec", func() bool {
-		cmdline, err := procCmdline(probe.Process.Pid)
+		cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(probe.Process.Pid) + "/cmdline")
 		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
 		return err == nil && argv0 == path
 	})
 	return probe.Process.Pid
-}
-
-// procCmdline reads a process's command line as /proc shows it: startProbe's reading.
-func procCmdline(pid int) ([]byte, error) {
-	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 }
 
 // The claim is one critical section or it is nothing. Two starts released together both read an

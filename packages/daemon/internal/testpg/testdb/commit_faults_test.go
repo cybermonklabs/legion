@@ -42,14 +42,14 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 
 // begun is a transaction on the proxied connection that has run sql: the statements before a
 // COMMIT, which the proxy passes as they are.
-func (r faultRig) begun(t *testing.T, sql string, args ...any) pgx.Tx {
+func (r faultRig) begun(t *testing.T, sql string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := r.proxied.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin through the proxy: %v", err)
 	}
-	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+	if _, err := tx.Exec(ctx, sql); err != nil {
 		t.Fatalf("%s through the proxy: %v", sql, err)
 	}
 	return tx
