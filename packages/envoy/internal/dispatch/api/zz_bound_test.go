@@ -24,6 +24,10 @@ func TestZZBoundUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mults, err := pmdoc.ZZMults("112,8,0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	for index, row := range rows {
@@ -35,29 +39,31 @@ func TestZZBoundUpload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The stored markdown is what a bounded write of the tree stores.
+		// The uploaded markdown is what a bounded write of the tree stores, at 112x.
 		pmdoc.ZZBoundStart(len(first))
 		spelled, err := pmdoc.Spell(valid, pmdoc.MaxDocumentBytes)
 		pmdoc.ZZBoundEnd()
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, upload := range []struct{ name, markdown string }{{"stored markdown", spelled.Markdown}, {"first-choice markdown", first}} {
-			base := 0
-			if parsed, err := pmdoc.ParseForWrite(upload.markdown, nil); err == nil {
-				if parsedFirst, err := pmdoc.ZZFirstChoice(parsed); err == nil {
-					base = len(parsedFirst)
-				}
-			}
-			pmdoc.ZZBoundStart(base)
+		parsed, err := pmdoc.ParseForWrite(spelled.Markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsedFirst, err := pmdoc.ZZFirstChoice(parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mult := range mults {
+			pmdoc.ZZBoundStartMult(len(parsedFirst), mult)
 			started := time.Now()
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"name": fmt.Sprintf("zz-bound-%d-%d.md", index, len(upload.markdown)), "content": upload.markdown,
+				"name": fmt.Sprintf("zz-bound-%d-%d.md", index, mult), "content": spelled.Markdown,
 			}, "alice")
 			took := time.Since(started)
 			report := pmdoc.ZZBoundEnd()
-			fmt.Printf("ZZUPLOAD %s, %s: crafted=%d plain=%d bytes=%d status=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
-				row.Name, upload.name, row.Crafted, row.Plain, len(upload.markdown), response.Code, took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped,
+			fmt.Printf("ZZUPLOAD %s, stored markdown, %dx: crafted=%d plain=%d bytes=%d status=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
+				row.Name, mult, row.Crafted, row.Plain, len(spelled.Markdown), response.Code, took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped,
 				report.UnitAtStop, report.StoppedBlocks, report.StoppedRestores, report.Readings, report.FirstReadings, os.Getenv("GOMAXPROCS"), debug.SetMemoryLimit(-1))
 		}
 	}
