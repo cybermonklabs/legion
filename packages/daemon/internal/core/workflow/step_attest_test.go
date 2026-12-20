@@ -110,6 +110,23 @@ func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	}
 }
 
+// A claim that serves no entry stands for the run it is read against, as rule 8 compares entry 0
+// with nothing (INFRA-9239), even where a run of another step of its claim and role raised no entry
+// either; the control is the same report at entry 1, where that other run stands on entry 1.
+func TestAClaimThatServesNoEntryIsNeverStale(t *testing.T) {
+	t.Parallel()
+	run := Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true}
+	other := func(entry int64) []Run {
+		return []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}, run}
+	}
+	if entryStale(other(0), run, cReport(func(r *Report) { r.Entry = 0 })) {
+		t.Error("a claim that serves no entry is read as standing for no entry of its run")
+	}
+	if !entryStale(other(1), run, cReport(func(r *Report) { r.Entry = 1 })) {
+		t.Error("the entry of the claim's run of another task is read as standing for its run's")
+	}
+}
+
 func implementing(claim string) []LineStep {
 	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 }
