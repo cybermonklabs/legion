@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 )
 
 // windowTestVerdictApp is the verdict App's id the window tests read verdicts by.
@@ -21,23 +20,15 @@ func windowRun(id int64, name string, app, suite int64, status cievidence.RunSta
 		URL: "https://github.com/acme/widgets/runs/" + name}
 }
 
-// windowInput is the input of the window tests: required the repository's required checks, no
-// rule pinning any to an App, the empty CI checks map, and the window's own check left out.
-func windowInput(required ...string) WindowInput {
-	return WindowInput{Required: required, Repo: "acme/widgets", Place: "h1, the head of acme/widgets#7", VerdictAppID: windowTestVerdictApp,
-		LeftOut: []string{"merge-window"}}
-}
-
-// Each required check is judged as GitHub's required check judges it, by its newest run from any
-// App where no rule pins it to one: a pass or no result passes it with its conclusion, a fail or a
-// cancellation fails it, a run that has not concluded runs it, and a name a gap of the record
-// touches reads not passed, unread, whatever its run says. A tester run another App than the verdict
-// App created is dropped, the window's own check is left out, a pinned name takes its App's runs
-// alone, a ci-ok that started after contracts.CIOKEvidenceEnd passes as GitHub reads it, and a name
-// that is not required is decided by the selection. Runs holds the newest run of each name the
-// verdict rule keeps. Mutants: the oldest run deciding (lint and unit read failed; fails); the gap
-// not read (e2e passes; fails); the verdict rule not applied (tester fails; fails); the pin not read
-// (deploy fails; fails); the ci-ok end applied to a required check (ci-ok reads absent; fails).
+// Each name is judged as GitHub judges a required check, by its newest run of any App: a pass or
+// no result passes it with its conclusion, a fail or a cancellation fails it, a run that has not
+// concluded runs it, and a name a gap of the record touches reads not passed, unread, whatever its
+// run says. A tester run another App than the verdict App created is dropped, a run of another App
+// counts like any other, and a ci-ok that started after contracts.CIOKEvidenceEnd passes as GitHub
+// reads it. Runs holds the newest run of each name the verdict rule keeps. Mutants: the oldest run
+// deciding (lint and unit read failed; fails); the gap not read (e2e passes; fails); the verdict rule
+// not applied (tester fails; fails); a run of another App than GitHub Actions dropped (codeql reads
+// in no set; fails); the ci-ok end applied (ci-ok reads in no set; fails).
 func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t *testing.T) {
 	t.Parallel()
 	before := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -56,21 +47,16 @@ func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t
 			windowRun(7, "unit", 15368, 2, running, "", before),
 			windowRun(8, "e2e", 15368, 1, done, cievidence.ConclusionSuccess, before),
 			windowRun(9, "tester", 888, 3, done, cievidence.ConclusionFailure, before),
-			windowRun(10, "merge-window", 5341240, 4, done, cievidence.ConclusionFailure, before),
-			windowRun(11, "deploy", 99, 5, done, cievidence.ConclusionSuccess, before),
-			windowRun(12, "deploy", 15368, 1, done, cievidence.ConclusionFailure, before),
 			windowRun(13, "ci-ok", 15368, 1, done, cievidence.ConclusionSuccess, after),
 			windowRun(14, "codeql", 57789, 6, done, cievidence.ConclusionFailure, before),
 		},
 		Missing: []Gap{{SuiteID: 1, Name: "e2e", Reason: GapUnresolved}},
 	}
-	in := windowInput("lint", "docs", "build", "flaky", "unit", "e2e", "tester", "merge-window", "deploy", "ci-ok")
-	in.RequiredApps = map[string][]int64{"deploy": {99}}
-	view := WindowView(head, in)
-	if want := map[string]string{"lint": "success", "docs": "neutral", "deploy": "success", "ci-ok": "success"}; !reflect.DeepEqual(view.Passed, want) {
+	view := WindowView(head, windowTestVerdictApp)
+	if want := map[string]string{"lint": "success", "docs": "neutral", "ci-ok": "success"}; !reflect.DeepEqual(view.Passed, want) {
 		t.Errorf("Passed = %v, want %v", view.Passed, want)
 	}
-	if want := map[string]string{"build": "failure", "flaky": "cancelled"}; !reflect.DeepEqual(view.Failed, want) {
+	if want := map[string]string{"build": "failure", "flaky": "cancelled", "codeql": "failure"}; !reflect.DeepEqual(view.Failed, want) {
 		t.Errorf("Failed = %v, want %v", view.Failed, want)
 	}
 	if want := map[string]string{"unit": "in_progress"}; !reflect.DeepEqual(view.Running, want) {
@@ -83,9 +69,8 @@ func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t
 	for _, run := range view.Runs {
 		runs = append(runs, run.Name+"="+run.Status+"/"+run.Conclusion)
 	}
-	wantRuns := []string{"build=completed/failure", "ci-ok=completed/success", "codeql=completed/failure", "deploy=completed/failure",
-		"docs=completed/neutral", "e2e=completed/success", "flaky=completed/cancelled", "lint=completed/success", "merge-window=completed/failure",
-		"unit=in_progress/"}
+	wantRuns := []string{"build=completed/failure", "ci-ok=completed/success", "codeql=completed/failure", "docs=completed/neutral",
+		"e2e=completed/success", "flaky=completed/cancelled", "lint=completed/success", "unit=in_progress/"}
 	if !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("Runs = %v, want %v", runs, wantRuns)
 	}
@@ -94,15 +79,17 @@ func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t
 	}
 	trusted := head
 	trusted.Runs = append(trusted.Runs[:0:0], windowRun(15, "tester", 777, 7, done, cievidence.ConclusionFailure, before))
-	if got := WindowView(trusted, in).Failed; !reflect.DeepEqual(got, map[string]string{"tester": "failure"}) {
+	if got := WindowView(trusted, windowTestVerdictApp).Failed; !reflect.DeepEqual(got, map[string]string{"tester": "failure"}) {
 		t.Errorf("a tester run of the verdict App reads Failed %v; want tester failed", got)
 	}
 }
 
 // A required check named in two workflow files is judged as GitHub's required check judges it: its
 // newest run decides, whatever workflow file each run is of, so a newer pass passes it and a newer
-// failure fails it. Mutant: the oldest run deciding (fails both rows).
-func TestTheWindowReadsOneCheckNameInTwoWorkflowsAsNotPassing(t *testing.T) {
+// failure fails it; the results routes' ambiguous rule does not apply to the window. Mutants: the
+// oldest run deciding (fails both rows); the selection's ambiguous rule applied (test held not
+// passed; fails the first row).
+func TestTheWindowTakesTheNewestRunOfARequiredCheckAcrossWorkflows(t *testing.T) {
 	t.Parallel()
 	started := contracts.CIOKEvidenceEnd.Add(-time.Hour)
 	for _, row := range []struct {
@@ -116,10 +103,13 @@ func TestTheWindowReadsOneCheckNameInTwoWorkflowsAsNotPassing(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			head := Head{Known: true, Runs: []cievidence.CheckRun{
-				windowRun(100, "test", 15368, 1, cievidence.RunCompleted, row.first, started),
-				windowRun(200, "test", 15368, 2, cievidence.RunCompleted, row.newer, started),
+				windowRun(100, "test", 15368, 9101, cievidence.RunCompleted, row.first, started),
+				windowRun(200, "test", 15368, 9102, cievidence.RunCompleted, row.newer, started),
+			}, Suites: []Suite{
+				{ID: 9101, AppID: 15368, Status: "completed", Workflow: &Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request"}},
+				{ID: 9102, AppID: 15368, Status: "completed", Workflow: &Workflow{Path: ".github/workflows/extra.yaml", Event: "pull_request"}},
 			}}
-			view := WindowView(head, windowInput("test"))
+			view := WindowView(head, "")
 			if !reflect.DeepEqual(view.Passed, row.passed) || !reflect.DeepEqual(view.Failed, row.failed) || len(view.NotPassed) != 0 {
 				t.Errorf("the view of test in two workflows is passed %v, failed %v, not passed %v; want passed %v, failed %v, nothing not passed",
 					view.Passed, view.Failed, view.NotPassed, row.passed, row.failed)
@@ -128,21 +118,21 @@ func TestTheWindowReadsOneCheckNameInTwoWorkflowsAsNotPassing(t *testing.T) {
 	}
 }
 
-// A name that is not required goes to the selection (cichecks.Select) under the repository's CI
-// checks map: a run of another App than the one the map gives the name proves nothing, so the name
-// is in no set. Mutant: every name judged as a required check (codeql reads failed; fails).
-func TestTheWindowDecidesANameThatIsNotRequiredByTheSelection(t *testing.T) {
+// The record's commit statuses reach the view through WindowView: each context's newest status, in
+// any state, with its creator, merged with the runs of its name. Mutant: WindowView reading no
+// status (ci/legacy in no set; fails).
+func TestTheWindowViewHoldsEachContextsNewestStatusWithItsCreator(t *testing.T) {
 	t.Parallel()
-	started := contracts.CIOKEvidenceEnd.Add(-time.Hour)
-	head := Head{Known: true, Runs: []cievidence.CheckRun{windowRun(1, "codeql", 57789, 1, cievidence.RunCompleted, cievidence.ConclusionFailure, started)}}
-	view := WindowView(head, windowInput("ci-ok"))
-	if len(view.Passed)+len(view.Failed)+len(view.Running)+len(view.NotPassed) != 0 {
-		t.Errorf("codeql of App 57789, which the empty map does not name, reads %+v; want it in no set", view)
+	at := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
+	head := Head{Known: true, Statuses: []cievidence.Status{
+		{ID: 1, Context: "ci/legacy", State: cievidence.StatePending, CreatedAt: at, CreatorLogin: "ci-bot", CreatorID: 9},
+	}}
+	view := WindowView(head, "")
+	if want := map[string]string{"ci/legacy": "pending"}; !reflect.DeepEqual(view.Running, want) || len(view.Passed) != 0 {
+		t.Errorf("Running = %v and Passed = %v, want ci/legacy running and nothing passed", view.Running, view.Passed)
 	}
-	in := windowInput("ci-ok")
-	in.Map = cichecks.Map{Apps: map[string]int64{"codeql": 57789}}
-	if got := WindowView(head, in).Failed; !reflect.DeepEqual(got, map[string]string{"codeql": "failure"}) {
-		t.Errorf("codeql of App 57789, which the map names, reads Failed %v; want codeql failed", got)
+	if want := []WindowStatus{{Context: "ci/legacy", State: "pending", CreatorLogin: "ci-bot", CreatorID: 9, CreatedAt: at}}; !reflect.DeepEqual(view.Statuses, want) {
+		t.Errorf("Statuses = %+v, want %+v", view.Statuses, want)
 	}
 }
 
