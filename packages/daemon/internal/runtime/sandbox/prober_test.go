@@ -300,6 +300,9 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	g.ctx, g.stop = context.WithCancel(context.Background())
 	t.Cleanup(g.stop)
 	g.store, _ = opts.Store.(*fakeStore)
+	if opts.MarkClient == nil {
+		opts.MarkClient = g.rigMarkClient()
+	}
 	g.opts = opts
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: g.dyn, kube: g.kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
@@ -310,6 +313,7 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 		if err != nil {
 			return err
 		}
+		r.gatewayClassBoot.Store(testGatewayClassBoot)
 		g.r = r
 		return r.start(g.ctx, g.clients)
 	})
