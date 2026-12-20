@@ -503,7 +503,22 @@ func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(
 		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
 		answers <- answer{recorder.Code, recorder.Body.String()}
 	}()
-	testwait.Receive(t, "the hold to withhold the answer to the registration's write of its interest row", held.Withheld())
+	// A registration that answered before the hold withheld its row's write - refused, say, at its
+	// budget before it reached the write on a loaded machine - never sends that write, so the wait
+	// ends at its answer, naming it, rather than at the give-up.
+	early := testwait.Until(t, "the hold to withhold the answer to the registration's write of its interest row, or the registration to answer first", func() (*answer, bool) {
+		select {
+		case <-held.Withheld():
+			return nil, true
+		case got := <-answers:
+			return &got, true
+		default:
+			return nil, false
+		}
+	})
+	if early != nil {
+		t.Fatalf("the registration answered %d %s before the hold withheld its interest row's write, so the write never met the dropped connection this row makes", early.status, early.body)
+	}
 	hold.Drop()
 	got := testwait.Receive(t, "the registration's answer", answers)
 	if got.status != http.StatusOK {

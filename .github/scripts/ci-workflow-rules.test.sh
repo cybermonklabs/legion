@@ -136,8 +136,8 @@ router() {
       - name: Select the tests
         run: echo select
   private-names:
-    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - name: Check the public rules
@@ -171,8 +171,8 @@ check "exits 0" "$(is "$status" 0)"
 check "and names no private-names job" "$(is "$(has "$out" "no private-names job")" false)"
 
 echo "case: a private-names job that drifted from its shape"
-group_if="(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
-for drift in name if push-arm needs secret verdict; do
+group_if="(github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')"
+for drift in name if first-attempt push-arm needs secret verdict; do
   root=$(fixture "router-drift-$drift")
   router "$root"
   case $drift in
@@ -181,17 +181,22 @@ for drift in name if push-arm needs secret verdict; do
     if) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
           "    if: \${{ ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
         want="job private-names carries \`if: ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
+    # The shape before a merge group's failed jobs could be re-run: a re-run could not clear a
+    # scan that an infrastructure failure cut.
+    first-attempt) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                     "    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'"
+                   want="job private-names carries \`if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
     # The shape before the merge bot's staging push: no run of the bot's push would post the check.
     push-arm) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
-                "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
-              want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
+                "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
+              want="job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it" ;;
     needs) replace "$root/.github/workflows/ci.yaml" "  private-names:" $'  private-names:\n    needs: targets'
            want="job private-names needs targets: it needs no job" ;;
     secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \
               "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
             want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
     verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint, private-names]" "    needs: [app, image, lint]"
-             want="job ci-ok does not need private-names: on a merge group and on the merge bot's staging push the verdict would post before private-names ends" ;;
+             want="job ci-ok does not need private-names: main's ruleset requires ci-ok, not the check's own run, so the verdict must judge private-names wherever it ran, and on a merge group and on the merge bot's staging push it would post before private-names ends" ;;
   esac
   run_check "$root"
   check "$drift: fails" "$(is "$status" 1)"
