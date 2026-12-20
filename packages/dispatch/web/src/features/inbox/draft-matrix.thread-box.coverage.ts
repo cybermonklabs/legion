@@ -646,6 +646,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[18] }
   ),
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[18] }),
+  // The end of the Inbox's record of a Priority pick (`prioritizedHere`) once no drawn row or pane
+  // holds its issue, or a current read lists it, draws, hides and re-keys no box: it decides only
+  // whether a later removal of that issue's item is the reader's own (`takenByReader`).
+  ...answers("InboxBody | - | form | if (!drawn || listed)", { reason: REASONS[18] }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
     { reason: REASONS[13] }

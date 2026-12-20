@@ -136,6 +136,15 @@ export function rowProject(row: InboxListRow): string | null {
   return thread.kind === "agent" ? null : (thread.project ?? null);
 }
 
+/** The issue the row belongs to, or undefined for a row of none: an ask's own, a thread's (an
+ *  Agent row has none), and for an answered ask that of the issue its answers name. */
+export function rowIssueKey(row: InboxListRow): string | undefined {
+  if (row.kind === "ask") return row.ask.issue?.key ?? row.ask.issue_key ?? undefined;
+  if (row.kind === "answered") return row.answered.entries[0].owner.issue?.key;
+  const thread = inboxThreadRow(row.thread);
+  return thread.kind === "agent" ? undefined : thread.issue?.key;
+}
+
 /** Which project an ask belongs to, or null for one that belongs to none: the project of its
  *  issue (`issueProject`, `lib/issue-key.ts`) or of the document it was asked on. */
 export function askProject(ask: InboxRow): string | null {

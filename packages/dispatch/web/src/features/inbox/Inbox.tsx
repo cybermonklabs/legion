@@ -75,6 +75,7 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import { issueFieldWrite } from "../issue/issue-field-writes";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -124,6 +125,7 @@ import {
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
+import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -187,6 +189,7 @@ import {
   type InboxListRow,
   rowApprovalGate,
   rowId,
+  rowIssueKey,
   rowLastActivityAt,
   rowPriority,
   rowType,
@@ -1155,6 +1158,19 @@ interface SnoozeName {
   readonly reads: number;
 }
 
+/** Only picks made in this tab can take a row on the reader's behalf; a resumed write has no
+ *  press on this page to hand on. */
+function priorityPicksOut(writes: readonly Write[]): string[] {
+  const issues = new Set<string>();
+  for (const write of writes) {
+    const pick = ofKind(write, issueFieldWrite);
+    if (pick?.detail.field === "priority" && !pick.resumed && isLive(pick)) {
+      issues.add(pick.detail.issueKey);
+    }
+  }
+  return [...issues].sort();
+}
+
 /**
  * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
  * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
@@ -1801,6 +1817,14 @@ function InboxBody({
   const takenHere = useRef<Set<string>>(new Set());
   /** The asks whose question back landed while this list still drew their rows. */
   const askedBackHere = useRef<Set<string>>(new Set());
+  const writes = useWrites();
+  const prioritiesOut = useWriteSelection(
+    "inbox-priority-picks-out",
+    [{ kind: issueFieldWrite.name }],
+    priorityPicksOut
+  );
+  /** Landings are explicit outcomes: a queued pick discarded or replaced was never saved. */
+  const prioritizedHere = useRef<Set<string>>(new Set());
   /** Tracks Request changes from the reading column's approval chip (`HeadReviewsContext`).
    *  Approve is the request's own answer and uses `AskAnswerWritesContext` instead.
    *
@@ -1835,6 +1859,21 @@ function InboxBody({
     (clarificationsOutBefore.current.has(id) &&
       !clarificationsOut.has(id) &&
       !questionsBack.of(id).isError);
+  /** The issue of the row as this list draws it, or the Inbox lists it now. */
+  const issueOfRow = (id: string): string | undefined => {
+    const row =
+      presented.current.find((placed) => rowId(placed.row) === id)?.row ??
+      candidates.find((candidate) => rowId(candidate) === id);
+    return row === undefined ? undefined : rowIssueKey(row);
+  };
+  const priorityTakes = (id: string): boolean => {
+    if (prioritiesOut.length === 0 && prioritizedHere.current.size === 0) return false;
+    const issueKey = issueOfRow(id);
+    return (
+      issueKey !== undefined &&
+      (prioritiesOut.includes(issueKey) || prioritizedHere.current.has(issueKey))
+    );
+  };
   // The row the reader's hand is on (focus or pointer), read from the DOM as last committed. When
   // the server has dropped it (answered or resolved elsewhere) or handed its turn the other way
   // (their own ask-back, an agent's note or reply), it is kept - `held` - where the reader last
@@ -2076,12 +2115,13 @@ function InboxBody({
     reviewedHere.current.get(id) === "landed";
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
    *  it: their Send that takes its row (`ownSend.tookRow`), a Dismiss or a Move to Inbox, a Snooze
-   *  (`snoozeTakes`), an Assign to me, a hand-on or a question back while it is out or once it
-   *  landed, or a review from the column's head. Unlike `leftByReader`, a write Dispatch refused
-   *  or the reader stopped takes no row, so another write's removal of that row is no act of the
-   *  reader's. It is the one cause the hand-offs below accept for a removal (`focusEmptyList`).
-   *  The landings are recorded after those hand-offs have read each commit (below them), so the
-   *  commit that lets a landed write's row go still reads that landing. */
+   *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
+   *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
+   *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
+   *  write's removal of that row is no act of the reader's. It is the one cause the hand-offs below
+   *  accept for a removal (`focusEmptyList`). The landings are recorded after those hand-offs have
+   *  read each commit (below them), so the commit that lets a landed write's row go still reads
+   *  that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -2092,6 +2132,7 @@ function InboxBody({
     clarificationsOut.has(id) ||
     takeLanded(id) ||
     askBackLanded(id) ||
+    priorityTakes(id) ||
     reviewedHere.current.has(id);
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
    *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */
@@ -2291,6 +2332,17 @@ function InboxBody({
       paneSelection.select(paneSelection.nextAfterSelected());
     }
   };
+  useLayoutEffect(
+    () =>
+      writes.onOutcome((outcome) => {
+        if (outcome.kind !== "landed") return;
+        const pick = ofKind(outcome.write, issueFieldWrite);
+        if (pick?.detail.field !== "priority" || pick.resumed) return;
+        prioritizedHere.current.add(pick.detail.issueKey);
+        setReleased((count) => count + 1);
+      }),
+    [writes]
+  );
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
     byId,
@@ -2786,11 +2838,13 @@ function InboxBody({
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
   /** Records the reader's writes that landed - an Assign to me or a hand-on (`takenHere`), a
-   *  question back (`askedBackHere`) - each kind against its own writes, after the column's and
-   *  the row's hand-offs above have read the commit: the commit that lets a landed write's row go
-   *  reads that landing there before its mark ends here. A mark stays while this list draws its
-   *  row, whatever a write of another kind does. A current read that lists the row ends its mark;
-   *  an older read kept by `adoptedInbox` does not. */
+   *  question back (`askedBackHere`), a Priority pick (`prioritizedHere`) - each kind against its
+   *  own writes, after the column's and the row's hand-offs above have read the commit: the commit
+   *  that lets a landed write's row go reads that landing there before its mark ends here. A mark
+   *  stays while this list draws its row, whatever a write of another kind does, and a Priority
+   *  pick's also while the column shows a row of its issue: the pick's own read takes the row out
+   *  of a priority filter at its press, before the column lets it go. A current read that lists
+   *  the row ends its mark; an older read kept by `adoptedInbox` does not. */
   useLayoutEffect(() => {
     for (const id of assignsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
@@ -2810,6 +2864,15 @@ function InboxBody({
           marks.delete(id);
         }
       }
+    }
+    const shownIssue = paneSelection.id === undefined ? undefined : issueOfRow(paneSelection.id);
+    for (const issueKey of prioritizedHere.current) {
+      const drawn =
+        shownIssue === issueKey ||
+        presented.current.some(({ row }) => rowIssueKey(row) === issueKey);
+      const listed =
+        adoptedInbox === inbox.data && shown.some((row) => rowIssueKey(row) === issueKey);
+      if (!drawn || listed) prioritizedHere.current.delete(issueKey);
     }
     assignsOutBefore.current = assignsOut;
     handOnsOutBefore.current = handOnsOut;
