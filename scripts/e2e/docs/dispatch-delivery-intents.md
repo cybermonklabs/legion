@@ -121,4 +121,3 @@ LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing \
   --build-from "$(git merge-base HEAD main)"   # the commit this change forks from
 ```
-
