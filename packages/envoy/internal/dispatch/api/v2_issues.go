@@ -872,11 +872,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// A read of the plain list, unpinned and without route_status, reads priority= and advances=
 	// from priority_members and issue_resolved once the fill of each filter it names reads done
 	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
-	// (listingSource): its page, and its first page's key statement with continuation=true, whose
-	// filter terms are the list's own (dispatch://INFRA-7641/spec, "The first page's statements").
+	// (listingSource), and tests priority= against the smaller side of the stored rows
+	// (prioritySideDrops): its page, and its first page's key statement with continuation=true,
+	// whose filter terms are the list's own (dispatch://INFRA-7641/spec, "The first page's
+	// statements").
 	plainPage := !filters.Pinned && routeStatus == ""
 	stored := plainPage && (namesAdvances || namesPriority) &&
 		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	read := v2IssueListRead{
 		filters: filterSet, order: order, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
 		common: common,
@@ -892,7 +895,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if !filterSet.hasFilter() {
 			read.filters.ProjectScan = len(projects) == 1
 			read.index = index && routeStatus == ""
-			read.stored = stored
+			read.stored, read.drops = stored, drops
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
@@ -919,7 +922,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index,
-			stored: stored, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,

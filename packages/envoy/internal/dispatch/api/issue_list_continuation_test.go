@@ -843,8 +843,10 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		// compare orders the oracle's keys in the row's sort, where it sends one.
 		compare func(a, b storedIssueMeta) int
 		// stored reads over a database whose fills of priority_members and issue_resolved read
-		// done, where an unpinned priority= or advances= key statement reads the stored membership.
-		stored bool
+		// done, where an unpinned priority= or advances= key statement reads the stored membership;
+		// drops has its priority= read test against priority_drop (prioritySideDrops), and a
+		// stored row without it against priority_keys.
+		stored, drops bool
 	}
 	forms := []struct{ priority, advances, own bool }{
 		{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
@@ -965,14 +967,20 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			if form.own {
 				query.Set("own", "true")
 			}
+			keep := func(m storedIssueMeta) bool {
+				return (on.project == "" || m.Project == on.project) &&
+					(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
+					(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
+			}
 			rows = append(rows, row{
-				name: on.name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit, stored: true,
-				keep: func(m storedIssueMeta) bool {
-					return (on.project == "" || m.Project == on.project) &&
-						(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
-						(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
-				},
+				name: on.name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit, stored: true, keep: keep,
 			})
+			if form.priority {
+				rows = append(rows, row{
+					name: strings.Replace(on.name, "_stored_", "_stored_drops_", 1), label: " " + query.Encode(),
+					path: on.path, route: on.route, query: query, limit: limit, stored: true, drops: true, keep: keep,
+				})
+			}
 		}
 	}
 	// The updated_at window, which every key statement over the plain list reads from
@@ -1105,6 +1113,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			rig, database := rig, database
 			if r.stored {
 				rig, database = storedRig, storedDatabase
+				storedRig.served.prioritySide = prioritySideKeep
+				if r.drops {
+					storedRig.served.prioritySide = prioritySideDrop
+				}
+				defer func() { storedRig.served.prioritySide = prioritySideOfStatistics }()
 			}
 			want := oracleKeys(corpus.issues, r.keep)
 			if r.compare != nil {

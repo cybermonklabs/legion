@@ -207,10 +207,11 @@ func cutChainCondition(stored cutChainAnswer, resolved string) string {
 // them as production's writes do, and holds each tree to changing what some restricted reader
 // reads against those rows, so no tree stops deciding anything.
 //
-// Each read, each level, none, every level with none, advances= of each priority and of none, and
-// own=true beside each priority, pages through its whole answer twice: with the fills of
-// priority_members and issue_resolved recorded not done, when the server sends the walking texts,
-// and recorded done, when it sends the stored texts; each page is held to the texts of its phase.
+// Each read, each level, none, the four levels, every level with none, advances= of each priority
+// and of none, and own=true beside each priority, pages through its whole answer: with the fills
+// of priority_members and issue_resolved recorded not done, when the server sends the walking
+// texts, and recorded done, when it sends the stored texts, each priority= read once on each side
+// of the stored rows (prioritySideDrops); each page is held to the texts of its phase and side.
 // For each restricted reader the fixture holds issues it may read in each condition its stored
 // row of issue_resolved can put it in (cutChainConditions), and the stored texts answer each such
 // issue on the read of its stored level and on priority=none as the oracle does.
@@ -295,6 +296,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	}
 	reads = append(reads,
 		cutChainRead{query: "priority=none", none: true},
+		cutChainRead{query: "priority=0&priority=1&priority=2&priority=3", levels: []int16{0, 1, 2, 3}},
 		cutChainRead{query: "priority=0&priority=1&priority=2&priority=3&priority=none", levels: []int16{0, 1, 2, 3}, none: true},
 		cutChainRead{query: "advances=none", advances: "none"},
 	)
@@ -319,7 +321,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		t.Run(phase.name, func(t *testing.T) {
 			recordV2ChainFills(t, database, phase.filled)
 			trace := &speedTrace{}
-			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 			answered := map[string][]string{}
 			for _, reader := range readers {
 				for _, route := range routes {
@@ -334,12 +336,20 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 						if len(want) == 0 {
 							t.Fatalf("%s as %s answers no issue by the oracle, so it proves nothing", target, reader.name)
 						}
-						got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.filled)
-						answered[reader.login+" "+target] = got
-						if !slices.Equal(got, want) {
-							t.Errorf("%s as %s answered %d issues, want %d: missing %v, extra %v", target, reader.name, len(got), len(want),
-								cutChainLess(want, got), cutChainLess(got, want))
+						sides := []prioritySide{prioritySideOfStatistics}
+						if phase.filled && read.advances == "" {
+							sides = []prioritySide{prioritySideKeep, prioritySideDrop}
 						}
+						for _, side := range sides {
+							served.prioritySide = side
+							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.filled, side == prioritySideDrop)
+							answered[reader.login+" "+target] = got
+							if !slices.Equal(got, want) {
+								t.Errorf("%s as %s on side %d answered %d issues, want %d: missing %v, extra %v", target, reader.name, side, len(got), len(want),
+									cutChainLess(want, got), cutChainLess(got, want))
+							}
+						}
+						served.prioritySide = prioritySideOfStatistics
 					}
 				}
 			}
@@ -367,6 +377,59 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A stored read of priority= tests each issue against the smaller side of issue_resolved's rows,
+// as the planner's statistics of the table give it (prioritySideDrops). On cutChains with WIDE's
+// padding at level 2 and issue_resolved analyzed, the four levels keep most rows and read
+// priority_drop, none and level 0 keep few and read priority_keys, and every level with none reads
+// priority_drop by the request alone. Each read's side is held to the side the counts of the
+// table's rows decide, and the test stops where a read keeps between four and six tenths of them,
+// a share too near half for its side to matter.
+func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	writeCutChains(t, database)
+	seedExec(t, database, "WIDE's padding at level 2", `update issues set priority = 2 where project_key = 'WIDE' and number > 4`)
+	recordV2ChainFills(t, database, true)
+	seedExec(t, database, "the planner's statistics of issue_resolved", `analyze issue_resolved`)
+
+	reads := []cutChainRead{
+		{query: "priority=0&priority=1&priority=2&priority=3", levels: []int16{0, 1, 2, 3}},
+		{query: "priority=none", none: true},
+		{query: "priority=0", levels: []int16{0}},
+		{query: "priority=0&priority=1&priority=2&priority=3&priority=none", levels: []int16{0, 1, 2, 3}, none: true},
+	}
+	decided := map[bool]bool{}
+	wants := make([]bool, len(reads))
+	for index, read := range reads {
+		var kept, rows int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) filter (where priority = any($1) or ($2 and priority is null)), count(*) from issue_resolved`,
+			read.levels, read.none).Scan(&kept, &rows); err != nil {
+			t.Fatalf("count the rows %s keeps: %v", read.query, err)
+		}
+		share := float64(kept) / float64(rows)
+		if read.none && len(read.levels) == priorityLevels {
+			wants[index] = true
+			continue
+		}
+		if share > 0.4 && share < 0.6 {
+			t.Fatalf("%s keeps %d of %d rows, too near half for its side to be decided", read.query, kept, rows)
+		}
+		wants[index] = share > 0.5
+		decided[wants[index]] = true
+	}
+	if !decided[true] || !decided[false] {
+		t.Fatalf("the statistics decide the sides %v alone, so a server that reads one side always passes", decided)
+	}
+	trace := &speedTrace{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	names := v2TextNames()
+	for index, read := range reads {
+		readCutChainKeys(t, handler, trace, names, cutChainWholeReader, "/api/v2/issues?"+read.query, true, wants[index])
 	}
 }
 
@@ -505,9 +568,10 @@ func cutChainLess(from, keys []string) []string {
 // readCutChainKeys reads every page of target as login, on requests trace keeps the statements of,
 // and answers the keys of its issues in byte order. Each page is held to choosing its issues by
 // /api/v2 listing texts (names, v2TextNames' answer), each a stored text exactly where stored says
-// so. The key-set text that then reads the chosen page's summaries (readPageSummaries) filters
-// nothing and is no such text.
-func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, names map[string]string, login, target string, stored bool) []string {
+// so, and one that tests priority= against priority_drop exactly where drops says so. The key-set
+// text that then reads the chosen page's summaries (readPageSummaries) filters nothing and is no
+// such text.
+func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, names map[string]string, login, target string, stored, drops bool) []string {
 	t.Helper()
 	send := func(target string) *httptest.ResponseRecorder {
 		trace.take()
@@ -532,6 +596,9 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, nam
 		for _, name := range texts {
 			if sentStored := strings.Contains(name, "_stored"); sentStored != stored {
 				t.Errorf("GET %s as %s sent %s, a stored text %t, want %t", target, login, name, sentStored, stored)
+			}
+			if sentDrops := strings.Contains(name, "_drops"); sentDrops != drops {
+				t.Errorf("GET %s as %s sent %s, a text of priority_drop %t, want %t", target, login, name, sentDrops, drops)
 			}
 		}
 		return response

@@ -43,7 +43,9 @@ body: |-
   the connection's `plan_cache_mode`, since a generic plan cannot leave out the filters a request
   does not name, and run at a `work_mem` of 32 MB set for the read's own transaction, so each set
   of issues a `priority=` or `advances=` read tests every issue against is hashed once rather than
-  read again for each issue. `issues` carries its own
+  read again for each issue. A stored `priority=` read hashes the smaller side of the stored rows:
+  the issues it keeps, or, where it keeps more than half of them by the planner's statistics of
+  `issue_resolved`, the issues it drops. `issues` carries its own
   autovacuum settings (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`),
   since with the defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
   its pages were not all-visible the planner left those indexes for a sequential scan and a sort.

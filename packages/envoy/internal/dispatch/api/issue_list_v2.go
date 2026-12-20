@@ -220,21 +220,24 @@ func (o v2Order) name() string {
 // key statement (issuePlainIndexContinuedV2Query), that read only the columns the list's order
 // indexes hold; a filtered set's other text is its page (paged). stored marks the plain keys and
 // count that read priority= and advances= from priority_members and issue_resolved
-// (issueChainFilterTermsV2Stored), and counted the plain keys that count every issue the filters
-// keep beside the page. order is the order of every text that has one: a count and a changed_after
-// set's texts are written in the status order alone. A plain page in the one board order reads its
-// keys straight from that order's index (issuePlainRankListingV2Query), each over every project
-// (everyProject: the request names none) or the projects it names, and routed is such a page, and
-// its count, that cuts route_status in SQL (routeStatusPredicate). continued is the key statement
-// of a first page with continuation=true (dispatch://INFRA-7641), in its order, which reads the
-// list's keys once: for the plain set across every project and over one project (ProjectScan), the
-// index form, the stored form (stored, issueStoredContinuedV2Query) and each form of the filter
-// terms (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key=
-// each form of the filter terms, pinned or not, each answering the page's keys and the count and
-// keeping the list where more keys stand than the page takes; and with routes its routes form,
-// which reads the keys and routes of a route_status read's candidates and writes nothing
-// (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a route_status
-// read's roster chose (issueRouteStatusContinuedV2Query).
+// (issueChainFilterTermsV2Stored), drops those of them whose priority arm keeps each issue outside
+// the stored rows the request does not ask for (priority_drop) rather than each issue inside the
+// rows it asks for (priority_keys, prioritySideDrops), and counted the plain keys that count every
+// issue the filters keep beside the page. order is the order of every text that has one: a count
+// and a changed_after set's texts are written in the status order alone. A plain page in the one
+// board order reads its keys straight from that order's index (issuePlainRankListingV2Query), each
+// over every project (everyProject: the request names none) or the projects it names, and routed
+// is such a page, and its count, that cuts route_status in SQL (routeStatusPredicate). continued
+// is the key statement of a first page with continuation=true (dispatch://INFRA-7641), in its
+// order, which reads the list's keys once: for the plain set across every project and over one
+// project (ProjectScan), the index form, the stored form (stored and drops,
+// issueStoredContinuedV2Query) and each form of the filter terms (terms, v2IssueFilterTermsForms),
+// pinned or not, and for each set with ancestor= or key= each form of the filter terms, pinned or
+// not, each answering the page's keys and the count and keeping the list where more keys stand
+// than the page takes; and with routes its routes form, which reads the keys and routes of a
+// route_status read's candidates and writes nothing (issueContinuedListingV2Query). keptKeys is
+// the statement that keeps the keys a route_status read's roster chose
+// (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -244,6 +247,7 @@ type v2IssueListTextKey struct {
 	count        bool
 	index        bool
 	stored       bool
+	drops        bool
 	counted      bool
 	everyProject bool
 	routed       bool
@@ -271,6 +275,9 @@ func (k v2IssueListTextKey) name() string {
 	}
 	if k.stored {
 		name += "_stored"
+	}
+	if k.drops {
+		name += "_drops"
 	}
 	if k.counted {
 		name += "_counted"
@@ -419,9 +426,10 @@ var v2CutRoots = `v2_cut_roots as (
 // issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
 // /api/v2 read sends once the fills of priority_members and issue_resolved read done
 // (answerIssueListV2): `advancing` and `advances_originating`, which the advances arm tests as the
-// walking texts' (issueListAdvancesFilter), and `priority_keys`, every issue whose priority as the
-// reader resolves it is one the request names, or none where it asks for none, which the stored
-// texts' priority arm tests (issuePlainStoredFilterArmsV2). Each is the answer of one of two
+// walking texts' (issueListAdvancesFilter), and the priority term the stored texts' priority arm
+// tests (issuePlainStoredFilterArmsV2): `priority_keys`, every issue whose priority as the reader
+// resolves it is one the request names, or none where it asks for none, or where drops
+// `priority_drop`, every other issue (priorityStoredSideV2). Each is the answer of one of two
 // reads, which the reader decides:
 //
 //   - v2ReaderSeesEveryProject: the stored rows. Such a reader's cut chain is the whole stored
@@ -452,7 +460,12 @@ var v2CutRoots = `v2_cut_roots as (
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the terms they alone read, read nothing.
-var issueChainFilterTermsV2Stored = v2CutRoots + `, advances_tainted as (
+func issueChainFilterTermsV2Stored(drops bool) string {
+	return issueChainWalksV2Stored + `, ` + priorityStoredSideV2(drops)
+}
+
+// issueChainWalksV2Stored are issueChainFilterTermsV2Stored's terms before its priority term.
+var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 		select c.key, m.priority_id as priority, 0 as depth
 		from v2_cut_roots c
 		join priority_members m on m.issue_key = c.key
@@ -502,26 +515,47 @@ var issueChainFilterTermsV2Stored = v2CutRoots + `, advances_tainted as (
 		select c.key, t.depth + 1
 		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where c.priority is null and t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-	), priority_keys as (
+	)`
+
+// priorityStoredSideV2 is the stored texts' priority term: priority_keys, the stored rows of the
+// issues whose priority as the reader resolves it the request asks for, or where drops
+// priority_drop, every other stored row, whose test is priority_keys' read as not true. Once the
+// fill of issue_resolved is done every issue has its row, since an issue's insert writes it at the
+// commit, so an issue outside priority_drop is one inside priority_keys and both arms
+// (issuePlainStoredFilterArmsV2) keep the same issues. They differ in the set the statement hashes
+// and probes each issue against, which prioritySideDrops makes the smaller of the two.
+func priorityStoredSideV2(drops bool) string {
+	name, asked, cut := "priority_keys", priorityResolvedAskedV2, priorityCutAskedV2
+	if drops {
+		name, asked, cut = "priority_drop", "("+asked+") is not true", "("+cut+") is not true"
+	}
+	return name + ` as (
 		select r.issue_key as key
 		from issue_resolved r
-		where ` + v2ReaderSeesEveryProject + ` and ` + priorityResolvedAskedV2 + `
+		where ` + v2ReaderSeesEveryProject + ` and ` + asked + `
 		union all
 		select r.issue_key
 		from issue_resolved r
 		left join priority_tainted t on t.key = r.issue_key
 		where ` + v2ReaderCuts + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
-		  and case
-			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
-			when t.key is null then r.priority = any($7::smallint[])
-			else $8::boolean
-		  end
+		  and ` + cut + `
 	)`
+}
 
 // priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads
 // for a reader who sees the stored rows whole: its resolved priority is a level the request names
 // ($7), or none where it asks for none ($8).
 const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
+
+// priorityCutAskedV2 is the test of a row of issue_resolved aliased r, beside its row of
+// priority_tainted aliased t, that priority= reads for a reader the cut rule applies to: an issue
+// that resolves its priority from no other issue as priorityResolvedAskedV2 reads it, one that
+// takes it from above and is not cut at the level it takes, and one that is cut as none.
+const priorityCutAskedV2 = `case
+			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
+			when t.key is null then r.priority = any($7::smallint[])
+			else $8::boolean
+		  end`
 
 // issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
 // with the reader's test of an issue ($19, issueSeenV2), so advances= and own= read each row's
@@ -584,22 +618,29 @@ var issuePlainFilterArmsV2 = issueListStatusFilter + `
 
 // issuePlainStoredFilterArmsV2 are issuePlainFilterArmsV2 for a stored text
 // (issueChainFilterTermsV2Stored), whose priority arm tests the issue's key against
-// priority_keys, the term computed once that resolves each issue's priority from issue_resolved,
-// rather than the issue's own priority column. A request that names no filter but priority= or
-// advances= then keeps no arm that names a column the list's indexes do not hold, so its count
-// and its pages read issues_list_order or issues_project_list_order alone and probe the term's
-// hash for each issue. The test stands inside the arm's disjunction, which Postgres keeps as a
-// subplan it hashes, never a join it would choose by its estimates.
-var issuePlainStoredFilterArmsV2 = issuePlainStoredFilterArmsOver(issueUpdatedWindowOnRow)
+// priority_keys, or where drops against priority_drop (priorityStoredSideV2), the term computed
+// once that resolves each issue's priority from issue_resolved, rather than the issue's own
+// priority column. A request that names no filter but priority= or advances= then keeps no arm
+// that names a column the list's indexes do not hold, so its count and its pages read
+// issues_list_order or issues_project_list_order alone and probe the term's hash for each issue.
+// The test stands inside the arm's disjunction, which Postgres keeps as a subplan it hashes, never
+// a join it would choose by its estimates.
+func issuePlainStoredFilterArmsV2(drops bool) string {
+	return issuePlainStoredFilterArmsOver(drops, issueUpdatedWindowOnRow)
+}
 
 // issuePlainStoredFilterArmsOver are issuePlainStoredFilterArmsV2 with window's arms.
-func issuePlainStoredFilterArmsOver(window issueUpdatedWindow) string {
+func issuePlainStoredFilterArmsOver(drops bool, window issueUpdatedWindow) string {
+	test := `i.key in (select key from priority_keys)`
+	if drops {
+		test = `i.key not in (select key from priority_drop)`
+	}
 	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
 		  and ` + window.from + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
-		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or i.key in (select key from priority_keys))
+		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilter + `
 		  and ` + window.to + `
@@ -654,10 +695,10 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	}
 	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
 	if k.stored {
-		terms = issueChainFilterTermsV2Stored
+		terms = issueChainFilterTermsV2Stored(k.drops)
 		from = `issues i
 	where ` + issuePlainProjectFilterV2(k.filters.ProjectScan) + `
-		  and ` + issuePlainStoredFilterArmsV2
+		  and ` + issuePlainStoredFilterArmsV2(k.drops)
 	}
 	read := func(columns string) string {
 		return `with recursive ` + terms + `
@@ -742,8 +783,8 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 		arms = issueListStatusFilter + `
 		  and ` + access.ProjectClause("i.project_key", "$3")
 	case k.stored:
-		with = `with recursive ` + issueChainFilterTermsV2Stored + `, `
-		arms = issuePlainStoredFilterArmsV2
+		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
+		arms = issuePlainStoredFilterArmsV2(k.drops)
 	}
 	if k.routed {
 		arms += `
@@ -837,6 +878,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
 			{index: true}, {index: true, count: true},
 			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
+			{stored: true, drops: true}, {stored: true, drops: true, count: true}, {stored: true, drops: true, counted: true},
 			{counted: true},
 		} {
 			key.filters = plain
@@ -865,7 +907,9 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		}
 		for _, order := range v2Orders {
 			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan, order)
-			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, stored: true}] = issueStoredContinuedV2Query(plain.ProjectScan, order)
+			for _, drops := range []bool{false, true} {
+				texts[v2IssueListTextKey{filters: plain, order: order, continued: true, stored: true, drops: drops}] = issueStoredContinuedV2Query(plain.ProjectScan, order, drops)
+			}
 			for _, pinned := range []bool{false, true} {
 				for _, routes := range []bool{false, true} {
 					for _, terms := range v2IssueFilterTermsForms(false) {
@@ -1876,8 +1920,9 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 	// stored is a first page of the plain list with continuation=true whose key statement reads
 	// priority= and advances= from the stored membership, as the same list read without
-	// continuation=true does (issueStoredContinuedV2Query).
-	stored bool
+	// continuation=true does (issueStoredContinuedV2Query), and drops tests priority= against
+	// priority_drop where that list does (prioritySideDrops).
+	stored, drops bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes, in its order.
@@ -2066,16 +2111,18 @@ var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pg
 
 // plainReadWorkMem is the work_mem of a plain /api/v2 read's transaction (inPlainReadSnapshot). It
 // must hold in hash_mem, work_mem times hash_mem_multiplier, every key set the read's texts test an
-// issue against by `in` or `not in` inside a disjunction: priority_keys, advancing and
-// advances_originating of the stored texts, and priority_inherited, priority_none and advancing of
-// the walking terms. Postgres hashes such a subplan only while the set's estimated rows, at their
-// width, fit there, and otherwise reads the set again for each issue it tests. The largest on
-// Production's corpus is priority_keys for every level and none, an estimate of 37,036 rows of 32
-// bytes, 1.19 MB, which grows with the issues to 11.1 MB at 163,710 (issuelistseed.Tenfold);
-// advancing for advances=none is 0.64 MB there and 5.7 MB at 163,710. 32 MB holds the largest about
-// three times over at a hash_mem_multiplier of 1; a reading at the size the list must answer at is
-// what resizes it. It bounds each sort and hash of the read, each of which holds no more than the
-// read's own rows, not the read as a whole.
+// issue against by `in` or `not in` inside a disjunction: priority_keys or priority_drop, advancing
+// and advances_originating of the stored texts, and priority_inherited, priority_none and advancing
+// of the walking terms. Postgres hashes such a subplan only while the set's estimated rows, at
+// their width, fit there, and otherwise reads the set again for each issue it tests. No priority
+// set holds more than the stored rows of issue_resolved: on Production's corpus an estimate of
+// 37,036 rows of 32 bytes, 1.19 MB, which grows with the issues to 11.1 MB at 163,710
+// (issuelistseed.Tenfold). A read hashes about that many only where Postgres holds no statistics
+// of issue_resolved, since prioritySideDrops otherwise reads the smaller side. advancing for
+// advances=none is 0.64 MB on Production's corpus and 5.7 MB at 163,710. 32 MB holds the largest
+// about three times over at a hash_mem_multiplier of 1; a reading at the size the list must answer
+// at is what resizes it. It bounds each sort and hash of the read, each of which holds no more
+// than the read's own rows, not the read as a whole.
 // TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue holds it at ten times the data.
 const plainReadWorkMem = "32MB"
 

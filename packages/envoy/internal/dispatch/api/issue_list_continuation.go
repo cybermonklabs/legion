@@ -389,14 +389,15 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 
 // continuedText is the builder's key statement of read's filters in read's order, pinned or not,
 // in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), in the stored
-// form where !routes && read.stored (issueStoredContinuedV2Query), or in the form of the filter
-// terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
+// form where !routes && read.stored, with read.drops (issueStoredContinuedV2Query), or in the
+// form of the filter terms they need (read.terms), or its routes form
+// (issueContinuedListingV2Query).
 func (read v2IssueListRead) continuedText(routes bool) string {
 	switch {
 	case !routes && read.index:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, index: true}]
 	case !routes && read.stored:
-		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, stored: true}]
+		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, stored: true, drops: read.drops}]
 	}
 	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
@@ -428,19 +429,20 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 // issueStoredContinuedV2Query writes the key statement of a first page with continuation=true of
 // the plain list whose priority= or advances= the same list read without continuation=true reads
 // from the stored membership (v2IssueListRead.stored): `filtered` reads `issues i` under the
-// stored texts' terms (issueChainFilterTermsV2Stored) and arms, with the updated_at window in
+// stored texts' terms (issueChainFilterTermsV2Stored) and arms, testing priority= against
+// priority_drop where drops, as that list does, and with the updated_at window in
 // issue_updated_at (issuePlainStoredFilterArmsOver, issueUpdatedWindowSide), over one project where
 // oneProject, as issuePlainListingV2Query's stored keys read it, so it keeps the issues that list
 // answers and walks no parent chain; then the keys' write (issueContinuedKeyWrite).
 //
 // Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the page's limit and the row's id,
 // owner, route, path and filters (issueContinuationRow.arguments).
-func issueStoredContinuedV2Query(oneProject bool, order v2Order) string {
+func issueStoredContinuedV2Query(oneProject bool, order v2Order, drops bool) string {
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	limit := param()
-	return `with recursive ` + issueChainFilterTermsV2Stored + `, ` +
+	return `with recursive ` + issueChainFilterTermsV2Stored(drops) + `, ` +
 		issueContinuedFiltered("issues i", "", issueContinuedColumns, `where `+issuePlainProjectFilterV2(oneProject)+`
-		  and `+issuePlainStoredFilterArmsOver(issueUpdatedWindowSide)) + `, ` +
+		  and `+issuePlainStoredFilterArmsOver(drops, issueUpdatedWindowSide)) + `, ` +
 		issueContinuedKeyWrite(param, limit, order, true)
 }
 

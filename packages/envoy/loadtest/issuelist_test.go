@@ -2447,6 +2447,92 @@ load_step
 	}
 }
 
+// The query-plan gate judges each page of a gate form by the median of the server times of its
+// judged reads, which follow one warm-up read of the same page (v2_gate_reads, v2_explain_report).
+// The reads the harness sends write their lines of Dispatch's log here by their User-Agent, so the
+// report judges the reads v2_gate_reads sent: one read over the bound beside two within it passes,
+// and a median over the bound fails, as do a judged read not answered 200 and a page whose judged
+// reads are not all in the log.
+func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	for _, tc := range []struct {
+		name, elapsed, status, lost, verdict string
+	}{
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass"},
+		{"the median over the bound", "250 250 305 320", "200", "", "fail"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			script := definitions + `
+set +e
+out=$TEST_WORK/out work=$TEST_WORK dispatch_port=1 run=fixture side=head dispatch_commit=d head_commit=h
+pg_locale=en_US.UTF-8 mix=$TEST_WORK/mix.txt explain_errors=0 LOADTEST_ROOT=$TEST_WORK
+mkdir -p "$out/explain" "$out/explain-not-done" "$work/tmp"
+printf '{"person-0":"fixture"}' >"$LOADTEST_ROOT/tokens.json"
+gate_forms=$out/gate.jsonl
+printf '%s\n' '{"form":"v2-priority-all"}' '{"form":"v2-advances-none"}' >"$gate_forms"
+row() {
+  jq -n -c --arg f "$1" --arg p "$2" '{form: $f, mix_form: ($f | sub("-last$"; "")), page: $p, path: ("/api/v2/issues?f=" + $f),
+    identity: "token", encoding: "identity", trees: false, status: 200, error_code: "", bytes: 1, total_s: 0.1, statements: []}'
+}
+for d in explain explain-not-done; do
+  { row v2-priority-all first; row v2-priority-all-last last; row v2-advances-none first; } >"$out/$d/forms.jsonl"
+  : >"$out/$d/plans.jsonl"
+done
+row v2-plain first >>"$out/explain/forms.jsonl"
+curl() {
+  local agent="" form n elapsed=200 status=200 times
+  while (($#)); do
+    if [ "$1" = -A ]; then agent=$2; shift; fi
+    shift
+  done
+  form=${agent#loadgen-issue-list/} n=${agent##*~}
+  if [[ $form == v2-priority-all~* ]]; then
+    read -ra times <<<"$TEST_ELAPSED"
+    elapsed=${times[n]}
+    [ "$n" != 2 ] || status=$TEST_STATUS
+  fi
+  [ "$form" = "$TEST_LOST" ] ||
+    printf 'level=INFO msg="dispatch: request" method=GET user_agent=%s status=%s elapsed_ms=%s db_ms=1 db_calls=1\n' "$agent" "$status" "$elapsed" >>"$log"
+}
+log=$out/explain-dispatch.log
+v2_gate_reads "$out/explain"
+log=$out/explain-not-done-dispatch.log
+v2_gate_reads "$out/explain-not-done"
+printf '%s\n' '{"table":"issue_resolved_fill","done":true,"when":"after the pass"}' >"$out/explain-done-fills.jsonl"
+printf '%s\n' '{"table":"issue_resolved_fill","done":false,"cursor":"c","when":"after the pass"}' >"$out/explain-not-done/fills.jsonl"
+printf '{"profile":"tenfold","issues":1,"open":1,"events":1,"largest_project":"P01","projects":[{"issues":1}],"largest_project_reader":"person-11"}' >"$out/issue-list-corpus.json"
+printf 'version: PostgreSQL 18\n' >"$out/database.txt"
+v2_explain_report
+jq -r .priority_gate.verdict "$out/explain-v2.json"
+`
+			scriptPath := filepath.Join(work, "run.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", scriptPath)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("harness: %v\n%s", err, output)
+			}
+			lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+			if verdict := lines[len(lines)-1]; verdict != tc.verdict {
+				t.Fatalf("the gate's verdict %q, want %q:\n%s", verdict, tc.verdict, output)
+			}
+		})
+	}
+}
+
 func TestTheV2AddedValueStrideSpansTheAnswerAndShiftsItsStart(t *testing.T) {
 	p := newFormPager(pageOffsetHole, 0)
 	p.stride = true
