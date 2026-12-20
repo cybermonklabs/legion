@@ -1790,14 +1790,28 @@ func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, numbe
 // another repository (leftRow), where the workflow wrote the close it undoes on the row alone
 // (writeLeftRow, which marked it): the row stands open again at the reopen's clock, its mark
 // cleared (record.Store.ReopenPullRequestEndedWhileLeft), and the reopen tells nobody, as the close
-// told nobody. A row closed in full while it was its issue's carries no mark and stays closed: the
-// reopen of that close is the issue's news, which a return to the row's repository reads in full
-// (the start's read of the issue's branch), as before. A merged row stays merged, since GitHub
-// never reopens a merge, and a reopen older than the close the row holds changes nothing.
+// told nobody. A reopen of a row still open moves only its clock, where the reopen is the later:
+// GitHub can redeliver an older close after the reopen that undid it, and that close, older than
+// the clock, then changes nothing (closed), so the row stays open as GitHub holds it. A row closed
+// in full while it was its issue's carries no mark and stays closed: a return to the row's
+// repository reads only open rows, so the start's read of the issue's task branches
+// (taskBranchesUnrecorded) finds such a reopened pull request. A merged row stays merged, since
+// GitHub never reopens a merge, and a reopen older than the close the row holds changes nothing.
 func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) error {
 	left, issue, err := e.leftRow(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || left == nil || left.State != record.PullRequestClosed {
+	if err != nil || left == nil {
 		return err
+	}
+	switch left.State {
+	case record.PullRequestOpen:
+		if !fact.UpdatedAt.After(left.HeadUpdatedAt) {
+			return nil
+		}
+		left.HeadUpdatedAt = fact.UpdatedAt
+		return e.store.PutPullRequest(ctx, tx, *left)
+	case record.PullRequestClosed:
+	default:
+		return nil
 	}
 	var at *time.Time
 	if !fact.UpdatedAt.IsZero() {

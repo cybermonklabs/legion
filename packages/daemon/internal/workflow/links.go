@@ -204,10 +204,12 @@ func (e *Engine) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // and the link is refused (refuseLink, record.LinkRefusedOtherIssue, dispatch://INFRA-5910
 // decision 8): a pull request belongs to one issue, and the issue column of its row never moves. A
 // pull request the record holds for issue already, a task's, is in its set now as linked too; one
-// the issue left behind on another repository whose close or merge was written on its row alone
-// (writeLeftRow) stands open again and is read, as a return to its repository makes it
-// (reopenEndsWhileLeft), so the end applies in full now that it is the issue's. One the record
-// holds no row of is a link whose read is owed.
+// the issue left behind on another repository is the issue's now, so it is read once the
+// transaction commits (ReadMergeStateOnCommit): one whose close or merge was written on its row
+// alone (writeLeftRow) stands open again first, as a return to its repository makes it
+// (reopenEndsWhileLeft), so the end applies in full, and one still open has its pushes made while
+// it was left behind followed, which no synchronize applied (pullRequestSynchronized finds no row
+// of the issue's). One the record holds no row of is a link whose read is owed.
 func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, queueRead bool) error {
 	pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
 	if err != nil {
@@ -223,12 +225,18 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
 	}
 	reopened, err := e.store.ReopenPullRequestEndedWhileLeft(ctx, tx, pr.Repo, pr.Number, nil)
-	if err != nil || !reopened {
+	if err != nil {
 		return err
 	}
+	// The links are written before this runs (takeLinks), so pr reads as linked: whether it was
+	// left behind is its repository against the issue's.
+	wasLeft := issue.GitHubRepo != "" && !e.sameRepository(issue.GitHubRepo, pr.Repo)
+	if !reopened && !(wasLeft && pr.State == record.PullRequestOpen) {
+		return nil
+	}
 	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
-	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository, which ended while it was left; it stands open again and is read, so its end applies in full",
-		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number))
+	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository; it is read, so an end written on its row alone applies in full and a push made while it was left is followed",
+		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "reopened", reopened)
 	return nil
 }
 

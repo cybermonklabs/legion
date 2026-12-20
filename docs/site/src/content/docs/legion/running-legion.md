@@ -319,10 +319,12 @@ the INFO line
 When a correction brings the issue back to a repository it worked on before, under either name of
 a configured rename, or the issue links one of these pull requests, each whose close or merge was
 written to the row alone stands open again, and the daemon reads it at once, so the close or
-merge applies in full; a return reads each one that stayed open too, so a head pushed while the
-issue was away is followed. That holds whenever GitHub made the end and however many repositories
-the issue worked on between, and a close or merge applied in full before the issue moved is not
-applied again; GitHub's reopen of such a close is the issue's to read once it comes back. A record owes
+merge applies in full; a return or a link reads each one that stayed open too, so a head pushed
+while the issue was away is followed. That holds whenever GitHub made the end and however many
+repositories the issue worked on between, and a close or merge applied in full before the issue
+moved is not applied again. GitHub's reopen of such a close is not written while the issue is away;
+a return reads only open pull requests, so the start's read of the issue's task branches finds
+the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
 `mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
