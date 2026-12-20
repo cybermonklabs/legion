@@ -104,8 +104,9 @@ const (
 	// long document holds hundreds of them, and at a candidate depth of SearchKindDepth its
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
-	// is the one document's hundreds and the rest of the page's items beside them, and the arm
-	// still reads them through embeddings_cosine, nearest first.
+	// is the one document's hundreds and the rest of the page's items beside them. No statement of
+	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
+	// embeddings_cosine, which this release drops (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -1482,8 +1483,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs. The issue, ask and message arms each have the HNSW index of its own
+// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
+// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
+// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -2244,10 +2246,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // This arm is written apart from the three window arms beside it because its order differs
 // from theirs and that order is the whole of it: it takes the nearest comment windows through
-// the index first - under `embedding is not null`, which is embeddings_cosine's own partial
+// the index first - under `embedding is not null`, which was embeddings_cosine's own partial
 // predicate, and the kind, model and project filters, which the scan applies as it walks, so
 // the ordering stays the index's to serve - and joins comments, issues, artifacts and projects
-// above that limit, for the row's own fields alone.
+// above that limit, for the row's own fields alone. No statement of this build runs it
+// (searchMeaningUnindexedKinds), and this release drops embeddings_cosine (store.RetiredIndexes):
+// the test that keeps checking its join order builds the graph again in its own clone.
 //
 // That join is a filter as well as a read: `join comments` drops a window whose comment row is
 // gone, and above the limit it drops it after the window has taken a place in the candidate set,
