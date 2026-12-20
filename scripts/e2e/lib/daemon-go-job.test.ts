@@ -1989,10 +1989,9 @@ test("the runner needs nothing of the checkout but packages/envoy's go.mod and g
   );
 });
 
-// A REF from before the replace can require a release the daemon's NATS test pool refuses, which
-// takes nothing older than its oldestServer, 2.15.3: 8cfff6ebb9c^ requires v2.15.1. The runner
-// builds v2.15.4 there, the release the removed nats-server row of .github/ci-tools.yaml gave every
-// REF, and raises the require only in its copy.
+// A go.mod with no replace can require a release older than the oldest server the daemon's NATS
+// test pool accepts (oldestServer). The runner builds v2.15.4, the daemon testnats Release, there,
+// and raises the require only in its copy.
 test("the runner raises a require older than the stock v2.15.4 in its copy, and the checkout keeps its own", () => {
   const { result, ref, goMod, goSum, record, remote } = runFromEnvoyCheckout({
     version: "v2.15.1",

@@ -36,19 +36,18 @@ daemon_go_results() {
 # else at the version its require gives, raised to the stock release v2.15.4 where that require is
 # older. So the Job runs the server REF's own module pins: the nats-server fork that the nats-hub
 # image of .github/ci-images.yaml is built from, where REF's go.mod replaces nats-server with it,
-# and in a REF without that replace the release its require names, or, where that release is
-# older, v2.15.4, the release the removed nats-server row of .github/ci-tools.yaml gave every REF.
-# The daemon's testnats pool refuses a server older than its oldestServer, 2.15.3, and REFs from
-# before that replace can require an older release (8cfff6ebb9c^ requires v2.15.1). The comparison
-# is semantic versioning's (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), and `go mod edit` reads
-# and raises the require with no network. The build reads a copy of go.mod and go.sum (-modfile),
-# the raise edits only that copy, and the build may add sums to the copy (GOFLAGS=-mod=mod),
-# because the go.sum of a REF whose go.mod does not name nats-server as a tool need not hold the sum
-# of every module the server's command imports; the checkout's own files stay as they are.
-# GOWORK=off, which -modfile needs, also keeps go.work's other modules out of the build. Where the
-# build succeeds, it prints one line: the binary's --version, the module and version `go version
-# -m` reads in it, and the require it raised where it raised one. Where it fails, the build's
-# output and a line saying so go to standard error.
+# and otherwise the release its require names, or v2.15.4, the daemon testnats Release, where that
+# release is older: an older unreplaced require can be below the oldest server the daemon's
+# testnats pool accepts (oldestServer). The comparison is semantic versioning's (v2.9.29 and
+# v2.15.4-RC.1 come before v2.15.4), and `go mod edit` reads and raises the require with no
+# network. The build reads a copy of go.mod and go.sum (-modfile), the raise edits only that copy,
+# and the build may add sums to the copy (GOFLAGS=-mod=mod), because the go.sum of a REF whose
+# go.mod does not name nats-server as a tool need not hold the sum of every module the server's
+# command imports; the checkout's own files stay as they are. GOWORK=off, which -modfile needs,
+# also keeps go.work's other modules out of the build. Where the build succeeds, it prints one
+# line: the binary's --version, the module and version `go version -m` reads in it, and the
+# require it raised where it raised one. Where it fails, the build's output and a line saying so go
+# to standard error.
 daemon_go_nats_server() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
