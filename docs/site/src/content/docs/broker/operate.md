@@ -3635,8 +3635,9 @@ A refusal of the airlock's proxy port has more fields:
   whose grant ended after its connection opened names the grant as `caller` and these three
   beside it. The broker keeps an ended grant's placeholders a day, so a command that keeps sending
   one is named by its grant's session for that long, even where `client_address` names a front
-  door; after the sweep deletes them, the refusal names the password by
-  `placeholder_sha256_prefix` alone.
+  door, unless its proxy user names a session of its own, which the line names instead as the
+  caller's claim; `placeholder_grant` and `runtime` still name the grant's. After the sweep
+  deletes them, the refusal names the password by `placeholder_sha256_prefix` alone.
 
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below). Its `client_address`,

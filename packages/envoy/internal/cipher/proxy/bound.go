@@ -1502,8 +1502,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // both cases why the grant is not live (not_live), when that end came (ended_at) and who revoked
 // the grant (revoked_by), where someone did. The command that keeps sending a placeholder of an
 // ended grant often reaches the broker through a front door, whose address is then the client's,
-// so the grant's session is what names that command. None of it is the caller's text: each is
-// the broker's own record of the grant.
+// so the grant's session is what names that command. placeholder_grant, runtime, not_live,
+// ended_at and revoked_by are the broker's own record of the grant; session, machine and
+// invocation are the caller's claim where its proxy user names them (proxyCaller), and the
+// grant's session otherwise.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
