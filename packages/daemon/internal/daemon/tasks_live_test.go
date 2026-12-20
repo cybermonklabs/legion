@@ -566,8 +566,9 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 
 // The versions of the plan of later-version, as the engine's test of the check writes them
 // (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
-// own key after its implementer's that attests its work, which register_plan asks of every version
-// (plan's unattestedReasons) and the engine's test, which gives no version through it, leaves out:
+// own key after its implementer's that attests its work, which register_plan asks of a new plan
+// and of each task a later version adds, changes or takes the attester from
+// (plan.UnattestedSince) and the engine's test, which gives no version through it, leaves out:
 // version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs nothing
 // and z now needs, changes g's steps and removes k; version 3 changes the steps of the running a,
 // and the control's version 3 changes only the waiting g.

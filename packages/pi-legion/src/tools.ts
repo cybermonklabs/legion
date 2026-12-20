@@ -1098,7 +1098,8 @@ export function createLegionTool(deps: {
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
-        "or reviewer step after its work and no task that needs it, implements nothing and has one, removal of a running task, " +
+        "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
+        "version adds the task, changes its steps or takes away what attested it, removal of a running task, " +
         "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +

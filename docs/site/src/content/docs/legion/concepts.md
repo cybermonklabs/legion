@@ -286,9 +286,10 @@ and a task id outside the form Dispatch records a step's task under (lowercase l
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
 whatever the plan holds.
 Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
-Legion refuses each version, the first and every later one, that leaves a task with neither, naming the task and how to attest it (`task <id> has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, …`).
-So `steps="implementer"` alone is refused, and so is `implementer acceptance:owner`; a later version that deletes the one task that attests a running task's work is refused too, and the version in force stays.
-A project's `default_steps` are held to the same rule; Legion's own default steps pass it.
+Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes the steps of one, or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, …`), after any other reason of the same refusal.
+A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
+A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (same id, same steps, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
+A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;

@@ -128,8 +128,8 @@ func (g givenVersion) writesAnew(task string) bool {
 
 // versionRefusal judges fact's version, and answers what it read for the write, or the refusal.
 // A generation's first plan is taken where its task has not started: an issue the daemon has not
-// recorded, and one standing before its first step (beforeItsWork); each task waits at no act, and
-// the opening of the gate starts the first step of its line (walk). An issue recorded with no plan
+// recorded, and one standing before its first step (record.BeforeItsWork); each task waits at no
+// act, and the opening of the gate starts the first step of its line (walk). An issue recorded with no plan
 // rows whose work started ran before Legion took plans, and walks today's line to its end: its plan
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
@@ -296,7 +296,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && beforeItsWork(*given.issue) {
+	if given.stored != nil && given.issue != nil && record.BeforeItsWork(*given.issue) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
 		if err != nil {
 			return nil, err
@@ -306,7 +306,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if given.stored == nil {
-		if given.recorded && !beforeItsWork(*given.issue) {
+		if given.recorded && !record.BeforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
 		return nil, nil
@@ -517,7 +517,7 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 // writtenVersion is what writeVersion read of the version in force before it wrote fact's over
 // it: each task of it that was stopped and that the version changes (stopped), and whether the
 // run's work started (started): a task of the version in force stood at an act of its line. A first
-// plan is taken only before the work (beforeItsWork), so without stored rows it did not.
+// plan is taken only before the work (record.BeforeItsWork), so without stored rows it did not.
 type writtenVersion struct {
 	stopped []string
 	started bool
@@ -804,8 +804,8 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
 // the route read it unrecorded, still waits there for the issue's first step: the issue stands
-// before that step (beforeItsWork), and its generation holds no plan the step keeps — none, or
-// only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
+// before that step (record.BeforeItsWork), and its generation holds no plan the step keeps —
+// none, or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
 // one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
@@ -814,7 +814,7 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if !beforeItsWork(issue) {
+	if !record.BeforeItsWork(issue) {
 		return false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)

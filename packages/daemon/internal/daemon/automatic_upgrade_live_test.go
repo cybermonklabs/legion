@@ -22,12 +22,12 @@
 // push. The owner's plan holds two tasks from the seed on: task a, whose implementer runs, and
 // task b, which needs a and so is the one task that merges, waiting with a step of the reviewer.
 // The driver then gives version 2 of that plan through register_plan's own checks and fact
-// (plan.Refusals, intake.PlanGiven): a as it was, waiting b changed to a step of the
-// implementer's role under a key of its own, whose agent the workflow names `implementer-2`
-// (record.NameAgents), and a new task c, which needs a and b and reviews both. The pod was built
-// without that slot: the daemon's runtime reads it as drift of the kind a start waits on
-// (runtime.DriftRoles), which drains, and the walk opens an update round over the pod at once
-// (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
+// (plan.Refusals, plan.UnattestedSince against version 1, intake.PlanGiven): a as it was, waiting
+// b changed to a step of the implementer's role under a key of its own, whose agent the workflow
+// names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
+// both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
+// start waits on (runtime.DriftRoles), which drains, and the walk opens an update round over the
+// pod at once (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
 // daemon's own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
 // keepPodForRound): the round ends with no replacement. The role pushes in a later turn, which the
 // stand-in holds open after the push; the slot still lacking opens a second round, whose clean
@@ -916,20 +916,24 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 
 // nameSecondImplementer gives version 2 of the owner's plan (upgradePlan) as register_plan gives
 // it once its reads are made: the plan's checks (planmodel.Refusals, on the deployment the daemon
-// serves), then the fact under the route's own id, carrying version 1 as the plan in force the
-// route read (intake.HeldPlanOf), applied through the workflow, which judges it against the
-// stored plan and names its agents. It answers the name of the new key's agent.
+// serves, then planmodel.UnattestedSince against version 1, the plan in force the route read),
+// then the fact under the route's own id, carrying version 1 as that plan in force
+// (intake.HeldPlanOf), applied through the workflow, which judges it against the stored plan and
+// names its agents. It answers the name of the new key's agent.
 func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	given := r.upgradePlan(2)
+	given, held := r.upgradePlan(2), r.upgradePlan(1)
 	if refused := planmodel.Refusals(given, r.cfg.Deployment()); len(refused) > 0 {
 		s.fail("register_plan's checks refuse version %d of the plan: %+v", given.Version, refused)
+	}
+	if refused, _ := planmodel.UnattestedSince(given, &held, r.cfg.Deployment()); len(refused) > 0 {
+		s.fail("register_plan's check of attestation refuses version %d of the plan: %+v", given.Version, refused)
 	}
 	owner, err := claim.NewToken(r.ptoken, r.issue, claim.RoleArchitect)
 	if err != nil {
 		s.fail("the token of the architect of %s: %v", r.issue, err)
 	}
-	fact := intake.PlanGiven{Issue: r.issue, Generation: r.generation, Plan: given, GivenBy: owner, Held: intake.HeldPlanOf(r.upgradePlan(1))}
+	fact := intake.PlanGiven{Issue: r.issue, Generation: r.generation, Plan: given, GivenBy: owner, Held: intake.HeldPlanOf(held)}
 	id := fmt.Sprintf("plan:%s:%d:%s:%d", r.issue, r.generation, given.ArtifactID, given.Version)
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(context.Background(), r.st.Pool(), "api", id, fact, engine)

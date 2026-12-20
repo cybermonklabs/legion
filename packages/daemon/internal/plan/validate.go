@@ -20,11 +20,11 @@ import (
 // word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
 // of at most MostReasons needs, of two ids each (chainOf).
 
-// Refusals is every reason Legion does not take p: Supported's, what this release does not carry
-// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
-// two share none, so joining their reasons bounds each kind of the refusal. Every caller that takes
-// or refuses a plan reads it here: register_plan, the configuration loader's check of a project's
-// default steps, and CanMoveBack.
+// Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
+// this release does not carry out yet, then Validate's, what no release can. Each check bounds its
+// own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
+// refusal. Every caller that takes or refuses a plan reads it here: register_plan, which adds after
+// them the tasks UnattestedSince refuses, the loader's check of a project's default steps, and CanMoveBack.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
@@ -246,14 +246,13 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task; then each task with a step of the type implementation that no step attests
-// (unattestedReasons), in task order. A type no list holds, and a role with no type or no model,
-// are taken. It refuses a plan for a step the plan lacks only where an implementation task lacks
-// an attesting step, and it holds a role's prompt to no bound of its own. The key of a join is
-// judged here although Supported refuses every public join in this release, so that no release
-// takes such a key. The other refusals of a plan no release carries out need an attribute or a
-// block that Supported refuses in this release, so the release that lifts that refusal adds them
-// here. Its reasons are bounded as reasons bounds each kind.
+// task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
+// no step the plan lacks: an implementation task that no step attests is register_plan's to judge
+// against the plan in force (UnattestedSince). It holds a role's prompt to no bound of its own.
+// The key of a join is judged here although Supported refuses every public join in this release,
+// so that no release takes such a key. The other refusals of a plan no release carries out need an
+// attribute or a block that Supported refuses in this release, so the release that lifts that
+// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -336,7 +335,17 @@ func Validate(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
 	}
-	unattestedReasons(p, roles, &found)
+	return found.refusals()
+}
+
+// Unattested is each task of p with a step of the type implementation whose work no step attests
+// (unattestedReasons), in task order, bounded as reasons bounds each kind: what R24 says no plan
+// holds. The configuration loader warns of each in a project's default steps; register_plan
+// refuses a new or newly unattested task and warns of one unchanged from the plan in force
+// (UnattestedSince).
+func Unattested(p Plan, d Deployment) []Refusal {
+	var found reasons
+	unattestedReasons(p, RolesOf(p, d), &found)
 	return found.refusals()
 }
 

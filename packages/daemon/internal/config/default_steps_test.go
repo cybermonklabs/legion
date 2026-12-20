@@ -112,8 +112,6 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
-		{name: "a line no step attests", value: "[implementer]",
-			refusal: "projects.ACME.default_steps: task default has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs default with a tester or reviewer step and no step of the type implementation."},
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
@@ -141,6 +139,35 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 				t.Fatalf("refusal %q does not name the key", err)
 			}
 		})
+	}
+}
+
+// Default steps that leave the task default with no step that attests its work load, and the
+// loader warns of them (Config.Warnings, which boot logs and `legion config check` prints): one
+// line naming the key, the reason a refusal would give, and that a later release refuses them.
+// The control is Legion's own default steps and implementer then reviewer, each of which loads
+// with no such line.
+func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
+	const warned = "projects.ACME.default_steps: task default has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
+		"implementer at step 1, or a task that needs default with a tester or reviewer step and no step of the type implementation. A later release refuses these default steps."
+	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([implementer]) = %v, want it taken", err)
+	}
+	if !slices.Contains(cfg.Warnings, warned) {
+		t.Fatalf("Warnings = %q, want the line %q", cfg.Warnings, warned)
+	}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, []plan.Step{{Role: "implementer"}}) {
+		t.Fatalf("DefaultSteps = %+v, want the implementer alone", got)
+	}
+	for _, value := range []string{"{}", "{default_steps: [planner, implementer, tester, reviewer, acceptance:owner]}", "{default_steps: [implementer, reviewer]}"} {
+		cfg, err := Load(writeConfigFile(t, defaultStepsFile(value)), noEnv)
+		if err != nil {
+			t.Fatalf("Load(%s) = %v", value, err)
+		}
+		if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "attests its work") }) {
+			t.Fatalf("Load(%s) warned %q, want no line of attestation", value, cfg.Warnings)
+		}
 	}
 }
 

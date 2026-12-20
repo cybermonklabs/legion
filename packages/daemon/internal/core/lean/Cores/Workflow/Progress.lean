@@ -278,7 +278,7 @@ def Progressing (reaches : Notice → Prop) (s : State) : Prop :=
 /-! ## The input's contract -/
 
 /-- R14, R29: the plan's needs have no cycle. `plan.Validate` refuses a plan with a cycle of needs
-(`packages/daemon/internal/plan/validate.go:333-336`, reason `needsItself`), and `register_plan` stores only plans it
+(`packages/daemon/internal/plan/validate.go:332-335`, reason `needsItself`), and `register_plan` stores only plans it
 takes. Stated as a rank that every need of a task of the state lowers. -/
 def NeedsAcyclic (s : State) : Prop :=
   ∃ rank : String → Nat, ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id

@@ -16,10 +16,10 @@ One settle makes `t` done, and the state holds no attestation (`evidence = []`).
 `retyped_done`). The control, which the same instrument reads: with the attester `q` kept (its tester step attests and
 reads `t`, and `q` waits for its attestation), the same settle leaves `t` passed (`kept_passed`).
 
-`plan.Validate` refuses such a plan version (the cause `unattested`, `unattestedReasons` in
-`plan/validate_steps.go`): it leaves `t` with no step that attests it, so `register_plan` answers `409 PLAN_REFUSED`
-and records nothing. The copy reads no plan check, so the witness still shows what the core does with a plan in force
-that leaves a passed task no attester.
+`register_plan` refuses such a plan version where the version takes off the last attester of a task of the plan in
+force that one attested (`plan.UnattestedSince`, `unattestedTasks` in `plan/validate_steps.go`), and records nothing;
+it takes, and logs, a version that leaves a task with no attester as the plan in force held it. The copy reads no plan
+check, so the witness shows what the core does with a plan in force that leaves a passed task no attester.
 -/
 
 namespace Workflow.Witnesses.DoneUnattested

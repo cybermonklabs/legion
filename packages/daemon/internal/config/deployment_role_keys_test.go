@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +193,11 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	}
 	if got := cfg.Projects["DEMO"].DefaultSteps; len(got) != 2 || got[1].Role != "checker" {
 		t.Errorf("DefaultSteps = %v, want [implementer checker]", got)
+	}
+	// checker is of the type testing in this deployment, so its step attests the implementer's
+	// work: the loader judges the steps against the deployment's roles, and warns of none.
+	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "attests its work") }) {
+		t.Errorf("Warnings = %q, want no line of attestation for [implementer, checker] with checker of the type testing", cfg.Warnings)
 	}
 
 	for _, tc := range []struct{ name, path, want string }{

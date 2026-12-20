@@ -342,6 +342,28 @@ func checkDefaultSteps(cfg Config) error {
 	return nil
 }
 
+// defaultStepsWarnings is a line for each reason a project's `default_steps` leave the task
+// `default` with a step of the type implementation that no step attests (plan.Unattested), the
+// projects in the order of their keys. This release takes such steps: boot logs each line and
+// `legion config check` prints it (Config.Warnings), naming the key and the reason a refusal would
+// give, so a deployment learns what a release that refuses them would refuse before it does.
+func defaultStepsWarnings(cfg Config) []string {
+	deployment := cfg.Deployment()
+	var warnings []string
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		steps := cfg.Projects[key].DefaultSteps
+		if steps == nil {
+			continue
+		}
+		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+		for _, found := range plan.Unattested(task, deployment) {
+			warnings = append(warnings, fmt.Sprintf("%s.default_steps: %s A later release refuses these default steps.",
+				projectField(key, cfg.Projects[key]), found.Reason))
+		}
+	}
+	return warnings
+}
+
 // namedRoles refuses the first role in name order that key names and roles does not hold, as the
 // key's reader words a name that is not what (`an issue role`, `a Legion role`) and listing roles.
 func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {
