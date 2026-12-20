@@ -30,7 +30,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"proxy for a person's approvals) may send state answered of an approval request and no other declared " +
 			"state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's " +
 			"own answer included, and each other state this route declares (resolved, retracted, declined) are 403 " +
-			"APPROVE_ONLY_TOKEN. " +
+			"APPROVE_ONLY_TOKEN. A token the secrets broker minted for a person's pod acts for its person but makes " +
+			"none of the person's decisions: its state answered or declined, and its state resolved or retracted of an " +
+			"approval request another session asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when " +
 			"a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text " +
 			"and its rule; " +
@@ -65,6 +67,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
 			apicode.Refusal{Condition: apicode.ApprovalDeclined, Code: apicode.AskNotDeclinable},
 			apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.AskRevisionRequired},
+			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
