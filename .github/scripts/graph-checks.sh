@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The last step of test-arm64 leg 1 in .github/workflows/ci.yaml runs it on pull_request,
-# group and full routes, plus dispatches naming test-arm64, after that leg's tests and beside the
-# other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
-# command instead. Every admitted route runs it exactly once; refused routes never run it.
+# beside it. On a pull request whose gate decided check, the last step of build leg 1 in
+# .github/workflows/ci.yaml runs it, after that leg's build and beside the other legs. The last
+# step of test-arm64 leg 1 runs it on group and full routes, plus dispatches naming test-arm64,
+# after that leg's tests. On release and other named routes, which admit no arm64 leg, targets runs
+# the same command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
 # It runs three checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;

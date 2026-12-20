@@ -6,7 +6,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 ## Pull requests and merging
 
 - Write the pull request's title as a conventional commit subject:
-  `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
+  `main` takes squash merges, and the title becomes the commit's subject.
+  They come through GitHub's merge queue while `main`'s rules (`gh api --paginate repos/cybermonklabs/legion/rules/branches/main`) hold a `merge_queue` rule, and from Dispatch's merge bot while they require the check `merge-bot`.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches whose timeout is short or moderate and that are not tagged `external`: bazel-diff finds what the change reaches, and a change to a file a run of `ci.yaml` executes, or to an option line of `.bazelrc`, reaches every test.
@@ -36,14 +37,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.
 
-- A pull request labelled `priority` is enqueued once it is approved and its head's required `ci-ok` check has passed, without GitHub's jump option (`jump: true` on `enqueuePullRequest`), and the merger then sends a message with its URL and head on the Envoy topic `notifications.role._.owner-proxy`, which asks the owner's proxy, the agent that acts for the repository's owner, to jump it to the front of the queue.
+- While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
   GitHub refuses to enqueue a head whose required check has not passed.
-  The message is a request, not a jump: the proxy decides by its own rule.
-  When no live session holds the role, the pull request stays enqueued without the jump and the merger does nothing more.
-  Only the proxy jumps a pull request, and only for P0 work, for an outage, or within a minute after a rebuild (a group ahead fails or its entry leaves, when the groups behind restart anyway), because each jump cancels and rebuilds every merge group behind it.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
   After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
+
+- While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests whose trunk is `main` in groups and merges each pull request of a passed group itself, and no agent merges one into `main`.
+  A pull request's trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`; a pull request into another branch, such as a task's into its tree's join branch, merges into that branch as before.
+  A pull request that leaves a group gets the reason in a comment on its Dispatch issue; a failure of its own, a conflict, a stacked layer without its current lower layer or an unknown cause that the bot holds until a new head needs a new head before the bot takes it again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
@@ -60,5 +62,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists.
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

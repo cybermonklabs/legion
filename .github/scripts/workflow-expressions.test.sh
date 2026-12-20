@@ -311,8 +311,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(number_only, "pull_request", pr_number=42, head_sha=NEW_SHA)[0], "ci-42")
         # A pull request's run that did not cancel the older run of its head would leave two runs
         # of the same work running.
-        no_cancel = mutate_ci(("github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
-                               "github.event_name == 'workflow_dispatch'"))
+        no_cancel = mutate_ci(("cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
+                               "cancel-in-progress: ${{ github.event_name == 'workflow_dispatch'"))
         self.assertIs(eval_concurrency(no_cancel, "pull_request", pr_number=42, label="ci-refresh")[1], False)
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
@@ -376,9 +376,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # Every job that reads history runs the one history step after its checkout and before
         # the reader: the base writer in targets, the text check and the report's base writer in
-        # pr-title, and `ci-leg.sh validate` in each test job, which reads the base in the leg's
-        # own checkout. The scripts refuse a shallow repository, so a job that lost this step
-        # would fail rather than fetch history of its own.
+        # pr-title, the graph checks in build's leg 1 on a pull request, and `ci-leg.sh validate`
+        # in each test job, which reads the base in the leg's own checkout. The scripts refuse a
+        # shallow repository, so a job that lost this step would fail rather than fetch history of
+        # its own.
         def step_index(steps, matches, what):
             found = [at for at, step in enumerate(steps) if matches(step)]
             self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
@@ -396,6 +397,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         history_readers = {
             "targets": [runs_text("edited-migrations-base.sh")],
             "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "build": [runs_text("graph-checks.sh")],
             "test-arm64": [runs_text("ci-leg.sh validate")],
             "test-x86_64": [runs_text("ci-leg.sh validate")],
             "test-browser": [runs_text("ci-leg.sh validate")],
