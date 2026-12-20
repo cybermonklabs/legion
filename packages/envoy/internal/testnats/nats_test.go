@@ -64,6 +64,26 @@ func TestMain(m *testing.M) {
 	os.Exit(Main(m))
 }
 
+// noDeadline is t as testwait sees a test binary run under -timeout 0: with no deadline.
+type noDeadline struct{ testing.TB }
+
+func (noDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+// Under -timeout 0 the test binary has no deadline, so testwait.Context has none, and nats.go
+// refuses a flush on a context with none. Context refuses nothing there: the flush on it is made.
+func TestAFlushOnContextIsMadeWhenTheBinaryHasNoDeadline(t *testing.T) {
+	t.Parallel()
+	conn := Connect(t, URL(t))
+	defer conn.Close()
+	timeless := noDeadline{t}
+	if err := conn.FlushWithContext(testwait.Context(timeless)); !errors.Is(err, natsgo.ErrNoDeadlineContext) {
+		t.Fatalf("a flush on testwait's context under no deadline: %v, want nats.go's refusal %v, which Context is there to spare", err, natsgo.ErrNoDeadlineContext)
+	}
+	if err := conn.FlushWithContext(Context(timeless)); err != nil {
+		t.Fatalf("a flush on Context under no deadline: %v, want it made", err)
+	}
+}
+
 // fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does, and with its
 // test's deadline, which the shared wait and testDeadline read. failedAt is the moment Fatal or
 // Fatalf was called, on the goroutine that failed, so a row compares the failure itself with a
@@ -413,64 +433,6 @@ func TestAReloadUnderAnotherAccountsStreamCreatesIsNoDataRace(t *testing.T) {
 	t.Logf("%d stream creates answered across 3 reloads", sent)
 }
 
-// noDeadline is t as testwait sees a test binary run under -timeout 0: with no deadline.
-type noDeadline struct{ testing.TB }
-
-func (noDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
-
-// Under -timeout 0 the test binary has no deadline, so testwait.Context has none, and nats.go
-// refuses a flush on a context with none. Context refuses nothing there: the flush on it is made.
-func TestAFlushOnContextIsMadeWhenTheBinaryHasNoDeadline(t *testing.T) {
-	t.Parallel()
-	conn := Connect(t, URL(t))
-	defer conn.Close()
-	timeless := noDeadline{t}
-	if err := conn.FlushWithContext(testwait.Context(timeless)); !errors.Is(err, natsgo.ErrNoDeadlineContext) {
-		t.Fatalf("a flush on testwait's context under no deadline: %v, want nats.go's refusal %v, which Context is there to spare", err, natsgo.ErrNoDeadlineContext)
-	}
-	if err := conn.FlushWithContext(Context(timeless)); err != nil {
-		t.Fatalf("a flush on Context under no deadline: %v, want it made", err)
-	}
-}
-
-// nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose
-// Nats-Trace-Dest is not a subject, and drops it without processing or counting it (msgtrace.go
-// 470-475 and parser.go 512-538 in 2.15.1: no in_msgs for it in /connz). A Reload after one still
-// reloads: the hold waits for the server's answer to the relay's PING, which the server sends once
-// it has read everything before it, and not for a count of messages the server never reaches.
-func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
-	t.Parallel()
-	seed, public := User(t)
-	grant := func(subjects ...string) string { return publishGrantConfig(public, subjects) }
-	server, uri := StartConfig(t, grant("traced.>"), []string{"-js"}, false)
-	conn, err := AwaitConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect as the user: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	message := natsgo.NewMsg("traced.one")
-	message.Header.Set("Nats-Trace-Dest", "not..a.subject")
-	message.Header.Set("Nats-Trace-Only", "true")
-	if err := conn.PublishMsg(message); err != nil {
-		t.Fatalf("publish the trace-only message: %v", err)
-	}
-	if err := conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the trace-only message: %v", err)
-	}
-	if !strings.Contains(server.Log(), `Destination "not..a.subject" is not valid`) {
-		t.Fatalf("the server did not drop the trace-only message, so this test says nothing about one:\n%s", server.Log())
-	}
-	if err := server.Reload(t, grant("traced.>", "more.>")); err != nil {
-		t.Fatalf("reload after the trace-only message: %v", err)
-	}
-	if reloads := strings.Count(server.Log(), "Reloaded: authorization nkey users"); reloads != 1 {
-		t.Fatalf("the server reloaded its nkey users %d times, want 1", reloads)
-	}
-	if _, err := conn.RequestWithContext(Context(t), "more.echo", nil); !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Fatalf("a request on the subject the reload granted: %v, want %v from the server that took the grant", err, natsgo.ErrNoResponders)
-	}
-}
-
 // StartNkeyAuthorized's readiness wait refuses a server that admits a client with no credential:
 // such a server enforces no nkey users, and every refusal a test expects of it would pass for the
 // wrong reason. A server started with no configuration, which asks for no credential, stands in
@@ -516,5 +478,43 @@ func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t 
 	}
 	if _, err := AwaitConnectSeed(t, uri, ""); !errors.Is(err, natsgo.ErrAuthorization) {
 		t.Fatalf("a client with no credential after the refused reload: %v, want %v", err, natsgo.ErrAuthorization)
+	}
+}
+
+// nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose
+// Nats-Trace-Dest is not a subject, and drops it without processing or counting it (msgtrace.go
+// 470-475 and parser.go 512-538 in 2.15.1: no in_msgs for it in /connz). A Reload after one still
+// reloads: the hold waits for the server's answer to the relay's PING, which the server sends once
+// it has read everything before it, and not for a count of messages the server never reaches.
+func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
+	t.Parallel()
+	seed, public := User(t)
+	grant := func(subjects ...string) string { return publishGrantConfig(public, subjects) }
+	server, uri := StartConfig(t, grant("traced.>"), []string{"-js"}, false)
+	conn, err := AwaitConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect as the user: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	message := natsgo.NewMsg("traced.one")
+	message.Header.Set("Nats-Trace-Dest", "not..a.subject")
+	message.Header.Set("Nats-Trace-Only", "true")
+	if err := conn.PublishMsg(message); err != nil {
+		t.Fatalf("publish the trace-only message: %v", err)
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the trace-only message: %v", err)
+	}
+	if !strings.Contains(server.Log(), `Destination "not..a.subject" is not valid`) {
+		t.Fatalf("the server did not drop the trace-only message, so this test says nothing about one:\n%s", server.Log())
+	}
+	if err := server.Reload(t, grant("traced.>", "more.>")); err != nil {
+		t.Fatalf("reload after the trace-only message: %v", err)
+	}
+	if reloads := strings.Count(server.Log(), "Reloaded: authorization nkey users"); reloads != 1 {
+		t.Fatalf("the server reloaded its nkey users %d times, want 1", reloads)
+	}
+	if _, err := conn.RequestWithContext(Context(t), "more.echo", nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("a request on the subject the reload granted: %v, want %v from the server that took the grant", err, natsgo.ErrNoResponders)
 	}
 }

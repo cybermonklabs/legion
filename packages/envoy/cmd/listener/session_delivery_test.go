@@ -1087,6 +1087,29 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 	r.calls = append(r.calls, call)
 }
 
+func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	relay := &recordingRelay{}
+	rig.deps.consumers.relay = relay
+	body := func(epoch string) string {
+		return `{"session_id":"ses_epoch","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"` + epoch + `"}}`
+	}
+
+	rig.subscribe(t, body("first"))
+	rig.subscribe(t, body("first"))
+	rig.subscribe(t, body("second"))
+	// A registration the listener refuses tells the relay nothing: it holds no consumer to relay.
+	rig.refusedSubscribe(t, `{"session_id":"ses_epoch_refused","self_subscribed":true,"topics":[]}`)
+
+	want := []string{"ses_epoch new epoch", "ses_epoch same epoch", "ses_epoch new epoch"}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if !slices.Equal(relay.calls, want) {
+		t.Fatalf("relay heard %v, want %v", relay.calls, want)
+	}
+}
+
 // TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
 // (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the
 // relay nothing, and nothing is lost: a hub run ends for want of a consumer or a grant
@@ -1563,28 +1586,5 @@ func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 	}
 	if info.Config.InactiveThreshold != threshold {
 		t.Fatalf("the consumer of %s carries an inactive threshold of %s, want the %s this listener's windows derive", sessionID, info.Config.InactiveThreshold, threshold)
-	}
-}
-
-func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	relay := &recordingRelay{}
-	rig.deps.consumers.relay = relay
-	body := func(epoch string) string {
-		return `{"session_id":"ses_epoch","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"` + epoch + `"}}`
-	}
-
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("second"))
-	// A registration the listener refuses tells the relay nothing: it holds no consumer to relay.
-	rig.refusedSubscribe(t, `{"session_id":"ses_epoch_refused","self_subscribed":true,"topics":[]}`)
-
-	want := []string{"ses_epoch new epoch", "ses_epoch same epoch", "ses_epoch new epoch"}
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	if !slices.Equal(relay.calls, want) {
-		t.Fatalf("relay heard %v, want %v", relay.calls, want)
 	}
 }

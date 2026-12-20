@@ -363,12 +363,7 @@ func enableJetStream(account *natsserver.Account) error {
 // No step here waits for them because URL never reuses the account.
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
-	deleteStreamsOn(t, Connect(t, uri))
-}
-
-// deleteStreamsOn deletes the account's streams and closes conn before returning.
-func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
-	t.Helper()
+	conn := Connect(t, uri)
 	defer conn.Close()
 	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
@@ -678,7 +673,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
-	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
+	if err := s.reloadHeld(t, srv, opts); err != nil {
 		return err
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
@@ -688,15 +683,16 @@ func (s *Server) Reload(t testing.TB, config string) error {
 }
 
 // reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
-// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
-// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
-// which every server start and reload in the process takes too (serverOptions). Any other server's
-// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
-// waits, so the clients are never held while the reload waits for it: when another goroutine holds
-// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
-// and then holds them still again.
-func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+// refusal; the relay's waits end with the test's waits (boundOf). ConfigureOptions and
+// ReloadOptions meet over natsserver.FlagSnapshot, a package-level variable of nats-server, so the
+// reload takes flagsMu, which every server start and reload in the process takes too
+// (serverOptions). Any other server's reload keeps that lock for as long as the reload takes,
+// which can be longer than a test's request waits, so the clients are never held while the reload
+// waits for it: when another goroutine holds the lock once the clients are still, the reload lets
+// them go, waits for the lock while they send, and then holds them still again.
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options) error {
 	t.Helper()
+	end := boundOf(t)
 	for {
 		release, err := s.relay.hold(t, end)
 		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
