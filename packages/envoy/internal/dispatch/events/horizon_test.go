@@ -766,7 +766,7 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	gate := holdObservationGate(ctx, t, database)
 	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
-	horizon := NewHorizon(db)
+	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "between its two reads")
 	writer, _ := openEventWriter(ctx, t, database)
@@ -840,7 +840,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	gate := holdObservationGate(ctx, t, database)
 	db := &pausedHorizonDB{Pool: database.Pool, withinWriters: true}
 	db.armed.Store(true)
-	horizon := NewHorizon(db)
+	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
 	// A prepared transaction's name is the server's, not the database's, and so is a transaction
@@ -1177,7 +1177,7 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
-	horizon := NewHorizon(gated)
+	horizon := newHeldHorizon(gated)
 	for range 3 {
 		commitHorizonEvent(ctx, t, database)
 	}
@@ -1216,7 +1216,7 @@ func TestHorizonSafeWaitsOutAnObservationInFlightBeforeTheCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
-	horizon := NewHorizon(gated)
+	horizon := newHeldHorizon(gated)
 	first := commitHorizonEvent(ctx, t, database)
 	if safe, err := horizon.Await(ctx); err != nil || safe != first {
 		t.Fatalf("Await on a quiet log = %d, %v; want %d", safe, err, first)
@@ -1345,9 +1345,9 @@ func holdingScriptedHorizonDB(holds map[int32]observationHold, script ...scripte
 }
 
 // newHeldHorizon is a Horizon on db whose clock is a clocktest.Fake the test never moves, for a
-// test that holds an observation in flight while callers wait on it: however long the hold takes,
-// the observation never runs past horizonObservationBound, after which its callers would pass it
-// over and start another.
+// test that holds an observation or a mark: however long the hold takes, no observation runs past
+// horizonObservationBound, after which its callers would pass it over and start another, so no
+// verdict depends on the wall clock.
 func newHeldHorizon[C HorizonConn](db HorizonDB[C]) *Horizon {
 	horizon := NewHorizon(db)
 	horizon.clock = clocktest.New(horizonTestStart)
@@ -1597,7 +1597,7 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	horizon := NewHorizon(db)
+	horizon := newHeldHorizon(db)
 	parked := make(chan struct{}, 1)
 	horizon.afterObservationParked = func() { parked <- struct{}{} }
 	leave := startLeaving(ctx, t, "the observe of the starter that left", func(ctx context.Context) error {
@@ -1930,10 +1930,11 @@ func TestHorizonCallersPassOverAnObservationPastItsBound(t *testing.T) {
 	hung, second := newObservationHold(), newObservationHold()
 	woken := make(chan struct{})
 	// Each observation takes the next scripted answer once it is let go: the hung one first.
-	rig := passOverAHungObservation(ctx, t, map[int32]observationHold{1: hung, 2: second}, func() { <-woken },
+	rig := startPassOver(ctx, t, map[int32]observationHold{1: hung, 2: second}, func() { <-woken },
 		scriptedObservation{newest: 9, xid: 103, selfProves: true},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
 	)
+	rig.passTheBound(t)
 	testwait.Receive(t, "the observation started in the hung one's place to reach the database", second.entered)
 
 	close(hung.release)
@@ -1986,10 +1987,11 @@ func TestHorizonCallersTakeAnAnswerPastAnObservationThatStaysHung(t *testing.T) 
 	t.Cleanup(release)
 	// The hung observation takes its answer only once it is let go, so the one started in its
 	// place takes the first.
-	rig := passOverAHungObservation(ctx, t, map[int32]observationHold{1: hung}, func() {},
+	rig := startPassOver(ctx, t, map[int32]observationHold{1: hung}, func() {},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
 		scriptedObservation{newest: 9, xid: 103, selfProves: true},
 	)
+	rig.passTheBound(t)
 	go observeInto(ctx, rig.horizon, 0, rig.answers)
 	for i := range 3 {
 		if got := testwait.Receive(t, fmt.Sprintf("caller %d of 3 to answer while the hung observation is held", i+1), rig.answers); got.err != nil || got.number != 2 {
@@ -2016,23 +2018,68 @@ func TestHorizonCallersTakeAnAnswerPastAnObservationThatStaysHung(t *testing.T) 
 	}
 }
 
-// passOverRig is a Horizon whose first observation hangs at its statement and has run to its
-// bound: the caller that started it and one that parked on it before the bound answer on
-// answers, and first is its flight. logged holds the Horizon's warnings, and batches counts the
-// batches sent.
+// The caller that passes over a hung observation starts the one it puts in its place before it
+// logs the pass-over: a log that blocks then holds up that caller alone, while the new observation
+// runs and arms its bound for the callers that join it. The test's log holds the warning until the
+// new observation's statement has reached the database, which only that observation's run sends.
+func TestHorizonACallerThatPassesOverStartsTheNewObservationBeforeItWarns(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hung, second := newObservationHold(), newObservationHold()
+	t.Cleanup(sync.OnceFunc(func() { close(hung.release) }))
+	releaseSecond := sync.OnceFunc(func() { close(second.release) })
+	t.Cleanup(releaseSecond)
+	rig := startPassOver(ctx, t, map[int32]observationHold{1: hung, 2: second}, func() {},
+		scriptedObservation{newest: 8, xid: 102, selfProves: true},
+		scriptedObservation{newest: 9, xid: 103, selfProves: true},
+	)
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+	rig.horizon.logger = slog.New(heldLog{Handler: slog.NewTextHandler(rig.logged, nil), until: second.entered, ended: ended})
+	rig.passTheBound(t)
+	testwait.Until(t, "the pass-over warning, which the log holds until the new observation's statement reaches the database, to be logged", func() (string, bool) {
+		logged := rig.logged.String()
+		return logged, strings.Contains(logged, "running_for=")
+	})
+	releaseSecond()
+	for i := range 2 {
+		if got := testwait.Receive(t, fmt.Sprintf("caller %d of 2 to answer past the hung observation", i+1), rig.answers); got.err != nil || got.number != 2 {
+			t.Fatalf("observe past the hung observation = observation %d, %v; want observation 2, started in its place", got.number, got.err)
+		}
+	}
+}
+
+// heldLog is a slog handler that holds each record in Handle until until closes, or ended does,
+// and then hands it to the handler it wraps.
+type heldLog struct {
+	slog.Handler
+	until, ended <-chan struct{}
+}
+
+func (h heldLog) Handle(ctx context.Context, record slog.Record) error {
+	select {
+	case <-h.until:
+	case <-h.ended:
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+// passOverRig is a Horizon whose first observation hangs at its statement: the caller that
+// started it and one that parked on it answer on answers, first is its flight and fake the
+// Horizon's clock. logged holds the Horizon's warnings, and batches counts the batches sent.
 type passOverRig struct {
 	horizon *Horizon
+	fake    *clocktest.Fake
 	first   *horizonFlight
 	answers chan observeAnswer
 	logged  *storetest.LockedLog
 	batches *atomic.Int32
 }
 
-// passOverAHungObservation holds each observation of a scripted Horizon that holds names, the
-// first among them, starts the caller that runs the first and one that parks on it, which runs
-// firstParked in the parking hook before it waits on it, and moves the Horizon's fake clock to the
-// first one's bound once its timer is armed, so the first is overdue when it returns.
-func passOverAHungObservation(ctx context.Context, t *testing.T, holds map[int32]observationHold, firstParked func(), script ...scriptedObservation) passOverRig {
+// startPassOver holds each observation of a scripted Horizon that holds names, the first among
+// them, and starts the caller that runs the first and one that parks on it, which runs
+// firstParked in the parking hook before it waits on it.
+func startPassOver(ctx context.Context, t *testing.T, holds map[int32]observationHold, firstParked func(), script ...scriptedObservation) passOverRig {
 	t.Helper()
 	db, batches := holdingScriptedHorizonDB(holds, script...)
 	horizon := NewHorizon(db)
@@ -2048,7 +2095,7 @@ func passOverAHungObservation(ctx context.Context, t *testing.T, holds map[int32
 			firstParked()
 		}
 	}
-	rig := passOverRig{horizon: horizon, answers: make(chan observeAnswer, 3), logged: logged, batches: batches}
+	rig := passOverRig{horizon: horizon, fake: fake, answers: make(chan observeAnswer, 3), logged: logged, batches: batches}
 	go observeInto(ctx, horizon, 0, rig.answers)
 	testwait.Receive(t, "the first observation's statement to reach the database", holds[1].entered)
 	horizon.mu.Lock()
@@ -2056,10 +2103,16 @@ func passOverAHungObservation(ctx context.Context, t *testing.T, holds map[int32
 	horizon.mu.Unlock()
 	go observeInto(ctx, horizon, 0, rig.answers)
 	testwait.Receive(t, "a caller to park on the first observation", parked)
-	bound := horizonTestStart.Add(horizonObservationBound)
-	fake.AwaitArmedAt(t, "the first observation's bound", bound)
-	fake.Set(bound)
 	return rig
+}
+
+// passTheBound moves the Horizon's fake clock to the first observation's bound once its timer is
+// armed, so the first is overdue when it returns.
+func (rig passOverRig) passTheBound(t *testing.T) {
+	t.Helper()
+	bound := horizonTestStart.Add(horizonObservationBound)
+	rig.fake.AwaitArmedAt(t, "the first observation's bound", bound)
+	rig.fake.Set(bound)
 }
 
 // flightState reads, under h.mu, the number of the observation in flight and of the newest one
@@ -2078,13 +2131,13 @@ func flightState(horizon *Horizon) (inFlight, ended uint64, safe int64, recorded
 
 // A caller's cancellation never reaches the statements of the observation it started, on the
 // database itself: pgx answers a context that ends mid-statement by sending Postgres a
-// CancelRequest, and a backend that aborts a cancelled markSQL can crash a PostgreSQL 18.6 server
-// (PANIC: ERRORDATA_STACK_SIZE exceeded). Here the observation waits on the database, between its
-// two reads, on an advisory lock the test holds (pausedHorizonDB), while the caller that started
-// it leaves and another caller waits on it. The caller that left has its own cancellation at
-// once; once the test lets the lock go, the observation commits with its answer, which the other
-// caller takes as observation 1. Had the cancellation reached the statement, the observation
-// would have failed and the other caller would have needed one of its own.
+// CancelRequest, which would end a statement that the other callers share or wait on. Here the
+// observation waits on the database, between its two reads, on an advisory lock the test holds
+// (pausedHorizonDB), while the caller that started it leaves and another caller waits on it. The
+// caller that left has its own cancellation at once; once the test lets the lock go, the
+// observation commits with its answer, which the other caller takes as observation 1. Had the
+// cancellation reached the statement, the observation would have failed and the other caller
+// would have needed one of its own.
 func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2119,7 +2172,7 @@ func TestHorizonAMarkWhoseCallerLeavesRunsItsBatchToItsEnd(t *testing.T) {
 	t.Parallel()
 	scripted, _, entered, release := heldScriptedHorizonDB(scriptedObservation{newest: 8, xid: 101})
 	db := newRecordingHorizonDB(scripted, 1)
-	horizon := NewHorizon(db)
+	horizon := newHeldHorizon(db)
 	leave := startLeaving(t.Context(), t, "the Mark of the caller that left while its batch ran", func(ctx context.Context) error {
 		_, err := horizon.Mark(ctx)
 		return err
@@ -2148,7 +2201,7 @@ func TestHorizonAMarkWhoseCallerLeavesBeforeItHasAConnectionSendsNothing(t *test
 		waited <- ctx.Err()
 		return ctx.Err()
 	}
-	horizon := NewHorizon(db)
+	horizon := newHeldHorizon(db)
 	leave := startLeaving(t.Context(), t, "the Mark of the caller that left", func(ctx context.Context) error {
 		_, err := horizon.Mark(ctx)
 		return err

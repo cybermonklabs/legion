@@ -88,8 +88,7 @@ func (h *Horizon) observationBoundary() uint64 {
 // observation, which the callers still waiting and the later ones share, and the rest. A caller
 // whose ctx has already ended starts none. So no caller's cancellation reaches an observation's
 // statements: pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
-// and a backend that aborts a cancelled markSQL can crash a PostgreSQL 18.6 server (PANIC:
-// ERRORDATA_STACK_SIZE exceeded).
+// which would end a statement that the other callers share or wait on.
 //
 // Since nothing cancels them, statements that stop answering hold no caller past a bound of the
 // Horizon's own instead: once they have run horizonObservationBound, measured on its clock from
@@ -134,17 +133,19 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 			h.inFlight = flight
 		}
 		h.mu.Unlock()
-		if passedOver > 0 {
-			h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
-				"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
-		}
 		end := flight.done
 		if joined {
 			if h.afterObservationParked != nil {
 				h.afterObservationParked()
 			}
 		} else {
+			// The new flight runs before the warning: a log that blocks then holds up this caller
+			// alone, and the callers that join the flight wait on one that runs and arms its bound.
 			go h.run(ctx, flight)
+			if passedOver > 0 {
+				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
+					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
+			}
 			if h.afterObservationStarted != nil {
 				h.afterObservationStarted()
 			}
