@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // toldMarks counts the marks the engine takes of a retro-held notice (workflow's tellRetroHeld),
@@ -96,7 +97,7 @@ func TestAPassReadsAHeldParentOnlyWhenItsFactsChange(t *testing.T) {
 	marks := &toldMarks{Store: record.NewStore()}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(marks, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGate("").Steps(),
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 2, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	spSeedParent(t, pool, spParent, phase.Retro, false, nil)

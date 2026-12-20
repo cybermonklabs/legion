@@ -104,7 +104,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
-	d.shim_record`
+	c.start_obligation, d.shim_record`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -647,6 +647,15 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			return fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
 		}
 	}
+	startObligation := []byte("{}")
+	if c.Start.Obligation != (supervise.StartObligation{}) {
+		if !c.Start.Obligation.Valid() {
+			return fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+		}
+		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
+			return fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
+		}
+	}
 	repository, repositoryRound := roundRepositoryColumns(c)
 	working, workingIncarnation := workingRepositoryColumns(c)
 	// The row whose sign-off mark the machine ended, 0 where it ended none.
@@ -676,14 +685,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, start_obligation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
-		$81, $82, $83, $84, $85, $86, $87, $88)
+		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -778,6 +787,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase = excluded.start_phase,
 		start_generation = excluded.start_generation,
 		start_plan_task = excluded.start_plan_task,
+		start_obligation = excluded.start_obligation,
 		session_agent = excluded.session_agent,
 		role_entries = excluded.role_entries,
 		step_suspended = excluded.step_suspended,
@@ -852,7 +862,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		launchFailureTimes, readmissions, unreadyStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
-		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered,
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, startObligation,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1729,6 +1739,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startPhase                                           string
 		startGeneration                                      int64
 		startPlanTask                                        string
+		startObligation                                      []byte
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
@@ -1769,7 +1780,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &startObligation, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1863,6 +1874,12 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// them, and a claim that named none keeps the nil slice rather than one empty kind.
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
+	if err := json.Unmarshal(startObligation, &c.Start.Obligation); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
+	}
+	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
+	}
 	c.SessionAgent = plan.AgentID(sessionAgent)
 	// The record of the process's end and the start the claim is owed (supervise.Claim.ProcessEnded,
 	// StartOwedSince), each time nullable (the migration's header): read as the claim wrote them, and

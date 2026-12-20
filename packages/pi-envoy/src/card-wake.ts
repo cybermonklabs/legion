@@ -54,7 +54,7 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * The host can also drop a run with no
  * `agent_end` for extensions: a switch to a new or resumed session (`agent-session.ts` `newSession`,
  * 17907-17909; `switchSession`, 20043-20044) and a manual or extension compaction
- * (`session-maintenance.ts` 1675-1676) disconnect from the agent before they abort it. So a run also
+ * (`session-maintenance.ts` 1676-1677) disconnect from the agent before they abort it. So a run also
  * ends for this module once the host is seen idle: by a card or a check, or at a
  * `session_switch`, `session_compact` or typed input that finds the host idle.
  * The `input` event comes before the prompt in these three cases: an RPC prompt, a terminal Enter
@@ -62,7 +62,7 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * `send-user-input-handler.ts` 139, at the pinned tag). The abort before a switch or a manual
  * compaction waits for the agent and resets the host's in-flight count (`agent-session.ts`
  * 17809-17835), so the host can be idle at its event. Automatic compaction can run between a
- * run's steps (`session-maintenance.ts` 3265-3279, called from `agent-session.ts` 3934), in a
+ * run's steps (`session-maintenance.ts` 3266-3280, called from `agent-session.ts` 3934), in a
  * prompt's setup (13924, 14191-14193), or in post-run maintenance (6462-6469, 7799-7804,
  * 14287-14292). At these boundaries, compaction is part of the existing prompt.
  *
@@ -87,7 +87,7 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * its agent subject in `session_start`, ran a whole turn inside the drain, and the host answered
  * no RPC command (`get_state`, `prompt`) until it ended. 18.16.0 passed `drainSends: false`, and
  * held every RPC frame but an extension dialog's answer and `set_ask_dialog` until its startup
- * was over. The pinned build (18.18.6-sami.20261215-204018, `rpc-mode.ts` `runRpcMode`) passes
+ * was over. The pinned build (18.18.6-sami.20261218-162745, `rpc-mode.ts` `runRpcMode`) passes
  * `drainSends: false` too and reads input while its startup runs: it answers `get_state` and every
  * other command that starts no turn at once, and holds one that starts a turn or changes the
  * session (`waitsForStartup`, `STARTUP_HELD_TYPES`: `prompt`, `steer`, `follow_up`,
@@ -505,7 +505,7 @@ export class CardWake {
 
   /** The host may be idle: at a `session_switch` (a switch to a new or resumed session aborted any
    *  run unseen, `agent-session.ts` 17907-17909, 20043-20044), a `session_compact` (so did a
-   *  manual or extension compaction, `session-maintenance.ts` 1675-1676), or a typed input.
+   *  manual or extension compaction, `session-maintenance.ts` 1676-1677), or a typed input.
    *  If it is, no run is active. A busy host there runs a live run (a fork, an automatic
    *  compaction), sets a prompt up or settles, which changes nothing. */
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {

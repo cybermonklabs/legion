@@ -286,6 +286,11 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -501,10 +506,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -810,6 +819,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

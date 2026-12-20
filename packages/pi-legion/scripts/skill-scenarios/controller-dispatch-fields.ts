@@ -248,6 +248,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -302,6 +309,15 @@ const SCOPED_BODY = [
         "words.[]",
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
+    ),
+  },
+  {
+    // The project daemon's outage write: its `last_error` is the start error the outage issue's
+    // comment quotes, a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
+    fields: exclusions(
+      ["action", "state or routing tags (join or end)"],
+      ["subject", "references to other records (the obligation's subject)"]
     ),
   },
   {
