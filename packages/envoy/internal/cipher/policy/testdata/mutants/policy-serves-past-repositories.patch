@@ -1,20 +1,20 @@
-# policy-serves-past-repositories: a routed profile whose github block lists its repositories may
-# serve a repository the list does not name, or OWNER/*, so the proxy sends it calls its token
-# cannot reach and GitHub answers 404, where an unserved repository is refused by name.
-# must fail: TestARoutedProfileServesOnlyRepositoriesItsTokenReaches
+# policy-serves-past-repositories: a routed App profile whose github block lists its repositories
+# may serve OWNER/*, so the proxy sends it calls of repositories its token cannot reach and GitHub
+# answers 404, where an unserved repository is refused by name.
+# must fail: TestAnAppProfileServesEachAccountWhole
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/policy/profiles.go b/packages/envoy/internal/cipher/policy/profiles.go
-index 0cda53b31b4..7d0c68d1969 100644
+index 5723875e74c..eb6cd707d2d 100644
 --- a/packages/envoy/internal/cipher/policy/profiles.go
 +++ b/packages/envoy/internal/cipher/policy/profiles.go
-@@ -838,7 +838,8 @@ func (e profileEntry) checkServes(refuse func(field, why string) error) error {
- 		if e.GitHub != nil && !slices.Contains(accounts, login) {
- 			return refuse(field, fmt.Sprintf("%q is a repository of %s, which github.accounts does not name", entry, login))
+@@ -843,7 +843,8 @@ func (e profileEntry) checkServes(refuse func(field, why string) error) error {
+ 		if e.GitHub != nil && name != "*" {
+ 			return refuse(field, fmt.Sprintf("%q names one repository of %s: an App's serves names each account as OWNER/*, since its installation token reaches every repository of the account the installation reaches; write %s/*", entry, login, owner))
  		}
--		if e.GitHub != nil && len(e.GitHub.Repositories) > 0 && !slices.ContainsFunc(e.GitHub.Repositories, func(listed string) bool { return strings.EqualFold(listed, entry) }) {
-+		// MUTANT: serves may name repositories past the listed ones.
-+		if false && e.GitHub != nil && len(e.GitHub.Repositories) > 0 && !slices.ContainsFunc(e.GitHub.Repositories, func(listed string) bool { return strings.EqualFold(listed, entry) }) {
- 			return refuse(field, fmt.Sprintf("%q is not one of github.repositories, the repositories this profile's tokens are minted for, so the proxy would send it calls its token cannot reach; name each listed repository as OWNER/REPO", entry))
+-		if e.GitHub != nil && len(e.GitHub.Repositories) > 0 {
++		// MUTANT: serves may stand beside a list of repositories.
++		if false && e.GitHub != nil && len(e.GitHub.Repositories) > 0 {
+ 			return refuse(field, fmt.Sprintf("%q is beside github.repositories, the repositories this profile's tokens are minted for, so the proxy would send it calls its token cannot reach; route a profile of no repository list", entry))
  		}
  	}
