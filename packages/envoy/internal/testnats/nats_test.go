@@ -100,7 +100,8 @@ const shortDeadline = 4 * time.Second
 // RequestTimeout waits (left) is half of what is left, where the shared give-up would leave a
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
-// the deadline and not before, naming what it waited for and testDeadline.
+// the deadline and not before, naming what it waited for and testDeadline. A deadline that has
+// already passed ends the wait at that deadline itself, never after it.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
 	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
@@ -161,6 +162,15 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		if !strings.Contains(never.message, want) {
 			t.Errorf("the wait on a fact that never holds failed with %q, want it to say %q", never.message, want)
 		}
+	}
+
+	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait
+	// ends at that deadline, never after it, so its failure names a moment the binary has reached
+	// and no wait of it outlasts the binary's own alarm (testDeadline clamps what is left at zero).
+	passed := time.Now().Add(-time.Second)
+	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
+	if end := boundOf(stalled); !end.end.Equal(passed) {
+		t.Errorf("a wait whose deadline passed a second ago ends at %s, want the deadline itself, %s", end, passed.Format(time.RFC3339Nano))
 	}
 }
 

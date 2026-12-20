@@ -995,7 +995,10 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	if deadline, bounded = timed.Deadline(); !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-min(startMargin, max(time.Until(deadline), 0)/2)), true
+	// remaining is clamped at zero: a deadline already passed ends the wait at the deadline
+	// itself, never after it.
+	remaining := max(time.Until(deadline), 0)
+	return deadline.Add(-min(startMargin, remaining/2)), true
 }
 
 // waitEnd is where a wait of a test on a server's own fact ends (testDeadline), read once, as the

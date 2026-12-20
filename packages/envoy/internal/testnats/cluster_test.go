@@ -254,15 +254,6 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 	cluster.AwaitReady(t)
 }
 
-// deadlineTB is a fatalRecorder whose test deadline is at, so a wait bounded by the test's deadline
-// (testDeadline) reads that one.
-type deadlineTB struct {
-	*fatalRecorder
-	at time.Time
-}
-
-func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
-
 // AwaitReady waits on the cluster's state, bounded by the test's own deadline (testDeadline), not
 // by a fixed time: under a deadline only seconds away, a ready cluster passes, and a cluster that
 // cannot become ready (one member started again alone, which can win no election) fails the wait,
@@ -281,7 +272,7 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	const short = 6 * time.Second
 	cluster := StartCluster(t, 3)
 	await := func(at time.Time) string {
-		recorder := deadlineTB{&fatalRecorder{TB: t}, at}
+		recorder := deadlineRecorder{&fatalRecorder{TB: t}, at}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -292,8 +283,9 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	}
 	// Ask the passing call again whenever it fails, as one whose meta leader was lost can, each time
 	// once AwaitReady under the test's own deadline has seen the cluster ready again, until one passes
-	// within the test's give-up (until, bounded by boundOf). An AwaitReady that a deadline only seconds
-	// away fails by itself never passes, so the row fails at that give-up; being parallel, it fails there alone.
+	// within the test's give-up (until, bounded by boundOf). An AwaitReady that a deadline only
+	// seconds away fails by itself never passes, so the row fails at that give-up; being parallel,
+	// it fails there alone.
 	until(t, boundOf(t), "a call on a ready cluster to pass under a deadline a few seconds away", func() (string, bool) {
 		message := await(time.Now().Add(short))
 		if message != "" {
@@ -321,10 +313,11 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	}
 	// Nor an end read from a fixed span shorter than the test's deadline gives: testDeadline is
 	// halfway to the deadline here (little is left), so the end is no earlier than short/2 before
-	// at. A fixed span shorter than short/2, read as the wait begins, would be named earlier and
-	// fail here; a stall between at and the wait's start raises the span this still catches, so the
-	// check can miss such a mistake under load but never fails a sound bound. A span in
-	// [short/2, short) passes, as it did before, so this bounds only the fixed-span mistake.
+	// at. A fixed span F, read as the wait begins, is named at at-short+F, so this fires while
+	// F is shorter than short/2; a stall of s between at and the wait's start names it s later,
+	// so a stall shrinks the spans still caught (F+s < short/2). The check therefore can miss such
+	// a mistake under load, and fails no sound bound. A span in [short/2, short) passes, as it did
+	// before, so this bounds only the fixed-span mistake.
 	if earliest := at.Add(-short / 2); named.Before(earliest) {
 		t.Fatalf("control: the failing wait named its end %s, want one no earlier than %s, which the test's deadline gives", named.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano))
 	}
@@ -337,11 +330,11 @@ func namedEnd(message string) (time.Time, error) {
 	if !found {
 		return time.Time{}, fmt.Errorf("the failure %q names no end before its deadline", message)
 	}
-	at := strings.LastIndex(before, " at ")
-	if at < 0 {
+	index := strings.LastIndex(before, " at ")
+	if index < 0 {
 		return time.Time{}, fmt.Errorf("the failure %q names no end", message)
 	}
-	text := before[at+len(" at "):]
+	text := before[index+len(" at "):]
 	end, err := time.Parse(time.RFC3339Nano, text)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("the failure %q names an end %q that is not an RFC3339Nano time (waitEnd.String): %w", message, text, err)
