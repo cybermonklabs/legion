@@ -337,7 +337,7 @@ function renderIssuePage(
 async function openSubscribedAgents(count: number) {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "More" }));
-  const item = await screen.findByRole("button", { name: `Agents following (${count})` });
+  const item = await screen.findByRole("button", { name: `Agents following ${count}` });
   expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument();
   await user.click(item);
   return screen.findByRole("region", { name: "Subscribed agents" });

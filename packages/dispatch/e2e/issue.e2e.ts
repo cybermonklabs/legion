@@ -775,10 +775,6 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   const top = async (locator: Locator) => Math.round((await locator.boundingBox())?.y ?? -1);
-  const middle = async (locator: Locator) => {
-    const box = await locator.boundingBox();
-    return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-  };
   const inView = async (locator: Locator, width: number) => {
     const box = await locator.boundingBox();
     return box !== null && box.x >= 0 && box.x + box.width <= width;
@@ -793,7 +789,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
     const close = page.getByRole("button", { name: "Close issue" });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     // At 390 px the sidebar stands after the body, under the tabs.
     await expect(issueSidebar(page)).toBeAttached();
     expect(await top(issueSidebar(page))).toBeGreaterThan(
@@ -817,7 +813,8 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
 
     // Open, the sidebar holds who opened the issue and the GitHub link, as its reference and
-    // never its raw address, and the page still never scrolls sideways.
+    // never its raw address, the header's "⋯" menu the subscriber (the design's Part 2, 11.1
+    // row 9), and the page still never scrolls sideways.
     const details = await openIssueDetails(page);
     await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
     const link = issueDetailsRow(page, "pull-requests").getByRole("link", { name: /#1051/ });
@@ -826,6 +823,9 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
+    await page.getByRole("button", { name: "More" }).click();
+    await expect(page.getByRole("button", { name: "Agents following 1" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1280 });
@@ -834,7 +834,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     // under the desktop CSS, which squeezes <main> to its padding at the right edge.
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1280)).toBe(true);
     // Measured 134 px at 1280 px (2026-11-23), under the bound the header had before.
     const desktopHeader = await header.boundingBox();
@@ -842,7 +842,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1536 });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1536)).toBe(true);
     // At a desktop width a row of the sidebar draws its value beside its label.
     await openIssueDetails(page);
@@ -871,17 +871,17 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
   try {
     await page.goto(`/issues/${issue.key}`);
     const indicator = page.getByTestId("issue-whose-turn");
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
 
     // A human clarification hands the turn to the asker, live and after a reload.
     await createComment(issue.key, { ask_id: ask.id, body: "Which widths matter?" });
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
     await page.reload();
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
 
     // The agent's reply hands it back.
     await createComment(issue.key, { ask_id: ask.id, body: "390, 1280 and 1536." }, session);
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
   } finally {
     await context.close();
   }
@@ -889,8 +889,8 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
 
 // The header's title slot takes a row of its own below 1536 px and shares its row with the State
 // and Attention groups only from there, and then only where they fit beside the whole title: so
-// however busy those groups are, and whether Details is open or shut, the title keeps at least
-// half the card, or its whole width on one line where that is less.
+// however busy those groups are, and whether the sidebar's fold under the header is open or shut,
+// the title keeps at least half the card, or its whole width on one line where that is less.
 test("issue header keeps the title at least half the card beside busy State and Attention groups", async ({
   browser,
 }, testInfo) => {
@@ -956,11 +956,15 @@ test("issue header keeps the title at least half the card beside busy State and 
     // One reload: the subscription is Envoy's, not an issue event, so no refresh carries it.
     await page.reload();
     await expect(title).toHaveText("Migrate the issue header to a single row");
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
-    await titleHoldsHalf("with busy groups, Details shut");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
+    await titleHoldsHalf("with busy groups, the sidebar folded where it folds");
+    // The subscriber stands in the header's "⋯" menu (the design's Part 2, 11.1 row 9).
+    await page.getByRole("button", { name: "More" }).click();
+    await expect(page.getByRole("button", { name: "Agents following 1" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ height: 800, width: 1024 });
     await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await titleHoldsHalf("with busy groups, Details open");
+    await titleHoldsHalf("with busy groups, the sidebar open");
   } finally {
     await context.close();
   }

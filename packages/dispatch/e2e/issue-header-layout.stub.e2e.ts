@@ -1,8 +1,9 @@
 /** @stack stub
  *  Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
  *  the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: how tall the header is
- *  below its title with Details closed, and whether every tab of the issue is whole and opens its
- *  panel. Each row reads what the page draws from its answers and its sockets, so each runs
+ *  below its title, with the properties in the sidebar, and whether every tab of the issue is whole
+ *  and opens its panel. Each row reads what the page draws from its answers and its sockets, so
+ *  each runs
  *  against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record
  *  after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
@@ -21,8 +22,8 @@ const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 // (`e2e/layout-check.ts`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-/** How tall today's issue header may be below its title block, with Details closed, on the stress
- *  issue (dispatch://INFRA-5200): the part of the header the layout rule lays out. The title's
+/** How tall today's issue header may be below its title block on the stress issue
+ *  (dispatch://INFRA-5200): the part of the header the layout rule lays out. The title's
  *  length is its author's text, so it is not bounded here. Measured on the stress issue,
  *  2026-11-23: 321 px at 1280 and 519 at 360; one line more read 373 and 571 (a dummy 44 px
  *  line), so each bound fails a header that piles one more line on. */
@@ -45,7 +46,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   );
 }
 
-test("today's issue header below its title, with Details closed, is at most 360 px tall at 1280 px and 560 at 360 @pr", async ({
+test("today's issue header below its title is at most 360 px tall at 1280 px and 560 at 360 @pr", async ({
   page,
   scene,
 }, testInfo) => {
@@ -92,7 +93,7 @@ test("today's issue header below its title, with Details closed, is at most 360 
       );
       const shot = testInfo.outputPath(`issue-header-${width}.png`);
       await header.screenshot({ path: shot });
-      await testInfo.attach(`issue header, Details closed (${width}px)`, {
+      await testInfo.attach(`issue header (${width}px)`, {
         contentType: "image/png",
         path: shot,
       });

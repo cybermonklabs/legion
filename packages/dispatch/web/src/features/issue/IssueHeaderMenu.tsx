@@ -3,7 +3,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
+import { card, textMutedOnSurface } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 
 /**
@@ -65,8 +65,10 @@ export function IssueHeaderMenu({
         ref={panel}
       >
         {agentsFollowing === undefined ? null : (
+          // The count in the one style the design gives every count: the label, then the number
+          // in the quiet colour, with no brackets (the design's Part 5, 22.4 fault 19).
           <button className={item} onClick={choose(onAgentsFollowing)} type="button">
-            {`Agents following (${agentsFollowing})`}
+            Agents following <span className={textMutedOnSurface}>{agentsFollowing}</span>
           </button>
         )}
         <button

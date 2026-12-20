@@ -417,7 +417,7 @@ const planner: Subscriber = {
  *  when `held`. */
 async function unsubscribePlanner(user: UserEvent, held: boolean) {
   await user.click(await screen.findByRole("button", { name: "More" }));
-  await user.click(await screen.findByRole("button", { name: "Agents following (1)" }));
+  await user.click(await screen.findByRole("button", { name: "Agents following 1" }));
   const subscribed = screen.getByRole("region", { name: "Subscribed agents" });
   await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
   const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
@@ -565,7 +565,7 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
     // Choosing a row closes the menu, so the count is read where it stands, in the menu.
     await view.user.click(await screen.findByRole("button", { name: "More" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Agents following (0)" })).toBeDefined()
+      expect(screen.getByRole("button", { name: "Agents following 0" })).toBeDefined()
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
