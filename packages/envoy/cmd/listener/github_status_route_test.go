@@ -23,6 +23,7 @@ import (
 // listener's copy holds that record, and then a newer status of another App's webhook goes onto no
 // record.
 func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	ctx := testwait.Context(t)
 	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
@@ -30,9 +31,12 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ciStore.StopWatch)
+	// The package's tests share one NATS server and its CI bucket, so the record is of an owner
+	// and a commit no other test names.
 	const (
-		app = "901"
-		sha = "0123456789abcdef0123456789abcdef01234567"
+		app   = "901"
+		owner = "status-route-owner"
+		sha   = "5a75e5a75e5a75e5a75e5a75e5a75e5a75e5a75e"
 	)
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion", MergeWindowAppID: app},
@@ -41,8 +45,8 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, nil, ciStore)
 
-	key := cistore.Key("acme", "widgets", "7", sha)
-	if err := ciStore.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
+	key := cistore.Key(owner, "widgets", "7", sha)
+	if err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,
 		CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:04:00Z"}); err != nil {
 		t.Fatalf("record pull request 7's check run: %v", err)
 	}
@@ -72,8 +76,8 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 			"id": %d, "sha": %q, "context": "ci/preview", "state": %q, "created_at": %q,
 			"target_url": "https://ci.example.com/%d", "branches": [{"name": "feature", "commit": {"sha": %q}}],
 			"sender": {"login": "preview-bot[bot]", "id": 41, "type": "Bot"},
-			"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-		}`, id, sha, state, at, id, sha))
+			"repository": {"name": "widgets", "owner": {"login": %q}, "full_name": "%s/widgets"}
+		}`, id, sha, state, at, id, sha, owner, owner))
 		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", target)
 		response := httptest.NewRecorder()
