@@ -1391,7 +1391,21 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/credentialtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
@@ -1610,7 +1624,21 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/credentialtest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
             - github.com/sjawhar/envoy/poolguard$
             - github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
@@ -1792,7 +1820,21 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/credentialtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
@@ -2038,7 +2080,21 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/credentialtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
@@ -2958,7 +3014,21 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/tests3$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/credentialtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$

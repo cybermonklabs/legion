@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/pooltest",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
