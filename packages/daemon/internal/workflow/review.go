@@ -2,6 +2,9 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -1810,15 +1813,29 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 }
 
 // settleGroup raises the workflow core's pull_request event of s's task on own, its own pull request
-// as the fact left it, under the key of by, the fact that reached the group's reviewer: the core
-// takes the end of the reviewer's round and moves the task once every step of the group reported
-// (the core's reviewGroup). A task with no pull request has no review round to end.
+// as the fact left it, under the key of by and of the fact the transaction applies (factDigest):
+// the core takes the end of the reviewer's round and moves the task once every step of the group
+// reported (the core's reviewGroup). Two facts that reach the group alike at one moment, a review
+// of the own pull request and a later review of a linked one, are two settles; the same fact
+// delivered again is one. A task with no pull request has no review round to end.
 func (e *Engine) settleGroup(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest, by string) error {
 	if own == nil {
 		return nil
 	}
 	at := e.now()
+	if applied, ok := appliedFactOf(ctx); ok {
+		by += " " + factDigest(applied.fact)
+	}
 	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey("group:"+by, *own, at), s.taskID.String(), *own, true, false, at)
+}
+
+// factDigest names fact by its content: the first twelve hex digits of the SHA-256 of its type and
+// its JSON encoding, so two facts that differ in any field are named apart and one fact delivered
+// again is named alike. A fact that does not encode is named by its type alone.
+func factDigest(fact intake.Fact) string {
+	body, _ := json.Marshal(fact)
+	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%T ", fact)), body...))
+	return hex.EncodeToString(sum[:6])
 }
 
 // tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review
