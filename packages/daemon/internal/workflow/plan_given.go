@@ -555,8 +555,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
-	// Before DeleteTasks and PutPlan: the retro's end names its step on the walk of the task that
-	// merges in the plan in force.
+	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
+	// task that merges in the plan in force (nameRetroEnd).
 	if given.recorded && given.stored != nil {
 		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
 			if err := e.endRetroAtReturn(ctx, tx, *given.issue); err != nil {

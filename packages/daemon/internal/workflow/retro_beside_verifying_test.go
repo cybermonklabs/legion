@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -464,4 +467,70 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 		t.Fatalf("the tasks after version 2 = %+v, want a and d", tasks)
 	}
 	leftItsMerge(t, r, key, gen, "the move of the merge from a to d after a's merge")
+}
+
+// A retro left open under a task the plan no longer names as the one that merges, as a release
+// before writeVersion ended such a retro left it past a version that removed that task or made a
+// new task need it, is the retro of that task still: its report is taken, ends the retro's own run
+// passed and writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no
+// record of the task that merges now. Each case writes the version's rows by hand, past
+// writeVersion, which now ends the retro instead.
+//
+// The fault it catches is a report rated on the record of the plan's task that merges (its
+// control: retroReported rating and naming the end of the retro of retroScope's task, under which
+// the rating lands on b's or d's retro record and a's own run ends stopped).
+func TestTheReportOfARetroLeftOpenPastAMoveOfTheMergeRatesItsOwnRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		removes bool
+		task    record.PlanTask
+	}{
+		{name: "a removed, b given in its place", removes: true, task: record.PlanTask{Task: "b", BlockText: "Build the widget again.", State: record.TaskWaiting}},
+		{name: "a kept, d given needing it", task: record.PlanTask{Task: "d", BlockText: "Document the widget.", Needs: []string{"a"}, State: record.TaskWaiting}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, root := stopAtTheMerge(t)
+			key, gen := root.Key, root.Generation
+			task := tc.task
+			task.Issue, task.Generation, task.PlanVersion = key, gen, 2
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if tc.removes {
+					if err := records.DeleteTasks(t.Context(), tx, key, gen, []string{"a"}); err != nil {
+						return err
+					}
+				}
+				v := record.PlanVersion{Issue: key, Generation: gen, Version: 2, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
+					GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: retroOpened}
+				return records.PutPlan(t.Context(), tx, v, []record.PlanTask{task},
+					[]record.PlanStep{{Issue: key, Generation: gen, Task: task.Task, Position: 1, Role: "implementer", Type: plan.TypeImplementation}})
+			})
+			if row, _ := runRetroOf(t, r.pool, key, gen); !row.open() {
+				t.Fatalf("the run_retros row after the version's rows = %+v, want the retro still open, as writeVersion of a release before left it", row)
+			}
+
+			mark := lastOutboxID(t, r.pool)
+			if result := r.report(t, key, gen); result.Refusal != nil || result.Unspent {
+				t.Fatalf("the report of the retro left open = %+v (refusal %+v), want it taken", result, result.Refusal)
+			}
+			if row, _ := runRetroOf(t, r.pool, key, gen); row.open() || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
+				t.Errorf("the run_retros row after the report = %+v, want it ended passed by the report", row)
+			}
+			for _, row := range rowsSince(t, r.pool, key, string(record.OutboxKindStepRecord), mark) {
+				var write record.StepRecord
+				if err := json.Unmarshal(row.payload, &write); err != nil {
+					t.Fatalf("decode step record row %d of %s: %v", row.id, key, err)
+				}
+				if write.Task != "a" {
+					t.Errorf("the report wrote the step record %+v of task %s, want records of a, the retro's own task, alone", write, write.Task)
+				}
+			}
+			_, ends, rated := retroStepsSince(t, r.pool, key, mark)
+			if len(ends) != 1 || len(rated) != 1 || ends[0].Task != "a" || resultOf(ends[0]) != string(ResultPassed) || rated[0].ID != ends[0].ID {
+				t.Errorf("the report's retro step ends %+v and plan ratings %+v, want one end of a's retro run, passed, and the rating on that run's record", ends, rated)
+			}
+		})
+	}
 }
