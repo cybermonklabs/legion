@@ -119,7 +119,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
 		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: reviewBody("fix the defect in the change", conflictHead),
+		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
 		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
 	})
 	if got := issuePhase(t, pool); got != phase.Implementing {
@@ -412,7 +412,7 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	const key = "LEGION-208"
-	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
+	result := complete(t, pool, engine, "the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
 		Claim: wakeTokenOf(t, key, conflictChecker), Summary: "checked", Verdict: "pass", Commit: conflictHead})
 	if result.Refusal != nil {
 		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)
