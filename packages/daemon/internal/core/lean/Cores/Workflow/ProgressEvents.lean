@@ -351,7 +351,11 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
     · rfl
   · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
     exfalso
-    repeat' split at h <;> exact absurd h (by decide)
+    split at h
+    · exact absurd h (by decide)
+    · split at h
+      · exact absurd h (by decide)
+      · exact absurd h (by decide)
 
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
 wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
