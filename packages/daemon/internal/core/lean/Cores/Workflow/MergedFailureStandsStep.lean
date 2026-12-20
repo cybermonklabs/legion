@@ -92,9 +92,9 @@ theorem failSt_runs (h : Prem s r) : (failSt s t r).s.runs = s.runs := by
   unfold recordMergedDefects
   dsimp only
   split
-  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_runs]
     exact (baseSt_frame (t := t) h).1
-  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_runs]
     exact (baseSt_frame (t := t) h).1
 
 theorem at_pos (h : Prem s r) : 1 ≤ (Case.task s r).«at» :=
@@ -286,9 +286,9 @@ theorem failSt_attests (h : Prem s r) : (failSt s t r).s.attests = s.attests := 
   unfold recordMergedDefects
   dsimp only
   split
-  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_attests]
     exact (baseSt_reads (t := t) h.current).1
-  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_attests]
     exact (baseSt_reads (t := t) h.current).1
 
 theorem pre_attests (h : Prem s r) : (MergedFailureReads.preSettle s t r).s.attests = s.attests := by
