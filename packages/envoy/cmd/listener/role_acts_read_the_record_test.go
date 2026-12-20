@@ -245,7 +245,7 @@ func (r *roleActRig) walk(t *testing.T, role, holder string) (roleKeepDrainResul
 	if err != nil || !head.left {
 		t.Fatalf("read role %s's kept lane head: %+v, %v; want a copy left on it", role, head, err)
 	}
-	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now)
+	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
 }
 
 // handOver starts a handover of role's kept lane (drainKeptRole) on a copy of the rig's
