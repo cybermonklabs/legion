@@ -177,8 +177,8 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	if wrongSecret.Code != claim.InvalidSecret.Status {
 		t.Errorf("a wrong secret = %d, want %d; body %s", wrongSecret.Code, claim.InvalidSecret.Status, wrongSecret.Body)
 	}
-	if lines := h.serverLog.lines("activity", string(token), "Invalid session secret"); len(lines) != 1 {
-		t.Errorf("wrong-secret activity log = %q, want one line naming the claim and reason", lines)
+	if lines := h.serverLog.lines("activity", string(token), "ses_implementer", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("wrong-secret activity log = %q, want one line naming the claim, session and reason", lines)
 	}
 
 	unknown := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
@@ -188,8 +188,8 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	if unknown.Code != claim.InvalidSecret.Status {
 		t.Errorf("a claim the daemon does not hold = %d, want %d; body %s", unknown.Code, claim.InvalidSecret.Status, unknown.Body)
 	}
-	if lines := h.serverLog.lines("activity", "legion-legion-legion-999-implementer", "Invalid session secret"); len(lines) != 1 {
-		t.Errorf("unknown-claim activity log = %q, want one line naming the claim and reason", lines)
+	if lines := h.serverLog.lines("activity", "legion-legion-legion-999-implementer", "ses_other", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("unknown-claim activity log = %q, want one line naming the claim, session and reason", lines)
 	}
 
 	nameless := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
@@ -214,5 +214,50 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 
 	if stored := readActivity(t, h, token); !stored.at.IsZero() {
 		t.Errorf("a refused report left activity_at at %s", stored.at)
+	}
+}
+
+func TestClaimActivityRefusalNamesTheSendingSession(t *testing.T) {
+	h := newHarness(t)
+	const issue = "LEGION-208"
+	roleToken, roleBoot := h.launch(issue, claim.RoleImplementer)
+	h.registered(roleBoot, "ses_role_implementer")
+	agentToken, err := claim.AgentToken(testProject, issue, "implementer-2")
+	if err != nil {
+		t.Fatalf("agent token: %v", err)
+	}
+	_, agentBoot := h.launchAs(issue, issue, claim.RoleImplementer, agentToken)
+	agent := h.registered(agentBoot, "ses_agent_two")
+	if agent.ClaimToken != agentToken {
+		t.Fatalf("registered claim = %s, want %s", agent.ClaimToken, agentToken)
+	}
+
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	report := claim.ActivityRequest{
+		ClaimToken: roleToken, SessionID: "ses_agent_two", Secret: agent.Secret,
+		Activity: claim.SessionActivity{At: at},
+	}
+	refused := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	if refused.Code != claim.InvalidSecret.Status {
+		t.Fatalf("old plugin's report = %d, want %d; body %s", refused.Code, claim.InvalidSecret.Status, refused.Body)
+	}
+	if lines := h.serverLog.lines("refused a session activity report", string(roleToken), "ses_agent_two", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("refusal log = %q, want one line naming the token, sending session and reason", lines)
+	}
+	if stored := readActivity(t, h, agentToken); !stored.at.IsZero() {
+		t.Errorf("refused report recorded activity at %s", stored.at)
+	}
+
+	report.ClaimToken = agentToken
+	report.Activity.At = at.Add(time.Second)
+	accepted := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	if accepted.Code != http.StatusNoContent {
+		t.Fatalf("registered claim's report = %d, want 204; body %s", accepted.Code, accepted.Body)
+	}
+	if stored := readActivity(t, h, agentToken); !stored.at.Equal(report.Activity.At) {
+		t.Errorf("recorded activity at %s, want %s", stored.at, report.Activity.At)
+	}
+	if lines := h.serverLog.lines(agent.Secret); len(lines) != 0 {
+		t.Errorf("activity logs disclose the supplied secret: %q", lines)
 	}
 }
