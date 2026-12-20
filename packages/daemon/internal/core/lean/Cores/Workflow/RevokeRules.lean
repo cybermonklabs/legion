@@ -64,7 +64,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
-    (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
+    (hjw : ¬ JoinWaiting s r) (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
     (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
     Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
@@ -72,7 +72,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     unfold AttestationRefused
     rw [hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
+  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hjw, hl, hR, hF, hA⟩
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :

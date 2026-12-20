@@ -2604,3 +2604,62 @@ func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
 func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
 }
+
+var joinWaitingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinWaitingRules",
+	"Workflow.JoinWaitingRules.join_waiting_refused",
+	"Workflow.JoinWaitingRules.join_wait_kept",
+	"Workflow.JoinWaitingRules.join_waiting_refused_step",
+	"Workflow.JoinWaitingRules.not_current_not_join_waiting")
+
+func TestLean_JoinWaitingRules_join_waiting_refused(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_waiting_refused")
+}
+
+func TestLean_JoinWaitingRules_join_wait_kept(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_wait_kept")
+}
+
+func TestLean_JoinWaitingRules_join_waiting_refused_step(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_waiting_refused_step")
+}
+
+func TestLean_JoinWaitingRules_not_current_not_join_waiting(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.not_current_not_join_waiting")
+}
+
+var faultsLateReportJoinWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReportJoinWait",
+	"Workflow.Faults.LateReportJoinWait.case_holds",
+	"Workflow.Faults.LateReportJoinWait.route_plant",
+	"Workflow.Faults.LateReportJoinWait.route",
+	"Workflow.Faults.LateReportJoinWait.route_attests",
+	"Workflow.Faults.LateReportJoinWait.control_open",
+	"Workflow.Faults.LateReportJoinWait.control_stopped",
+	"Workflow.Faults.LateReportJoinWait.refutes")
+
+func TestLean_Faults_LateReportJoinWait_case_holds(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.case_holds")
+}
+
+func TestLean_Faults_LateReportJoinWait_route_plant(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route_plant")
+}
+
+func TestLean_Faults_LateReportJoinWait_route(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route")
+}
+
+func TestLean_Faults_LateReportJoinWait_route_attests(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route_attests")
+}
+
+func TestLean_Faults_LateReportJoinWait_control_open(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.control_open")
+}
+
+func TestLean_Faults_LateReportJoinWait_control_stopped(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.control_stopped")
+}
+
+func TestLean_Faults_LateReportJoinWait_refutes(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.refutes")
+}

@@ -87,11 +87,12 @@ def literalStep (s : State) (e : Event) : State × List Effect :=
 theorem literal_at : literalStep otherHead (NewReport 200 implementer) = literalOut := by
   simp only [literalStep, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the completion passes rules 1 to 14a at implementing, its pull request is settled
-against it, so rule 14c refuses it; the literal answer is no refusal, leaves more than the allocator changed, and is
-not one effect; the literal rule 14c refuses nothing there. -/
+/-- The facts the refutations read: the completion passes rules 1 to 14a at implementing, its task waiting for no join,
+its pull request is settled against it, so rule 14c refuses it; the literal answer is no refusal, leaves more than the
+allocator changed, and is not one effect; the literal rule 14c refuses nothing there. -/
 theorem facts :
-    Judged otherHead implementer ∧ Current otherHead implementer ∧ otherHead.lingers = false ∧
+    Judged otherHead implementer ∧ Current otherHead implementer ∧ ¬ JoinWaiting otherHead implementer ∧
+      otherHead.lingers = false ∧
       ¬ ReturnRefused otherHead implementer ∧ ¬ ForwardFenced otherHead implementer ∧
       Case.stands otherHead implementer = Implementing ∧ AttestRules.Settled otherHead.pullRequest implementer ∧
       AttestRefused otherHead implementer ∧
@@ -103,7 +104,7 @@ theorem facts :
 /-- The literal rule 14c refuses nothing on a pull request merged at another head. -/
 theorem refutes_attestation : ¬ SettledRefusalRule literalAttestationOf := by
   intro h
-  obtain ⟨-, -, -, -, -, hI, hS, -, -, -, hcode⟩ := facts
+  obtain ⟨-, -, -, -, -, -, hI, hS, -, -, -, hcode⟩ := facts
   have := (h otherHead (Case.task otherHead implementer) (Case.row otherHead implementer)
     (Case.entry otherHead implementer) implementer true false).mpr ⟨rfl, hI, hS⟩
   rw [hcode] at this
@@ -112,15 +113,15 @@ theorem refutes_attestation : ¬ SettledRefusalRule literalAttestationOf := by
 /-- The literal step holds what the settled rule refuses. -/
 theorem refutes_settled : ¬ SettledRefusedRule literalStep := by
   intro h
-  obtain ⟨hJ, hC, hl, hR, hF, hI, hS, -, hne, -, -⟩ := facts
-  have hRef := h otherHead 200 implementer hJ hC hl hR hF hI hS
+  obtain ⟨hJ, hC, hjw, hl, hR, hF, hI, hS, -, hne, -, -⟩ := facts
+  have hRef := h otherHead 200 implementer hJ hC hjw hl hR hF hI hS
   rw [literal_at] at hRef
   exact hne hRef.1
 
 /-- Clause 12 of `valid_report_advances` refuses the literal step too: its answer must be one refusal. -/
 theorem refutes_report : ¬ ValidReportAdvances literalStep := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, hA, -, hlen, -⟩ := facts
+  obtain ⟨-, -, -, -, -, -, -, -, hA, -, hlen, -⟩ := facts
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := h.at otherHead 200 implementer
   obtain ⟨-, f, hf, -⟩ := h12 hA
   rw [literal_at] at hf
