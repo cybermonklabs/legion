@@ -39,6 +39,7 @@ export type ReferencedByCountControlProps = ReferencedByCountControlCommon &
  * the control keeps its box when the count arrives or changes without shifting layout.
  */
 export function ReferencedByCountControl(props: ReferencedByCountControlProps): ReactNode {
+  if (props.count !== -1) return null;
   const { buttonRef, controls, count, expanded, label, onToggle } = props;
   const zero = count === 0;
   const name = count === null ? label : `${label} (${count})`;
