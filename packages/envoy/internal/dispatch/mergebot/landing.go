@@ -397,7 +397,9 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
 // reads the request once. The next step settles it (settle) and confirms the unit (landed).
-// workflows chooses the merge's profile (membersChangeWorkflows).
+// workflows chooses the merge's profile (membersChangeWorkflows). A call GitHub refused, or one that
+// never reached it, is a failed call (mergeFailed); any other error leaves the request id
+// unrecorded, and the row's layers stay watched (spec v116 "A merge found done").
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	if err := l.store.StartStackWatch(ctx, id); err != nil {
@@ -406,7 +408,8 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		var refusal *MergeRefusal
-		if errors.As(err, &refusal) {
+		var notSent *MergeNotSent
+		if errors.As(err, &refusal) || errors.As(err, &notSent) {
 			if clearErr := l.store.ClearStackWatch(ctx, id); clearErr != nil {
 				return false, "", errors.Join(err, clearErr)
 			}
@@ -424,20 +427,21 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 	return false, "", l.fail(ctx, found.failed)
 }
 
-// mergeFailed handles a merge of unit, journalled as row id, that GitHub refused or whose outcome
-// is unknown. GitHub refuses the bot's merge of a pull request it merged already, as auto-merge
-// does the moment merge-bot passes on the head: where the unit merged as the bot would have
-// (landed), the merge is the bot's own. Where only a run of a stack's layers from the lowest
-// merged so (unitPartial), those layers are the bot's and keep their successes, and the refusal
-// stands for the layers above them (spec "A merge found done"). Otherwise, and for those layers
-// above, merge-bot goes back to failure on each head that did not merge, and a refusal ends the
-// landing. A merge of unknown outcome that GitHub applied is the bot's own at the next step
-// (landed).
+// mergeFailed handles a merge of unit, journalled as row id, that GitHub refused, that never
+// reached GitHub (a stack's call, MergeNotSent), or whose outcome is unknown. GitHub refuses the
+// bot's merge of a pull request it merged already, as auto-merge does the moment merge-bot passes
+// on the head: where the unit merged as the bot would have (landed), the merge is the bot's own.
+// Where only a run of a stack's layers from the lowest merged so (unitPartial), those layers are
+// the bot's and keep their successes, and the failed call stands for the layers above them (spec
+// "A merge found done"). Otherwise, and for those layers above, merge-bot goes back to failure on
+// each head that did not merge, and a refused call or one never sent ends the landing. A merge of
+// unknown outcome that GitHub applied is the bot's own at the next step (landed).
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	var refusal *MergeRefusal
-	if !errors.As(err, &refusal) {
+	var notSent *MergeNotSent
+	if !errors.As(err, &refusal) && !errors.As(err, &notSent) {
 		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -452,13 +456,20 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	case state == unitStopped:
 		return false, "", nil
 	}
+	top := unit[len(unit)-1].Number
+	if notSent != nil {
+		if revokeErr := l.revokeAfter(ctx, id, notSent.Error(), nil); revokeErr != nil {
+			return false, "", revokeErr
+		}
+		return false, "", l.fail(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub: %s", top, notSent.Reason))
+	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
 	}
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
-	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
+	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", top, refusal.Reason))
 }
 
 // revokeAfter sets merge-bot back to failure on each head of journal row id whose pull request did
@@ -609,76 +620,6 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		}
 	}
 	return found, nil
-}
-
-// watchLostStack records each layer observed after a stack call's reply was lost. It keeps the
-// remaining heads' successes until their watches end, and checks every found commit's parent.
-func watchLostStack(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, a MergeAction) error {
-	newer, err := store.NewerMergeHeads(ctx, repo, a.ID)
-	if err != nil {
-		return err
-	}
-	layers := slices.Clone(a.Layers)
-	ended := make([]bool, len(layers))
-	changed := false
-	for i, layer := range layers {
-		if !layer.WatchEndedAt.IsZero() {
-			continue
-		}
-		if slices.ContainsFunc(newer, func(n MergeLayer) bool { return n.Number == layer.Number && n.Head == layer.Head }) {
-			ended[i], changed = true, true
-			continue
-		}
-		pull, err := reads.PullRequest(ctx, repo, layer.Number)
-		if err != nil {
-			return err
-		}
-		switch {
-		case pull.Merged && pull.Head == layer.Head:
-			if pull.MergeCommit == "" {
-				return fmt.Errorf("#%d merged without a squash commit", layer.Number)
-			}
-			layers[i].Commit, layers[i].LandedAt = pull.MergeCommit, pull.MergedAt
-			ended[i], changed = true, true
-		case pull.Closed || pull.Head != layer.Head:
-			layers[i].WatchClearPending = true
-			ended[i], changed = true, true
-		}
-	}
-	run := 0
-	for run < len(layers) && layers[run].Commit != "" {
-		run++
-	}
-	confirm := run == len(layers)
-	if run > 0 {
-		onMain, _, err := chainedOn(ctx, reads, repo, a.Main, layers[:run])
-		if err != nil {
-			return err
-		}
-		confirm = confirm && onMain
-	}
-	if changed {
-		if err := store.SaveStackWatch(ctx, a.ID, layers, ended, confirm); err != nil {
-			return err
-		}
-	}
-	if confirm {
-		return nil
-	}
-	cleared := false
-	for i, layer := range layers {
-		if !layer.WatchClearPending {
-			continue
-		}
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, "the lost stack request no longer holds this head")); err != nil {
-			return err
-		}
-		layers[i].WatchClearPending, cleared = false, true
-	}
-	if cleared {
-		return store.SaveStackWatch(ctx, a.ID, layers, make([]bool, len(layers)), false)
-	}
-	return nil
 }
 
 // layerMerges reads the pull request of each layer of journal row a: layers holds each layer
@@ -927,13 +868,16 @@ func (b *Bot) sweepAtStart(ctx context.Context, reads LandReads, writes LandWrit
 // journal names with no confirmed merge since its latest drained row (JournalHeads) shows none
 // standing: after every stack merge resolved and every row settled. A head it posts failure on is
 // read again at a later step. A journal whose latest row is drained needs nothing: the bot posted
-// no success since.
+// no success since. A row whose stack request id the bot did not record does not hold the drain:
+// its watch may wait on GitHub for ever, so the sweep posts failure on its open heads like any
+// other standing success, and the row stays watched, so a merge GitHub finishes after that still
+// counts as found done (spec v116 "No success stands", "The handover").
 func (b *Bot) drain(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string) error {
 	if drained, err := store.Drained(ctx, repo); err != nil || drained {
 		return err
 	}
 	unsettled, err := store.UnsettledMerges(ctx, repo)
-	if err != nil || len(unsettled) > 0 {
+	if err != nil || slices.ContainsFunc(unsettled, func(a MergeAction) bool { return !a.requestLost() }) {
 		return err
 	}
 	named, err := store.JournalHeads(ctx, repo)

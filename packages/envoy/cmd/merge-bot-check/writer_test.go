@@ -224,6 +224,55 @@ func TestWriterLostRequestWatchAtDayEnd(t *testing.T) {
 	}
 }
 
+// A stack row whose merge-async 202 was lost keeps #102 and #103 watched. The next group journals
+// the same layers at the same heads (row 1 of day-pass), which ends the old row's watch on each
+// layer with no commit recorded there, and merges them. Each merge belongs to the newer row alone.
+// The control is day-pass with no lost row.
+func TestWriterCountsANewerUnitsMergeOfAWatchedLayerOnce(t *testing.T) {
+	for _, withLostRow := range []bool{false, true} {
+		r := readFixture[writerRecord](t, "writer", "day-pass")
+		if withLostRow {
+			started, ended := at("2026-12-22T01:00:01Z"), at("2026-12-22T02:00:02Z")
+			r.Journal = append([]writerJournalRow{{
+				ID: 9, Staging: "019b4a00-0000-7000-8000-000000000000", Action: "success_posted", MainBefore: sha("0a0a"),
+				Layers: []mergebot.MergeLayer{
+					{Number: 102, Head: sha("a102"), WatchStartedAt: started, WatchEndedAt: ended},
+					{Number: 103, Head: sha("a103"), WatchStartedAt: started, WatchEndedAt: ended},
+				},
+				IntendedAt: at("2026-12-22T01:00:00.25Z"), PostedAt: atp("2026-12-22T01:00:00.9Z"), RequestLostAt: atp("2026-12-22T01:00:01Z"),
+			}}, r.Journal...)
+			r.Checks[sha("a102")] = append(r.Checks[sha("a102")], botRun(9100, "success", "2026-12-22T01:00:00.5Z"))
+			r.Checks[sha("a103")] = append(r.Checks[sha("a103")], botRun(9101, "success", "2026-12-22T01:00:00.5Z"))
+		}
+		if code, out := runWriter(t, r); code != 0 || strings.Contains(out, "journal rows, not one") {
+			t.Errorf("with the lost row %t: writer exit = %d, want 0\n%s", withLostRow, code, out)
+		}
+	}
+}
+
+// At the rollback's handover drain posts failure on each layer a lost-request row still watches,
+// and GitHub may then finish the merge it accepted on the success the bot posted before its call
+// (spec v116 "No success stands"): the bot finds #103 merged under the watch, at its tested head
+// on #102's commit, with drain's failure (check run 9120) between its success and its merge. That
+// day passes. The same failure before the merge of a row that holds no lost request fails.
+func TestWriterAcceptsAMergeGitHubFinishedAfterTheHandover(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		r := readFixture[writerRecord](t, "writer", "day-pass")
+		j := &r.Journal[0]
+		if lost {
+			j.Action, j.ConfirmedAt, j.RequestLostAt = "success_posted", nil, atp("2026-12-22T02:00:02Z")
+			for i, ended := range []string{"2026-12-22T02:00:05.5Z", "2026-12-22T02:00:06.5Z"} {
+				j.Layers[i].WatchStartedAt, j.Layers[i].WatchEndedAt = at("2026-12-22T02:00:02Z"), at(ended)
+			}
+		}
+		r.Checks[sha("a103")] = append(r.Checks[sha("a103")], botRun(9120, "failure", "2026-12-22T02:00:05.8Z"))
+		code, out := runWriter(t, r)
+		if want := map[bool]int{true: 0, false: 1}[lost]; code != want {
+			t.Errorf("lost request %t: writer exit = %d, want %d\n%s", lost, code, want, out)
+		}
+	}
+}
+
 func TestWriterFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

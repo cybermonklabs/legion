@@ -31,6 +31,7 @@ type LandWrites interface {
 	// MergeStack asks GitHub to squash-merge the GitHub stack whose top layer is top at head
 	// (PUT /pulls/{top}/merge-async, merge_method squash, sha head, no merge_action), each layer
 	// one squash commit in stack order, and answers the request's id. Its 202 merges nothing yet.
+	// A call that never reached GitHub answers a *MergeNotSent.
 	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
 	// StackMerge reads the request MergeStack answered.
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
@@ -41,6 +42,14 @@ type LandWrites interface {
 type MergeRefusal struct{ Reason string }
 
 func (e *MergeRefusal) Error() string { return e.Reason }
+
+// MergeNotSent is a merge call that never reached GitHub, so GitHub merged nothing on it and holds
+// no request of it: the broker refused its grant, the airlock proxy answered 407, or the connection
+// was refused before the request was sent (spec v116 "A merge found done": a failed call, not a
+// lost request id).
+type MergeNotSent struct{ Reason string }
+
+func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
 // StackMerge is a stack merge request's state as GitHub answers it: pending, merged with Commit
 // the top layer's squash commit, or failed with GitHub's Message.

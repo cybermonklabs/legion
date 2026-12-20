@@ -91,8 +91,11 @@ A repository leaves `land` through `drain`: move it to `drain`, wait until it is
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
 keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
 stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
-success of the bot's stands and did not merge, and then writes the journal's `drained` row, only in
-a step whose read of each such head shows no success standing. A repository is drained when the
+success of the bot's stands and did not merge, also on a watched layer of a stack whose request id
+the bot did not record ([a merge found done](#a-merge-found-done)), and then writes the journal's
+`drained` row, only in a step whose read of each such head shows no success standing. A watched
+layer stays watched after that, so a merge GitHub finishes later still counts as the bot's. A
+repository is drained when the
 latest entry of its journal is `drained`. The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
@@ -551,25 +554,30 @@ unit's row with each layer's squash commit, as `found_done`, and the landing goe
 For a stack's unit the bot counts each layer that way from the lowest: a run of layers from the
 lowest one, each merged at its tested head and on the commit below it, is the bot's merges, and
 those layers keep their `merge-bot` success, also where the layers above them did not merge.
-Where GitHub refuses the unit's `merge-async` call, or a step finds only such a run merged, the
-bot records the run's squash commits on the row, posts failure on each layer above it, and stops
-the landing; those layers go back for another test, and no layer of the run leaves the group. Any
+Where GitHub refuses the unit's `merge-async` call, the call never reached GitHub (the broker
+refused its grant, the airlock proxy answered 407, or the connection was refused before the
+request was sent), or a step finds only such a run merged, the bot records the run's squash
+commits on the row, posts failure on each layer above it, and stops the landing; those layers go
+back for another test, and no layer of the run leaves the group. Any
 other merge of a member, at another head, on another parent, or of a layer above one that did not
 merge, stops the landing as a merge the bot did not make.
 
 The bot writes the start of a watch on a stack's row (each layer's `watch_started_at`) before its
-`merge-async` call, and clears it once it records GitHub's request id, or when GitHub refuses the
-call. Where it recorded no request id (the call's 202 answer was lost, or the process stopped
-before it recorded it), it cannot read the call's result: it counts the run of merged layers as
-above, stops the landing, and sends the other layers back for another test, but posts no failure
-on them, since GitHub may still finish the merge it accepted. Their success stands, and the row
-stays watched after the staging is discarded: each later step reads each layer whose merge it has
-not found. A layer's watch ends (its `watch_ended_at`) when GitHub shows it merged at its tested
-head, closed without merging or at a new head, or when a newer row journals that layer and head;
-the bot posts failure on a head whose watch ended by a close or a new head. A layer found merged
-at its tested head is the bot's only where its squash commit is one commit on the layer below's,
-the first on the commit the row read before its post; the row is confirmed as `found_done` once
-every layer merged so, and leaves the watch once every layer's watch ended.
+`merge-async` call, and clears it once it records GitHub's request id, when GitHub refuses the
+call, or when the call never reached GitHub. Where it recorded no request id (the call's 202 answer
+was lost, or the process stopped before it recorded it), it cannot read the call's result: it
+counts the run of merged layers as above, stops the landing, and sends the other layers back for
+another test, but posts no failure on them, since GitHub may still finish the merge it accepted.
+Their success stands until the layer's watch ends or the handover out of land (drain posts failure
+on it like on any standing success), and the row stays watched after the staging is discarded and
+after the handover: each later step in land or drain reads each layer whose merge it has not
+found. A layer's watch ends (its `watch_ended_at`) when GitHub shows it merged at its tested head,
+closed without merging or at a new head, or when a newer row journals that layer and head; the
+bot posts failure on a head whose watch ended by a close or a new head. A layer found merged at
+its tested head is the bot's only where its squash commit is one commit on the layer below's, the
+first on the commit the row read before its post; the row is confirmed as `found_done` once every
+layer merged so, and leaves the watch once every layer's watch ended. A watched row does not hold
+drain's `drained` row.
 
 ### Stops and the `merge-bot` failure
 

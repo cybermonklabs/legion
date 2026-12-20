@@ -429,6 +429,114 @@ func TestMergeBotJustInTimeCheckKeepsWatchingTheRestOfALostStack(t *testing.T) {
 	}
 }
 
+// A process restart's start sweep leaves the success standing on a layer a lost-request row still
+// watches (spec v116 "A merge found done", c-foreign-entry: each unmerged layer keeps the success
+// posted before the call), and in the same sweep posts failure on a success no row holds.
+func TestMergeBotJustInTimeCheckRestartLeavesAWatchedLayersSuccess(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{g}
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	if !discarded(t, r) || g.check("head-3") != "success" {
+		t.Fatalf("setup: discarded=%t head-3=%q", discarded(t, r), g.check("head-3"))
+	}
+	g.mu.Lock()
+	g.pulls[9] = &landingPull{head: "head-9", base: botBranch}
+	g.checks["head-9"] = "success"
+	since := len(g.calls)
+	g.mu.Unlock()
+	mergebot.RestartForTest(r.b)
+	r.step(t)
+	g.mu.Lock()
+	calls := slices.Clone(g.calls[since:])
+	g.mu.Unlock()
+	if !slices.Contains(calls, "post #9 head-9 failure") || slices.Contains(calls, "post #3 head-3 failure") || g.check("head-3") != "success" {
+		t.Fatalf("after a restart: head-3 %q, calls since=%v", g.check("head-3"), calls)
+	}
+}
+
+// Drain, the handover out of land, posts failure on each head where a success of the bot's stands
+// and writes the journal's drained row (spec v116 "The handover", "No success stands"). Here a
+// stack's merge-async 202 was lost: #2 merged, and #3 stays open at its tested head with the
+// success the bot posted before the call. A watched layer does not hold the drain: drain posts
+// failure on #3 and writes its drained row. The row stays watched, so a merge GitHub finishes
+// after that still counts as found done. The control ends #3's watch by a new head first.
+func TestMergeBotJustInTimeCheckDrainsPastAWatchedLayer(t *testing.T) {
+	for _, tc := range []string{"control: watch ended by a new head", "watch still open"} {
+		t.Run(tc, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			r.b.Writes = lostStackAnswer{g}
+			holdNewStagings(r)
+			r.step(t)
+			r.step(t)
+			if !discarded(t, r) || g.check("head-3") != "success" {
+				t.Fatalf("setup: discarded=%t head-3=%q", discarded(t, r), g.check("head-3"))
+			}
+			open := tc == "watch still open"
+			if !open {
+				g.mu.Lock()
+				g.pulls[3].head = "new-head-3"
+				g.mu.Unlock()
+			}
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			drained := false
+			for i := 0; i < 8 && !drained; i++ {
+				r.step(t)
+				var err error
+				if drained, err = r.s.Drained(t.Context(), stagingRepo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !drained || g.check("head-3") != "failure" {
+				t.Fatalf("drain wrote no drained row (%t) or left head-3's success standing (%q) after 8 steps; calls=%v", drained, g.check("head-3"), g.calls)
+			}
+			if !open {
+				return
+			}
+			g.mergeOutside(3)
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) != 2 || rows[1].Action != mergebot.MergeFoundDone || rows[1].ConfirmedAt.IsZero() || rows[1].Layers[1].Commit == "" {
+				t.Fatalf("GitHub's merge of #3 after the handover was not found done: rows=%+v err=%v", rows, err)
+			}
+		})
+	}
+}
+
+type notSentStackAnswer struct{ *landingGitHub }
+
+func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	return "", &mergebot.MergeNotSent{Reason: "Proxy Authentication Required: the grant this tunnel was opened with has ended"}
+}
+
+// A stack's merge-async call that never reached GitHub (a refused grant, the proxy's 407, a
+// connection refused before the request was sent) is a failed call, not a lost request id (spec
+// v116 "A merge found done"): the bot posts failure on each layer that did not merge, stops the
+// group, and watches nothing.
+func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = notSentStackAnswer{g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("journal = %+v, err=%v", rows, err)
+	}
+	pending, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), "did not reach GitHub") ||
+		rows[1].Action != mergebot.MergeFailurePosted || !rows[1].Layers[0].WatchStartedAt.IsZero() ||
+		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
+		t.Fatalf("a stack call never sent: head-2 %q head-3 %q failure=%q row=%+v watched=%v",
+			g.check("head-2"), g.check("head-3"), landingFailure(t, r), rows[1], pending)
+	}
+}
+
 // While a stack's merge-async call reads pending, its layers keep their successes and the bot
 // merges nothing after them; once GitHub fails it, every layer that did not merge gets failure.
 func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
