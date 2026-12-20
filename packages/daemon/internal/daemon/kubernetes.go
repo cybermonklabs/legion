@@ -501,11 +501,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
 //     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
 //   - the capability whose role-init prepares the recorded review commits of a review role a
-//     deployment defines (api.DaemonAPIReviewRoles).
+//     deployment defines (api.DaemonAPIReviewRoles);
+//   - the window of contracts whose issue pods were made with gh directories for their task's
+//     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
