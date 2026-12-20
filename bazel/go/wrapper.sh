@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
-# The src of the public test of a tagged or checked Go wrapper (bazel/go/defs.bzl: go_test with
-# `tagged` or `check`, go_test_part with `check`, go_tagged_test), which runs the wrapper's inner
-# go_test. With a deadline, bazel/sh/deadline.sh runs this script, so the deadline bounds the
-# naming of the tests, the inner and the check together.
+# The src of the public test of a tagged, checked or sharded Go wrapper (bazel/go/defs.bzl: go_test
+# with `tagged`, `check` or `shards`, go_test_part with `check`, go_tagged_test), which runs the
+# wrapper's inner go_test. With a deadline, bazel/sh/deadline.sh runs this script, so the deadline
+# bounds the naming of the tests, the inner and the check together.
 #
 #   --tagged <tagged-tests> <tag> <package directory>
 #       runs tagged-tests over the package's test files first, and gives the inner
 #       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
 #       test runs.
+#   --shard <index> <count>
+#       runs the inner as shard <index> (counted from 0) of <count>: it exports
+#       TEST_TOTAL_SHARDS=<count>, TEST_SHARD_INDEX=<index> and TEST_SHARD_STATUS_FILE, a file under
+#       TEST_TMPDIR, which rules_go's test main reads (testsInShard in its generated main): of the
+#       binary's tests, in the order the binary lists them, it runs those whose position modulo
+#       <count> is <index>. Each shard of a go_test with `shards` is a test target of its own, so
+#       CI places its shards in different legs, where Bazel's shard_count would put every shard of
+#       the target in one leg. Before the inner runs it lists, with the inner's own
+#       -test.list '^(Test|Fuzz|Example)' (what a run without -test.bench runs), the tests of this
+#       shard and every test the binary declares, one a line, into shard-tests.txt and
+#       declared-tests.txt of the undeclared outputs (or TEST_TMPDIR), and exports their paths as
+#       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS for the check. A target Bazel also shards
+#       (TEST_TOTAL_SHARDS above 0 already) is refused.
 #   --check <check>
 #       saves the inner's output, its stdout and stderr together, to
 #       $TEST_UNDECLARED_OUTPUTS_DIR/inner.log as well, and once the inner has passed runs
@@ -31,17 +44,21 @@
 # processes the inner started still get the TERM.
 #
 # Usage (the target's args):
-#   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--check <check>] <inner> [<argument>...]
+#   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
 set -euo pipefail
 
-usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--check <check>] <inner> [<argument>...]'
-tagged_tests= tag= package= check=
+usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]'
+tagged_tests= tag= package= check= shard= shards=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tagged)
       [ "$#" -ge 4 ] || { echo "$usage" >&2; exit 2; }
       tagged_tests=$2 tag=$3 package=$4
       shift 4 ;;
+    --shard)
+      [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 2; }
+      shard=$2 shards=$3
+      shift 3 ;;
     --check)
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       check=$2
@@ -63,6 +80,33 @@ if [ -n "$tag" ]; then
     exit 1
   fi
   arguments=(-test.run "$pattern" "${arguments[@]}")
+fi
+
+if [ -n "$shards" ]; then
+  if ! [[ $shards =~ ^[1-9][0-9]*$ && $shard =~ ^(0|[1-9][0-9]*)$ ]] || [ "$shards" -lt 2 ] || [ "$shard" -ge "$shards" ]; then
+    echo "wrapper.sh: --shard $shard $shards is no shard: the count is a whole number of 2 or more, and the index one from 0 to the count less one; $usage" >&2
+    exit 2
+  fi
+  if [ "${TEST_TOTAL_SHARDS:-0}" != 0 ]; then
+    echo "wrapper.sh: Bazel shards this target too (TEST_TOTAL_SHARDS=$TEST_TOTAL_SHARDS), so its shards would be shards of shards: give it shards or shard_count, not both" >&2
+    exit 2
+  fi
+  lists=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
+  mkdir -p "$lists"
+  export TEST_SHARD_STATUS_FILE=${TEST_TMPDIR:-$lists}/wrapper-shard-status
+  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
+  # GO_TEST_WRAP=0: rules_go's test main lists the names itself, with no -test.v and no XML report
+  # of its own over XML_OUTPUT_FILE, which is the test's.
+  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
+    echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
+    exit 1
+  fi
+  export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
+  if ! GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
+    echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
+    exit 1
+  fi
+  echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
