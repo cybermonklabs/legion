@@ -41,10 +41,10 @@ body: |-
   read. The search shape gets the suffix +vectors when the arms ran.
 
   A search runs its two arms on a second database connection beside its keyword (BM25) read, rather
-  than after it in one statement. The search's transaction exports its snapshot first, before the
-  fill flag's savepoint makes the rest a subtransaction; the arms' connection imports it, so both
-  halves read the same data. The page statement then reads the arms' rows. On a production-shaped
-  bed (1/6 of INFRA's kind mix, a loaded host) the two forms answered the same rows in all 178
+  than after it in one statement. The search's transaction exports its snapshot as its first
+  statement; the arms' connection imports it, so both halves read the same data. The page statement
+  then reads the arms' rows. On a production-shaped bed (1/6 of INFRA's kind mix, a loaded host)
+  the two forms answered the same rows in all 178
   pairs, and the arms came off the search's wait in 84% of searches, where the keyword read took
   longer. The part of the gain that carries is that overlap, about 0.7 s on the bed (the arms add
   347 ms for INFRA and 527 ms over every project to today's statement at the median); the split

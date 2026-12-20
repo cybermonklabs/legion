@@ -949,11 +949,12 @@ func TestAnExclusiveRequestBetweenTheSearchsTwoLocksWaitsBriefly(t *testing.T) {
 
 // A search of one project reads the fill flag (embeddingProjectKeysFilled) in a savepoint of its
 // own, and exports its snapshot before that read: the export is the meaning transaction's first
-// statement after BEGIN and its settings, so the arms' connection can start before any read of the
-// transaction. Since the read ends its savepoint with a release (endEmbeddingProjectKeysFilledRead),
-// an export after it would succeed too; the order is what starts the arms earliest. The control is
-// the read itself: the search sends the flag's savepoint on the transaction that exported, so the
-// order this test reads is there to read.
+// statement after BEGIN and its settings, so the snapshot it exports is the one every read of the
+// transaction takes, the flag's included. Since the read ends its savepoint with a release
+// (endEmbeddingProjectKeysFilledRead), an export after it would succeed too; what the order keeps
+// is that the export takes the transaction's snapshot rather than follow a read that already took
+// it. The control is the read itself: the search sends the flag's savepoint on the transaction that
+// exported, so the order this test reads is there to read.
 func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PSAV", testServerOptions{}, NewMeaningVectorResidency())
@@ -975,7 +976,7 @@ func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.
 		t.Fatalf("control: the search sent its export as statement %d and the fill flag's savepoint as %d, want both, on one backend:\n%v", exported, savepoint, sent)
 	}
 	if exported > savepoint {
-		t.Errorf("the search exported its snapshot as statement %d, after the fill flag's savepoint at %d; want the export first, so its arms start before any read", exported, savepoint)
+		t.Errorf("the search exported its snapshot as statement %d, after the fill flag's savepoint at %d; want the export first, the statement that takes the transaction's snapshot", exported, savepoint)
 	}
 }
 
