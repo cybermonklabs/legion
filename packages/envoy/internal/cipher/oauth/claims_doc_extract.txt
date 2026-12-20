@@ -20,4 +20,5 @@ scope
 ci
 as_of
 introspectors
+person_pod
 credential_id
