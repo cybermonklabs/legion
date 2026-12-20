@@ -65,6 +65,7 @@ const (
 	jobWebhookRedelivery
 	jobCIReconcile
 	jobCIVerify
+	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
 	jobMergeBot
@@ -145,8 +146,10 @@ var jobs = [...]struct {
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
-	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
-	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
+	// Each record is claimed for its read (mergestate.Record.Take), so it takes no lease.
+	jobMergeStateReads:      {"merge-state reads", workerRole, nil, nil},
+	jobMergeWindowReconcile: {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
+	jobMergeWindow:          {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	// The merge bot's landing borrows jobMergeWindow's caller, and jobMergeWindowReconcile's gate
 	// starts both: keep the three rows' roles equal.
 	jobMergeBot:               {"merge bot", workerRole, nil, nil},

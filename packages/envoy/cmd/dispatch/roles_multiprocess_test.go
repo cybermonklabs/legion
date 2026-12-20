@@ -245,7 +245,7 @@ func rolesBootJobs(set roles.Set) []string {
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamPresence, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobGitHubSnippetEvictions, jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery,
-			jobCIReconcile, jobCIVerify, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
+			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobSearchIndexBuild, jobEventStoreMigrations:
 			continue
 		}
@@ -1993,6 +1993,8 @@ var workerAloneWork = []workerAloneRow{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
 		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
 	}},
+	// This rig creates no merge-state bucket, which only the listener creates.
+	{job: jobMergeStateReads, unitTests: []string{"TestTheReaderReadsDueRecordsFiveToAQuery"}},
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
