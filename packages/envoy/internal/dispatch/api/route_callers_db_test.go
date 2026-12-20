@@ -72,8 +72,9 @@ const (
 //   - A personal token that holds person, where the base answered 404, on a Legion daemon's mount,
 //     whose rule refuses a credential that holds person with its own code before the project
 //     check: again the base's answer to alice's browser.
-//   - A request with no credential and no Idempotency-Key, where the base answered otherwise than
-//     the same request with one, which it answered 401: that 401.
+//   - A request with no credential and no Idempotency-Key to one of the three writes the decision
+//     names (callerUnkeyedMounts), where the base answered otherwise than the same request with
+//     one, which it answered 401: that 401.
 //
 // The decided answer is always the rule's own refusal as the base gave it, never the head's answer.
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base func(string) (callerAnswer, bool)) (string, callerReply, bool) {
@@ -91,7 +92,8 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, ba
 			return decisionDaemonPerson, browser, true
 		}
 	case "none-unkeyed":
-		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
+		decided := slices.Contains(callerUnkeyedMounts, mount.name())
+		if keyed, ok := base("none"); decided && ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
 			return decisionUnkeyed, keyed.reply(), true
 		}
 	}
