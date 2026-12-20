@@ -3,6 +3,12 @@
 set -euo pipefail
 
 
+# daemon_go_results <log> <names> <module>: a name, its result and its packages for each of names
+# (a JSON array of top-level tests), from the step's go test -json log. A name's result in a package
+# is its own, but that a test whose every subtest skipped is a skip: Go reports it passed, though
+# nothing in it was verified. Subtests count the same way at every depth, so a subtest that passed
+# with every subtest of its own skipped is a skipped subtest of its parent. Over packages the result
+# is the worst: fail, then skip, then pass; a name with no result is missing.
 daemon_go_results() {
   local log=$1 names=$2 module=$3
   # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
@@ -13,18 +19,32 @@ daemon_go_results() {
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
+    # effective($tests; $name): the result of $name, where $tests is every result of one top-level
+    # test and its subtests in one package, by name (1 pass, 2 skip, 3 fail). Deepest first, each
+    # test tells the nearest test above it that it ran, and whether it skipped.
+    def effective($tests; $name):
+      (reduce ($tests | keys | sort_by(-(split("/") | length)))[] as $test ({result: {}, ran: {}, skipped: {}};
+        (if $tests[$test] == 1 and (.ran[$test] // 0) > 0 and .skipped[$test] == .ran[$test] then 2 else $tests[$test] end) as $result |
+        .result[$test] = $result |
+        ($test | split("/")) as $parts |
+        (first(range(($parts | length) - 1; 0; -1) as $i | $parts[:$i] | join("/") | select($tests[.] != null)) // null) as $parent |
+        if $parent == null then .
+        else .ran[$parent] += 1 | if $result == 2 then .skipped[$parent] += 1 else . end
+        end)).result[$name];
     (reduce inputs as $event ({};
       if ($event | type) == "object" and
          ($event.Test | type) == "string" and ($event.Package | type) == "string" and
          (["pass", "skip", "fail"] | index($event.Action)) != null and
-         ($names | index($event.Test)) != null
+         ($names | index($event.Test | split("/")[0])) != null
       then
         (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
-        .[$event.Test][$event.Package] = ([.[$event.Test][$event.Package] // 0, $rank] | max)
+        ($event.Test | split("/")[0]) as $top |
+        .[$top][$event.Package][$event.Test] = ([.[$top][$event.Package][$event.Test] // 0, $rank] | max)
       else . end)) as $results |
     $names[] as $name |
-    ($results[$name] // {}) as $packages |
-    ([$packages[]] | max // 0) as $rank |
+    # Only a package where the test itself emitted a result holds it: a subtest alone is no result.
+    ($results[$name] // {} | with_entries(select(.value[$name] != null))) as $packages |
+    ([$packages[] | effective(.; $name)] | max // 0) as $rank |
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
     [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
   ' "$log"

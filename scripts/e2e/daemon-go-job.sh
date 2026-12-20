@@ -238,24 +238,35 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-result=0 unknown=false
+result=0 unknown=false passed=false
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
-  case "$job_verdict" in PASS|FAIL|SKIP|MISSING|UNKNOWN) ;; *) exit 3 ;; esac
-  # The runner reports UNKNOWN for a test it did not run for want of the NATS image helper
-  # (lib/daemon-go-job-run.sh): neither a pass nor a failure.
-  if [ "$job_verdict" = UNKNOWN ]; then
-    printf '%s not run here: needs the Docker image helper; CI runs it\n' "$name"
-    unknown=true
-  elif [ "$job_verdict" != PASS ]; then
-    result=1
-  fi
+  case "$job_verdict" in
+    PASS) passed=true ;;
+    # The runner reports UNKNOWN for a test it did not run for want of the NATS image helper
+    # (lib/daemon-go-job-run.sh): neither a pass nor a failure.
+    UNKNOWN)
+      printf '%s not run here: needs the Docker image helper; CI runs it\n' "$name"
+      unknown=true
+      ;;
+    # A test that skipped itself, or whose every subtest skipped, as the module's tests do here for
+    # a prerequisite the Job lacks (a real Oh My Pi, Docker, sudo), was not verified here: it is
+    # never a pass and never a failure. It is named with every line it and its subtests printed,
+    # read from its step's log, less go test's own run and result lines.
+    SKIP)
+      reason=$(jq -Rr --arg name "$name" 'fromjson? | select(type == "object" and .Action == "output" and (.Test | type) == "string" and (.Test == $name or (.Test | startswith($name + "/")))) | .Output | gsub("^\\s+|\\s+$"; "") | select(length > 0 and (test("^(=== |--- )") | not))' "$out/step-$number.log" | paste -sd ' ')
+      printf '%s skipped here: %s\n' "$name" "${reason:-it printed no reason}"
+      ;;
+    FAIL | MISSING) result=1 ;;
+    *) exit 3 ;;
+  esac
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
 done < "$out/verdict.tsv"
 if [ "$result" = 1 ]; then
   echo 'VERDICT fail'
-elif [ "$unknown" = true ]; then
+elif [ "$unknown" = true ] || [ "$passed" = false ]; then
+  # A test not run here, or a Job whose every test skipped, leaves something no pass covers.
   echo 'VERDICT unknown'
   result=4
 else
