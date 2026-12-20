@@ -370,11 +370,12 @@ func buildFailure(t *testing.T, class string, infrastructure bool, log string) [
 // failure is its action's own, names no member, even one whose change alone reaches it: the cause
 // is unknown, and the group splits rather than a member leaving, whatever the other failed targets
 // say. So does a file the writer marks infrastructure, for a Bazel exit none of 0, 1 and 3 or a
-// kept infrastructure target. A member's own compile error still names that member, with its log
-// line, and a failed test needs no log line. On a staging, the infrastructure failure leaves no
-// departure, and the compile error's departure keeps its log line for R8's comment. A one-member
-// staging whose run exited 36 with a failed test that no member reaches, or that its member alone
-// reaches, ends with an unknown cause, not that member's departure.
+// build failure of the verdict that names no member, kept in the file or not. A member's own
+// compile error still names that member, with its log line, and a failed test needs no log line.
+// On a staging, the infrastructure failure leaves no departure, and the compile error's departure
+// keeps its log line for R8's comment. A one-member staging whose run exited 36 with a failed test
+// that no member reaches, or that its member alone reaches, ends with an unknown cause, not that
+// member's departure.
 func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing.T) {
 	t.Parallel()
 	const line = "a/a.go:3:2: undefined: b"
