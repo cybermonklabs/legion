@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-// daemonWritesFixture holds the three requests the Legion daemon's registry mirror makes
+// daemonWritesFixture holds the four requests the Legion daemon's registry mirror makes, an issue's
+// agent's entry and the project controller's among them
 // (packages/daemon/internal/agenthistory/mirror.go). Its own
 // TestTheMirrorsWritesAreTheOnesTheFixtureHolds pins that the mirror sends exactly these, and this
 // test replays them against the real listener mux over real NATS, so the two modules' sides of the
@@ -18,7 +19,8 @@ const daemonWritesFixture = "testdata/legion-daemon-writes.json"
 
 // TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux: every write the daemon's mirror makes is
 // taken by the routes as they are served, the project's answering record and both entry routes,
-// and what the entry routes answer is the entry the daemon sent.
+// the controller's entry of no issue included, and what the entry routes answer is the entry the
+// daemon sent.
 func TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(daemonWritesFixture)

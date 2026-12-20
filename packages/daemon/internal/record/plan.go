@@ -410,6 +410,25 @@ func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
 }
 
+// IssueBranches is each branch of the issue keyed issueKey that its plan names, once, in order:
+// the issue's own branch (claim.IssueBranch), then the branch of each task of plan (BranchOf). A
+// nil plan, a generation no plan reached, names the issue's own branch alone. The close of a held
+// root reads GitHub on each (api's heldRootRead) and the workflow judges that read against the same
+// list (workflow's heldCloseRefusal), so a branch the plan gained since the read is one the close
+// has not read.
+func IssueBranches(issueKey string, plan *StoredPlan) []string {
+	branches := []string{claim.IssueBranch(issueKey)}
+	if plan == nil {
+		return branches
+	}
+	for _, task := range plan.Tasks {
+		if branch := task.BranchOf(issueKey); !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	return branches
+}
+
 // ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
 func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
 	return !t.ID.zero() && !run.Ref.zero() && run.Ref.Task() == t.ID &&

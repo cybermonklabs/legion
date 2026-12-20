@@ -567,16 +567,20 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	want.SelfSubscribed = true
 	// The whole written entry is compared (as the H1 row does), so a display field dropped, or a new
 	// SessionEntry field added later, fails the row: only the machine, the self-subscription, the
-	// port and the time change; the projects, the gap mark, the whole delivery set and the client
-	// instance, capabilities and
+	// port and the time (updated_at and its written_at stamp) change; the projects, the gap mark,
+	// the whole delivery set and the client instance, capabilities and
 	// display fields are kept.
+	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
+		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
+			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
+	}
 	got := after
-	got.UpdatedAt = 0
+	got.UpdatedAt, got.WrittenAt = 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClearingGap over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt = 0
+	read.UpdatedAt, read.WrittenAt = 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClearingGap answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}

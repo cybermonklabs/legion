@@ -11,7 +11,8 @@
 // did, it is the machine itself — a pod's projected service-account token, a Compute Engine
 // machine's Google identity token, or one minted through a workload identity pool — bound to a
 // key this process made. A sign-in that cannot be traded is an error, never the machine's token
-// in its place.
+// in its place, except one this machine cannot renew that holds no live enrollment, which the
+// factory passes over as Go's chain does (`signin-pass-over.ts` in `@legion/cipher-client`).
 //
 // It is the last source a section consults. Every bearer a deployment writes today —
 // `DISPATCH_TOKEN`, `DISPATCH_TOKEN_FILE`, `ENVOY_TOKEN`, `ENVOY_TOKEN_FILE`, an envoy.json's own
@@ -104,7 +105,8 @@ interface Held {
    * refused again at once, with no request to the issuer or the broker, and a sign-in it does not
    * — a new `agent-secrets login` made a new box key — gets a client of its own. Go then enrols
    * under the machine; this client never does, so a revoked sign-in stops its sessions rather than
-   * turning them into the machine.
+   * turning them into the machine. The one pass-over is a sign-in this machine cannot renew whose
+   * enrollment the broker says is not live, as Go's chain passes it over too.
    */
   readonly refused: Map<string, unknown>;
 }

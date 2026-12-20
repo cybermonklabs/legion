@@ -33,6 +33,12 @@ func RecordKey(hook, guid string) string { return (&Sweeper{Hook: hook}).recordK
 // test reads the margin from here so it cannot drift from the one the sweep keeps.
 const CursorOverlap = cursorOverlap
 
+// ListingLookback is how far below the newest attempt the sweep before judged a running sweep
+// lists (sweep.go). A test reads it from here so its count of the attempts a sweep lists cannot
+// drift from the look-back the sweep keeps; the tests that hold the look-back to its value set
+// their attempts at times of their own.
+const ListingLookback = listingLookback
+
 // Backoff is the pause on which the sweep bases the next request's due time.
 var Backoff = backoff
 

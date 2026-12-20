@@ -483,9 +483,11 @@ Check, in order:
    Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
    a Dispatch release before the one board order decides priority bands.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   The daemon waits for a current decision from Dispatch before it starts an issue from the line.
-   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
-   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
+   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
+   It still starts the issues that the last decision ranks, in that decision's order.
+   It starts no issue that the last decision does not rank.
+   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
+   It logs `delivery rank fallback` at each such read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -844,11 +846,13 @@ record carries that failure under the cause word `provider_error`, with the same
 
 **OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
-Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
-model whose family its catalog cannot tell (a web search engine and an on-device model still
-proceed), and goes on to a model of another family in the session's `retry.fallbackChains` where
-one is left; where none is left, the turn ends refused. Oh My Pi itself cools no route for this
-refusal and keeps nothing of it past that turn (`session/refusal-scope.ts` of the pinned build).
+Oh My Pi ends the request OpenAI refused, and that request's own fallback walk sends the refused
+content to no other OpenAI model and to no chat model whose family its catalog cannot tell (a web
+search engine and an on-device model still proceed), and goes on to a model of another family in
+the session's `retry.fallbackChains` where one is left; where none is left, the turn ends refused.
+Oh My Pi itself cools no route for this refusal and keeps nothing of it past that request's walk,
+so no later request, the next turn's among them, skips a route for it (`RefusalWalk`,
+`packages/ai/src/refusal-walk.ts` of the pinned build).
 pi-legion reads the refusal as a content filter, as it reads every provider's: where Oh My Pi left
 the refusal in place, pi-legion records it with Oh My Pi (`ctx.models.recordFailure`), which cools
 that route as any recorded failure does, and makes no switch of its own. So a session whose
@@ -1928,9 +1932,50 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
   (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
-  working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
-  Nothing to do.
+
+- **`worker-stream: rejected hello (stale worker generation)`** means an older generation tried to connect after the daemon launched a newer one.
+  The daemon sends that shim a stop frame before closing the connection.
+  The line names `claim`, the hello's `generation`, and `boundGeneration` where another connection is bound.
+  A shim from an older worker image may ignore a stop frame before its hello is acknowledged; it keeps redialling until its pod runs the newer image.
+
+- **`worker-stream: rejected hello (already bound to a live stream)`** means a second process of the bound generation tried to connect.
+  It stays refused; the existing connection is kept.
+  The line names `claim`, `generation` and `boundGeneration`.
+
+- **`worker-stream: rejected hello (already bound to a live stream of an older generation, which has been told to stop)`** means the daemon launched the current process while an older generation's connection stayed open.
+  The older connection gets one stop frame.
+  The current process binds on its next hello after that connection closes.
+
+- **`worker-stream: told an older generation's connection to stop`** records a successful stop-frame write, with `claim`, the newer `generation` and `boundGeneration`.
+  It does not mean the older process has exited.
+
+- **`worker-stream: ended an older generation's connection that sent nothing after its stop frame`** means the older connection sent no line in the two minutes after its stop frame.
+  The daemon asked for its state throughout that window, then closed it so the newer process could bind.
+  A connection that sends any line in that window is kept.
+
+- **`worker-stream: could not tell an older generation's connection to stop`** means the stop-frame write failed.
+  The failed write closes that older connection; the newer process binds on its next hello.
+
+- **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
+  The held deadline spends no launch failure and starts no further generation.
+
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
+- **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
+  Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
+  Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.
+  Unix sockets use neither setting.
+
+- **`[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting`** means the daemon recognised a replaced launch's boot token and told its shim to stop.
+  The shim exits 143 without starting Oh My Pi.
+  If its wrapped process already runs, the shim sends it SIGTERM and kills it after the five-second grace if it has not exited.
+
+- **`LEGION FLEET ALERT` with `case=newer_process_refused`** means the newer process has waited five minutes and the older connection remains bound after showing activity in the two-minute window following its stop frame.
+  The line names `claim`, the newer `generation` and `boundGeneration`, once until that connection closes.
+  A person must inspect and end the older process on its node; the newer process binds once the older connection closes.
+  The controller receives no notice of this case.
+
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the
@@ -3340,12 +3385,14 @@ tells nothing: that completion decides the issue.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`). One of the daemon's durable consumers was gone when the daemon
-  opened it, at boot or when the project's repositories changed (deleted by hand, or its stream
-  recreated), and the daemon created it again starting at the stream time of the last message it
-  applied, so the messages published while it was missing are delivered; the one at `start`,
-  applied already, is dropped as a duplicate. Nothing to do. A consumer the daemon has no applied
-  message recorded for starts at the next message instead, with no line.
+  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
+  consumers was gone when the daemon opened it, at boot or when the project's repositories changed
+  (deleted by hand, or its stream recreated), and the daemon created it again starting at the
+  stream time of the last message it applied, so the messages published while it was missing are
+  delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
+  consumer the daemon has no applied message recorded for starts at the next message instead, with
+  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a missing durable consumer's last applied message is older than the stream's first
   message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
   of messages, and the last message the consumer applied is older than the oldest it still holds.
@@ -3355,6 +3402,64 @@ tells nothing: that completion decides the issue.
   missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
   have moved waits for its next event, or for the daemon's own read of its pull request at that
   issue's next handoff.
+- **`intake: a durable consumer's physical name could not be settled`** (an error line with
+  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
+  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
+  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
+  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
+  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
+  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
+  update of the selected consumer,
+  `connect` and `info` are the dial of one name's own connection and a read on it, and
+  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
+  narrows a later restart, stops the boot. The same line from a later step does not stop the
+  daemon: a repositories change is tried again, the state route's lag says the consumer is
+  unavailable, and the poll of a held release reads again. The `error` says why:
+  - `consumer names: the cutover has not run`: the project's sentinel row
+    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
+    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
+    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
+    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
+  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
+    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
+    the row.
+  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
+    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
+    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
+    identity, and stops at its boot until it is written.
+  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
+    position for the logical name and `intake_consumers` no row, so the record was lost; a new
+    consumer at the next message would skip what the daemon had not applied. The operator gives it
+    a start with `envoy-infra consumer-names replay`.
+  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
+    start for one made again (no saved start, no floor read from that consumer on this stream).
+    The daemon never creates it by time or at the next message; the operator's `replay` gives it
+    a start.
+  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
+    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
+    and that connection was not admitted. The connection presents the daemon's own credential and
+    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
+    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
+    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
+    fixed name did not land, so the replace is still open and the stream still holds the fixed
+    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
+    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
+    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
+    and the next boot closes the replace.
+
+  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
+  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
+  it.
+- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
+  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
+  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
+  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
+  would run the race the cutover removed. The daemon reads the marker at its start and again after
+  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
+  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
+  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes serve one Postgres, and a room resident in one of them takes the
@@ -721,7 +720,11 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 			pair.taskA.unlockState(pair.artifactID, state)
 			return func() {
 				release()
-				testwait.Receive(t, "the failed room's eviction to finish", done)
+				select {
+				case <-done:
+				case <-time.After(roomWait(t)):
+					t.Fatal("the failed room's eviction never finished")
+				}
 			}
 		}},
 		{"a settlement's reservation", func(t *testing.T, pair processPair, live *crdt.Doc) func() {
@@ -765,7 +768,11 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 					t.Fatal("the catch-up's close never reserved the room, so nothing here is tested")
 				}
 				release()
-				testwait.Receive(t, "the failed room's eviction to finish", done)
+				select {
+				case <-done:
+				case <-time.After(roomWait(t)):
+					t.Fatal("the failed room's eviction never finished")
+				}
 			}
 		}},
 	} {
@@ -1981,10 +1988,8 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-entered:
-	case err := <-loaded:
-		t.Fatalf("the room's load returned (%v) without reaching the window it is held in", err)
-	case <-testwait.Context(t).Done():
-		t.Fatal("the room's load never reached the window it is held in by the test's give-up")
+	case <-time.After(roomWait(t)):
+		t.Fatal("the room's load never reached the window it is held in")
 	}
 
 	read := storedHead(t, service.store, artifactID)
@@ -2105,8 +2110,13 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	}
 
 	// The commit drops the lock, and the eviction the stamp held up finishes.
-	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
-		t.Fatalf("evict the room the backfill stamped: %v", err)
+	select {
+	case err := <-recovered:
+		if err != nil {
+			t.Fatalf("evict the room the backfill stamped: %v", err)
+		}
+	case <-time.After(roomWait(t)):
+		t.Fatal("the failed room was never evicted once the stamp had committed")
 	}
 	head := storedHead(t, service.store, artifactID)
 	if head != read+1 {

@@ -87,8 +87,9 @@ type fixtureConcludedRun struct {
 // settlementFixture is a fixture of packages/contracts/fixtures/checks-settlement: GitHub's check
 // runs and commit statuses on one head, and the settlement the listener publishes for them. Each
 // group is a list of check names. Passed is compared only where the fixture writes it, since
-// listener-rules.json leaves it out; an absent failed, cancelled or skipped group is an empty one,
-// and absent concluded_runs are none.
+// listener-rules.json leaves it out, and by its count alone, since the listener's passed group
+// names no check; an absent failed, cancelled or skipped group is an empty one, and absent
+// concluded_runs are none.
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
@@ -186,7 +187,7 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 // once every delivery is in the cache (loopClock), so the loop settles the head once, on all of
 // them. That settlement must name the fixture's check_runs entries, each with its name, its run's
 // id and GitHub's conclusion word of that run, the fixture's failed, cancelled and skipped checks,
-// its passed ones where it writes them, its statuses and its concluded_runs.
+// as many passed checks as it names where it names them, its statuses and its concluded_runs.
 func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
@@ -309,13 +310,13 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
 	wantConcluded := fixture.Settlement.ConcludedRuns
-	passedDiffers := fixture.Settlement.Passed != nil && !slices.Equal(last.Passed.Checks, wantPassed)
+	passedDiffers := fixture.Settlement.Passed != nil && (last.Passed.Count != len(wantPassed) || len(last.Passed.Checks) != 0)
 	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
 		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
 		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
-		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
-			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
-			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
-			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
+		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %+v\nstatuses %v\nconcluded runs %v\n"+
+			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed count %d and no names (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
+			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed, settled.Statuses, settled.ConcludedRuns,
+			wantRuns, wantFailed, wantCancelled, wantSkipped, len(wantPassed), wantStatuses, wantConcluded)
 	}
 }

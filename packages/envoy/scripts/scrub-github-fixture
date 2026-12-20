@@ -13,9 +13,10 @@
 # What it rewrites:
 #
 #   - Logins: the value of each `login` and `username` key becomes `scrubbed-login-<n>`, with a
-#     `[bot]` suffix kept. The same login, in any letter case, takes the same <n> everywhere in
+#     `[bot]` suffix kept, and so does the login of each mention, `@<login>` as the generator's
+#     scan reads one (below). The same login, in any letter case, takes the same <n> everywhere in
 #     the body, numbered in the order of the body's `login` and `username` values, then of its
-#     emails' local parts (below). Every occurrence of such a login
+#     emails' local parts (below), then of its mentions. Every occurrence of such a login
 #     as a word of its own in any other string (a URL's path, query or fragment, a `full_name`,
 #     a `label`, a comment's text, but not a URL's scheme or authority, nor the `git@` user of a
 #     `git@<host>:<path>` address, nor GitHub's fragment prefixes `#issuecomment-`,
@@ -30,6 +31,15 @@
 #     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
 #     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
 #     `<login>.git` is.
+#     A mention is read where the generator's scan reads one (mentionRE in
+#     packages/envoy/loadtest/cmd/webhook-corpus/scan.go), so the scan finds no mention the scrub
+#     did not map: in the text left once each URL's userinfo is read as `git@` and each URL's
+#     scheme and host and each email are taken out, an `@` at the text's start or after a
+#     character that is no letter, digit, `_`, `.`, `@`, `/` or `-`, then a letter or digit and
+#     the letters, digits and `-` after it, with no `.` and letter or digit after those, which
+#     make it a host's. So an email, a URL's userinfo, a git address's `git@`, an `@` glued to the
+#     word before it (`ci.yaml@main`) and an `@` before a dotted name (`@api.github.com`) are no
+#     mentions and keep their own rules, and the `@biomejs` of `@biomejs/biome` is one.
 #   - Hosts: the host of each URL (`<scheme>://<host>`, and `ssh://git@<host>` with its `git@`
 #     kept) in any string becomes `example.invalid`, with its scheme and port kept, and so
 #     does the host of a `git@<host>:<path>` or `org-<digits>@<host>:<path>` address.
@@ -99,10 +109,10 @@
 #     The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so one
 #     rule refuses a host in the scrub and in the generator. The scan reads only a body that
 #     passes every other rule here;
-#   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
-#     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
-#     `[bot]` suffix), is made only of digits: the scrub cannot tell its word from a number.
-#     The refusal prints no email;
+#   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix, or a
+#     mention's login), or an email in a text whose user, as the email rewrite reads it (less a
+#     `<digits>+` prefix and a `[bot]` suffix), is made only of digits: the scrub cannot tell its
+#     word from a number. The refusal prints no login and no email;
 #   - a digits-only URL path segment or query value outside a known id or non-id context:
 #     the scrub cannot tell whether that number is an id;
 #   - a number in a field a consumer reads that equals an id outside a recognized id form;
@@ -306,6 +316,14 @@ def emails_rewritten($mails): gsub(email_re; $mails[.e | ascii_downcase] // erro
 # Every URL's userinfo read as `git@`: the refusals that print what they found read this, so none
 # prints a URL's user or password, which the userinfo refusal names without printing.
 def userinfo_masked: gsub(userinfo_re; "\(.k)git@");
+# The login of each mention in the text, read as the generator's scan reads one (urlRE, emailRE
+# and mentionRE in packages/envoy/loadtest/cmd/webhook-corpus/scan.go): each login it would refuse
+# is one the scrub maps, and an `@` it reads as no mention, such as one glued to the word before
+# it, keeps its own rule here too.
+def scan_url_re: "[A-Za-z][A-Za-z0-9+.-]*://(?:git@)?(?:\\[[^\\]\\s]*\\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]+)?";
+def scan_email_re: "[A-Za-z0-9._%+-]+(?:\\[bot\\])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+";
+def scan_mention_re: "(?:^|[^A-Za-z0-9_.@/-])@(?<mention>[A-Za-z0-9][A-Za-z0-9-]*)(?<host>\\.[A-Za-z0-9])?";
+def mentions: userinfo_masked | gsub(scan_url_re; " ") | gsub(scan_email_re; " ") | capture(scan_mention_re; "g") | select(.host == null) | .mention;
 def unknown_url_ids($numbers; $p; $login_re):
   userinfo_masked | capture(text_ids_re($login_re); "g") | .url // empty
   | . as $url
@@ -331,6 +349,7 @@ def refusals_of($p; $numbers; $logins; $mails; $login_re):
       (userinfo_masked | match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
       (if $s | text_ids($numbers; $logins; $p; $login_re) | hosts_rewritten | unmapped_email($mails) then "an email the scrub did not map" else empty end),
       (if any(match(email_re; "g"); .string | email_local | test("^[0-9]+$")) then "an email whose user is made only of digits, which the scrub cannot tell from a number" else empty end),
+      (if any(mentions; test("^[0-9]+$")) then "a mention of a login made only of digits, which the scrub cannot tell from a number" else empty end),
       ($s | unknown_url_ids($numbers; $p; $login_re)) ]
   | map("\(field_of($p)): \(.)");
 
@@ -340,7 +359,8 @@ def refusals_of($p; $numbers; $logins; $mails; $login_re):
 | [ $doc | paths(type == "number") as $p | select(key_of($p) | id_key) | {p: $p, n: ($doc | getpath($p))} ] as $ids
 | [ $strings[] | select((.k | login_key) or (.k | node_key) | not) ] as $texts
 | [ $texts[] | .s | match(email_re; "g") | .string ] as $emails
-| ( reduce (([ $strings[] | select(.k | login_key) | .s | bare_login | ascii_downcase | select(. != "") ] + [ $emails[] | email_local | select(. != "") ])[]) as $l
+| [ $texts[] | .s | mentions | ascii_downcase ] as $mentions
+| ( reduce (([ $strings[] | select(.k | login_key) | .s | bare_login | ascii_downcase | select(. != "") ] + [ $emails[] | email_local | select(. != "") ] + $mentions)[]) as $l
       ({}; if has($l) then . else . + {($l): "scrubbed-login-\(length + 1)"} end) ) as $logins
 | ( reduce ($emails[] | ascii_downcase) as $e ({}; if has($e) then . else . + {($e): "\($logins[$e | email_local])@example.invalid"} end) ) as $mails
 # A login's word in any letter case, which the id pass writes as the login's value.

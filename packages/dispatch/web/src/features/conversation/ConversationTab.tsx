@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
@@ -42,7 +43,7 @@ import {
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
@@ -360,11 +361,19 @@ export const ConversationTab = memo(function ConversationTab({
     onSuccess: ({ id, kind }) => {
       void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
       if (kind === "reopen") return;
-      if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
+      if (anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })) return;
       setThreadOpen(id, false);
       if (phone.id === id) phone.hide();
     },
   });
+  /** A press of `kind` on comment `id`, by a card of the list or of the phone thread. A reject
+   *  names its suggestion's anchor, which the queue holds it to (`heldPrecondition`). */
+  const pressCommentAction = (id: string, kind: CommentAction) =>
+    commentActions.mutateItem(
+      kind === "reject"
+        ? { anchor: commentRows.find((row) => row.id === id)?.anchor, id, kind }
+        : { id, kind }
+    );
   const [ownSendCount, setOwnSendCount] = useState(0);
   // The docked composer's reply. A message's Reply answers here at every width, and so does a
   // comment's above the phone layout - the same shared composer and send name
@@ -608,7 +617,7 @@ export const ConversationTab = memo(function ConversationTab({
   // (`actions`) calls through: set in a layout effect, so a press after any commit reaches the
   // closures of that commit.
   const latestActions: ConversationActions = {
-    commentAction: (id, kind) => commentActions.mutateItem({ id, kind }),
+    commentAction: pressCommentAction,
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
@@ -869,7 +878,7 @@ export const ConversationTab = memo(function ConversationTab({
                     item={phoneThread}
                     isPhone
                     key={phoneThread.id}
-                    onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
+                    onAction={pressCommentAction}
                     onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
                     onPhoneThreadToggle={phone.leave}
                     onRetryAction={commentActions.retryItem}

@@ -1,0 +1,41 @@
+[
+  { "id": "inbox", "route": "inbox", "path": "/" },
+  { "id": "unsent-edits", "route": "unsent-edits", "path": "/unsent-edits" },
+  { "id": "agents", "route": "agents", "path": "/agents" },
+  { "id": "broadcasts", "route": "broadcasts", "path": "/agents/broadcasts" },
+  { "id": "broadcast", "route": "broadcast", "path": "/agents/broadcasts/{broadcast}" },
+  { "id": "agent-live", "route": "agent-live", "path": "/agents/workspace" },
+  {
+    "id": "agent-artifact",
+    "route": "agent-artifact",
+    "path": "/agents/{session}/artifacts/{document}"
+  },
+  { "id": "machines", "route": "machines", "path": "/machines" },
+  { "id": "machine", "route": "machine", "path": "/machines/{machine}" },
+  { "id": "issue:spec", "route": "issue", "path": "/issues/{issue}/spec" },
+  { "id": "issue:verification", "route": "issue", "path": "/issues/{issue}/verification" },
+  { "id": "issue:plan", "route": "issue", "path": "/issues/{issue}/plan" },
+  { "id": "issue:steps", "route": "issue", "path": "/issues/{issue}/steps" },
+  { "id": "issue:conversation", "route": "issue", "path": "/issues/{issue}/conversation" },
+  { "id": "issue:children", "route": "issue", "path": "/issues/{issue}/children" },
+  { "id": "issue:artifacts", "route": "issue", "path": "/issues/{issue}/artifacts" },
+  { "id": "issue:activity", "route": "issue", "path": "/issues/{issue}/activity" },
+  { "id": "issue:decisions", "route": "issue", "path": "/issues/{issue}/decisions" },
+  { "id": "issue:dashboard", "route": "issue", "path": "/issues/{issue}/dashboard" },
+  { "id": "issue:collaborators", "route": "issue", "path": "/issues/{issue}/collaborators" },
+  { "id": "priorities", "route": "priorities", "path": "/priorities" },
+  { "id": "priority", "route": "priority", "path": "/priorities/{priority}" },
+  { "id": "project", "route": "project", "path": "/projects/{project}" },
+  { "id": "project:issues", "route": "project", "path": "/projects/{project}/issues" },
+  {
+    "id": "project-document",
+    "route": "project-document",
+    "path": "/projects/{project}/documents/{document}"
+  },
+  { "id": "machine-login", "route": "machine-login", "path": "/credentials/machine" },
+  { "id": "settings", "route": "settings", "path": "/settings" },
+  { "id": "delivery", "route": "delivery", "path": "/delivery" },
+  { "id": "pipeline", "route": "pipeline", "path": "/pipeline" },
+  { "id": "person", "route": "person", "path": "/people/{login}" },
+  { "id": "not-found", "route": "not-found", "path": "/no-such-page" }
+]

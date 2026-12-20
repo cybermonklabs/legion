@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The check states settler marks a `check.state_changed` quiet in its payload (`quiet: true`) when
+  its state is `no` for `no_result` before any CI run of its check ended at the head, and the head
+  held no state or the check already held a state of no result there. The outbox publishes such
+  an event with `quiet: true`, so no session that follows the issue's topic is shown it as a card.
+  A push to a pull request gives each check of its issue that state at the new head, so each push
+  showed the issue's followers, its owner among them, one card per check, each telling them
+  nothing to act on. A state of no result that replaces a pass, a fail or `unknown`, that follows a
+  CI run that ended proving nothing (`neutral`, `skipped`, `cancelled`), or of a check added at a
+  head that already holds states is shown, as is every state with a result and a head's set form.
+  The event log, the event feed and the Legion daemon still read every such event. A process of
+  the previous build reads the payload's `quiet` too, so such an event is quiet whichever build
+  publishes it, and after a rollback.
+time: 2026-12-20T04:06:59Z
+custom:
+    Issue: check-state-no-result-quiet

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://legion.dev/schemas/github-payload.schema.json",
+  "title": "GithubTextAuthor",
+  "description": "GithubTextAuthor is who wrote the text a GitHub envelope's payload carries, the body of a comment, a review, an issue or a pull request, as members of that payload, beside its other members: the account and its association with the repository, both as GitHub's webhook names them for that comment, review, issue or pull request. Every copy the fan-out makes of the envelope carries them, a mention copy too, so a reader tells the words of a member of the repository from a stranger's without a read of GitHub. A member is left out where GitHub sends none, as every empty member of a payload is.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "description": "Author is the login of the account that wrote the text: the user of the comment, review, issue or pull request the payload carries.",
+      "type": "string"
+    },
+    "author_association": {
+      "description": "AuthorAssociation is GitHub's author_association of that account with the repository, as GitHub writes it (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN or NONE, or a word GitHub adds later, passed on as GitHub gave it).",
+      "type": "string"
+    }
+  },
+  "$defs": {}
+}

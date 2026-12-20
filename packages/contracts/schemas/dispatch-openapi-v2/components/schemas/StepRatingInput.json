@@ -62,12 +62,6 @@
         "string"
       ]
     },
-    "pull_request": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
     "rating": {
       "type": [
         "null",
@@ -75,12 +69,6 @@
       ]
     },
     "rating_reason": {
-      "type": [
-        "null",
-        "string"
-      ]
-    },
-    "repo": {
       "type": [
         "null",
         "string"

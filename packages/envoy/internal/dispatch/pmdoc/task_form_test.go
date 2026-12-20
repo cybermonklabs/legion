@@ -561,16 +561,9 @@ func TestTaskFormReadings(t *testing.T) {
 							}
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
-							var live *Node
-							if fx.Name == "task-form-typed-plan_role" || fx.Name == "plan-role-outside-task" {
-								// This build reads plan_role but cannot create it. A write may keep
-								// one already present; creating it must keep its actual refusal.
-								if _, _, err := ParseWritten(spelling.markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "plan_role"`) || !strings.Contains(err.Error(), "cannot write it yet") {
-									t.Errorf("new plan_role write = %v, want its uncreatable-type refusal", err)
-								}
-								live = oracle
-							}
-							doc, readback, err := ParseWritten(spelling.markdown, live)
+							// This build creates plan_role, so a write over no document takes the
+							// fixtures that hold one as it takes every other fixture.
+							doc, readback, err := ParseWritten(spelling.markdown, nil)
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)

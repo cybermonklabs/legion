@@ -370,7 +370,7 @@ export function shownText(root: Locator, what: string): Promise<string> {
 
 /** Asserts `text`, the words a form's surface shows, hold no character of the form's comment and
  *  hold the block after it, and answers the sentences of what failed rather than throwing, so a
- *  row can hold pinned main to failing it. */
+ *  row's failure names what the surface showed. */
 export function markerAbsence(text: string, form: FormInput): string[] {
   const failures: string[] = [];
   if (text.includes("<!--") || text.includes("-->")) {
@@ -382,8 +382,8 @@ export function markerAbsence(text: string, form: FormInput): string[] {
   return failures;
 }
 
-/** Asserts a surface of a negative fixture shows every one of its comments as pinned main draws
- *  it: the value of each `html` node, in document order. */
+/** Asserts a surface of a negative fixture shows every one of its comments as written: the value
+ *  of each `html` node, in document order. */
 export function expectCommentsShown(text: string, fixture: DrawingFixture, what: string): void {
   let from = 0;
   for (const occurrence of fixture.occurrences) {

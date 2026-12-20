@@ -1,0 +1,12 @@
+# no-event-on-conflict: a confirmed conflict is marked told but no event is decided, so nothing is published; violates toldInTime.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -202,7 +202,7 @@
+     else if (x.standing == a.head) { ...x, owed: owed, ladder: false, first: noFirst }
+     else if (x.first.head == a.head and x.first.age >= CONFIRM_TICKS)
+       { ...x, owed: owed, ladder: false, first: noFirst, told: x.told.union(Set(a.head)),
+-        pending: if (x.told.contains(a.head)) x.pending else a.head, standing: a.head,
++        pending: x.pending, standing: a.head,
+         reached: x.history.filter(pair => pair._1 == a.head).map(pair => pair._2) }
+     else if (x.first.head == a.head) { ...x, owed: owed, ladder: false }
+     else { ...x, owed: owed, ladder: false, first: { head: a.head, age: 0 } }

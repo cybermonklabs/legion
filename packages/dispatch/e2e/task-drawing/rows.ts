@@ -1,4 +1,4 @@
-/** What the one-process rows and the pinned-build rows of the task-comment drawing share: the
+/** What the one-process rows and the multiprocess rows of the task-comment drawing share: the
  *  seeds every surface draws, the check that the tree a production drawing function was handed is
  *  the tree its response carried (actual-input preservation), and the checks of a response's tree
  *  and of a search hit's contract. */
@@ -429,7 +429,7 @@ export function answerTrees(name: string, hit: SearchHit): Carried[] {
 
 /** Asserts a hit keeps the cut pinned main answered for its case, byte for byte: its raw snippet
  *  and its snippet tree (`main.json`). Answers the tree. */
-export function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
+function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
   const { baseline } = originCase(name);
   expect(hit.snippet, `${name}: the raw snippet is pinned main's`).toBe(baseline.snippet);
   expect(hit.snippet_tree, `${name}: the snippet tree is pinned main's`).toEqual(

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A role's GitHub token now also names the repository of each issue of the project that its
+    issue is blocked by, so an implementer can read the work its issue waits on, such as a
+    finished blocker's merged change, in a repository where its issue has no pull request. Before,
+    the token named only the issue's own repository and those of its recorded pull requests, and
+    a read of the blocker's repository was refused. The daemon reads the links from its copy of
+    Dispatch and the blocker's repository from its own record of that issue, so a blocker of
+    another project, whose repository the secrets broker refuses unless an issue of this project
+    resolves to it, and one the daemon has no record of add none. An architect's token gains the
+    same for each live issue of its tree.
+time: 2026-12-20T06:51:34Z
+custom:
+    Issue: INFRA-4192

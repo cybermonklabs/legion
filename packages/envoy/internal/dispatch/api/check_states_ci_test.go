@@ -433,7 +433,15 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 				for _, id := range []uint64{130, 131} {
 					object := long[id]
 					object["head_sha"] = sha
-					observation, ok := contracts.GithubCIObservation("check_run", object, owner, repo, "50")
+					encoded, err := json.Marshal(object)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var run contracts.GithubCheckRun
+					if err := json.Unmarshal(encoded, &run); err != nil {
+						t.Fatalf("decode the fixture's run %d: %v", id, err)
+					}
+					observation, ok := contracts.GithubCIObservation(run, owner, repo, "50")
 					if !ok {
 						t.Fatalf("the fixture's run %d maps to no observation", id)
 					}
@@ -1432,7 +1440,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	if err != nil || !ok {
 		r.t.Fatalf("claim the settlement of %s/%s#%d = %t, %v; want it claimed", owner, repo, number, ok, err)
 	}
-	if marked, err := r.store.MarkSettled(key, claimed); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(key, claimed, "", true); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of %s/%s#%d = %t, %v; want it marked", owner, repo, number, marked, err)
 	}
 }
@@ -1916,7 +1924,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		for n := first; n < first+count; n++ {
 			sha := fmt.Sprintf("%040x", n)
 			before := rig.ci.revision("example-org", "refreshed", n, sha)
-			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
+			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n], "", true)
 			if err != nil || !marked {
 				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
 			}
