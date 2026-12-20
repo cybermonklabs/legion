@@ -41,7 +41,7 @@ def SettleMovesTo (st A : Stepping) : Prop :=
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
+          ((A.s.tasks.getD j default).wait = WaitAttestation ∨ (A.s.tasks.getD j default).wait = WaitVerifying ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
