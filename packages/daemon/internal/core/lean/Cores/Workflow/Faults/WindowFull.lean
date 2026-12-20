@@ -31,11 +31,11 @@ from it in one function (`stepP_copy`):
 Which plant the window needs:
 
 * Plant G alone (`stepOldGate`) takes the same route up to `b`'s pass (`gate_alone_same_opening`). Today's rejoin then
-  refuses `k` while `m` verifies, so `k` keeps waiting on its failed row and no join of it is asked
+  refuses `k` while `m` verifies and holds it for that verifying (`waitVerifying`), so no join of `k` is asked
   (`gate_alone_rejoin_refused`): the historical answer of `k`'s join is outside `EngineWrite.joinAnswer`, whose premise
   is a wait for the join. The read of `b`'s head is still answered (`g5_read_admitted`), and there too `m` verifies
-  uncovered (`gate_alone_stall`); without the edge to `m`, `b` would wait only on its attester `k` and `k` on `b`, and
-  neither would move (`gate_alone_edge_only`). Plant G alone suffices.
+  uncovered (`gate_alone_stall`); `b` waits on `m` through the edge to it and `k` for the end of `m`'s verifying
+  (`gate_alone_edge_only`), so without the verifying's waits neither would move. Plant G alone suffices.
 * Plant R alone (`stepOldRejoin`) never reaches a merge: today's gate holds `m` while `k` is done and stale
   (`Witnesses.WindowFull.control_gate_holds`), so no task verifies, the unguarded rejoin rejoins as the guarded one does,
   and the route is today's (`rejoin_alone_is_control`), which progresses (`Witnesses.WindowFull.control_progresses`).
@@ -185,11 +185,12 @@ theorem gate_alone_same_opening :
   decide +kernel
 
 /-- **Under Plant G alone the rejoin of `k` is refused while `m` verifies**: `b` passed at `b2`, `k`'s join is ready
-and its row failed, but `k` keeps waiting for its attestation; so after the read of `b`'s head no wait for `k`'s join
-stands, and the historical answer of that join is outside `EngineWrite.joinAnswer`. -/
+and its row failed, but `k` runs on, held for `m`'s verifying (`waitVerifying`: it waited for its attestation, and now
+waits for that verifying); so after the read of `b`'s head no wait for `k`'s join stands, and the historical answer of
+that join is outside `EngineWrite.joinAnswer`. -/
 theorem gate_alone_rejoin_refused :
     (g5.tasks.getD 4 default).state = TaskVerifying ∧ (g5.tasks.getD 1 default).state = TaskPassed ∧
-      (g5.tasks.getD 3 default).state = TaskRunning ∧ (g5.tasks.getD 3 default).wait = WaitAttestation ∧
+      (g5.tasks.getD 3 default).state = TaskRunning ∧ (g5.tasks.getD 3 default).wait = WaitVerifying ∧
       (joinInputs g5.tasks (g5.tasks.getD 3 default)).2 = true ∧ (rowAt g5.rows "k" 1 Tester).verdict = VerdictFail ∧
       ((readB g5).tasks.getD 3 default).wait ≠ WaitJoin := by
   decide +kernel
@@ -208,10 +209,38 @@ theorem gate_alone_stall :
       closeFact stepOldGate g6 600 [] [] = g6 := by
   decide +kernel
 
-/-- **The planted fault of `WaitsFor.verifyingAttester` under Plant G alone.** In `g6`, `b` waits on `m`'s verifying
-(`WaitsFor.verifyingAttester`, M10) and `k` on its need `b`: every open task has a next move. Without that edge, `b`
-waits only on its attester `k`, which has not covered it, and `k` on `b`: every move of an open task waits on a
-finished task (`moves_through_finished`), which only that edge reaches (`waitsFor_finished`). -/
+/-- `moves_through_finished` where a task may wait for a verifying (the hold, `waitVerifying`): where no task of `s`
+waits for nothing, for its agent or for a join, and none has its read due, every next move is the hold of its task
+(M10), or waits, at some link, on a task a verifying holds or that is finished. -/
+theorem moves_through_held {reaches : Notice → Prop} {s : State}
+    (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
+    ∀ x, NextMove reaches s x → x ∈ s.tasks →
+      (x.wait = WaitVerifying ∨ x.state = TaskVerifying) ∨
+        ∃ y ∈ s.tasks, ∃ z, WaitsFor s y z ∧ (z.wait = WaitVerifying ∨ Finished z = true) := by
+  intro x hx
+  induction hx with
+  | owed hi _ => exact fun hm => absurd hi (h _ hm).1
+  | held _ hs hw => exact fun hm => absurd ⟨hs, hw⟩ (h _ hm).2.1
+  | report hi _ => exact fun hm => absurd hi (h _ hm).1
+  | read ha hr => exact fun hm => absurd ⟨ha, hr⟩ (h _ hm).2.2.2
+  | join hs hw => exact fun hm => absurd ⟨hs, hw⟩ (h _ hm).2.2.1
+  | waitsOn _ hw _ ih =>
+    exact fun hm => Or.inr ((ih hw.mem).elim
+      (fun hu => ⟨_, hm, _, hw, hu.elim Or.inl fun hv => Or.inr (finished_of_verifying hv)⟩) id)
+  | notice _ hn _ => exact fun hm => by cases hn <;> exact absurd ‹Idle _› (h _ hm).1
+  | mergeQueued hq => exact fun hm => absurd hq.1 (h _ hm).1
+  | needsWait hu => exact fun hm => absurd hu.idle (h _ hm).1
+  | startReady _ hu => exact fun hm => absurd hu.idle (h _ hm).1
+  | heldByVerifying hw => exact fun _ => Or.inl hw
+
+/-- **The planted fault of the verifying's waits under Plant G alone.** In `g6`, `b` waits on `m`'s verifying
+(`WaitsFor.verifyingAttester`), whose move is the end of that verifying (M10), and `k`, whose rejoin the verifying
+refused, waits for it (`WaitVerifying`, M10): every open task has a next move. No task of `g6` waits for nothing, its
+agent or a join, and no read is due, so every move of an open task is the hold of a task the verifying holds, or waits,
+at some link, on a task the verifying holds or on a finished task (`moves_through_held`), which only the edge into the
+verifying `m` reaches (`waitsFor_finished`). Without that edge and the hold, `b` and `k` have no next move:
+820d84dc's stall. -/
 theorem gate_alone_edge_only :
     (∀ reaches, Progressing reaches g6) ∧
       ∀ (reaches : Notice → Prop) x, NextMove reaches g6 x → x ∈ g6.tasks → Finished x = false →
@@ -221,25 +250,25 @@ theorem gate_alone_edge_only :
       attesterCovered g6 (g6.tasks.getD 4 default) = false ∧
       (g6.tasks.getD 1 default).id ∈ attesterInputs g6 (g6.tasks.getD 4 default) ∧
       Attesting (g6.tasks.getD 1 default) ∧ g6.tasks.getD 4 default ∈ g6.tasks ∧
+      g6.tasks.getD 1 default ∈ g6.tasks ∧
       (g6.tasks.getD 4 default).id ≠ (g6.tasks.getD 1 default).id ∧
       (g6.tasks.getD 4 default).line.any (fun step => step.attests) = true ∧
-      Finished (g6.tasks.getD 4 default) = true ∧
-      Attesting (g6.tasks.getD 3 default) ∧ g6.tasks.getD 1 default ∈ g6.tasks ∧
-      (g6.tasks.getD 1 default).id ∈ (g6.tasks.getD 3 default).needs ∧ Finished (g6.tasks.getD 1 default) = false ∧
+      Finished (g6.tasks.getD 4 default) = true ∧ (g6.tasks.getD 3 default).wait = WaitVerifying ∧
       (∀ x ∈ g6.tasks, Finished x = false → x = g6.tasks.getD 1 default ∨ x = g6.tasks.getD 3 default) ∧
       (∀ x ∈ g6.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x) ∧ x.wait ≠ WaitVerifying) := by
+        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x)) := by
     decide +kernel
-  obtain ⟨hv, hc, hx, hab, hm, hne, hatt, hfm, hak, hb, hn, hbF, hopen, hno⟩ := key
-  have mb : ∀ reaches, NextMove reaches g6 (g6.tasks.getD 1 default) := fun _ =>
-    NextMove.waitsOn hab (WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv))
-      (NextMove.heldByVerifying (Or.inr hv) ⟨_, hm, hv⟩)
+  obtain ⟨hv, hc, hx, hab, hm, hb, hne, hatt, hfm, hkw, hopen, hno⟩ := key
+  have edge : WaitsFor g6 (g6.tasks.getD 1 default) (g6.tasks.getD 4 default) :=
+    WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv)
   refine ⟨fun reaches _ x ⟨hxm, hF⟩ => ?_, fun reaches x h hxm hF => ?_⟩
   · rcases hopen x hxm hF with rfl | rfl
-    · exact mb reaches
-    · exact NextMove.waitsOn hak (WaitsFor.need hb hn hbF) (mb reaches)
-  · rcases moves_through_finished hno x h hxm with hvx | ⟨y, hy, z, hw, hFz⟩
+    · exact NextMove.waitsOn hab edge (NextMove.heldByVerifying (Or.inr hv) ⟨_, hm, hv⟩)
+    · exact NextMove.heldByVerifying (Or.inl hkw) ⟨_, hm, hv⟩
+  · rcases moves_through_held hno x h hxm with (_ | hvx) | ⟨y, hy, z, hw, _ | hFz⟩
+    · exact ⟨_, hb, _, edge, hfm, Or.inr hv⟩
     · exact absurd (hF.symm.trans (finished_of_verifying hvx)) (by decide)
+    · exact ⟨_, hb, _, edge, hfm, Or.inr hv⟩
     · exact ⟨y, hy, z, hw, hFz, waitsFor_finished hw hFz⟩
 
 /-! ## Plant R alone -/
@@ -250,5 +279,56 @@ theorem rejoin_alone_is_control :
     mergeTakes (r3 stepOldRejoin) (mergedTasks (r3 stepOldRejoin)) = [] ∧
       controlRoute stepOldRejoin = controlRoute step := by
   decide +kernel
+
+/-- info: 'Workflow.Faults.WindowFull.window_opens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms window_opens
+/-- info: 'Workflow.Faults.WindowFull.input_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms input_returns
+/--
+info: 'Workflow.Faults.WindowFull.merge_taken_while_input_runs' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms merge_taken_while_input_runs
+/--
+info: 'Workflow.Faults.WindowFull.rejoined_while_verifying' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms rejoined_while_verifying
+/-- info: 'Workflow.Faults.WindowFull.window_stall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms window_stall
+/-- info: 'Workflow.Faults.WindowFull.window_edge_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms window_edge_only
+/-- info: 'Workflow.Faults.WindowFull.w2_join_admitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w2_join_admitted
+/-- info: 'Workflow.Faults.WindowFull.w3_merge_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w3_merge_written
+/-- info: 'Workflow.Faults.WindowFull.w3_merge_taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w3_merge_taken
+/-- info: 'Workflow.Faults.WindowFull.w5_read_admitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w5_read_admitted
+/-- info: 'Workflow.Faults.WindowFull.w6_join_admitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w6_join_admitted
+/-- info: 'Workflow.Faults.WindowFull.w_runs_admitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w_runs_admitted
+/--
+info: 'Workflow.Faults.WindowFull.gate_alone_same_opening' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_alone_same_opening
+/--
+info: 'Workflow.Faults.WindowFull.gate_alone_rejoin_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_alone_rejoin_refused
+/-- info: 'Workflow.Faults.WindowFull.g5_read_admitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms g5_read_admitted
+/-- info: 'Workflow.Faults.WindowFull.gate_alone_stall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_alone_stall
+/-- info: 'Workflow.Faults.WindowFull.moves_through_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moves_through_held
+/--
+info: 'Workflow.Faults.WindowFull.gate_alone_edge_only' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_alone_edge_only
+/--
+info: 'Workflow.Faults.WindowFull.rejoin_alone_is_control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms rejoin_alone_is_control
 
 end Workflow.Faults.WindowFull
