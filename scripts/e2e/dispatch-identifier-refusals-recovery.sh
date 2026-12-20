@@ -254,8 +254,10 @@ rehearse() {
   build_apihost /work/image-src "$RECOVERY_COMMIT" /work/bin-image-apihost
   build_apihost /work/p "$P_COMMIT" /work/bin-p-apihost
   go -C /work/head/packages/envoy test -c -tags e2e -o /work/rehearsal/dispatch.test ./cmd/dispatch > /work/out/build-rehearsal-test.log 2>&1
+  # Each tree's dispatch CLI needs no install script; better-sqlite3's would build a native addon
+  # with a toolchain the harness image lacks.
   for tree in /work/base /work/image-src /work/warning; do
-    (cd "$tree" && bun install --frozen-lockfile) > "/work/out/bun-install-${tree##*/}.log" 2>&1
+    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) > "/work/out/bun-install-${tree##*/}.log" 2>&1
   done
   cp "$(command -v bun)" /work/tools/bun
   sha256sum /work/bin-b /work/bin-b-listener /work/bin-w-listener /work/bin-prestage /work/bin-issuer /work/rehearsal/dispatch.test \
