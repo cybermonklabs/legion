@@ -67,8 +67,8 @@ go_test_part(
     deadline = 2700,
 )
 
-# 1,000 sessions, settled idle readings and three history fixtures in each mode, the two modes at
-# once: 669 s on a pod at load 10 on 4 CPUs.
+# 1,000 sessions, settled idle readings, 8 turns held on a tool and 8 in a model call, and three
+# history fixtures in each mode, the two modes at once: 761 s on a pod at load 15 to 20 on 4 CPUs.
 # keep
 go_test_part(
     name = "e2e_memory_test",
