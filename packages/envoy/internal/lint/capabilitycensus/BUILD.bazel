@@ -25,11 +25,16 @@ go_library(
 
 go_analysis_test(
     name = "capabilitycensus_test",
-    srcs = ["capabilitycensus_test.go"],
+    srcs = [
+        "capabilitycensus_corpus_adapter_test.go",
+        "capabilitycensus_corpus_test.go",
+        "capabilitycensus_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":capabilitycensus"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

@@ -1,0 +1,16 @@
+atcall api.claimRefusal	api.claimRefusal 409 ISSUE_CLAIMED	1
+atcall api.heldClaimRefusal	api.heldClaimRefusal 409 ISSUE_CLAIMED	1
+walk api.notifyFollowers	api.followerRefusal 409 ISSUE_CLAIMED	1
+walk api.notifyFollowers	caller api.server.handleShared	1
+walk api.notifyFollowers	caller api.server.judgeShared	1
+walk api.notifyWatchers	api.watchRefusal 403 PROJECT_SCOPE	1
+walk api.notifyWatchers	caller api.server.handleShared	1
+walk api.notifyWatchers	caller api.server.judgeShared	1
+walk api.watchNotice.notify	api.leakedWatchRefusal 403 PROJECT_SCOPE	1
+walk api.watchNotice.notify	caller api.server.handleShared	1
+walk api.watchNotice.notify	caller api.server.judgeShared	1
+writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 400 INVALID_BODY	1
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
+writer api.writeError	api.writeError a code it cannot read	1
+writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1

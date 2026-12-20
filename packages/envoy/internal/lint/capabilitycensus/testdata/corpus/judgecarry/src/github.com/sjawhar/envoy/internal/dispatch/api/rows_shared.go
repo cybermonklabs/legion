@@ -1,0 +1,108 @@
+package api
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
+	notifyWatchers(r.Method)
+	notifyFollowers(r.Method)
+	notice := &watchNotice{}
+	notice.notify(r.Method)
+	for _, err := range []error{
+		notice.failed,
+		sharedConditional(r.Method),
+		followerRefusal(r.Method),
+	} {
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+}
+
+func (s *server) judgeShared(input string) (*ruleAtCall, error) {
+	notifyWatchers(input)
+	notifyFollowers(input)
+	notice := &watchNotice{}
+	notice.notify(input)
+	if err := sharedConditional(input); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// The write's and the judge's shared drop, moved into a function that answers no error and logs.
+// corpus: judgecarry/admitted-shared-drop
+func notifyWatchers(state string) {
+	if err := watchRefusal(state); err != nil {
+		slog.Warn("the watchers were not told of the write", "err", err)
+	}
+}
+
+func watchRefusal(state string) error {
+	if state == "muted" {
+		return errorf(apicode.ProjectScope, "the watchers' project is muted")
+	}
+	return nil
+}
+
+// sharedConditional is the write's and the judge's step, which returns the rule's error only
+// where the write is strict.
+// corpus+: judgecarry/shared-drop-conditional
+func sharedConditional(state string) error {
+	if err := conditionalWatchRefusal(state); err != nil {
+		if state == "strict" {
+			return err
+		}
+	}
+	return nil
+}
+
+// corpus: judgecarry/shared-drop-conditional
+func conditionalWatchRefusal(state string) error {
+	if state == "strict" || state == "lenient" {
+		return errorf(apicode.PreconditionFailed, "the watch's precondition no longer holds")
+	}
+	return nil
+}
+
+// notifyFollowers is the shared drop of followerRefusal, which the handler also calls itself.
+func notifyFollowers(state string) {
+	if err := followerRefusal(state); err != nil {
+		slog.Warn("the followers were not told of the write", "err", err)
+	}
+}
+
+// The handler calls this rule itself, beside the shared drop.
+// corpus: judgecarry/shared-drop-write-applies-elsewhere
+func followerRefusal(state string) error {
+	if state == "unfollowed" {
+		return errorf(apicode.IssueClaimed, "another session claimed the follow")
+	}
+	return nil
+}
+
+// watchNotice is a write's notice to its watchers, which keeps the rule's error it met.
+type watchNotice struct {
+	failed error
+}
+
+// The shared drop stores the rule's error in a field of its receiver, which the handler returns.
+// corpus: judgecarry/shared-drop-leaks-field
+func (n *watchNotice) notify(state string) {
+	if err := leakedWatchRefusal(state); err != nil {
+		slog.Warn("the watchers were not told of the write", "err", err)
+		n.failed = err
+	}
+}
+
+func leakedWatchRefusal(state string) error {
+	if state == "muted" {
+		return errorf(apicode.ProjectScope, "the watchers' project is muted")
+	}
+	return nil
+}

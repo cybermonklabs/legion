@@ -1,0 +1,153 @@
+package api
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// A select on the check's read-only transaction.
+// corpus: writes/admitted
+func readStepRow(ctx context.Context, q queryer, step ruleStep) error {
+	var held bool
+	return q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, step.key).Scan(&held)
+}
+
+// A write on the pool in a call the judge defers.
+// corpus: writes/defer-write
+func (s *server) auditStep(ctx context.Context, pool *pgxpool.Pool, key string) {
+	if _, err := pool.Exec(ctx, `insert into step_audits (key) values ($1)`, key); err != nil {
+		return
+	}
+}
+
+// A write on the pool in a call the judge starts with a go statement.
+// corpus: writes/go-statement
+func (s *server) warmStepCache(ctx context.Context, pool *pgxpool.Pool, key string) {
+	if _, err := pool.Exec(ctx, `insert into step_cache (key) values ($1) on conflict do nothing`, key); err != nil {
+		return
+	}
+}
+
+// A write whose SQL a helper takes as its parameter and sends on the pool.
+// corpus: writes/sql-param-helper
+func (s *server) markStepSeen(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	return sendOnPool(ctx, pool, `update issues set seen_at = now() where key = $1`, key)
+}
+
+// sendOnPool sends sql on pool with args.
+func sendOnPool(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) error {
+	_, err := pool.Exec(ctx, sql, args...)
+	return err
+}
+
+// stepStatements is the read of each kind of row a step targets.
+var stepStatements = map[string]string{
+	"issue": `select 1 from issues where key = $1`,
+}
+
+// A statement whose SQL is looked up at run time, which the summary cannot read.
+// corpus: writes/unread-sql
+func readByKind(ctx context.Context, q queryer, step ruleStep) error {
+	rows, err := q.Query(ctx, stepStatements[step.kind], step.key)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+// A write sent through a queryer, which the judge hands the pool.
+// corpus: writes/queryer-interface
+func touchThroughQueryer(ctx context.Context, q queryer, key string) error {
+	if _, err := q.Exec(ctx, `update issues set touched_at = now() where key = $1`, key); err != nil {
+		return err
+	}
+	return nil
+}
+
+// stepHooks are the hooks a deployment registers for a step's route.
+var stepHooks = map[string]func(ctx context.Context, key string) error{}
+
+// A call through a func value read from a map, in a function a walk stop names.
+// corpus: writes/unfollowed-beneath-stop
+func (s *server) runStepHook(ctx context.Context, step ruleStep) error {
+	hook, registered := stepHooks[step.route]
+	if !registered {
+		return nil
+	}
+	return hook(ctx, step.key)
+}
+
+// The resolution list's table and columns, written from a judge at a site of its own.
+// corpus: writes/resolution-columns-from-judge
+func (s *server) spendStepProof(ctx context.Context, pool *pgxpool.Pool, step ruleStep) error {
+	if _, err := pool.Exec(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, now() + interval '5 minutes')`, step.key, step.route); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A commit on the check's transaction, then an insert.
+// corpus: writes/commit-then-insert
+func commitThenMark(ctx context.Context, q queryer, key string) error {
+	if _, err := q.Exec(ctx, `commit`); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `insert into step_marks (key) values ($1)`, key); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A notify on the check's transaction.
+// corpus: writes/notify-statement
+func notifySteps(ctx context.Context, q queryer) error {
+	if _, err := q.Exec(ctx, `notify step_events`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A lock table on the check's transaction.
+// corpus: writes/lock-table
+func lockIssues(ctx context.Context, q queryer) error {
+	if _, err := q.Exec(ctx, `lock table issues in access share mode`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// An advisory lock taken on the check's transaction.
+// corpus: writes/advisory-lock
+func lockStepKey(ctx context.Context, q queryer, key string) error {
+	if _, err := q.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A nextval on the check's transaction.
+// corpus: writes/nextval
+func nextStepNumber(ctx context.Context, q queryer) error {
+	var number int64
+	return q.QueryRow(ctx, `select nextval('step_numbers')`).Scan(&number)
+}
+
+// A select on the pool that calls a writing SQL function.
+// corpus: writes/writing-sql-function
+func bumpCommentWatermark(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	if _, err := pool.Exec(ctx, `select comment_watermark_bump($1)`, key); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A session-wide set_config on the check's transaction.
+// corpus: writes/set-config-session
+func setStepActor(ctx context.Context, q queryer, key string) error {
+	if _, err := q.Exec(ctx, `select set_config('dispatch.actor', $1, false)`, key); err != nil {
+		return err
+	}
+	return nil
+}
