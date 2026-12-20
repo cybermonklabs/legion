@@ -1308,8 +1308,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// before it publishes, which finds the claim released, takes a pods.WakeDelivery resume
 	// (store.TakePodWake, one pod_resumes row) and resumes the claim, the row waiting on its backoff
 	// for the pod. The admission package cannot run that executor; the daemon's
-	// TestAHookPromptForAReleasedPodWakesItAndWaits drives that same wakeForDelivery call for a hook
-	// prompt to a released implementer and reads its one delivery wake.
+	// TestAHookPromptForAReleasedPodIsKeptForItsWokenSession drives that same wakeForDelivery call
+	// for a hook prompt to a released implementer and reads its one delivery wake.
 	t.Run("an implementer whose pod the daemon released for idleness is sent the message that wakes it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

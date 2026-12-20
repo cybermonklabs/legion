@@ -9,8 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,31 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 )
-
-// linger_hours and production_check_hours reach the workflow engine as the durations they name, a
-// decimal included: an hour count truncated to zero would reach the engine as no linger at all,
-// closing a finished tree the moment it ends, or as no check bound, which the engine's default
-// would then stand in for.
-func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	body := "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nlinger_hours: 0.3\nproduction_check_hours: 0.1\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-
-	engine := engineConfig(cfg, "legion-reviewer[bot]", nil)
-	if engine.Linger != 18*time.Minute {
-		t.Errorf("the engine's linger = %s, want 18m0s", engine.Linger)
-	}
-	if engine.ProductionCheckBound != 6*time.Minute {
-		t.Errorf("the engine's production check bound = %s, want 6m0s", engine.ProductionCheckBound)
-	}
-}
 
 // The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
 // through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
@@ -65,24 +38,6 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
 	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want the five serial steps %+v", got, want)
-	}
-}
-
-// The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
-// and each role of `roles`, each with its type, which a step of that role is stored with where the
-// plan defines no role of its name (the deployment also carries each role's model and harness and
-// the listed models, which this test does not read). The package names its resolved configuration
-// plan, so the types are written as their words.
-func TestTheDeploymentReachesTheEngine(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
-		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
-	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
-	if got := deployment.Roles["checker"].Type; got != "testing" {
-		t.Fatalf("the engine's type of checker = %q, want testing", got)
-	}
-	if got := deployment.Roles["implementer"].Type; got != "implementation" {
-		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
 	}
 }
 

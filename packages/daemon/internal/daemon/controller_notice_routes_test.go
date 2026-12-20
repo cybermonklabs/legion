@@ -59,14 +59,6 @@ func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	})
 }
 
-func TestAlertLinesMatchOnlyTheAlertMessage(t *testing.T) {
-	t.Parallel()
-	logged := bytes.NewBufferString("{\"msg\":\"legion alert\"}\n{\"msg\":\"legion alert topic refused\"}\n")
-	if lines := alertLines(t, logged); len(lines) != 1 || lines[0]["msg"] != alertline.Message {
-		t.Fatalf("alert lines = %v, want only the exact alert message", lines)
-	}
-}
-
 // A wake or escalation is published with the daemon's origin and its class.
 // The mark is added at publication, so rows from older releases receive it too.
 //

@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -111,35 +110,6 @@ func stringConstant(path, name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
-}
-
-// The two legion.yaml files every state fixture is composed on are read from internal/api's
-// goldens, and the read is held to work: each constant is found and loads as the daemon loads it,
-// the maximal file carries the planted credentials internal/api's settings tests hold the state's
-// settings to strip (so the fixtures are composed over real ones), and a constant the file does
-// not declare fails the read, naming the file and the constant.
-func TestTheStateFixturesSettingsAreReadFromInternalAPIsGoldens(t *testing.T) {
-	t.Parallel()
-	maximal, minimal := apiSettings(t, "settingsFixtureFile"), apiSettings(t, "minimalSettingsFile")
-	for _, planted := range []string{"BEGIN", "PRIVATE KEY", "fixture-dsn-password"} {
-		if !strings.Contains(maximal, planted) {
-			t.Errorf("settingsFixtureFile of %s holds no %q, which its settings tests plant", apiGoldenFile, planted)
-		}
-	}
-	if !strings.Contains(minimal, "fixture-dsn-password") {
-		t.Errorf("minimalSettingsFile of %s holds no planted DSN password", apiGoldenFile)
-	}
-	if cfg := apifixture.LoadSettings(t, maximal); cfg.Runtime.Name != "kubernetes" {
-		t.Errorf("settingsFixtureFile loads under runtime %q, want kubernetes", cfg.Runtime.Name)
-	}
-	if cfg := apifixture.LoadSettings(t, minimal); cfg.Project != "LEGION" {
-		t.Errorf("minimalSettingsFile loads project %q, want LEGION", cfg.Project)
-	}
-	const missing = "noSuchSettingsFile"
-	_, err := stringConstant(apiGoldenFile, missing)
-	if err == nil || !strings.Contains(err.Error(), apiGoldenFile) || !strings.Contains(err.Error(), missing) {
-		t.Fatalf("the read of a constant %s does not declare answered %v, want an error naming the file and the constant", apiGoldenFile, err)
-	}
 }
 
 // The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned

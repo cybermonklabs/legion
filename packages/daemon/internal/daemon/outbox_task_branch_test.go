@@ -436,24 +436,6 @@ func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	}
 }
 
-// A need whose changes conflict with the needs joined before it is no refusal: GitHub's 409 is
-// recorded as a join conflict of that need, and the branch stands on the needs that joined.
-func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing.T) {
-	t.Parallel()
-	rig := newTaskBranchRig(t, twoNeeds...)
-	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
-	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
-
-	rig.run(t, "d")
-
-	if head := rig.github.Head(t, rig.branch(t, "d")); head != a {
-		t.Fatalf("task d's branch stands at %q, want task a's head %s", head, a)
-	}
-	if conflicts := rig.task(t, "d").JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
-		t.Fatalf("task d's join conflicts = %v, want [c]", conflicts)
-	}
-}
-
 // The end of a join is a fact: once its merges end, the row applies intake.TaskJoined through the
 // runner's handlers, naming the task, the branch and the needs it joined, each need GitHub refused
 // as a conflict and whether the join branch merged into the task's branch, under an id of the

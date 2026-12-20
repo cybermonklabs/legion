@@ -79,7 +79,6 @@ The clone that each workspace runs contains none of these stand-in files.
 
 `TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` runs the repository-table check without launching roles.
 It accepts any table heading words and detects missing tables or file pointers on planted copies.
-`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` compares the stand-in's objects with Git's objects for the same files.
 
 Each `--control` removes a behavior that the normal proof requires:
 
