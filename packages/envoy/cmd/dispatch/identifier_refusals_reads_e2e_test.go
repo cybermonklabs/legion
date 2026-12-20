@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 type actRowReadMount struct {
@@ -287,6 +290,10 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	}
 	clean.UserAgent = actRowReadKey("clean", entry, form)
 	dirty.UserAgent = actRowReadKey("cr", entry, form)
+	if cred != actRowCredPersonal {
+		clean.FreshBrokerToken = stack.Rig.freshBrokerPersonToken(clean.UserAgent)
+		dirty.FreshBrokerToken = stack.Rig.freshBrokerPersonToken(dirty.UserAgent)
+	}
 	if hook := actRowExchangeHook(entry, env.Seq); hook.Read != nil {
 		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
@@ -436,8 +443,62 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 		})
 	}
 	if h.Inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: identifierReadsFamily}) {
+		t.Run("cached-broker-answer-control", func(t *testing.T) { actRowCachedBrokerAnswerControl(t, stacks.head) })
 		actRowRunLegacyReaders(t, h)
 	}
+}
+
+// actRowCachedBrokerAnswerControl is the must-fail control of identifierFreshBrokerAnswer on a live
+// stack: two captures present one fresh broker token with no wait between them, as every read
+// would were its token not its own, and the check must pass the first window and name the second,
+// which Dispatch answers from the cache entry the first filled.
+func actRowCachedBrokerAnswerControl(t *testing.T, stack *identifierRoleStack) {
+	t.Helper()
+	token := stack.Rig.freshBrokerPersonToken("cached-answer-control-" + stack.Role)
+	path := "/api/v1/inbox?session=" + url.QueryEscape(idRefBrokerSession)
+	tables := []string{"dpop_proofs"}
+	stack.renewFixtureSessions(t)
+	window := func(userAgent string) (*identifierRequestEffectDelta, time.Time) {
+		capture := stack.beginInventoryEffectCapture(t, tables, nil, false, identifierWindowSpanBound)
+		h := stack.credentialHeaders(t, credBrokerPerson, http.MethodGet, path)
+		h.Set("Authorization", "DPoP "+token)
+		stack.resignProof(t, http.MethodGet, path, h)
+		h.Set("User-Agent", userAgent)
+		logFrom := len(stack.Process.Output.String())
+		sent := time.Now()
+		if ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Process.url(path), idRefCanonicalHost, h, ""); ans.status != http.StatusOK {
+			t.Errorf("%s %s: status=%d, want 200", userAgent, path, ans.status)
+		}
+		identifierAwait(identifierAccessLineBound, func() bool {
+			out := stack.Process.Output.String()
+			return logFrom <= len(out) && strings.Contains(out[logFrom:], userAgent)
+		})
+		delta, guard, _ := stack.finishInventoryEffectCapture(capture, identifierDeclaredTables(identifierBuiltRequest{}), tables, nil)
+		for _, finding := range guard {
+			t.Errorf("%s: %s", userAgent, finding)
+		}
+		if !identifierRequestEffectsObserved(delta) {
+			t.Fatalf("%s: the capture observed no effects: %+v", userAgent, delta.Failure)
+		}
+		return delta, sent
+	}
+
+	first, _ := window("actrow-cached-answer-control-first")
+	if err := identifierFreshBrokerAnswer(first, token); err != nil {
+		t.Fatalf("the first window to present its token: %v", err)
+	}
+	stack.Probes.BrokerFront.mu.Lock()
+	introspected := stack.Probes.BrokerFront.lastIntrospection
+	stack.Probes.BrokerFront.mu.Unlock()
+	second, sent := window("actrow-cached-answer-control-second")
+	if gap := sent.Sub(introspected); gap >= ciphertoken.AffirmativeCacheTTL {
+		t.Fatalf("the second window's request went %s after the first window's introspection, past ciphertoken.AffirmativeCacheTTL: Dispatch may have asked the broker again, so the control shows nothing", gap.Round(time.Millisecond))
+	}
+	err := identifierFreshBrokerAnswer(second, token)
+	if err == nil {
+		t.Fatalf("the second window to present the first window's token passed the check")
+	}
+	t.Logf("the check names the second window: %v", err)
 }
 
 // actRowCompareReads compares left's read i of its capture's entry and form (actRowReadLabels) with
@@ -557,5 +618,69 @@ func TestIdentifierReadsCompareEachReadsEffectsAcrossBuilds(t *testing.T) {
 	}
 	if res := compareIdentifierAnswers(capture(lWin).dirty, read.dirty, identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
 		t.Fatalf("control: without the capture the comparison cannot see the call, so it must pass: %v", res.Differences)
+	}
+}
+
+// TestIdentifierReadsFreshBrokerTokenControls holds a read's fresh broker token to its two rules.
+// The read's own window must hold the broker's introspection of its token: identifierFreshBrokerAnswer
+// passes that window and names one holding no introspection, or another token's alone, as answered
+// from a cache entry. And every stack of one read presents one token, so the introspection each
+// window holds compares equal across builds with nothing bound, where a token of each window's own
+// would differ there.
+func TestIdentifierReadsFreshBrokerTokenControls(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	const token = "idref-broker-person-token-actrow-read-clean-r02-get-api-v1-inbox-q-session-broker-own-session-interior"
+	introspection := func(token string) map[string]any {
+		return identifierProbeCall(http.MethodPost, ciphertoken.IntrospectPath, http.StatusOK, &identifierCapturedRequest{
+			Host: "127.0.0.1", EscapedPath: ciphertoken.IntrospectPath, RequestURI: ciphertoken.IntrospectPath,
+			Query: map[string]any{}, Header: map[string]any{}, Body: []byte(url.Values{"token": {token}}.Encode()),
+		})
+	}
+	delta := func(win identifierTimeWindow, calls ...map[string]any) *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"dpop_proofs": {}}, Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"broker-introspection": calls}, Window: win,
+		}
+	}
+
+	for _, c := range []struct {
+		name  string
+		delta *identifierRequestEffectDelta
+		fails bool
+	}{
+		{name: "its own token's introspection", delta: delta(lWin, introspection(token))},
+		{name: "no introspection", delta: delta(lWin), fails: true},
+		{name: "another token's introspection alone", delta: delta(lWin, introspection(token+"-other")), fails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := identifierFreshBrokerAnswer(c.delta, token)
+			switch {
+			case !c.fails && err != nil:
+				t.Fatalf("a window holding its own token's introspection fails the check: %v", err)
+			case c.fails && (err == nil || !strings.Contains(err.Error(), "came from a cache entry a prior window filled") || !strings.Contains(err.Error(), token)):
+				t.Fatalf("a window holding %s must fail the check naming its token; got %v", c.name, err)
+			}
+		})
+	}
+
+	answer := func(win identifierTimeWindow, d *identifierRequestEffectDelta) identifierObservedAnswer {
+		return identifierObservedAnswer{
+			Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"items":[]}`),
+			Window: win, RequestEffects: d,
+			Sent: &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v1/inbox", Path: "/api/v1/inbox", RawQuery: "session=s", Credential: credBrokerPerson},
+		}
+	}
+	compare := func(lToken, rToken string) identifierComparisonResult {
+		return compareIdentifierAnswers(answer(lWin, delta(lWin, introspection(lToken))), answer(rWin, delta(rWin, introspection(rToken))),
+			identifierComparisonConfig{Mode: compareBToH})
+	}
+	if res := compare(token, token); !res.Equal {
+		t.Errorf("one token on both stacks must compare equal with nothing bound: %v", res.Differences)
+	}
+	if res := compare(token+"-b", token+"-h"); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:broker-introspection") }) {
+		t.Errorf("control: a token of each window's own must differ in the introspection's body; differences: %v", res.Differences)
 	}
 }

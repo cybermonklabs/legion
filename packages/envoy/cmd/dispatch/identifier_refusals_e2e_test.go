@@ -225,6 +225,11 @@ type identifierBuiltRequest struct {
 	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
 	WindowBound      time.Duration
 	inventoryEffects *identifierRequestEffectDelta
+	// FreshBrokerToken, where set, is the broker token a credBrokerPerson request presents in place
+	// of the rig's (identifierSharedRig.freshBrokerPersonToken): one no Dispatch process answered
+	// before the request's window, so its capture waits out no earlier introspection, and the
+	// window must hold the introspection of this token or the case fails (identifierFreshBrokerAnswer).
+	FreshBrokerToken string
 	// priorState, where set, receives the before snapshot of the request's inventory capture where
 	// the capture read one, which mixed-build holds to the other database's (famMiscPriorStateDiffs).
 	priorState *identifierEffectSnapshot
@@ -1626,6 +1631,23 @@ func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
 	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
 }
 
+// identifierFreshBrokerAnswer is nil where the window of delta, a request's capture, holds the
+// broker's introspection of token, the fresh broker token the request presented: Dispatch, the
+// front's one caller, then asked the broker itself (ciphertoken/introspect.go sends the token as
+// the form's token field). Without it, the request was answered from a cache entry an earlier
+// window filled.
+func identifierFreshBrokerAnswer(delta *identifierRequestEffectDelta, token string) error {
+	calls := delta.Calls["broker-introspection"]
+	for _, call := range calls {
+		payload, _ := call["payload"].(map[string]any)
+		raw, _ := identifierEffectBytes(payload["raw"])
+		if form, err := url.ParseQuery(string(raw)); err == nil && form.Get("token") == token {
+			return nil
+		}
+	}
+	return fmt.Errorf("its broker answer came from a cache entry a prior window filled: its window holds no introspection of its own broker token %s (%d introspection(s) of other tokens)", token, len(calls))
+}
+
 // identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
 // writes: the proof a broker token presents spends a dpop_proofs row, and a personal token stamps
 // its last use on its own row (agent_tokens, or agent_read_tokens for a read token). A cookie's
@@ -2125,6 +2147,9 @@ type identifierSharedRig struct {
 	brokerAccountFile string
 	agentCaller       *ciphertokentest.Caller
 	brokerPersonToken string
+	// brokerAnswer is the broker's introspection of brokerPersonToken, which every token
+	// freshBrokerPersonToken mints is answered with too.
+	brokerAnswer      ciphertoken.Introspection
 	issuerURL         string
 	clientID          string
 	clientSecret      string
@@ -2145,6 +2170,16 @@ type identifierSharedRig struct {
 	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
 	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
 	nextUserAgent func(prefix string) string
+}
+
+// freshBrokerPersonToken is the broker token named name, which the stub broker answers as it
+// answers brokerPersonToken. Every call with one name answers the same token, so the stacks of one
+// comparison present one token: Dispatch keeps a broker's answer in each process alone, keyed by
+// the token (ciphertoken's Verifier.known), so each process meets it new in its own window.
+func (rig *identifierSharedRig) freshBrokerPersonToken(name string) string {
+	token := rig.brokerPersonToken + "-" + name
+	rig.broker.Says(token, rig.brokerAnswer)
+	return token
 }
 
 type identifierDutyHolder struct {
@@ -2244,7 +2279,7 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	brokerToken := "idref-broker-person-token"
-	broker.Says(brokerToken, ciphertoken.Introspection{
+	brokerAnswer := ciphertoken.Introspection{
 		Active:       true,
 		Session:      idRefBrokerSession,
 		Person:       idRefPersonEmail,
@@ -2253,7 +2288,8 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 		ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
-	})
+	}
+	broker.Says(brokerToken, brokerAnswer)
 	githubKey, githubPEM := githubtest.Key(t)
 
 	return &identifierSharedRig{
@@ -2265,6 +2301,7 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 		brokerAccountFile: writeFile(t, "idref-broker-account-token", "idref-dispatch-broker-account\n"),
 		agentCaller:       caller,
 		brokerPersonToken: brokerToken,
+		brokerAnswer:      brokerAnswer,
 		issuerURL:         m[1],
 		clientID:          clientID,
 		clientSecret:      clientSecret,
@@ -6530,7 +6567,10 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	var windowOpen time.Time
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
-		capture := s.beginInventoryEffectCapture(t, tables, req.ReadTables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
+		// No process has answered a fresh broker token before this window, so the capture waits out
+		// no earlier introspection for it; the window's own introspection of it is checked instead.
+		introspects := identifierPresentsBrokerToken(req) && req.FreshBrokerToken == ""
+		capture := s.beginInventoryEffectCapture(t, tables, req.ReadTables, introspects, cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
 		phases.note("capture-settle", capture.waits.String())
 		if capture.readied {
@@ -6549,12 +6589,21 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 				s.logWindowSpan(t, identifierWindowSpan{label: "inventory capture", span: closedAt.Sub(capture.readyAt), bound: capture.bound})
 			}
 			*req.inventoryEffects = *delta
+			if req.FreshBrokerToken != "" && identifierRequestEffectsObserved(delta) {
+				if err := identifierFreshBrokerAnswer(delta, req.FreshBrokerToken); err != nil {
+					t.Errorf("%s %s %s (%s): %v", s.Role, req.Method, req.Path, req.UserAgent, err)
+				}
+			}
 			if len(guard) > 0 {
 				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
 			}
 		}()
 	}
 	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
+	if req.FreshBrokerToken != "" {
+		h.Set("Authorization", "DPoP "+req.FreshBrokerToken)
+		s.resignProof(t, req.Method, req.Path, h)
+	}
 	for k, vals := range req.Headers {
 		h[k] = slices.Clone(vals)
 	}

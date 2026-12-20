@@ -1257,7 +1257,9 @@ pass
 # subtest named w-seed is no case: the harness seeds a case before it runs, in a subtest named along
 # the case's own path, so its parent is the case, with that parent's own result, where that parent
 # ran as a subtest (a seed named "<state>/w-seed" in one t.Run has no such parent). Cases are read
-# from the RUN lines, since a run go test ends at its timeout prints no result line.
+# from the RUN lines, since a run go test ends at its timeout prints no result line. It also writes
+# the seconds of each subtest one or two levels below TestIdentifierRefusalsLive that printed its
+# result line, a family's and each of its entries' or cases', so a split rests on where time went.
 summarize_cases() {
   python3 - "$@" <<'PY'
 import json, re, sys
@@ -1277,13 +1279,14 @@ families = (
     ("G8", ["r4/outputs/"]),
     ("G9", ["r4/refusal/not-removable/"]),
 )
-started, results = set(), {}
+started, results, seconds = set(), {}, {}
 with open(log, encoding="utf-8", errors="replace") as f:
     for line in f:
         if m := re.match(r"=== RUN +(\S+)\s*$", line):
             started.add(m[1])
-        elif m := re.match(r" *--- (PASS|FAIL|SKIP): (\S+) \(", line):
+        elif m := re.match(r" *--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)", line):
             results[m[2]] = m[1]
+            seconds[m[2]] = float(m[3])
 seeds = {name for name in started if name.endswith("/w-seed")}
 runs = started - seeds
 parents = {name[:i] for name in runs for i, ch in enumerate(name) if ch == "/"}
@@ -1296,6 +1299,7 @@ summary = dict(
     test_seconds=int(test_seconds),
     cases_started=len(cases),
     families={},
+    subtest_seconds={name[len(top):]: s for name, s in sorted(seconds.items()) if name.startswith(top) and name.count("/") <= 2},
 )
 for family, prefixes in families:
     mine = [name for name in cases if name[len(top):].startswith(tuple(prefixes))]
@@ -1307,6 +1311,9 @@ for family, prefixes in families:
     }
     summary["families"][family] = counts
     print(f"   {family} {' '.join(prefixes)}: {counts['started']} cases started, {counts['passed']} passed, {counts['failed']} failed")
+for name, s in summary["subtest_seconds"].items():
+    if "/" not in name:
+        print(f"   {name}: {s:.1f}s")
 with open(out, "w", encoding="utf-8") as f:
     json.dump(summary, f, indent=2, sort_keys=True)
     f.write("\n")
