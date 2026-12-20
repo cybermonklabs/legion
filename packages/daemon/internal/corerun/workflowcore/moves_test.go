@@ -65,3 +65,97 @@ func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 		t.Errorf("phase-ended messages = %+v, want none: the tester completed its own phase", ended)
 	}
 }
+
+func rejoinReturnCounts(r *rig) record.ReturnCounts {
+	r.t.Helper()
+	var counts record.ReturnCounts
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		counts, err = record.NewStore().ReturnCounts(ctx, tx, issueKey, 7, "default")
+		return err
+	})
+	return counts
+}
+
+func rejoinPlaceOf(t *testing.T, s workflow.State, p workflow.Phase) int64 {
+	t.Helper()
+	for i, step := range s.Tasks[0].Line {
+		if step.Phase == p {
+			return int64(i + 1)
+		}
+	}
+	t.Fatalf("task default has no %s step: %+v", p, s.Tasks[0].Line)
+	return 0
+}
+
+func TestASettleRejoinCountsNoReturnAndFiresNoHook(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	s := r.load(workflow.Event{})
+	test := rejoinPlaceOf(t, s, workflow.Testing)
+	pass, attempt := s.Tasks[0].Pass+1, s.Tasks[0].JoinAttempt+1
+	r.carry("rejoin", func(s *workflow.State) {
+		x := &s.Tasks[0]
+		x.At, x.State, x.Wait, x.Pass, x.JoinAttempt = test, workflow.TaskRunning, workflow.WaitJoin, pass, attempt
+	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: attempt, Role: "tester",
+		Place: test, Phase: workflow.Testing, From: workflow.Reviewing}})
+	if counts := rejoinReturnCounts(r); counts.Pass != int(pass) || len(counts.BackwardMoves) != 0 {
+		t.Errorf("counts = %+v; want pass %d and no move back for a rejoin", counts, pass)
+	}
+	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 0 {
+		t.Errorf("hook prompts = %+v; want none for a rejoin", prompts)
+	}
+}
+
+func TestAnInputReturnCountsItsMoveBackWithNoEndStepOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	s := r.load(workflow.Event{})
+	impl, test := rejoinPlaceOf(t, s, workflow.Implementing), rejoinPlaceOf(t, s, workflow.Testing)
+	pass := s.Tasks[0].Pass + 1
+	tester := s.Tasks[0].Line[test-1].Claim
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
+	r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: claim.Token(tester), StepPlace: int(test), Summary: "two tests fail",
+		HandoffVersion: 1, Verdict: workflow.VerdictFail})
+	entry := int64(1)
+	for _, run := range s.Runs {
+		if run.Role == "implementer" && run.Entry >= entry {
+			entry = run.Entry + 1
+		}
+	}
+	owe := workflow.Owe{Claim: s.Tasks[0].Line[impl-1].Claim, Role: "implementer", Task: "default", Place: impl,
+		Phase: workflow.Implementing, Entry: entry, MovedBack: true,
+		Report: workflow.Handoff{Version: 1, Role: "tester", Verdict: workflow.VerdictFail, Summary: "two tests fail"}}
+	r.carry("input return", func(s *workflow.State) {
+		x := &s.Tasks[0]
+		x.At, x.State, x.Wait, x.Pass = impl, workflow.TaskRunning, "", pass
+	}, workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe))
+	if counts := rejoinReturnCounts(r); counts.Pass != int(pass) || counts.BackwardMoves[phase.Pair(phase.Testing, phase.Implementing)] != 1 {
+		t.Errorf("counts = %+v; want pass %d and one testing-to-implementing move", counts, pass)
+	}
+	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 1 || prompts[0].Hook != "back" {
+		t.Errorf("hook prompts = %+v; want one work-back hook", prompts)
+	}
+}
+
+func TestAReturnTheSettleRejoinsCountsOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+	s := r.load(workflow.Event{})
+	test, review := rejoinPlaceOf(t, s, workflow.Testing), rejoinPlaceOf(t, s, workflow.Reviewing)
+	pass, attempt := s.Tasks[0].Pass+2, s.Tasks[0].JoinAttempt+1
+	r.carry("return then rejoin", func(s *workflow.State) {
+		x := &s.Tasks[0]
+		x.At, x.State, x.Wait, x.Pass, x.JoinAttempt = test, workflow.TaskRunning, workflow.WaitJoin, pass, attempt
+	}, workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: review, Role: "reviewer",
+		Entry: 1, Result: workflow.ResultFailed, ReturnedTo: review}},
+		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: attempt, Role: "tester",
+			Place: test, Phase: workflow.Testing, From: workflow.Reviewing}})
+	if counts := rejoinReturnCounts(r); counts.Pass != int(pass) || counts.BackwardMoves[phase.Pair(phase.Reviewing, phase.Testing)] != 1 {
+		t.Errorf("counts = %+v; want pass %d and one reviewing-to-testing move", counts, pass)
+	}
+	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 1 || prompts[0].Hook != "back" {
+		t.Errorf("hook prompts = %+v; want one work-back hook", prompts)
+	}
+}

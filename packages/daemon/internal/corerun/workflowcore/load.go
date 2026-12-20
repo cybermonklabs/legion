@@ -99,6 +99,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
+	finishedAround(s.Tasks)
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
@@ -185,6 +186,25 @@ func mergeContract(tasks []workflow.Task) error {
 		}
 	}
 	return nil
+}
+
+// finishedAround reads the task the issue's verifying names as verifying only where every other task
+// is finished, done, passed or left, as the engine writes verifying (workflow's ownStateAfter): a
+// stored verifying beside a task that runs or has not started loads the merger done, so the core's
+// verifying guards (rerunsDone, rejoinAttester) never hold an attester back while other work runs.
+// The copy's adapter premise VerifyingAllFinished rests on this read.
+func finishedAround(tasks []workflow.Task) {
+	for i, t := range tasks {
+		if t.State != workflow.TaskVerifying {
+			continue
+		}
+		for j, u := range tasks {
+			if j != i && u.State != workflow.TaskDone && u.State != workflow.TaskPassed {
+				tasks[i].State = workflow.TaskDone
+				break
+			}
+		}
+	}
 }
 
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a

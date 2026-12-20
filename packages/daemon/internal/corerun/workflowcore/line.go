@@ -186,8 +186,9 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 // held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
 // stopped state. A running task whose start the issue's wait on its children holds
 // (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
+// that merges reads as verifying while its issue's close waits (record.StandingOfTask), where every
+// other task is finished (Core.Load's finishedAround). With no plan rows a held issue's one task is
+// held, whatever the hold.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
 		switch {

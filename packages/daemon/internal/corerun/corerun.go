@@ -64,8 +64,9 @@ type Core[S, E, F any] interface {
 	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
 	ComposedStep(ctx context.Context, tx pgx.Tx, subject string, before S, event E) (S, []F, error)
 	// SaveAt writes, in tx, the difference between was and next to the core's own tables, at the
-	// apply's runner time at.
-	SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next S) error
+	// apply's runner time at. effects are the step's own effects: workflowcore reads them to tell
+	// the settle's rejoin of a task, which counts no return, from a return (rule 20, #10082).
+	SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next S, effects []F) error
 	// Minted is the last effect id s minted.
 	Minted(s S) core.EffectID
 	// Spent says whether e, applied to was giving next, spends its key; an unspent key applies again.

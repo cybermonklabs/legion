@@ -117,13 +117,15 @@ func TestOnMainTable(t *testing.T) {
 				"task c: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "effect owe_task task=c place=1", "effect open"}},
-		// rejoinsUnread: t attests, passed, with no run whose read could be asked.
+		// rejoinsUnread: t attests, passed, with no run whose read could be asked; its own evidence of
+		// a is current (unreadAttester), so only the unread rule can rejoin it.
 		{name: "a_passed_attester_on_main_with_no_run_is_not_rejoined",
 			start: unreadAttester(false), on: []string{"t"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=passed wait= pass=0 pull= joinAttempt=0"},
+				"task t: at=1 state=passed wait= pass=0 pull= joinAttempt=0", "evidence a<-t pass"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=running wait=join pass=1 pull= joinAttempt=1", "effect join task=t attempt=1"}},
+				"task t: at=1 state=running wait=join pass=1 pull= joinAttempt=1", "evidence a<-t pass",
+				"effect join task=t attempt=1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

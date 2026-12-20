@@ -227,3 +227,21 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 		t.Fatal("a replay minted a token or reapplied the completion")
 	}
 }
+
+// A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
+// the wait: a passed task held while the merging task verifies names that verifying and that task,
+// not its inputs or its gate (the fault it catches); a wait for attestation keeps the gate's words.
+func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
+	t.Parallel()
+	stored := &record.StoredPlan{Tasks: []record.PlanTask{
+		{Task: "x"}, {Task: "t", Needs: []string{"x"}}, {Task: "m", Needs: []string{"t"}, Merges: true}}}
+	held := record.PlanTask{Task: "t", State: record.TaskPassed, StepWait: record.StepWaitVerifying}
+	if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
+		strings.Contains(got, "inputs or its gate") {
+		t.Errorf("the refusal of t, held while m verifies = %q, want it to name m's verifying", got)
+	}
+	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
+	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
+		t.Errorf("the refusal of t waiting for attestation = %q, want its inputs or its gate", got)
+	}
+}

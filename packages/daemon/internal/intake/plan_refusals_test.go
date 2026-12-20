@@ -48,7 +48,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a task of an issue with no plan rows", TaskNotFound("LEGION-208", "a", nil), Refusal{Status: http.StatusNotFound, Code: "TASK_NOT_FOUND",
 			Message: "LEGION-208 has no plan of tasks in Legion's record, so it has no task a. This stop changed nothing."}},
 		{"a stop of a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone, StopOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
-			Message: "task a of LEGION-208 is done, so nothing of it is left to stop. This stop changed nothing."}},
+			Message: "task a of LEGION-208 is done now, so no step of it runs to stop. This stop changed nothing."}},
 		{"a stop of a task that left the workflow with its issue", FinishedTask("LEGION-208", "a", record.TaskLeft, StopOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
 			Message: "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to stop. This stop changed nothing."}},
 		{"a task of a root that waits on a person before its first step", TaskAwaitsPerson("LEGION-208", "a"), Refusal{Status: http.StatusConflict, Code: "TASK_AWAITING_PERSON",
@@ -61,7 +61,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Refusal{Status: http.StatusConflict, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work; " +
 				"a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}},
 		{"a version that changes a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
-			Message: "task a of LEGION-208 is done, so nothing of it is left to change. This plan changed nothing."}},
+			Message: "task a of LEGION-208 is done now, and any rerun of it uses its recorded steps, so a plan cannot change them. This plan changed nothing."}},
 		{"a version that changes a task that left the workflow", FinishedTask("LEGION-208", "a", record.TaskLeft, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
 			Message: "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to change. This plan changed nothing."}},
 		{"an issue that started before Legion took plans", PlanRefused([]plan.Refusal{StartedBeforePlans("LEGION-208")}), Refusal{Status: http.StatusConflict,

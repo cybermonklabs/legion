@@ -73,7 +73,8 @@
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
-//     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
+//     "join", "agent" or "attestation"), or, for a passed task, "verifying": the verifying of
+//     another task holds its rejoin; JoinBlocked, its join conflicts or is unmerged;
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
@@ -617,8 +618,8 @@
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its work on main, whoever put it there: such a task holds no task, and
-// its needs read it as done too), and T's work is on main (T stands as merged at its
+// passed and its work on main). A done non-implementing attester with stale evidence holds the gate
+// until its rerun starts. T's work must also be on main (T stands as merged at its
 // gate, also where the read of its own head lacks an input or no read of it stands, so the move into
 // its merge takes the merge already made) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
@@ -724,18 +725,22 @@
 //     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
 //     in place of the move's phase-finished.
 //
-// To settle the attestations, where Attests and the tree does not linger: each task whose
-// attestation is complete is made done; then each task whose join is ready (each input it joins
-// passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval. One that implements nothing goes back to its first attesting place,
+// To settle the attestations, where Attests and the tree does not linger, each pass first rejoins
+// every done non-implementing attester whose join is ready and whose own evidence is stale, while
+// the issue is in the workflow and no task verifies. A task on main is included. Then each task
+// whose attestation is complete is made done, and each task whose join is ready is settled. A step's
+// work stands once its row completed, or on a reviewer's own approval. A non-implementing attester
+// is never rejoined while a task verifies: a passed one is set waiting for that verifying ("verifying"),
+// and a running one keeps its wait. A pass that sets such a wait and does nothing else is not a pass
+// that changes nothing. Otherwise it goes back to its first attesting place,
 // running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
-// asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
-// sends none of its merged work back), where its
-// join is no longer current and it is passed or runs, started (At above 0), with no wait and an
-// unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
-// (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
-// decided, or its join is no longer current. The rejoin enters that place, so its role's row there
+// asked, whether or not its own work is on main (it implements nothing, so the rejoin sends none of
+// its merged work back). It rejoins a passed task whose join or evidence is stale; a started task
+// running without a wait and with an unblocked join whose join is stale; or a task waiting for
+// attestation at a step whose work stands and whose work failed, requested changes, whose row holds
+// only the completion a rejoin kept (Completed, no Commit and no Record) without a reviewer's own
+// approval, or whose join or evidence is stale. Evidence is stale where it is missing, names an
+// older input head, or is not a pass. The rejoin enters that place, so its role's row there
 // loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
 // FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
 // completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
@@ -813,10 +818,12 @@
 //     task with none); its start carries its PassedHead, Unread, which the runner words as a step
 //     with no run in this generation. Task and Place are its own, Input its id. Each task of that
 //     state that implements nothing, passed or waiting for attestation at the merge's gate, and
-//     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task
-//     (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
-//     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
-//     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
+//     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task,
+//     unless a task verifies (rejoinAttester: back at its first attesting place, its owed tasks
+//     withdrawn as entry superseded, its Pass and JoinAttempt raised, its round cleared but for
+//     Completed and Verdict, its join asked; while a task verifies, a passed one waits for that
+//     verifying, "verifying").
+//     A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
 //     gate lets it through.
 //

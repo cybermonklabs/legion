@@ -199,7 +199,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := mintedInOrder(h.minted, views, minted); err != nil {
 		return Result[F]{}, err
 	}
-	if err := r.core.SaveAt(ctx, tx, subject, at, was, next); err != nil {
+	if err := r.core.SaveAt(ctx, tx, subject, at, was, next, effects); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update core_subjects set now = $3, minted = $4 where core = $1 and subject = $2`,

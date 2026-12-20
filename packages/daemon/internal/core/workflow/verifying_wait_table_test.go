@@ -1,0 +1,82 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+)
+
+// The copy's Witnesses/VerifyingWait.lean holds these states. While m, the merge task, verifies,
+// nothing re-attests: t, a reviewer of x that passed, is held where the settle would rejoin it. It
+// records why it waits (its wait is the verifying), so its next move, the end of that verifying, is
+// read from the task; once m's verifying ends, the next settle rejoins t, which ends that wait.
+//
+//   - unread (G1SE's fact_finish_unread): t passed with no run in the generation, so no read of its
+//     head can be asked; the settle finishes x, and its last pass would rejoin t (rejoinsUnread).
+//   - stale (G1SE's fact_pull_then_retro): x's own pull request merged at a new head x9, so t's join
+//     of x1 is stale; the settle's pass would rejoin t, inside the loop whose quiet test counts the
+//     wait (verifyingWaits).
+func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		x    Task
+	}{
+		{name: "unread", x: verifyingWaitX("x1")},
+		{name: "stale", x: verifyingWaitXMerged()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, effects := Step(verifyingWaitState(tc.x), NewSettle(400))
+			task, m := got.Tasks[1], got.Tasks[2]
+			if task.State != TaskPassed || task.Wait != "verifying" || m.State != TaskVerifying ||
+				slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin }) {
+				t.Fatalf("while m verifies t = %+v, m = %+v, effects %v; want t passed, not rejoined, waiting for m's verifying",
+					task, m, kindsOf(effects))
+			}
+
+			got.Tasks[2].State = TaskDone
+			after, effects := Step(got, NewSettle(500))
+			if task := after.Tasks[1]; task.State != TaskRunning || task.Wait != WaitJoin ||
+				!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" }) {
+				t.Errorf("after m's verifying ended t = %+v, effects %v; want t rejoined, waiting for its join", task, kindsOf(effects))
+			}
+		})
+	}
+}
+
+// verifyingWaitX is the copy's wX: x implements and passed at head; its own read of x1 stands.
+func verifyingWaitX(head string) Task {
+	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
+		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
+		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
+}
+
+// verifyingWaitXMerged is the copy's wXMerged: x passed at x9, its own pull request merged to main there.
+func verifyingWaitXMerged() Task {
+	x := verifyingWaitX("x9")
+	x.PullState, x.PullHead, x.PullRepo, x.PullNumber = PullRequestMerged, "x9", "o/r", 33
+	return x
+}
+
+// verifyingWaitState is the copy's state: x as given; t reviews x, joined at x1 and passed at t1,
+// with no run of it in the generation; m, which needs t, verifies at its merge, its own pull request
+// merged to main at m1.
+func verifyingWaitState(x Task) State {
+	return State{
+		Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, RunningAgentsKnown: true,
+		MovedAt:     100,
+		PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Repo: "o/r", Number: 32, Task: "m"},
+		Tasks: []Task{
+			x,
+			{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
+				At: 1, State: TaskPassed, Needs: []string{"x"}, PassedHead: "t1", JoinedHead: "t1",
+				JoinedInputs: []Input{{Key: "x", Head: "x1"}}},
+			{ID: "m", Line: []LineStep{
+				{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-m", Implements: true, Type: TypeImplementation},
+				{Phase: Merging, Role: Merger, Claim: "LEG-7/merger"}},
+				At: 2, State: TaskVerifying, Needs: []string{"t"}, PassedHead: "m1", JoinedHead: "m1",
+				PullState: PullRequestMerged, PullHead: "m1", PullRepo: "o/r", PullNumber: 32},
+		},
+		Evidence: []Attestation{{Task: "x", Attester: "t", Position: 1, Verdict: VerdictPass, SourceHead: "x1", ReadHead: "t1"}},
+	}
+}
