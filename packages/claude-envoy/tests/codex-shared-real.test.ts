@@ -34,6 +34,7 @@ import {
   readCodexSessionRecord,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
+import { dumpedDaemonLine, sessionEndRecords } from "./codex-daemon-records"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -122,13 +123,17 @@ async function until<T>(
   what: string,
   deadline: number,
   read: () => T | undefined | Promise<T | undefined>,
+  // Read only once the deadline has passed, so a wait that ends in time never reads it.
+  late?: () => string,
 ): Promise<T> {
   while (true) {
     if (modelFailure !== undefined) throw modelFailure
     const found = await read()
     if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ${what}${late === undefined ? "" : `\n${late()}`}`)
+    }
     await Bun.sleep(75)
   }
 }
@@ -509,7 +514,14 @@ async function daemon(home: Home) {
   // The daemon and the plugin servers it starts inherit this command's environment.
   await checked([home.codex, "app-server", "daemon", "start"], {
     ...home,
-    env: { ...home.env, ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY },
+    env: {
+      ...home.env,
+      ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY,
+      // A timed-out SessionEnd wait quotes these two targets' spans (codex-daemon-records.ts);
+      // `error` keeps what Codex writes to daemon.stderr.log with no RUST_LOG.
+      RUST_LOG: "error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace",
+      LOG_FORMAT: "json",
+    },
   })
   // Codex's local daemon speaks WebSocket on a Unix socket. The loopback bridge lets Bun's
   // WebSocket client make one independent Unix connection per test client.
@@ -1148,6 +1160,7 @@ async function ended(home: Home, thread: Thread) {
   const generation = (await readCodexSessionRecord(record))?.generation
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
   const before = hookCalls().length
+  const closing = { codexHome: home.codexHome, thread: thread.id, from: Date.now() }
   thread.control.close()
   return until(
     `SessionEnd hook for ${thread.id}`,
@@ -1156,6 +1169,7 @@ async function ended(home: Home, thread: Thread) {
       hookCalls()
         .slice(before)
         .find((hook) => hook.event === "session-end")?.at,
+    () => sessionEndRecords({ ...closing, to: Date.now() }),
   )
 }
 
@@ -2679,9 +2693,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
             const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
             if (!existsSync(log)) continue
             const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of lines
-              .filter((text) => /envoy-channel|hook|ERROR/.test(text))
-              .slice(-12)) {
+            for (const line of lines.filter(dumpedDaemonLine).slice(-12)) {
               console.error(line)
             }
           }
