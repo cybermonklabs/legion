@@ -2588,7 +2588,7 @@ type Machine struct {
 	// turnStartRead is whether this daemon read an agent_start of the turn now running (startTurn,
 	// busyTurnBegun, turnStartedWhileBusy), cleared with the turn (endTurn) and with the process
 	// (letGo). A claim a restart restored in a turn has read none, so the first agent_start it
-	// reads may be the shim's replay of the start an earlier daemon read, and writes no turn lines
+	// reads may be the start of the turn an earlier daemon recorded, and writes no turn lines
 	// (logRunInOpenTurn); a later one does. It is memory only, as turnsDelivery is.
 	turnStartRead bool
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
