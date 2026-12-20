@@ -521,13 +521,15 @@ class Routes(unittest.TestCase):
 
     def test_a_pull_requests_targets_selects_the_impacted_tests(self):
         # On a pull request that is no draft, whatever its gate decides, targets checks the route,
-        # warns about changelog fragments, sets up Go and Bazel with bazel-diff, lists the targets
-        # the change impacts against the base with impacted.sh, selects from that list (the reached
-        # fast tests and the targets build builds) and keeps the selection. A merge group's sets up
-        # Bazel without bazel-diff and selects with no impacted list.
+        # warns about changelog fragments, sets up Bazel with its Go SDK as the host go and with
+        # bazel-diff, lists the targets the change impacts against the base with impacted.sh,
+        # selects from that list (the reached fast tests and the targets build builds) and keeps the
+        # selection. A merge group's sets up Bazel without bazel-diff and selects with no impacted
+        # list.
         document = load(CI_TEXT)
-        selection = ["actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", "Set up Bazel",
-                     "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
+        selection = ["Set up Bazel", "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
+        bazel = next(step for step in document["jobs"]["targets"]["steps"] if step.get("name") == "Set up Bazel")
+        self.assertEqual(bazel["with"].get("host-go"), "true")
         base, out = "b" * 40, "$RUNNER_TEMP/ci-targets"
         impacted = [f"impacted.sh {base} {out}/impacted.txt",
                     "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE",
@@ -830,13 +832,13 @@ class Routes(unittest.TestCase):
 
     def test_build_leg_1_sets_up_what_the_graph_checks_read(self):
         # The graph checks read HEAD's and main's history, the selection's ci-executed.json, the
-        # host Go (go list) and Bazel with its Go environment, so build's leg 1 fetches the history,
-        # and every leg downloads the selection and sets up Go and Bazel before its build; only leg 1
-        # fetches history and runs the checks.
+        # host go (go list), which setup-bazel's host-go makes Bazel's Go SDK, and Bazel with its Go
+        # environment, so build's leg 1 fetches the history, and every leg downloads the selection
+        # and sets up Bazel before its build; only leg 1 fetches history and runs the checks.
         document = load(CI_TEXT)
         graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
         history = "Fetch HEAD's and main's history, without their files"
-        setup = ["Download this run's selection", "actions/setup-go", "Set up Bazel"]
+        setup = ["Download this run's selection", "Set up Bazel"]
         leg1, leg2 = self.build_steps(document, 1), self.build_steps(document, 2)
         self.assertEqual([name for name in [history, *setup, graph] if name in leg1], [history, *setup, graph])
         self.assertLess(max(leg1.index(name) for name in [history, *setup]), leg1.index(graph))
@@ -844,6 +846,7 @@ class Routes(unittest.TestCase):
         self.assertEqual([name for name in setup if name in leg2], setup)
         bazel = next(step for step in document["jobs"]["build"]["steps"] if step.get("name") == "Set up Bazel")
         self.assertEqual(bazel["with"].get("export-go-env"), "true")
+        self.assertEqual(bazel["with"].get("host-go"), "true")
         # The control: the history fetched on leg 2 leaves leg 1's checks with no history.
         broken = mutate(("      - name: " + history + "\n        if: matrix.leg == 1\n",
                          "      - name: " + history + "\n        if: matrix.leg == 2\n"))
