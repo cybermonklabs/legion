@@ -23,10 +23,11 @@ import (
 // under go test and the runfiles' under Bazel, which hold //:github_workflows.
 var workflowsDir = filepath.Join("..", "..", "..", "..", ".github", "workflows")
 
-// requiredCheckNames is the required-check list in force: the ruleset's required checks, which
+// requiredCheckNames is the list of checks this test pins: the ruleset's required checks, which
 // required-set holds ruleset 12331919 to (cutoverChecks), the verdict the bot reads wherever the
-// ruleset requires it (mergebot.CIOKCheck), and private-names, since no other required check runs
-// the private term-list scan (mergebot.PrivateNamesCheck).
+// ruleset requires it (mergebot.CIOKCheck), and private-names, which the merge bot reads whether or
+// not the ruleset requires it (mergebot.PrivateNamesCheck), so a pass from another job would read
+// as the term-list scan's pass.
 func requiredCheckNames() []string {
 	names := []string{mergebot.CIOKCheck, mergebot.PrivateNamesCheck}
 	for name := range cutoverChecks {
