@@ -120,14 +120,19 @@ func TestTheBootTokensMigrationKeepsOnlyTheHashesReplacedAfterIt(t *testing.T) {
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, previous)
-	applyVersion(t, st, claimPodReplacementHoldVersion)
-	applyVersion(t, st, deliveryShimRecordVersion)
-	applyVersion(t, st, claimStartObligationVersion)
+	// The two launches before the migration are written by SQL, in columns the claims table has
+	// held since 0002_claims, not by this release's PutClaim: PutClaim writes every claims column
+	// this release has, among them columns that migrations after this one add.
 	c := tmuxClaim("claim-worker")
 	for generation := uint64(1); generation <= 2; generation++ {
 		c.Generation, c.BootTokenHash = generation, supervise.HashBootToken(fmt.Sprintf("generation %d", generation))
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("put launch %d before the migration: %v", generation, err)
+		if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, $10)
+			on conflict (token) do update set generation = excluded.generation, boot_token_hash = excluded.boot_token_hash`,
+			string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile,
+			string(c.State), c.BootTokenHash); err != nil {
+			t.Fatalf("write launch %d before the migration: %v", generation, err)
 		}
 	}
 	if _, err := st.Migrate(ctx); err != nil {
