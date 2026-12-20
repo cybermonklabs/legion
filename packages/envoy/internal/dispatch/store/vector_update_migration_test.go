@@ -290,11 +290,13 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	if strings.ContainsAny(directory, `'\`) {
 		t.Fatalf("the server's data directory %q holds a quote or a backslash, which the commands below cannot carry", dataDirectory)
 	}
-	if _, err := s.Pool.Exec(ctx, `copy (select 1) to program 'mkdir -p ''`+directory+`/extension'''`); err != nil {
+	// Each program below reads the copy's row before its command runs: the server writes the row
+	// into the program's pipe, and fails the copy with a broken pipe where the program has exited.
+	if _, err := s.Pool.Exec(ctx, `copy (select 1) to program 'cat > /dev/null && mkdir -p ''`+directory+`/extension'''`); err != nil {
 		t.Fatalf("make the directory %s on the server: %v", directory, err)
 	}
 	t.Cleanup(func() {
-		if _, err := s.Pool.Exec(context.Background(), `copy (select 1) to program 'rm -rf ''`+directory+`'''`); err != nil {
+		if _, err := s.Pool.Exec(context.Background(), `copy (select 1) to program 'cat > /dev/null && rm -rf ''`+directory+`'''`); err != nil {
 			t.Errorf("remove the directory %s from the server: %v", directory, err)
 		}
 	})
