@@ -123,7 +123,8 @@ type githubOwnerLookup struct {
 // ownerAsk is one owner lookup, as its call line names it: the routed secret, the slot and the
 // installation of the token it was sent under, the account of that slot ("" for a stored token),
 // the repository id asked about, or for a nodes(ids:) read (graphql) how many node ids it asked
-// about, GitHub's status (0 where the call did not happen), and why it did not, if it did not.
+// about, GitHub's status (0 where the call did not happen), why it did not, if it did not, and the
+// rate-limit headers GitHub answered it with.
 type ownerAsk struct {
 	secret, slot, account string
 	installation          int64
@@ -132,6 +133,7 @@ type ownerAsk struct {
 	nodes                 int
 	status                int
 	reason                string
+	rate                  githubRate
 }
 
 // githubNode is GitHub's reading of one node id (nodes(ids:)): the object's type (__typename), the
@@ -163,9 +165,9 @@ func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret route
 		return githubNodeRead{}, errors.New(secret.Name + " holds no one token to ask GitHub under")
 	}
 	value := secret.Values[0]
-	status, read, err := l.s.askNodeRepositories(ctx, ids, value.token)
+	status, read, rate, err := l.s.askNodeRepositories(ctx, ids, value.token)
 	if l.line != nil {
-		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status}
+		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status, rate: rate}
 		if err != nil {
 			asked.reason = err.Error()
 		}
@@ -180,29 +182,31 @@ func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret route
 	return read, nil
 }
 
-// askNodeRepositories is one read of nodeRepositoriesQuery under token: GitHub's status, and for a
-// 200 the token's account and each node it answered, by id. An error is a call that did not happen,
-// in upstreamReason's words, or a 200 whose answer is not a list of one node or null per id.
-func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token string) (int, githubNodeRead, error) {
+// askNodeRepositories is one read of nodeRepositoriesQuery under token: GitHub's status, for a 200
+// the token's account and each node it answered, by id, and the rate-limit headers it answered
+// with. An error is a call that did not happen, in upstreamReason's words, or a 200 whose answer is
+// not a list of one node or null per id.
+func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token string) (int, githubNodeRead, githubRate, error) {
 	body, err := json.Marshal(map[string]any{"query": nodeRepositoriesQuery, "variables": map[string]any{"ids": append([]string{}, ids...)}})
 	if err != nil {
-		return 0, githubNodeRead{}, err
+		return 0, githubNodeRead{}, githubRate{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.gitHubAPIHost+"/graphql", bytes.NewReader(body))
 	if err != nil {
-		return 0, githubNodeRead{}, err
+		return 0, githubNodeRead{}, githubRate{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
-		return 0, githubNodeRead{}, errors.New(upstreamReason(err))
+		return 0, githubNodeRead{}, githubRate{}, errors.New(upstreamReason(err))
 	}
 	defer answer.Body.Close()
+	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, read)
-		return answer.StatusCode, githubNodeRead{}, nil
+		return answer.StatusCode, githubNodeRead{}, rate, nil
 	}
 	type named struct {
 		NameWithOwner string `json:"nameWithOwner"`
@@ -221,7 +225,7 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token st
 		} `json:"data"`
 	}
 	if json.NewDecoder(read).Decode(&decoded) != nil || len(decoded.Data.Nodes) != len(ids) {
-		return answer.StatusCode, githubNodeRead{}, errors.New("GitHub's answer for the node ids could not be read")
+		return answer.StatusCode, githubNodeRead{}, rate, errors.New("GitHub's answer for the node ids could not be read")
 	}
 	nodes := githubNodeRead{viewer: decoded.Data.Viewer.Login, nodes: map[string]githubNode{}}
 	for i, node := range decoded.Data.Nodes {
@@ -237,7 +241,7 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token st
 		}
 		nodes.nodes[ids[i]] = read
 	}
-	return answer.StatusCode, nodes, nil
+	return answer.StatusCode, nodes, rate, nil
 }
 
 // OwnerOf answers the full name the first 200 names, ErrRepositoryUnknown when every token was
@@ -252,9 +256,9 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 	for _, secret := range routed {
 		for _, value := range secret.Values {
 			token := value.token
-			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
+			status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
 			if l.line != nil {
-				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
+				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 				if err != nil {
 					asked.reason = err.Error()
 				}
@@ -278,34 +282,36 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 	return "", ErrRepositoryUnknown
 }
 
-// askRepositoryOwner is one GET /repositories/{id} under token: GitHub's status, and for a 200 the
-// full_name its answer names. An error is a call that did not happen, in upstreamReason's words, or
-// a 200 whose answer names no OWNER/REPO.
-func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, error) {
+// askRepositoryOwner is one GET /repositories/{id} under token: GitHub's status, for a 200 the
+// full_name its answer names, and the rate-limit headers it answered with, which the lookup's line
+// names as a call's line does. An error is a call that did not happen, in upstreamReason's words,
+// or a 200 whose answer names no OWNER/REPO.
+func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
-		return 0, "", err
+		return 0, "", githubRate{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
-		return 0, "", errors.New(upstreamReason(err))
+		return 0, "", githubRate{}, errors.New(upstreamReason(err))
 	}
 	defer answer.Body.Close()
+	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, read)
-		return answer.StatusCode, "", nil
+		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {
 		FullName string `json:"full_name"`
 	}
 	if err := json.NewDecoder(read).Decode(&repository); err != nil {
-		return answer.StatusCode, "", errors.New("GitHub's answer for the repository could not be read")
+		return answer.StatusCode, "", rate, errors.New("GitHub's answer for the repository could not be read")
 	}
 	if _, _, ok := splitRepository(repository.FullName); !ok {
-		return answer.StatusCode, "", errors.New("GitHub's answer for the repository names no OWNER/REPO")
+		return answer.StatusCode, "", rate, errors.New("GitHub's answer for the repository names no OWNER/REPO")
 	}
-	return answer.StatusCode, repository.FullName, nil
+	return answer.StatusCode, repository.FullName, rate, nil
 }
