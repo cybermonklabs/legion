@@ -768,8 +768,8 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	if len(first.Messages) != 1 {
 		t.Fatalf("the first publish stored %d messages, want one", len(first.Messages))
 	}
-	// The durable delivers again 1 s after a delivery the reader has not acknowledged, and each
-	// held insert takes 2.5 s, so three minutes with one copy is a hold that does not hold.
+	// The durable delivers again 1 s after an unacknowledged delivery, and the first insert takes
+	// 2.5 s, so three minutes with one copy is a hold that does not hold.
 	waited := time.Now()
 	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
