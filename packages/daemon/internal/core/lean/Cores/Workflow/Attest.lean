@@ -283,9 +283,11 @@ def otherStepOfEntry (runs : List Run) (r : Report) (e : Int64) (run : Run) : St
   return ("", 0, false)
 
 /-- Go's `entryStale`: `r`'s entry, the one its claim serves, stands for no entry of `run`, the run of the step `r` is
-read against: it is above 0 and not `run`'s entry, and not one below it that no run of another step raised. -/
+read against: both entries are above 0, as rule 8 requires, `r`'s is not `run`'s, and it is not one below it that no
+run of another step raised. -/
 def entryStale (runs : List Run) (run : Run) (r : Report) : Bool :=
-  r.entry != 0 && r.entry != run.entry && !(r.entry < run.entry && !(otherStepOfEntry runs r r.entry run).2.2)
+  r.entry != 0 && run.entry != 0 && r.entry != run.entry &&
+    !(r.entry < run.entry && !(otherStepOfEntry runs r r.entry run).2.2)
 
 /-- Go's `staleReadWords`: the first field of what `r` read or serves that is not what `t`'s step attests at `r`'s
 commit, `r` read against `run`. -/
