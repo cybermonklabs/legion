@@ -26,9 +26,11 @@ route in Go, or that nothing does yet.
   current for `t`. Rule 16a reads `t`; the report completes `m`'s merge row under `m`'s open merger run.
   `ownRun_control`: where `m`'s run holds the claim `c`, `reportedRun` names `m`'s run and the premise excludes the
   report. `ownRunLeft_stalls`: the same report where `t`'s run recorded another step's phase, so it is not current and
-  rule 9a does not read it; `leftItsPhase` takes it. Excluded by nothing yet: Go has the same place-0 read; pending the
-  after-cutover PR of plan task t-g1-p0, `infra-6532/place-zero-own-run` (a place-0 report reads and writes its own
-  run's row).
+  rule 9a does not read it; `leftItsPhase` takes it. Both need `m`'s run to hold no claim. In Go every run holds one
+  (`step_starts_claim_check`, `store/migrations/20261207052831_step_runs.up.sql:572`): where it is `c`, the route
+  names `m` (`ownRun_control`), and where it is another, the worker check refuses the report
+  (HANDOFF_NOT_THE_STEPS_WORKER). The copy's own read is fixed by plan task t-g1-p0, `infra-6532/place-zero-own-run`
+  (a place-0 report reads and writes its own run's row).
 - `otherRole_stalls`: one core event. A merge step whose role is not the merger (no part of `Contract` ties a merge
   step to the merger): its role's report is taken, and rule 16a reads only the merger. Excluded by: Go's plan
   validation refuses a merger step anywhere else and the loader gives the merger to merge places alone
@@ -174,8 +176,9 @@ theorem ownRun_names_own :
 /-- **A report of its own run completes another task's merge row.** `t`'s line has no merger step, so the report reads
 the row of the role's newest run (`roleEntryRun`), `m`'s; that run has no claim, so no worker check refuses it; the
 report has no entry, so no entry check does; it is current for `t` (its run's phase is `t`'s), and rule 16a reads `t`.
-`m` is left idle at its merge, its merger's report taken, with no pull request of its own and no next move. Nothing in
-Go excludes it yet: Go reads a place-0 report the same way; pending t-g1-p0 (`infra-6532/place-zero-own-run`). -/
+`m` is left idle at its merge, its merger's report taken, with no pull request of its own and no next move. In Go
+`m`'s run holds a claim (`step_starts_claim_check`), so the route names `m` or the worker check refuses the report;
+the copy's place-0 read is fixed by t-g1-p0 (`infra-6532/place-zero-own-run`). -/
 theorem ownRun_stalls :
     ownRun.rows = [] ∧ NoMergeAtClosedPull ownRun ∧ Stalls ownRun ownRunActs 300 [] [] (ownRunEnd.tasks.getD 0 default) ∧
       MergeAtClosedPull ownRunEnd (ownRunEnd.tasks.getD 0 default) ∧
@@ -225,7 +228,7 @@ def ownRunLeftEnd : State := factOf step ownRunLeft ownRunActs 300 [] []
 /-- **The same report, not current**: `t`'s run recorded a phase `t` does not stand at, so the report is not current
 for `t` (rule 9a, HANDOFF_NOT_CURRENT_STEP on `infra-6532/report-place`, reads only a current report), and
 `leftItsPhase` takes it (`t`'s phase works no merger; `m`'s run ran unreported). It completes `m`'s merge row under
-`m`'s open merger run. Nothing in Go excludes it yet; pending t-g1-p0 (`infra-6532/place-zero-own-run`). -/
+`m`'s open merger run. As for `ownRun_stalls`, Go's runs hold a claim; t-g1-p0 fixes the copy's read. -/
 theorem ownRunLeft_stalls :
     OwnRunNamed ownRunLeft lateReport ∧ ownRunLeft.rows = [] ∧ NoMergeAtClosedPull ownRunLeft ∧
       Stalls ownRunLeft ownRunActs 300 [] [] (ownRunLeftEnd.tasks.getD 0 default) ∧
