@@ -611,11 +611,19 @@ def daemon_dispatch: durable_name | .logical // "" | test("^legion-go-.+-dispatc
              | ([$cpages[] | .replies[] | {server: .server.name, end: (.data.offset + (.data.connections | length)), total: .data.total}]
                 | group_by(.server) | map(select((map(.end) | max) < .[0].total) | .[0].server)) as $unpaged
              | ([$conns[] | select(.name != $census.name)]) as $clients
-             | ([$clients[] | select((.name | build_token) == null)]) as $unnamed
-             | ([$clients[] | select((.name | build_token) != null) | . + {build: (.name | build_token)}] | group_by(.build)) as $bybuild
+             # The event store's reader, Redpanda Connect, connects as the auth callout's user
+             # clickhouse/<user key>, which the callout gives no other client (natscallout's
+             # decideClickHouse), and names no build, which no program but Legion's and its
+             # plugins' can. It builds no subject: it reads only its durables, which fact (b)
+             # judges. So it is judged by that user, and its name stays out of the builds.
+             | ([$clients[] | select(.authorized_user // "" | test("^clickhouse/U[A-Z2-7]{55}$"))]) as $readers
+             | ([$clients[] | select(.authorized_user // "" | test("^clickhouse/U[A-Z2-7]{55}$") | not)]) as $writers
+             | ([$writers[] | select((.name | build_token) == null)]) as $unnamed
+             | ([$writers[] | select((.name | build_token) != null) | . + {build: (.name | build_token)}] | group_by(.build)) as $bybuild
              | (def who: "\(.name // "" | printable) (server \(.server | printable), cid \(.cid)\(if .authorized_user then ", user \(.authorized_user | printable)" else "" end))";
                if ($unpaged | length) > 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of hub server(s) \($unpaged | map(printable) | join(", ")) was not read to its end"}]
                elif ($clients | length) == 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) enumerated no connection but its own, and a census that read nothing passes nothing"}]
+               elif ($writers | length) == 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) enumerated no connection but its own and \($readers | length) of the event store's reader, and a census that read nothing passes nothing"}]
                else
                  (if ($unnamed | length) > 0 then [{fact: "a2", unknown: "\(fact_names.a2): \($unnamed | length) connection(s) name no build: \($unnamed[:5] | map(who) | join("; "))\(if ($unnamed | length) > 5 then "; …" else "" end)"}] else [] end)
                  + [$bybuild[] | .[0].build as $b | ($fi.builds[$b] // {verdict: "unknown", detail: "its build was not judged"}) as $v
@@ -623,7 +631,7 @@ def daemon_dispatch: durable_name | .logical // "" | test("^legion-go-.+-dispatc
                        elif $v.verdict == "shut" then {fact: "a2", shut: "\(fact_names.a2): \(length) connection(s) run \($b | printable), \($v.detail | printable): \(.[:3] | map(who) | join("; "))\(if length > 3 then "; …" else "" end)"}
                        else {fact: "a2", unknown: "\(fact_names.a2): \(length) connection(s) run \($b | printable), which could not be judged against \($commit // "?"): \($v.detail | printable)"}
                        end]
-                 | if length == 0 then [{fact: "a2", pass: "\(fact_names.a2): every one of the \($clients | length) connection(s) on the \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) names a build at or after \($commit), \($bybuild | length) build(s): \($bybuild | map(.[0].build | printable) | join(", "))"}] else . end
+                 | if length == 0 then [{fact: "a2", pass: "\(fact_names.a2): every one of the \($writers | length) connection(s) on the \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) names a build at or after \($commit), \($bybuild | length) build(s): \($bybuild | map(.[0].build | printable) | join(", "))\(if ($readers | length) > 0 then "; and \($readers | length) connection(s) are the event store's reader (user clickhouse/<user key>), which builds no subject" else "" end)"}] else . end
                end)
            end
        end)[],

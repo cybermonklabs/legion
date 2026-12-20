@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>]` prints, as one JSON
+  object a line, the records a timeline of each issue of the named projects is derived from: each
+  project's key and visibility, every event of each issue as the event log stores it, with the
+  marks every read of the log puts on the events of an edited or deleted comment or issue message,
+  so a deleted post's own events carry none of its words and an edited post's carry its last edit,
+  every hand-off of each issue with every column of its row, and every run of each issue's Legion
+  steps as `GET /api/v1/issues/{key}/steps` answers it. An ask's events are printed with their
+  stored payload, which may or may not hold `opened_event_id`, `referenced_by_count`, `revision`,
+  the part `id` of each option and of the answer, `anchor_artifact` and `approval_artifact`, as the
+  write stored them; `GET /api/v1/issues/{key}/events` derives these at read time from the ask as
+  it stands, and answers an `ask.answered`'s `null` or absent `selected` as `[]`, which the command
+  prints as stored. With no `--project` it reads every public project, so a private project's
+  issues are read only when an operator names its key. `--since` keeps the issues updated, given a
+  hand-off, or given a write of a run of a step at or after that time,
+  whatever time the write states. It reads in one read-only transaction, and the same records
+  print the same bytes. It prints records, not rows derived from them, so a reader outside
+  Dispatch keeps the one derivation of what it shows.
+time: 2026-12-18T04:29:48Z
+custom:
+    Issue: LINUX-2194

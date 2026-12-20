@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'CI times a cold migration of Dispatch''s whole migration set again: `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` migrates an empty database in a race-built binary on `ubuntu-24.04-arm` in each CI run that tests it, never from a cached result, prints the time against the 20 s bound and fails above it.'
+time: 2026-12-18T19:38:22.508521635Z
+custom:
+    Issue: pr10519

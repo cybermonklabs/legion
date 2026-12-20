@@ -24,9 +24,10 @@ import {
 /** How long the frames must be quiet, the store and every read unchanged, for a room to count as
  *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
  *  settlement, its version and the catch-up of the other process. It also outlasts the second a
- *  process waits before it sends a revoked socket's close frame (cmd/dispatch/README.md, "Two
- *  builds at once"), so a close a re-check makes lands inside the quiet the re-check's settle
- *  counts from after the hooks answered. */
+ *  process waits before it sends a revoked socket's close frame
+ *  (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"), so a close a
+ *  re-check makes lands inside the quiet the re-check's settle counts from after the hooks
+ *  answered. */
 const QUIET_MS = 1_500;
 
 /** How long a process of a build without the schema-admission re-check's hook gets to run a pass
@@ -66,8 +67,9 @@ function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { ki
 }
 
 /** Whether `close` is how a schema-admission re-check ends a socket, which the provider answers by
- *  reconnecting (cmd/dispatch/README.md, "Two builds at once"): the server's close with `4412`
- *  (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page was too slow to take that frame
+ *  reconnecting (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"):
+ *  the server's close with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page
+ *  was too slow to take that frame
  *  inside the second the server waits, the end the page reads with `1006` or with no code. `settle`
  *  waits for a replacement connection only after such a close. A close the page made, and a close
  *  with any other code of the server's, get no such wait: the quiet window alone covers whatever
