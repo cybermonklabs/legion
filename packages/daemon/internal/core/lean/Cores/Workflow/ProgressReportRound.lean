@@ -242,6 +242,36 @@ theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : Prog
   · exact (hne (by rw [hg])).elim
   · exact hx
 
+/-! ## The pass of a rerun -/
+
+/-- The pass of a stale step drops it from its task's reruns once the task's running agent is forgotten (the first
+writes of `rerunPassed`, the forget read first, `forget_withTasks`): the task, idle, keeps its held starts (none) and its
+places, and is exempt at its place until what follows owes its next rerun or takes its merge. -/
+theorem dropRerun_keepsEx {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hw : (st.s.tasks.getD ti default).wait = "") :
+    ProgressEntry.Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P)
+      { forgetRunningAgent st (st.s.tasks.getD ti default).id with
+        s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with
+          reruns := (st.s.tasks.getD ti default).reruns.drop 1 } } := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (ProgressEntry.grows_withTasks
+      (ProgressEntry.grows_forgetRunningAgent st (st.s.tasks.getD ti default).id) _))
+  have hc := (invAt_iff.mp hI).1
+  have hT : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
+  have hgone := forgetRunningAgent_gone st (st.s.tasks.getD ti default).id hc.contract.parts.2.1 hc.occupants.1
+  obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
+  have hF : ProgressEntry.Keeps P { st with s.runningAgents := ra } := by
+    rw [← hra]; exact forgetRunningAgent_keeps (Or.inr hI) _
+  rw [hra] at hgone ⊢
+  exact putTask_keeps (hF.mono fun x hx => List.mem_cons_of_mem _ hx) hi
+    { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 } rfl rfl rfl
+    (fun _ => hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT) (fun hp => absurd (hrun.symm.trans hp) (by decide))
+    (fun _ o ho he => absurd he (hgone o ho)) (fun x hx _ => hx)
+    (Or.inl ⟨List.mem_cons_self, fun he => absurd (hw.symm.trans he) (by decide)⟩)
+    (Or.inr fun p hp => by
+      rw [stepAt_reruns]; exact hc.contract.rerunPlaces _ hT p (List.mem_of_mem_drop hp))
+
 /-! ## The round -/
 
 set_option backward.split false in
