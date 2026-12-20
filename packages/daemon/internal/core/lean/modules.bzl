@@ -577,6 +577,7 @@ MODULES = {
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
+        "Cores.Workflow.Faults.StaleReadRunEntry",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
@@ -1079,6 +1080,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.StaleEntryReowes": [
         "Cores.Workflow.StartAgentStep",
+    ],
+    "Cores.Workflow.Faults.StaleReadRunEntry": [
+        "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",

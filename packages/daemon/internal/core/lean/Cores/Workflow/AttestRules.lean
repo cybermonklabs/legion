@@ -40,10 +40,12 @@ def FailedHolds (inputs : List String) (row : Row) (r : Report) : Prop :=
 instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHolds inputs row r) := by
   unfold FailedHolds; infer_instance
 
-/-- doc.go line 505: `r.Read` read a head, and of another task, place, entry, attempt, head or inputs. -/
-def StaleRead (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
+/-- doc.go line 505: `r.Read` read a head, and of another task, place, attempt, head or inputs, or of an entry other
+than `r`'s. The read's entry is not held to the entry of the run the report is read against (`_entry`): a report
+behind that run's entry that the entry fence takes (`behindClause`) is that run's, and its read is judged by the rest. -/
+def StaleRead (t : Task) (_entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
-    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨ r.read.entry ≠ r.entry ∨
+    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ r.entry ∨
       r.read.attempt ≠ t.joinAttempt ∨ r.read.head ≠ r.commit ∨ r.read.inputs ≠ expected)
 
 instance (t : Task) (entry : Run) (r : Report) (expected : List Input) : Decidable (StaleRead t entry r expected) := by
@@ -511,7 +513,7 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   by_cases hRd : ready = false
   · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
   rw [ite_f (show ¬ ((!ready) = true) by simpa using hRd), ite_f hRd]
-  have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» || r.read.entry != entry.entry ||
+  have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» ||
       r.read.entry != r.entry || r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
       r.read.inputs != expected)) = true ↔ StaleRead t entry r expected := by
     unfold StaleRead

@@ -67,6 +67,37 @@ func TestTheAttestationRefusalsWords(t *testing.T) {
 	}
 }
 
+// A stale read is refused naming the first field of the read that differs, so the worker reads what
+// the read was of and what it should have been.
+func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
+	t.Parallel()
+	c := attesting().Tasks[2]
+	for _, tc := range []struct {
+		name   string
+		change func(*Report)
+		want   string
+	}{
+		{"another task", func(r *Report) { r.Read.Task, r.Read.Position = "x", 2 },
+			"the ancestry read is of task x, and this completion is of task c; nothing was recorded"},
+		{"another step", func(r *Report) { r.Read.Position, r.Read.Entry = 2, 3 },
+			"the ancestry read is of step 2 of task c, and the task stands at step 1; nothing was recorded"},
+		{"another entry than the report's", func(r *Report) { r.Read.Entry, r.Read.Attempt = 3, 0 },
+			"the ancestry read is of entry 3, and this completion is of entry 1; nothing was recorded"},
+		{"another join attempt", func(r *Report) { r.Read.Attempt, r.Read.Head = 0, "c0" },
+			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded"},
+		{"another head", func(r *Report) { r.Read.Head, r.Read.Inputs = "c0", nil },
+			"the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded"},
+		{"no inputs", func(r *Report) { r.Read.Inputs = nil },
+			"the ancestry read compared the input heads [], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded"},
+		{"another input head", func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} },
+			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded"},
+	} {
+		if got := staleReadWords(c, cReport(tc.change), bothInputs); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func implementing(claim string) []LineStep {
 	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 }

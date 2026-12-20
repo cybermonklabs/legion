@@ -254,7 +254,6 @@ def passNamesFailedWords : String := "a passing report cannot name failedTasks. 
 def failedNeedRejectionWords : String := "an approval cannot report failed implementation inputs; nothing was recorded"
 def attestationWaitingWords : String := "This step waits for its inputs or its gate. Nothing was recorded."
 def inputRunningWords : String := "An implementation input has not passed at a recorded head. Nothing was recorded."
-def staleReadWords : String := "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
 def rejoinReason : String :=
   "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 
@@ -266,6 +265,26 @@ def failedTasksRequiredWords (task : String) (inputs : List String) : String :=
 
 def oldHeadWords (head task source : String) : String :=
   s!"read head {head} has no proof that it contains task {task} at {source}; nothing was recorded"
+
+/-- Go's `inputHeads`: each input's key at its head, in their order. -/
+def inputHeads (inputs : List Input) : String :=
+  "[" ++ ", ".intercalate (inputs.map fun «in» => «in».key ++ " at " ++ «in».head) ++ "]"
+
+/-- Go's `staleReadWords`: the first field of `r`'s ancestry read that is not of what `t`'s step attests at `r`'s commit. -/
+def staleReadWords (t : Task) (r : Report) (expected : List Input) : String :=
+  let read := r.read
+  if read.task != t.id then
+    s!"the ancestry read is of task {read.task}, and this completion is of task {t.id}; nothing was recorded"
+  else if read.position != t.«at» then
+    s!"the ancestry read is of step {read.position} of task {t.id}, and the task stands at step {t.«at»}; nothing was recorded"
+  else if read.entry != r.entry then
+    s!"the ancestry read is of entry {read.entry}, and this completion is of entry {r.entry}; nothing was recorded"
+  else if read.attempt != t.joinAttempt then
+    s!"the ancestry read is of join attempt {read.attempt} of task {t.id}, and its join is at attempt {t.joinAttempt} now; nothing was recorded"
+  else if read.head != r.commit then
+    s!"the ancestry read is of head {read.head}, and this completion is at commit {r.commit}; nothing was recorded"
+  else
+    s!"the ancestry read compared the input heads {inputHeads read.inputs}, and step {t.«at»} of task {t.id} attests {inputHeads expected} now; nothing was recorded"
 
 def inputHeadWords (input issue verdict head source task : String) : String :=
   s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++
@@ -512,9 +531,9 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != r.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
-    return ([], "ATTESTATION_STALE_READ", staleReadWords)
+    return ([], "ATTESTATION_STALE_READ", staleReadWords t r expected)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then

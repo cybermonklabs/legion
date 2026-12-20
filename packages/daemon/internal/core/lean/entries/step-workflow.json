@@ -8465,6 +8465,16 @@
       "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
     },
     {
+      "id": "stale-read-run-entry",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleReadRunEntry",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.StaleReadRunEntry.refutes",
+      "test": "TestLean_Faults_StaleReadRunEntry_refutes",
+      "valid": "Workflow.Faults.StaleReadRunEntry.controls",
+      "valid_test": "TestLean_Faults_StaleReadRunEntry_controls"
+    },
+    {
       "id": "round-stuck-opened",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundStuckOpened",

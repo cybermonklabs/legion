@@ -549,9 +549,12 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs; the
-//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
-//     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, attempt, head or inputs, or of an
+//     entry other than r's, its words naming the first that differs; the read's entry is not held
+//     to the entry of the run r is read against, so a report behind that run that rule 8 takes
+//     is judged by the rest; the inputs of a task that implements are its JoinedInputs but the
+//     keys of what was read of them, attestation:, head: and read:, as
+//     record.StoredPlan.CompletionInputs leaves them out) and
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
 //     proves it).
 //     Else the evidence is one attestation of each input at r's entry and T's join attempt, from

@@ -622,11 +622,15 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
+	// The read's entry is held to the report's, which the route read it for, and not to the entry of
+	// the step's run: a report behind that entry, which the entry fence takes (behindClause: a verdict
+	// on the head the pull request stands at, of an entry no move back raised), is that run's report,
+	// and the read's place, join attempt, head and inputs are what say its proof holds now.
 	read := r.Read
 	proved := read.Head != ""
-	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry || read.Entry != r.Entry ||
+	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != r.Entry ||
 		read.Attempt != t.JoinAttempt || read.Head != r.Commit || !slices.Equal(read.Inputs, expected)) {
-		return nil, "ATTESTATION_STALE_READ", staleReadWords
+		return nil, "ATTESTATION_STALE_READ", staleReadWords(t, r, expected)
 	}
 	for _, in := range expected {
 		if r.Commit == "" || !(r.Commit == in.Head || t.JoinedHead == r.Commit && headOf(t.JoinedInputs, in.Key) == in.Head || proved) {

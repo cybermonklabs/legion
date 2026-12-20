@@ -1,6 +1,9 @@
 package workflow
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	noInputsWords            = "this step attests no implementation inputs. Nothing was recorded."
@@ -8,12 +11,43 @@ const (
 	failedNeedRejectionWords = "an approval cannot report failed implementation inputs; nothing was recorded"
 	attestationWaitingWords  = "This step waits for its inputs or its gate. Nothing was recorded."
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
-	staleReadWords           = "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
 	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {
 	return fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s. Nothing was recorded.", id, task)
+}
+
+// staleReadWords is the refusal of r, a report of t's step whose ancestry read is not of what the
+// step attests at r's commit (attestationOf), naming the first field of the read that differs: its
+// task, its step, its entry, held to r's, its join attempt, its head, held to r's commit, and else
+// the input heads it compared, held to expected.
+func staleReadWords(t Task, r Report, expected []Input) string {
+	read := r.Read
+	switch {
+	case read.Task != t.ID:
+		return fmt.Sprintf("the ancestry read is of task %s, and this completion is of task %s; nothing was recorded", read.Task, t.ID)
+	case read.Position != t.At:
+		return fmt.Sprintf("the ancestry read is of step %d of task %s, and the task stands at step %d; nothing was recorded", read.Position, t.ID, t.At)
+	case read.Entry != r.Entry:
+		return fmt.Sprintf("the ancestry read is of entry %d, and this completion is of entry %d; nothing was recorded", read.Entry, r.Entry)
+	case read.Attempt != t.JoinAttempt:
+		return fmt.Sprintf("the ancestry read is of join attempt %d of task %s, and its join is at attempt %d now; nothing was recorded",
+			read.Attempt, t.ID, t.JoinAttempt)
+	case read.Head != r.Commit:
+		return fmt.Sprintf("the ancestry read is of head %s, and this completion is at commit %s; nothing was recorded", read.Head, r.Commit)
+	}
+	return fmt.Sprintf("the ancestry read compared the input heads %s, and step %d of task %s attests %s now; nothing was recorded",
+		inputHeads(read.Inputs), t.At, t.ID, inputHeads(expected))
+}
+
+// inputHeads is inputs as a refusal names them: each input's key at its head, in their order.
+func inputHeads(inputs []Input) string {
+	named := make([]string, len(inputs))
+	for i, in := range inputs {
+		named[i] = in.Key + " at " + in.Head
+	}
+	return "[" + strings.Join(named, ", ") + "]"
 }
 
 func failedTasksRequiredWords(task string, inputs []string) string {

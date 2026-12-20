@@ -122,6 +122,7 @@ import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Witnesses.DraftLinked
 import Cores.Workflow.Faults.DraftJudged
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.Faults.StaleReadRunEntry
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
