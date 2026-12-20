@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,11 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // slotlessRoot records key as a root of a live tree of its own, standing in stands with the
@@ -29,22 +34,31 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 }
 
 // runStart finishes the oldest supervise start row of issue, as that row's lifecycle lane does
-// once it has delivered the task. A lane runs one row of an issue at a time, oldest first
-// (record.Store's outboxInOrder), so a reading of what the next start may do runs the start
-// before it first.
+// once it has delivered the task, and tells the workflow core the start reached its claim where the
+// row carries the core's owed effect, as the lane's delivery does (the daemon's owedDelivered): every
+// start of a step is the core's to owe, and an owe nothing reports delivered stays
+// owed, so the core answers a later start of the task at that place "already owed". A lane runs one
+// row of an issue at a time, oldest first (record.Store's outboxInOrder), so a reading of what the
+// next start may do runs the start before it first. The delivery takes the fact lock, as a fact's
+// writer's does, so its transaction is on a connection counted in facts (countedFixturePool,
+// pg.ClassFacts).
 func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		var id int64
-		if err := tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' order by id limit 1`, issue).Scan(&id); err != nil {
-			t.Fatalf("read the oldest start of %s: %v", issue, err)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		var id, owed int64
+		if err := tx.QueryRow(ctx, `select id, coalesce((payload->>'owedEffect')::bigint, 0) from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' order by id limit 1`, issue).Scan(&id, &owed); err != nil {
+			return fmt.Errorf("read the oldest start of %s: %w", issue, err)
 		}
 		if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
-			t.Fatalf("finish the start %d of %s: %v", id, issue, err)
+			return fmt.Errorf("finish the start %d of %s: %w", id, issue, err)
 		}
-	})
+		return engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: issue, OwedEffect: owed})
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // theOneStart is the one supervise start row issue holds, which every reading of a start below
