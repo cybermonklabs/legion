@@ -28,10 +28,10 @@ const responseThreshold = time.Duration(listenerwire.CatchupResponseThresholdDef
 
 // Two replicas each list, in their NATS Services $SRV.INFO answer, an endpoint on every subject a
 // catch-up endpoint takes requests on (catchuptest.EndpointSubjects: each verb of
-// listenerwire.AllCatchupVerbs under the session import, the daemon's trusted read and the
-// operator's replay), every endpoint in the one queue group both replicas share. The replicas are
-// started without catchuptest.Start's wait for each endpoint's interest, so a missing endpoint
-// fails here by its subject.
+// listenerwire.AllCatchupVerbs under the session import, the daemon's trusted read, the operator's
+// replay and Dispatch's removal), every endpoint in the one queue group both replicas share. The
+// replicas are started without catchuptest.Start's wait for each endpoint's interest, so a missing
+// endpoint fails here by its subject.
 func TestEveryCatchupEndpointIsListedInSRVInfo(t *testing.T) {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
@@ -111,9 +111,10 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-		ResponseThreshold: responseThreshold,
-		DaemonTokens:      []string{token},
-		SessionIDs:        []string{sid},
+		ResponseThreshold:  responseThreshold,
+		DaemonTokens:       []string{token},
+		SessionIDs:         []string{sid},
+		DispatchIdentities: []string{dispatchIdentity},
 	})
 	catchuptest.CreateStores(t, cluster)
 	catchuptest.Start(t, cluster)
@@ -184,6 +185,7 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	}
 	operator := cluster.Connect(t, 2, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	cases = append(cases, endpointCase{replay, operator, "CatchupReplayRequest", "CatchupReplayAnswer"})
+	cases = append(cases, endpointCase{dispatchEndpoint(t), cluster.Connect(t, 2, cluster.Dispatch(t, dispatchIdentity)), "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer"})
 
 	for _, c := range cases {
 		t.Run(c.subject, func(t *testing.T) {
@@ -264,28 +266,30 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 // decoders decodes a body as each catch-up wire type, by name, as listenerwire.CatchupVerbTypes
 // names the types.
 var decoders = map[string]func([]byte) error{
-	"CatchupTailRequest":       decodes[listenerwire.CatchupTailRequest],
-	"CatchupTailAnswer":        decodes[listenerwire.CatchupTailAnswer],
-	"CatchupCatchupRequest":    decodes[listenerwire.CatchupCatchupRequest],
-	"CatchupCatchupAnswer":     decodes[listenerwire.CatchupCatchupAnswer],
-	"CatchupInheritedRequest":  decodes[listenerwire.CatchupInheritedRequest],
-	"CatchupInheritedAnswer":   decodes[listenerwire.CatchupInheritedAnswer],
-	"CatchupRegisterRequest":   decodes[listenerwire.CatchupRegisterRequest],
-	"CatchupFollowRequest":     decodes[listenerwire.CatchupFollowRequest],
-	"CatchupUnfollowRequest":   decodes[listenerwire.CatchupUnfollowRequest],
-	"CatchupRetireRequest":     decodes[listenerwire.CatchupRetireRequest],
-	"CatchupDeadLetterRequest": decodes[listenerwire.CatchupDeadLetterRequest],
-	"CatchupDeadLetterAnswer":  decodes[listenerwire.CatchupDeadLetterAnswer],
-	"CatchupReserveRequest":    decodes[listenerwire.CatchupReserveRequest],
-	"CatchupReserveAnswer":     decodes[listenerwire.CatchupReserveAnswer],
-	"CatchupSettleRequest":     decodes[listenerwire.CatchupSettleRequest],
-	"CatchupSettleAnswer":      decodes[listenerwire.CatchupSettleAnswer],
-	"CatchupStoredReadRequest": decodes[listenerwire.CatchupStoredReadRequest],
-	"CatchupStoredReadAnswer":  decodes[listenerwire.CatchupStoredReadAnswer],
-	"CatchupDaemonReadRequest": decodes[listenerwire.CatchupDaemonReadRequest],
-	"CatchupDaemonReadAnswer":  decodes[listenerwire.CatchupDaemonReadAnswer],
-	"CatchupReplayRequest":     decodes[listenerwire.CatchupReplayRequest],
-	"CatchupReplayAnswer":      decodes[listenerwire.CatchupReplayAnswer],
+	"CatchupTailRequest":             decodes[listenerwire.CatchupTailRequest],
+	"CatchupTailAnswer":              decodes[listenerwire.CatchupTailAnswer],
+	"CatchupCatchupRequest":          decodes[listenerwire.CatchupCatchupRequest],
+	"CatchupCatchupAnswer":           decodes[listenerwire.CatchupCatchupAnswer],
+	"CatchupInheritedRequest":        decodes[listenerwire.CatchupInheritedRequest],
+	"CatchupInheritedAnswer":         decodes[listenerwire.CatchupInheritedAnswer],
+	"CatchupRegisterRequest":         decodes[listenerwire.CatchupRegisterRequest],
+	"CatchupFollowRequest":           decodes[listenerwire.CatchupFollowRequest],
+	"CatchupUnfollowRequest":         decodes[listenerwire.CatchupUnfollowRequest],
+	"CatchupRetireRequest":           decodes[listenerwire.CatchupRetireRequest],
+	"CatchupDeadLetterRequest":       decodes[listenerwire.CatchupDeadLetterRequest],
+	"CatchupDeadLetterAnswer":        decodes[listenerwire.CatchupDeadLetterAnswer],
+	"CatchupReserveRequest":          decodes[listenerwire.CatchupReserveRequest],
+	"CatchupReserveAnswer":           decodes[listenerwire.CatchupReserveAnswer],
+	"CatchupSettleRequest":           decodes[listenerwire.CatchupSettleRequest],
+	"CatchupSettleAnswer":            decodes[listenerwire.CatchupSettleAnswer],
+	"CatchupStoredReadRequest":       decodes[listenerwire.CatchupStoredReadRequest],
+	"CatchupStoredReadAnswer":        decodes[listenerwire.CatchupStoredReadAnswer],
+	"CatchupDaemonReadRequest":       decodes[listenerwire.CatchupDaemonReadRequest],
+	"CatchupDaemonReadAnswer":        decodes[listenerwire.CatchupDaemonReadAnswer],
+	"CatchupReplayRequest":           decodes[listenerwire.CatchupReplayRequest],
+	"CatchupReplayAnswer":            decodes[listenerwire.CatchupReplayAnswer],
+	"CatchupDispatchUnfollowRequest": decodes[listenerwire.CatchupDispatchUnfollowRequest],
+	"CatchupDispatchUnfollowAnswer":  decodes[listenerwire.CatchupDispatchUnfollowAnswer],
 }
 
 // decodes reports why raw does not decode as T, nil when it does.

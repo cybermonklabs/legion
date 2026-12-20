@@ -1193,12 +1193,15 @@ func TestARegistrationUnderAnIdentityNoRegistrationStreamNamesIsAnsweredUnavaila
 // resolver gives unknown, in the fourth unknown history of (24h): a test-written registration whose
 // confirmation names its own record as its birth pair and witness, whose records then expire, and a
 // restore of ENVOY_NOTIFICATIONS from an archive of an earlier identity, whose recorded restores
-// reach neither pair; the new epoch's source then lands the head again. It returns the head's
-// revision.
-func unknownRegistration(t *testing.T, r *rig, c *contextClient) uint64 {
+// reach neither pair; the new epoch's source then lands the head again. The head follows follows. It
+// returns the head's revision.
+func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...string) uint64 {
 	t.Helper()
 	_, revision, seq := unconfirmedRegistration(t, r, c)
 	v := *r.writer.Head(c.sid, c.ctx).Value
+	if len(follows) != 0 {
+		v.Follows = slices.Sorted(slices.Values(topicDigests(t, follows)))
+	}
 	v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
 	stream := r.writer.RegistrationStream()
 	v.Registration.Seq, v.Registration.Stream = new(seq), stream
