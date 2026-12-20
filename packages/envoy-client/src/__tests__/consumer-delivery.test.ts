@@ -1460,6 +1460,36 @@ describe("frames already written", () => {
 });
 
 describe("follow filter", () => {
+  test("a repository wildcard does not follow an Event Streams event", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.*.stream.7.>",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.stream.8.merge_conflict",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.stream.7.merge_conflict",
+        reply: "_INBOX.followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 3,
+        subject: "notifications.github.acme.widgets.pr.8",
+        reply: "_INBOX.pull-request",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2, 3]);
+  });
   test("a repository wildcard does not follow an unrelated CI copy", () => {
     const { delivery, handed, replies } = setup();
     delivery.setFollowed([
