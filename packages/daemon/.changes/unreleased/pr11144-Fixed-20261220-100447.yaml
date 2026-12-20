@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A maintainer's request for changes on the review of a task whose own pull request already merged
+    as the issue's work no longer sends the task or its inputs back, or leaves the task waiting for an
+    attestation that no report can end, on any plan. The request returns nothing, and the task's
+    reviewer is told once that the failure is main's, in the same words the workflow core uses.
+time: 2026-12-20T10:04:47Z
+custom:
+    Issue: pr11144
