@@ -74,6 +74,23 @@ describe("a provider's own refusal text", () => {
     ).toEqual({ kind: "content-filter", category: "PROHIBITED" });
   });
 
+  test("Google's blocked text keeps Google's reason even when its detail names cyber_policy", () => {
+    // The Google adapter appends the provider's own detail to its blocked text
+    // (`google-shared.ts:809-815` at the pinned tag), so only the reason Google names classes it.
+    expect(
+      classifyProviderTurn(
+        errorTurn("Request blocked by Google (SAFETY): flagged for possible cybersecurity risk")
+      )
+    ).toEqual({ kind: "content-filter", category: "SAFETY" });
+    expect(
+      classifyProviderTurn(errorTurn("Generation failed with finish reason: SAFETY (cyber_policy)"))
+    ).toEqual({ kind: "content-filter", category: "SAFETY" });
+    // A finish reason outside the filter set is Google's text and no filter, whatever it names.
+    expect(
+      classifyProviderTurn(errorTurn("Generation failed with finish reason: OTHER (cyber_policy)"))
+    ).toEqual({ kind: "provider-error" });
+  });
+
   test("Amazon Bedrock's filters and guardrails are a content filter", () => {
     expect(
       classifyProviderTurn(
@@ -99,15 +116,17 @@ const CYBER_POLICY_REFUSAL =
 const CYBER_POLICY_HOLD =
   "OpenAI refused content of this session (cyber_policy); no request goes to openai/gpt-6.2-sol or another OpenAI route until the root session's next input from outside it.";
 const CYBER_POLICY: ProviderTurnOutcome = { kind: "content-filter", category: "cyber_policy" };
-/** The error the pinned build's refusal guard gives a call it skips after a refusal
- * (`refusalScopeMessage`, `packages/coding-agent/src/session/refusal-scope.ts:90-95` at
- * v18.18.6-sami.20261215-204018). */
+/** The error the refusal guard of builds `v18.18.6-sami.20261215-204018` to `…20261218-162745`
+ * gave a call it skipped after a refusal (`refusalScopeMessage`,
+ * `packages/coding-agent/src/session/refusal-scope.ts:90-95` at v18.18.6-sami.20261215-204018);
+ * the pinned build has no such guard, and its refusal walk skips a route without a call. */
 const CYBER_POLICY_SKIP =
   "OpenAI refused this operation's content (cyber_policy); it is not sent to openai/gpt-6.2-sol or another OpenAI route.";
 
 describe("OpenAI's cyber_policy texts", () => {
   test("OpenAI's cyber_policy refusal is a content filter", () => {
-    // `finalize` may add the code after the text (`packages/ai/src/error/finalize.ts:88-92`).
+    // `finalize` may add the code after the text (`packages/ai/src/error/finalize.ts:98-102` at
+    // the pinned tag).
     for (const text of [CYBER_POLICY_REFUSAL, `${CYBER_POLICY_REFUSAL} (code=cyber_policy)`]) {
       expect(classifyProviderTurn(errorTurn(text))).toEqual(CYBER_POLICY);
       expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
@@ -134,7 +153,7 @@ describe("OpenAI's cyber_policy texts", () => {
     expect(classifyProviderError(CYBER_POLICY_HOLD)).toEqual(CYBER_POLICY);
   });
 
-  test("the pinned build's refusal guard text is a content filter, wrapped or not", () => {
+  test("an older build's refusal guard text is a content filter, wrapped or not", () => {
     for (const text of [CYBER_POLICY_SKIP, `Request failed: ${CYBER_POLICY_SKIP}`]) {
       expect(classifyProviderTurn(errorTurn(text))).toEqual(CYBER_POLICY);
       expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
@@ -149,6 +168,52 @@ describe("OpenAI's cyber_policy texts", () => {
       "CYBER_POLICY",
     ]) {
       expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
+  });
+});
+
+/** The error of a call the host's cooldown guard held, its cause naming the refusal the route
+ * cools for (`modelCooldownHoldMessage`,
+ * `packages/coding-agent/src/session/model-cooldown-guard.ts:5-10` at the pinned tag). */
+function cooldownHold(cause: string): string {
+  return `The route is cooling; no request goes to openai/gpt-6.2-sol until 2026-12-19T17:00:00.000Z (${cause}).`;
+}
+
+/** A turn a model-call guard of the host held: the host sent no request, so no provider ended it
+ * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1605-1613` at the pinned
+ * tag). */
+function heldTurn(errorMessage: string): unknown {
+  return { role: "assistant", stopReason: "error", errorMessage, heldByModelCallGuard: true };
+}
+
+describe("a reply a model-call guard of the host held", () => {
+  test("is a provider error whatever filter its reason names", () => {
+    for (const text of [
+      cooldownHold(CYBER_POLICY_REFUSAL),
+      cooldownHold(`${CYBER_POLICY_REFUSAL} (code=cyber_policy)`),
+      cooldownHold("Refusal (csam): no"),
+      CYBER_POLICY_REFUSAL,
+      "Refusal (csam): no",
+      "Provider finish_reason: content_filter",
+    ]) {
+      expect(classifyProviderTurn(heldTurn(text))).toEqual({ kind: "provider-error" });
+    }
+  });
+
+  test("the same reply with no mark of the guard is the filter its text names", () => {
+    // The control: the mark, not the text, is what reads the reply as held.
+    expect(classifyProviderTurn(errorTurn(cooldownHold(CYBER_POLICY_REFUSAL)))).toEqual(
+      CYBER_POLICY
+    );
+    for (const held of [false, "true", 1]) {
+      expect(
+        classifyProviderTurn({
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: CYBER_POLICY_REFUSAL,
+          heldByModelCallGuard: held,
+        })
+      ).toEqual(CYBER_POLICY);
     }
   });
 });

@@ -78,7 +78,8 @@ var goldenStates = []goldenState{
 // testdata/bucket-golden.json: one record in each state (open and due with no next_attempt_at, in
 // backoff with a next_attempt_at, claimed in_flight, delivered, expired, and a first claim undone
 // at a rate limit), the index entry each record names, the open records' and the undone claim's,
-// the cursor marked indexed and the back-fill marker. Each key is compared exactly, and each value
+// the cursor marked indexed with the attempt it judged, the back-fill marker, and the listing
+// progress of a sweep a rate limit stopped. Each key is compared exactly, and each value
 // as JSON with its members in any order, so a change of a member's name, type or default, or of
 // the key layout, fails here until the same change rewrites the golden: rewriteBucketGolden.
 //
@@ -141,16 +142,18 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	}
 
 	// 10:01:40. The open delivery's claim, made at 10:00:30, is void; the claimed delivery's, made
-	// at 10:00:50, still stands. The sweep claims the open delivery again, GitHub rate-limits the
-	// request, and the sweep puts the record back as it was before this claim.
+	// at 10:00:50, still stands. The listing ends 30 seconds below the claimed delivery's attempt,
+	// the newest the sweep at 10:01:00 judged, so the open delivery comes from its index entry, due
+	// at its void claim's end, after the listing. The sweep claims it again, GitHub rate-limits the
+	// request, and the sweep puts the record back as it was before this claim. It had finished its
+	// listing of the newest attempts, so it keeps that listing's progress, from its own start and
+	// with the newest attempt it judged, the claimed delivery's, and writes no cursor.
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(redeliver.Options{}), map[string]redeliver.Outcome{
-		goldenOpenGUID:      redeliver.RateLimited,
-		goldenBackoffGUID:   redeliver.Waiting,
-		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
-		goldenDeliveredGUID: redeliver.Closed,
-		goldenExpiredGUID:   redeliver.Closed,
+		goldenOpenGUID:    redeliver.RateLimited,
+		goldenBackoffGUID: redeliver.Waiting,
+		goldenClaimedGUID: redeliver.ClaimedElsewhere,
 	})
 
 	// 10:01:50. A delivery fails that the bucket holds no record of. Its attempt is the newest

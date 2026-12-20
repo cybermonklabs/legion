@@ -1901,8 +1901,9 @@ describe("collect and resolve with local readers", () => {
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const stalled = new Set<string>();
+    // A stalled route answers only once the run is over, so only a reader with a deadline gets
+    // past it.
     const release = Promise.withResolvers<void>();
-    let stallGuard: NodeJS.Timeout | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1910,9 +1911,6 @@ describe("collect and resolve with local readers", () => {
         const { pathname } = new URL(request.url);
         if (options.stall?.includes(pathname)) {
           stalled.add(pathname);
-          // Give a reader without a deadline a late answer so the test fails on the record
-          // it wrote, rather than hanging until Bun kills the test.
-          stallGuard ??= setTimeout(release.resolve, 750);
           await release.promise;
         }
         switch (pathname) {
@@ -1979,7 +1977,9 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect({
+        // A reader without a deadline holds the run at a stalled route: the wait ends at the row's
+        // deadline and fails naming that read, rather than when Bun kills the test.
+        const running = collect({
           dispatchUrl: server.url.origin,
           token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
@@ -1994,6 +1994,7 @@ describe("collect and resolve with local readers", () => {
           reasons: "all",
           out,
         });
+        await settled("collect, whose reads of stalled routes end at its own deadline", running);
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {
@@ -2003,7 +2004,6 @@ describe("collect and resolve with local readers", () => {
         await run(next.runAt);
       }
     } finally {
-      clearTimeout(stallGuard);
       release.resolve();
       setSystemTime();
       restore();

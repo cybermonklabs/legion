@@ -1,6 +1,7 @@
-import { hashKey, type MutationKey, useMutation, useMutationState } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
@@ -102,7 +103,7 @@ export function useComposerSend(
     retry: false,
   });
   const held = useHeldSend(key, composeAddress);
-  const preparingFocus = useMutationState({
+  const preparingFocus = useKeyedMutationState({
     filters: { mutationKey: preparationKey, status: "pending" },
     select: (mutation) => (mutation.state.variables as PreparingSend | undefined)?.focus,
   }).at(-1);

@@ -121,6 +121,9 @@ type identities struct {
 	// below refs/heads/ write their project's results and nothing else.
 	results  []github.ResultEntry
 	machines []google.GoogleEntry
+	// personPods is the broker's decision of whom a person's pod acts for, as cipherd hands it to
+	// the kubernetes provider (identity.Shared.PersonPods), none but where a test gives one.
+	personPods identity.PersonPods
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -136,7 +139,7 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads}
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods}
 	switch {
 	case id.clusters != nil:
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}

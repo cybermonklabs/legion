@@ -16,9 +16,10 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 			"from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the " +
 			"ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). " +
 			"A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on " +
-			"is the person's act, recorded as the person the credential acts for. Answers the ask as GET " +
-			"/api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 " +
-			"ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
+			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
+			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
+			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
+			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
 		Handler:  s.editAskV2,
 		Resource: "asks", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
@@ -33,6 +34,7 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
+			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
 		DecisionBlockExempt: askEditExemption,
 	}
