@@ -12,9 +12,8 @@ body: |-
   launcher `--workspace`, and every role's `LEGION_WORKSPACE` is
   `/vws/workspaces/<owner>/<repo>/<issue>`. A change of the block applies to each issue's next pod:
   a role started in a live pod is told the workspace that pod was built with. A pod volume named
-  `vws`, `vws-disk` or `git-cache-client`, or a pod mount at `/vws`, is now refused. Daemon API
-  contract entry 20261219182905 (`virtual-workspace-pod`). The `vws` sidecar's
-  `--cache-token-file` follows its
+  `vws` or `vws-disk`, or a pod mount at `/vws`, is now refused. Daemon API contract entry
+  20261219182905 (`virtual-workspace-pod`). The `vws` sidecar's `--cache-token-file` follows its
   `--cache-store` as `vwsd` routes it: a `git+https://` store, or an `https://` one with a path,
   is the git cache, which checks a GitHub token by HTTP Basic, so the sidecar reads
   `LEGION_PROVISION_TOKEN`, the pod's rotated GitHub lease; an `https://` store with no path is
@@ -27,12 +26,17 @@ body: |-
   branch's commits fetched from the cache with no tree and no blob (`git merge-base
   --independent`), and a checkout instead fetches the default branch from the cache (step
   `git-cache-fetch`) before the delta from GitHub. The address must end in the repository
-  `--repo` names. On a git cache the sidecar's `--cache-ca-file` and workspace-init's
-  `LEGION_REPOSITORY_CACHE_CA_FILE` are `ca.crt` of the namespace's `git-cache-client`
-  ConfigMap, which the git cache's deploy writes, projected read-only at
-  `/var/run/legion/git-cache-client`; a repository cache's pod mounts no such volume and keeps
-  the provisioning Secret's `LEGION_REPOSITORY_CACHE_CA`. A checkout pod's own clone from a
-  git cache is INFRA-4651 design step 6, owned by the Legion engine architect, and not this
-  change: `provision` without `--virtual` still refuses a `git+https://` address. When the git
+  `--repo` names. A pod on a git cache makes and waits for no repository cache: its provisioning
+  Secret holds the lease and, under `LEGION_REPOSITORY_CACHE_CA`, `ca.crt` of the
+  `git-cache-client` ConfigMap in the runtime's namespace, which the git cache's deploy writes,
+  and no repository cache bearer. The launch reads that ConfigMap and fails, before it writes
+  anything and naming the ConfigMap, where the ConfigMap is missing or its `ca.crt` is not one
+  PEM CA certificate; the minute refresh copies it again, so a change of the ConfigMap reaches
+  each such pod, and a ConfigMap it cannot read leaves the CA the Secret holds. The daemon's Role
+  needs `get` on that ConfigMap. Every pod's `vws` sidecar and workspace-init read the CA from
+  the same Secret path, so the sidecar has the same two mounts for either cache. A checkout
+  pod's own clone from a git cache is INFRA-4651 design step 6, owned by the Legion engine
+  architect, and not this change: `provision` without `--virtual` still refuses a
+  `git+https://` address. When the git
   cache serves Legion's repositories and the repository cache is deleted (INFRA-4651 design step
   8), that cutover's cleanup removes the repository cache's branch.

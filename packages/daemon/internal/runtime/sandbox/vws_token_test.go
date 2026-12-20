@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -69,21 +70,35 @@ func TestVwsTokenFileFollowsTheStore(t *testing.T) {
 	}
 }
 
-// The CA the vws sidecar and workspace-init trust follows the store by the same rule: a git
-// cache's certificate chains to ca.crt of the namespace's git-cache-client ConfigMap, which the
-// pod projects for those two containers alone, and no container of such a pod names the
-// provisioning Secret's LEGION_REPOSITORY_CACHE_CA file; the repository cache's pod names that
-// file in both containers and mounts no git-cache-client at all, so its render is as before
+// The vws sidecar and workspace-init trust the CA file of the provisioning Secret for either store,
+// which holds the CA of the cache the pod reads (issuePod.provision), so a git cache's pod differs
+// from the repository cache's in no mount: its vws sidecar's mounts are the repository cache pod's
+// exactly, the shared vws volume and the provisioning Secret, and no pod mounts a ConfigMap. Its
+// provisioning volume projects the token and the CA and no repository cache bearer, which its
+// Secret does not hold; the repository cache's pod projects all three, as before
 // (root-microvm-virtual.json).
-func TestTheCacheCAFollowsTheStore(t *testing.T) {
+func TestTheCacheCAIsTheProvisioningSecretsForEitherStore(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
-	k1CA, gitCA := ProvisionDir+"/"+cacheCAKey, gitCacheClientDir+"/"+gitCacheCAKey
+	k1 := launchOf(t, r, rootSpec(t))
+	vwsMounts := func(pod corev1.PodSpec) []corev1.VolumeMount {
+		for _, container := range pod.InitContainers {
+			if container.Name == vwsContainer {
+				return container.VolumeMounts
+			}
+		}
+		return nil
+	}
+	want := vwsMounts(r.podTemplate(k1).Spec)
+	if len(want) != 2 {
+		t.Fatalf("the repository cache pod's vws mounts are %v, want two", want)
+	}
+	ca := ProvisionDir + "/" + cacheCAKey
 	for _, tc := range []struct {
 		store string
 		git   bool
 	}{
-		{launchOf(t, r, rootSpec(t)).cacheURL, false},
+		{k1.cacheURL, false},
 		{"https://legion-cache.legion.svc.cluster.local:8443/", false},
 		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
 		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
@@ -92,50 +107,35 @@ func TestTheCacheCAFollowsTheStore(t *testing.T) {
 		l := launchOf(t, r, rootSpec(t))
 		l.cacheURL = tc.store
 		pod := r.podTemplate(l).Spec
-		want, never := k1CA, gitCA
-		if tc.git {
-			want, never = gitCA, k1CA
-		}
 		var sidecarCA, initCA string
-		mounted := map[string]bool{}
-		for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
-			for _, word := range slices.Concat(container.Command, container.Args) {
-				if strings.Contains(word, never) {
-					t.Errorf("store %s: container %s runs %q, which names %s", tc.store, container.Name, container.Command, never)
-				}
+		for _, container := range pod.InitContainers {
+			if i := slices.Index(container.Command, "--cache-ca-file"); container.Name == vwsContainer && i >= 0 && i+1 < len(container.Command) {
+				sidecarCA = container.Command[i+1]
 			}
 			for _, e := range container.Env {
-				if strings.Contains(e.Value, never) {
-					t.Errorf("store %s: container %s is told %s=%s", tc.store, container.Name, e.Name, e.Value)
-				}
 				if container.Name == initContainer && e.Name == "LEGION_REPOSITORY_CACHE_CA_FILE" {
 					initCA = e.Value
 				}
 			}
-			if i := slices.Index(container.Command, "--cache-ca-file"); container.Name == vwsContainer && i >= 0 && i+1 < len(container.Command) {
-				sidecarCA = container.Command[i+1]
+		}
+		if sidecarCA != ca || initCA != ca {
+			t.Errorf("store %s: vws trusts %q and workspace-init %q, want %s", tc.store, sidecarCA, initCA, ca)
+		}
+		if got := vwsMounts(pod); !reflect.DeepEqual(got, want) {
+			t.Errorf("store %s: vws mounts %v, want the repository cache pod's %v", tc.store, got, want)
+		}
+		var items []corev1.KeyToPath
+		for _, volume := range pod.Volumes {
+			if volume.ConfigMap != nil {
+				t.Errorf("store %s: the pod mounts the ConfigMap %s as %s", tc.store, volume.ConfigMap.Name, volume.Name)
 			}
-			for _, mount := range container.VolumeMounts {
-				if mount.Name == gitCacheClientVolume {
-					mounted[container.Name] = mount.MountPath == gitCacheClientDir && mount.ReadOnly
-				}
+			if volume.Name == provisionVolume && volume.Secret != nil {
+				items = volume.Secret.Items
 			}
 		}
-		if sidecarCA != want || initCA != want {
-			t.Errorf("store %s: vws trusts %q and workspace-init %q, want %s", tc.store, sidecarCA, initCA, want)
-		}
-		projected := slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool {
-			return v.Name == gitCacheClientVolume && v.ConfigMap != nil && v.ConfigMap.Name == gitCacheClientConfigMap &&
-				slices.Equal(v.ConfigMap.Items, []corev1.KeyToPath{{Key: gitCacheCAKey, Path: gitCacheCAKey}})
-		})
-		named := slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool {
-			return v.Name == gitCacheClientVolume || v.ConfigMap != nil && v.ConfigMap.Name == gitCacheClientConfigMap
-		})
-		switch {
-		case tc.git && (!projected || !mounted[vwsContainer] || !mounted[initContainer] || len(mounted) != 2):
-			t.Errorf("store %s: the pod projects git-cache-client's ca.crt: %v, mounted read-only at %s in %v, want in vws and workspace-init alone", tc.store, projected, gitCacheClientDir, mounted)
-		case !tc.git && (named || len(mounted) != 0):
-			t.Errorf("store %s: the repository cache's pod names the git-cache-client ConfigMap (%v) or mounts it in %v", tc.store, named, mounted)
+		bearer := slices.Contains(items, corev1.KeyToPath{Key: cacheTokenKey, Path: cacheTokenKey})
+		if !slices.Contains(items, corev1.KeyToPath{Key: cacheCAKey, Path: cacheCAKey}) || bearer == tc.git {
+			t.Errorf("store %s: the provisioning volume projects %v, want the CA, and the bearer for the repository cache alone", tc.store, items)
 		}
 	}
 }

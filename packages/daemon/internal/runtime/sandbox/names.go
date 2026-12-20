@@ -425,14 +425,12 @@ const (
 
 // The git cache's client object in the pod's namespace (INFRA-4651, lattice's gitcache/deploy,
 // readerclient.go): the ConfigMap git-cache-client, whose ca.crt is the CA the git cache's
-// certificate chains to. A pod whose cache is a git cache (stockgit.IsGitServer) projects that
-// key at gitCacheClientDir for its vws sidecar and its workspace-init (cacheCAFile); a pod of the
-// repository cache mounts none of it.
+// certificate chains to. The runtime copies that CA into the provisioning Secret of each issue pod
+// whose cache is a git cache (stockgit.IsGitServer), under cacheCAKey, where a pod of the
+// repository cache holds that cache's CA (gitCacheCA): at its launch and on each refresh.
 const (
-	gitCacheClientVolume    = "git-cache-client"
 	gitCacheClientConfigMap = "git-cache-client"
 	gitCacheCAKey           = "ca.crt"
-	gitCacheClientDir       = launcher.FixedRoot + "/git-cache-client"
 )
 
 // volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names

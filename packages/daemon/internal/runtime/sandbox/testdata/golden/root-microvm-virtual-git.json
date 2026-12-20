@@ -258,7 +258,7 @@
               "--cache-store",
               "git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke",
               "--cache-ca-file",
-              "/var/run/legion/git-cache-client/ca.crt",
+              "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA",
               "--cache-token-file",
               "/var/run/legion/provision/LEGION_PROVISION_TOKEN",
               "--repo",
@@ -312,11 +312,6 @@
                 "mountPath": "/var/run/legion/provision",
                 "name": "provision",
                 "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/git-cache-client",
-                "name": "git-cache-client",
-                "readOnly": true
               }
             ]
           },
@@ -356,7 +351,7 @@
               },
               {
                 "name": "LEGION_REPOSITORY_CACHE_CA_FILE",
-                "value": "/var/run/legion/git-cache-client/ca.crt"
+                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA"
               },
               {
                 "name": "XDG_CONFIG_HOME",
@@ -417,11 +412,6 @@
               {
                 "mountPath": "/home/legion/.config",
                 "name": "config"
-              },
-              {
-                "mountPath": "/var/run/legion/git-cache-client",
-                "name": "git-cache-client",
-                "readOnly": true
               },
               {
                 "mountPath": "/vws",
@@ -487,10 +477,6 @@
                   "path": "LEGION_PROVISION_TOKEN"
                 },
                 {
-                  "key": "LEGION_REPOSITORY_CACHE_TOKEN",
-                  "path": "LEGION_REPOSITORY_CACHE_TOKEN"
-                },
-                {
                   "key": "LEGION_REPOSITORY_CACHE_CA",
                   "path": "LEGION_REPOSITORY_CACHE_CA"
                 }
@@ -503,19 +489,6 @@
               "medium": "Memory"
             },
             "name": "tmp"
-          },
-          {
-            "configMap": {
-              "defaultMode": 292,
-              "items": [
-                {
-                  "key": "ca.crt",
-                  "path": "ca.crt"
-                }
-              ],
-              "name": "git-cache-client"
-            },
-            "name": "git-cache-client"
           },
           {
             "ephemeral": {
