@@ -52,18 +52,21 @@ type Run struct {
 // then holds every fact the selection reads of it. Attempt 0 is 1, Event "" is pull_request, Path ""
 // is .github/workflows/ci.yaml, RunID 0 is the suite's id plus one. Attempt k starts at Starts[k-1]
 // where Starts gives it, else StartedAt (zero: the Writer's clock) plus k-1 minutes. Where Attempt
-// is above 1, the record counts only the runs placed in it (Place).
+// is above 1, the record counts only the runs placed in it (Place). NoWorkflowRun writes a GitHub
+// Actions suite's completion alone, with no workflow_run delivery, so the record holds the gap of a
+// suite with no workflow run (cievents.GapNoWorkflowRun).
 type Suite struct {
-	Repo, SHA   string
-	ID          int64
-	AppID       int64
-	AppSlug     string
-	Count       int
-	RunID       int64
-	Attempt     int
-	Path, Event string
-	StartedAt   time.Time
-	Starts      []time.Time
+	Repo, SHA     string
+	ID            int64
+	AppID         int64
+	AppSlug       string
+	Count         int
+	RunID         int64
+	Attempt       int
+	Path, Event   string
+	StartedAt     time.Time
+	Starts        []time.Time
+	NoWorkflowRun bool
 }
 
 // Writer writes deliveries into pool's record, each at the next stream sequence.
@@ -131,7 +134,7 @@ func (w *Writer) Suite(s Suite) {
 	}
 	newest := startOf(attempts)
 	var raws []cievents.Raw
-	if app == GitHubActionsApp {
+	if app == GitHubActionsApp && !s.NoWorkflowRun {
 		run, path, event := s.RunID, s.Path, s.Event
 		if run == 0 {
 			run = s.ID + 1

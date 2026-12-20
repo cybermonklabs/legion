@@ -10,15 +10,17 @@
 // case group ci-results-from-record.
 //
 // Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
-// listener is the real envoy-listener this checkout builds, with its GitHub webhook route on and
-// its CI record in the broker's bucket envoy_ci_state; Dispatch is the real envoy-dispatch, on a
-// database of its own, with its events on the run's broker, its delivery intake, its CI record
-// watch and its CI reconcile pass running, and a GitHub App of the run's own whose every call goes
-// to the stand-in; and the daemon is the whole daemon (run, through startDaemonLogging), consuming
-// Dispatch's events off the broker, over the fake runtime, which launches no agent. A case drives
-// GitHub's side alone: it posts each pull_request and check_run delivery to the listener's
-// /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds of each
-// head, which only a read of GitHub by a process of the run can learn.
+// listener is the real envoy-listener this checkout builds, with its GitHub webhook route on, its
+// CI record in the broker's bucket envoy_ci_state and its copies of each CI delivery on GitHub's
+// lane; Dispatch is the real envoy-dispatch, on a database of its own, with its events on the
+// run's broker, its delivery intake, its CI-lane intake and its delivery reconcile, whose CI repair
+// step reads from GitHub what Dispatch's CI record is owed, running, and a GitHub App of the run's
+// own whose every call goes to the stand-in; and the daemon is the whole
+// daemon (run, through startDaemonLogging), consuming Dispatch's events off the broker, over the
+// fake runtime, which launches no agent. A case drives GitHub's side alone: it posts each
+// pull_request, check_run, check_suite and workflow_run delivery to the listener's /webhook/github,
+// signed as GitHub signs one, and tells the stand-in what GitHub holds of each head, which only a
+// read of GitHub by a process of the run can learn.
 //
 // What the rig seeds is what every whole-daemon proof seeds: the project, its default repository
 // and each case's issues are made through Dispatch's own routes, as a person makes them, and the
@@ -40,6 +42,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -73,10 +76,22 @@ const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 // leaves the bucket this long after its last write.
 const statesRecordLifetime = 3 * time.Minute
 
-// statesReconcileInterval is how often the run's Dispatch runs its CI reconcile pass, which is the
-// pass's own bound too (DISPATCH_TEST_CI_RECONCILE_INTERVAL, with its first pass at its start,
-// DISPATCH_TEST_CI_RECONCILE_AT_START): a deployment runs it every five minutes.
-const statesReconcileInterval = 10 * time.Second
+// statesReconcileInterval is how often the run's Dispatch runs its delivery reconcile pass, whose
+// CI repair step reads each object Dispatch's CI record is owed
+// (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, with its first pass at its start,
+// DISPATCH_TEST_RECONCILE_AT_START), and its CI reconcile pass, which writes nothing this proof
+// reads (DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START): a deployment
+// runs each every five minutes.
+const statesReconcileInterval = 5 * time.Second
+
+// statesOverdueAfter is each wait of the run's CI repair (DISPATCH_TEST_CI_OVERDUE_AFTER): the quiet
+// a head keeps before the quiet-head read, and the grace after a later event proves an object owed,
+// where a deployment waits ten minutes and two.
+const statesOverdueAfter = 2 * time.Second
+
+// statesBackfillReading is the busiest steady hour of liveRepo's installation the rig's backfill
+// gives (--steady-hour): none, so its allowance is 40 % of the stand-in's limit.
+const statesBackfillReading = "acme=0"
 
 // statesCase is one case of the proof: its name, which CHECK_STATES_E2E_CASES names it by, the
 // issues it files, and its body.
@@ -89,7 +104,6 @@ type statesCase struct {
 // statesCaseOrder is every case, in the order a run makes them.
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
-	{name: statesMergedHeadGroup, run: (*statesProof).mergedHeadCI},
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
@@ -135,8 +149,6 @@ type statesProof struct {
 	// current is the row being made, and failed every row that failed.
 	current string
 	failed  []string
-	// dispatchStarted is when a row last started Dispatch again, zero before one does.
-	dispatchStarted time.Time
 }
 
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
@@ -221,11 +233,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	}
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
-	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
-	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
-	// repository, which teaches it, at its first pass after the project exists.
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.seed()
 
 	rt := fake.NewRuntime()
@@ -237,17 +244,23 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	o.githubAPI = r.github.url
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
-	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
-		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
+	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
+	// the pass's, or the stand-in would take it for state settlement's (statesGitHub.makerLocked).
+	r.github.awaitReconcileToken(time.Time{}, statesWait)
+	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
+	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile and CI reconcile pass every %s, CI repair waits of %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
+		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, statesOverdueAfter, r.github.url, r.cfg.DispatchURL)
 	return r
 }
 
 // startStatesDispatch starts the run's Dispatch from root's packages/envoy on a database of its own,
-// with its events published on natsURL, the run's broker, where the listener's envelopes reach its
-// delivery intake and the daemon consumes its events; with a GitHub App of the run's own whose
-// calls go to github; and with its CI reconcile pass at its start and every
-// statesReconcileInterval. Its log goes to dispatch.log in evidence when evidence names a
-// directory.
+// with its events published on natsURL, the run's broker, where the listener's envelopes and CI
+// copies reach its intakes and the daemon consumes its events; with a GitHub App of the run's own
+// whose calls go to github; and with its delivery reconcile, and so its CI repair step, and its CI
+// reconcile pass at their start and every statesReconcileInterval, the repair's waits
+// statesOverdueAfter. Each setting only shortens a deployment's interval or wait, or runs a first
+// pass at the start; no setting touches the settler or the intakes. Its log goes to dispatch.log in
+// evidence when evidence names a directory.
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
@@ -255,13 +268,42 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *
 	}
 	options := scratchDispatchOptions{root: root, natsURL: natsURL, github: github, binary: os.Getenv(statesDispatchBinEnv), env: []string{
 		"DISPATCH_TEST_HOOKS=1",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
+		"DISPATCH_TEST_RECONCILE_AT_START=1",
 		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
+		"DISPATCH_TEST_CI_OVERDUE_AFTER=" + statesOverdueAfter.String(),
 	}}
 	if evidence != "" {
 		options.log = evidenceFile(t, filepath.Join(evidence, "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// backfill runs `envoy-dispatch ci-backfill --steady-hour acme=0` once, as an operator runs it beside
+// the run's Dispatch: the server's own binary, in its directory, with its database, its broker, its
+// App and its GitHub, and nothing else of the driver's environment named DISPATCH_, ENVOY_ or NATS_,
+// as the server is started. It answers the run's output, and ends the row at assertion where the
+// run does not end 0 within twice statesWait.
+func (r *statesProof) backfill(assertion string) string {
+	r.t.Helper()
+	d := r.dispatch.scratchDispatch
+	ctx, cancel := context.WithTimeout(r.t.Context(), 2*statesWait)
+	defer cancel()
+	command := exec.CommandContext(ctx, d.binary, "ci-backfill", "--steady-hour", statesBackfillReading)
+	command.Dir = d.dir
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	command.Env = append(command.Env, "DATABASE_URL="+d.database, "NATS_URLS="+d.natsURL, "HOME="+d.home)
+	command.Env = append(command.Env, d.env...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
+	}
+	return string(output)
 }
 
 // setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and files

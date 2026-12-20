@@ -3,14 +3,15 @@
 # listener this checkout builds, with its GitHub webhook route, its CI record in the broker's
 # bucket envoy_ci_state, and the GitHub lane's CI copies on (ENVOY_GITHUB_CI_COPIES); the real
 # envoy-dispatch, on a database of its own, with its events on the run's broker, its delivery
-# intake, its CI intake (which reads those copies through its durable dispatch-ci), its CI record
-# watch, its check states settler and its CI
-# reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
-# Dispatch's events off the broker over the fake runtime and launches no agent. A case drives
-# GitHub's side alone: each pull_request and check_run delivery is posted to the listener's
-# /webhook/github, signed as GitHub signs one, and what GitHub holds of each head is told to the
-# run's stand-in of GitHub's REST API, which the listener is given no address of, and which Dispatch
-# and the daemon call for every read of GitHub they make. The driver is
+# intake, its CI intake (which reads those copies through its durable dispatch-ci into Dispatch's
+# CI record), its check states settler and its delivery reconcile, whose CI repair step reads from
+# GitHub what that record is owed, running, and a GitHub App of the run's own; and the whole
+# daemon, which consumes Dispatch's events off the broker over the fake runtime and launches no
+# agent. A case drives GitHub's side alone: each pull_request, check_run, check_suite and
+# workflow_run delivery is posted to the listener's /webhook/github, signed as GitHub signs one, and
+# what GitHub holds of each head is told to the run's stand-in of GitHub's REST API, which the
+# listener is given no address of, and which Dispatch, its backfill and the daemon call for every
+# read of GitHub they make. The driver is
 # packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
 # files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
 # check_states_live_ci_results_test.go say each row and each assertion.
@@ -21,18 +22,23 @@
 #   - ci-results-from-record: a group of five rows, which always runs whole, each on an issue of its
 #     own whose Verification document holds k3, a before_merge check whose ci_check names the CI job
 #     acme-unit, in this order:
-#       before-start: a terminal success the listener recorded while Dispatch was stopped, and whose
-#         settlement never reached the bus (the listener was killed before its summary loop
-#         settled it), is published yes by Dispatch's first settle after its start;
-#       record-only: a terminal success in the record publishes yes;
-#       late-terminal: a run in progress publishes a state that is not yes, and no yes comes until
-#         the terminal success reaches the listener and its settlement reaches the bus; then yes;
+#       before-start: a terminal success, its workflow run and its suite, which the listener
+#         recorded and copied onto the lane while Dispatch was stopped, and whose settlement never
+#         reached the bus (the listener was killed before its summary loop settled it), are
+#         published yes once Dispatch, started again, applies the copies;
+#       record-only: a terminal success delivered with its workflow run and its suite publishes
+#         yes;
+#       late-terminal: while a run is in progress no yes comes; once its terminal success, its
+#         workflow run and its suite are delivered, yes;
 #       former-head: #n moves from H1, where acme-unit runs, to H2, where it passed: H2 is yes, H1 is
-#         never yes, and once a CI reconcile pass has taken H2 up, nothing has read H1 from GitHub;
-#       recovered-current: a current head no webhook of acme-unit ever reached, and a current head
-#         whose record expired with the run in progress, are each read from GitHub by the CI
-#         reconcile pass, which writes the run into the record; the listener settles each, and each
-#         is published yes after that read.
+#         never yes, and once a CI repair pass has run past the quiet-head read's wait, nothing has
+#         read H1 from GitHub;
+#       recovered-current: a current head whose run's end, suite and workflow run no delivery
+#         brought is read by the CI repair, once for each of the three objects, and published yes;
+#         a current head no webhook of acme-unit ever reached is read by nothing until the driver
+#         runs `envoy-dispatch ci-backfill --steady-hour acme=0` once, and is published yes after
+#         the backfill's read; and Dispatch keeps the first yes once the listener's record of that
+#         head has left its bucket.
 #     In every row the stand-in's log holds no request attributable to state settlement, and the
 #     daemon holds the row's yes in its store, its engine logging that it holds it.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
@@ -41,30 +47,30 @@
 # the run non-zero.
 #
 # How a request of the stand-in of GitHub is attributed. The stand-in logs every request with what
-# made it, read off the credential it carries: an App JWT is Dispatch's App (an installation
-# lookup or a token mint); the daemon's workflow token is the daemon's own read; and each
-# installation token the stand-in mints is one of Dispatch's two App clients'. A token is the CI
-# reconcile pass's once the stand-in has seen it list the runs of the CI-results workflows, which
-# that pass alone lists, in every pass; the driver waits for that listing before any case drives a
-# head, and before-start, which restarts Dispatch, runs before any row hands a head to the pass.
-# Every other minted token is the client of Dispatch's API, which the delivery intakes and the API
-# routes share and which is the one GitHub client the check states settler could reach. A read of a
-# commit's CI evidence (its check runs, check suites or statuses, or one check run) made with that
-# client's token is attributable to state settlement: the stand-in answers it 500 and logs it so.
-# So a settler that called CommitCheckRuns, as the results route's read of a check's runs does,
-# would leave its line in the log every row reads; no case reads that route. The listener makes no
-# GitHub request: it is given no GitHub address.
+# made it, read off its User-Agent and the credential it carries: the User-Agent
+# envoy-dispatch-ci-repair is Dispatch's CI repair step, and envoy-dispatch-ci-backfill the
+# backfill, each of which marks every request so, its token mints included; otherwise an App JWT is
+# Dispatch's App (an installation lookup or a token mint), the daemon's workflow token is the
+# daemon's own read, and an installation token the stand-in minted is the client of Dispatch's API,
+# which the delivery intakes, the delivery reconcile and the API routes share and which is the one
+# GitHub client the check states settler could reach. A read of a commit's CI evidence (its check
+# runs, check suites or statuses, or one check run or check suite) made with that client's token is
+# attributable to state settlement: the stand-in answers it 500 and logs it so. So a settler that
+# read GitHub would leave its line in the log every row reads. Every answer carries
+# X-RateLimit-Limit, X-RateLimit-Remaining and X-RateLimit-Reset, and GET /rate_limit, which the
+# backfill reads its allowance from, is left out of every count. The listener makes no GitHub
+# request: it is given no GitHub address.
 #
-# Two inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
+# Some inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
 # sees in days. The CI record's bucket is made before the listener starts, with an age limit of
-# three minutes in place of seven days; the listener opens a bucket it finds as it is, and Dispatch
-# reads the limit off the bucket. And the pull_request deliveries of former-head and
-# recovered-current carry GitHub's updated_at of eleven minutes ago, past the ten minutes the CI
-# reconcile pass leaves a head's own webhooks before it takes the head up, as a delivery GitHub
-# sends late or again carries the time of the change it reports. Dispatch runs its CI reconcile
-# pass at its start and every ten seconds (DISPATCH_TEST_CI_RECONCILE_AT_START,
-# DISPATCH_TEST_CI_RECONCILE_INTERVAL), where a deployment runs it every five minutes. No setting
-# and no hook touches the settler, the delivery intake or the record watch.
+# three minutes in place of seven days; the listener opens a bucket it finds as it is. Dispatch is
+# the test server (-tags testhooks) with DISPATCH_TEST_HOOKS=1 and three settings, each of which
+# only shortens a deployment's interval or wait or runs a first pass at the start: it runs its
+# delivery reconcile, and so its CI repair step, at its start and every five seconds
+# (DISPATCH_TEST_RECONCILE_AT_START, DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s) where a
+# deployment runs it every five minutes, and the repair's quiet and graces are two seconds
+# (DISPATCH_TEST_CI_OVERDUE_AFTER=2s) where a deployment's are ten minutes and two. No setting and
+# no hook touches the settler or the intakes.
 #
 # Run it from a checkout on a Linux host with go, awk, python3, git, tmux and jj 0.38 or later (the
 # daemon's boot refuses to start without them), with libpq for the DSN's check, as
