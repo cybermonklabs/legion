@@ -273,6 +273,47 @@ func TestAFencedListWriteIsReadAgainDirectlyInThePass(t *testing.T) {
 	}
 }
 
+// A complete pass whose list write an event fences off leaves a pull request whose reviews are not
+// marked unread to the fenced read's own ask for another refresh (notifyFencedReviewRead), and does
+// not read it again directly: a direct read that the pass then cuts would mark its reviews unread,
+// and the refresh selects none whose reviews are marked unread, so the approval would wait for the
+// next complete pass. Here bob's approval of #7 arrives by event, a pass's list read of #7 is fenced
+// off by a label event, and GitHub refuses every direct read; then the refresh reads #7 and bob's
+// approval counts. Fails where every fenced list write is read again directly: the refused direct
+// read marks #7's reviews unread, and the refresh leaves bob's approval unconfirmed.
+func TestAFencedListWriteWhoseReviewsAreReadIsLeftToTheRefresh(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	recordWindowApproval(t, r, "bob", 7, 8)
+	both := windowTestPull(7, "main")
+	reviews := both["latestOpinionatedReviews"].(map[string]any)
+	reviews["nodes"] = append(reviews["nodes"].([]any), windowReviewNode("bob", 7, 8))
+	fake.mu.Lock()
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{both}, both, true
+	fake.beforeList = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	_ = r.Pass(t.Context())
+	if got := factsRow(t, r, 7); strings.Contains(got, "reviews") {
+		t.Fatalf("#7's facts after the pass whose list read of #7 was fenced off = %s, want its reviews not marked unread", got)
+	}
+	fake.mu.Lock()
+	fake.directRefused = false
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED", "#7 bob APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the refresh = %q, want %q", got, want)
+	}
+}
+
 // A refresh reads directly only an approval no writers-only read has returned: once the read of
 // #7 returned alice's approval, the next refresh asks GitHub nothing.
 func TestARefreshReadsNoApprovalAWritersOnlyReadReturned(t *testing.T) {
