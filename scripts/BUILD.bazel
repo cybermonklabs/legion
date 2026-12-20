@@ -5,13 +5,15 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 # The root contract command's modules. Root-command tests run in a real checkout, never an index
 # made from a subset of copied inputs: the check reads the checkout's Git index and origin/main.
+# Of the configurations here it reads the ones Bun resolves by name (scripts/contracts/inputs.ts,
+# CONFIG_NAMES), so tsconfig.guide-layout.json, the semantic-line-break guide's project, is not one.
 filegroup(
     name = "contracts_command",
     srcs = ["contracts.ts"] + glob(
         [
             "contracts/**",
-            "tsconfig*.json",
-            "jsconfig*.json",
+            "tsconfig.json",
+            "jsconfig.json",
             "package.json",
             "bunfig.toml",
         ],

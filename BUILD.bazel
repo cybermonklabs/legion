@@ -151,13 +151,22 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The register and the root bunfig.toml of the generation inputs: an image build that generates
+# the contracts reads them whole (COPY contracts, COPY bunfig.toml). //packages/envoy:smoke_image
+# holds them in place of :contracts_generation_inputs, whose committed daemon outputs its build
+# never reads.
+filegroup(
+    name = "contracts_register_inputs",
+    srcs = glob(["contracts/register/**"]) + ["bunfig.toml"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
 # Every input of the one contract-generation action and each consumer's freshness check.
 # The source-only Go closure declares the emitter's Go and embedded inputs without compiling it.
 filegroup(
     name = "contracts_generation_inputs",
     srcs = glob(
         [
-            "contracts/register/**",
             "tsconfig*.json",
             "jsconfig*.json",
             "packages/package.json",
@@ -167,9 +176,9 @@ filegroup(
         ],
         allow_empty = True,
     ) + [
-        "bunfig.toml",
         ":bun_install_inputs",
         ":contracts_generation_listing_inputs",
+        ":contracts_register_inputs",
         ":go_work",
         "//packages/contracts:generation_sources",
         "//packages/envoy:contracts_go_srcs",

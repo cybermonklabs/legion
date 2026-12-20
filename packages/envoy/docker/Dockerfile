@@ -7,8 +7,8 @@
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
 
 # Dispatch's cold Go compile is the long step, so it runs beside the web stage's installs.
-# Contract generation and the four binary builds reuse its packages through id=envoy-go-build.
-# The marker makes both wait for this compile before mounting that cache; no binary is kept.
+# Contract generation in the web stage reuses its packages through id=envoy-go-build, and the
+# marker makes that stage wait for this compile before mounting the cache; no binary is kept.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-dispatch
 
@@ -141,8 +141,8 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/dispatch
 # Wait for go-dispatch only after the web stage's installs, so the emitter steps reuse its cache.
 # Go keys packages on build flags, cgo and (without -trimpath) their directory. This stage builds
-# in the root workspace at /repo/packages/envoy, while go-dispatch and build use /src in module mode.
-# Matching CGO_ENABLED=0 and -trimpath lets all three reuse packages without changing generated
+# in the root workspace at /repo/packages/envoy, while go-dispatch uses /src in module mode.
+# Matching CGO_ENABLED=0 and -trimpath lets the two reuse packages without changing generated
 # contract bytes. The variables are this RUN's alone.
 COPY --from=go-dispatch /tmp/go-dispatch-compiled /tmp/go-dispatch-compiled
 RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
@@ -188,14 +188,11 @@ RUN cd infra && go work init . ..
 
 # The Go part of the image's third-party notices: the licenses of the Go modules the five binaries
 # below compile in (with the build's CGO_ENABLED and the image's own GOARCH, which decide them).
-# It reads only the modules copied above, so it comes before the go-dispatch marker and can run
-# while that stage compiles and the web stage installs. Fails the build when a module's license
-# cannot be determined.
+# It reads only the modules copied above, so it can run while go-dispatch compiles and the web
+# stage installs. Fails the build when a module's license cannot be determined.
 RUN CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
     ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra)
-
-COPY --from=go-dispatch /tmp/go-dispatch-compiled /tmp/go-dispatch-compiled
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
@@ -207,9 +204,10 @@ COPY --from=go-dispatch /tmp/go-dispatch-compiled /tmp/go-dispatch-compiled
 # envoy-broker names `(devel)`, and no connection names a build; anything else must be a full
 # commit sha, so no placeholder is ever reported as a commit.
 ARG LEGION_COMMIT=
-# Reuse go-dispatch's cache with the same CGO_ENABLED=0, GOOS, GOARCH and -trimpath settings.
-# These builds can link while the web stage generates contracts and builds the SPA; only the
-# notices assembly below waits for that stage.
+# These builds take no -trimpath, as main's do: Go records a binary's -ldflags, and so the
+# buildversion stamp the smoke image's test reads (internal/smoke), only without it. So they reuse
+# none of go-dispatch's cache. They can link while the web stage generates contracts and builds the
+# SPA; only the notices assembly below waits for that stage.
 RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
     if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
@@ -217,13 +215,13 @@ RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
     && export GOCACHE=/root/.cache/go-build \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -trimpath -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
+    go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -trimpath -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
+    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -trimpath -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
+    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -trimpath -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
+    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
 

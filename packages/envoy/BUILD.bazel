@@ -1391,15 +1391,20 @@ step_test(
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
-        "//:contracts_generation_inputs",
+        # The generation inputs the web stage's `bun run contracts` reads: the register and
+        # bunfig.toml, the workspace's module files, and the command (COPY scripts/contracts.ts);
+        # the rest are under packages/envoy and packages/contracts, which the build copies whole.
+        "//:contracts_register_inputs",
         # contracts/ and scripts/contracts/ as the context keeps them (COPY contracts, COPY
         # scripts/contracts): the replay recordings and the command's tests among them.
         "//:contracts_replay_recordings",
+        "//:go_work",
         "//packages/contracts:all_files",
         "//packages/design:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
+        "//scripts:contracts_command",
         "//scripts:contracts_context_files",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
