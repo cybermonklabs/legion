@@ -324,8 +324,12 @@ func (t FailedTarget) UnknownBuildFailure() string {
 		return ""
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
-	case t.Exit >= 128:
+	case t.Exit > 128 && t.Exit <= 128+64:
+		// 128 plus the number of a Linux signal, 1 to 64, is the exit a shell gives a process that
+		// signal ended.
 		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", t.Exit-128, t.Exit)
+	case t.Exit >= 128:
+		return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", t.Exit)
 	case t.Class == "":
 		return "with no failure class"
 	case t.Log == "":

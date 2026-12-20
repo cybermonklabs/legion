@@ -198,6 +198,9 @@
 #             oom_kill) into leg/ordinary/oom-kills.json, {"vmstat":{"before":N,"after":N},
 #             "cgroup":{...}}, null for a count it cannot read, never 0, and logs both, so
 #             failed-targets marks the leg's file when the kernel killed a process during the run.
+#             Before the first reading it plants one kill (oom_control: `tail /dev/zero` in a 32 MiB
+#             systemd scope), and a count that kill does not raise by 1 reads as unread, since it is
+#             blind; it logs that, and whether systemd-oomd or earlyoom runs.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs, each failed action's stderr and its Go
 #             tests' test2json events (each executed result's file listed in the ledger's
@@ -843,6 +846,37 @@ oom_span() {
   if [ "$1" = null ] || [ "$2" = null ]; then printf unreadable; else printf '%s to %s' "$1" "$2"; fi
 }
 
+# oom_control: the planted kill that shows each count can see one. It runs `tail /dev/zero`, whose
+# memory grows without end, in a transient systemd scope held to 32 MiB with no swap, so the
+# kernel's out-of-memory killer ends it there within about a second; it never runs past 30 s.
+# CI_LEG_OOM_CONTROL names another command for the test.
+oom_control() {
+  if [ -n "${CI_LEG_OOM_CONTROL:-}" ]; then
+    bash -c "$CI_LEG_OOM_CONTROL" || true
+    return 0
+  fi
+  timeout 30 sudo -n systemd-run --scope --quiet -p MemoryMax=32M -p MemorySwapMax=0 -- tail /dev/zero \
+    > /dev/null 2>&1 || true
+}
+
+# oom_controlled <before> <after>: after, where the planted kill raised the count from before by
+# exactly 1, else null: a count that did not see the kill it was shown is blind, so it reads as
+# unread, never as 0.
+oom_controlled() {
+  if [ "$1" != null ] && [ "$2" != null ] && [ "$2" -eq $(($1 + 1)) ]; then printf '%s' "$2"; else printf null; fi
+}
+
+# oom_killers: whether systemd-oomd and earlyoom run, out-of-memory killers in userspace whose kills
+# raise neither count; "unknown" where systemctl cannot say, as in a job container.
+oom_killers() {
+  local state oomd earlyoom
+  state=$(systemctl is-active systemd-oomd 2> /dev/null) || true
+  oomd=${state:-unknown}
+  state=$(systemctl is-active earlyoom 2> /dev/null) || true
+  earlyoom=${state:-unknown}
+  printf 'systemd-oomd %s, earlyoom %s' "$oomd" "$earlyoom"
+}
+
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
 # root file system's free disk, the one-minute load and the three largest processes by resident
 # memory, each with what it belongs to where that is readable: the Bazel test it runs under
@@ -950,12 +984,19 @@ cmd_ordinary() {
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
-  # The kernel's out-of-memory kill counts as the run starts. Read again when it ends, a rise says
-  # the kernel killed a process meanwhile, perhaps the compiler rules_go's builder runs, after which
-  # the builder exits 1 as for a compile error; failed-targets marks the leg's file for it.
-  local vmstat_before cgroup_before
-  vmstat_before=$(oom_kills vmstat)
-  cgroup_before=$(oom_kills cgroup)
+  # The kernel's out-of-memory kill counts as the run starts, each first shown a planted kill: a count
+  # it does not raise by 1 reads as unread. Read again when the run ends, a rise says the kernel
+  # killed a process meanwhile, perhaps the compiler rules_go's builder runs, after which the builder
+  # exits 1 as for a compile error; failed-targets marks the leg's file for it.
+  local control_vmstat control_cgroup vmstat_shown cgroup_shown vmstat_before cgroup_before
+  control_vmstat=$(oom_kills vmstat)
+  control_cgroup=$(oom_kills cgroup)
+  oom_control
+  vmstat_shown=$(oom_kills vmstat)
+  cgroup_shown=$(oom_kills cgroup)
+  vmstat_before=$(oom_controlled "$control_vmstat" "$vmstat_shown")
+  cgroup_before=$(oom_controlled "$control_cgroup" "$cgroup_shown")
+  echo "ci-leg: $job leg $leg: a planted out-of-memory kill moved the counts: machine $(oom_span "$control_vmstat" "$vmstat_shown"), job cgroup $(oom_span "$control_cgroup" "$cgroup_shown"); a count it did not raise by 1 reads as unread; userspace killers: $(oom_killers)"
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
   # cut step leaves no process of its own behind.

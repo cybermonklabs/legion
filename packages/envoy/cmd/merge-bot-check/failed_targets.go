@@ -270,10 +270,13 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 
 // oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
 // and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
-// nil where the step could not read it. A file that cannot be read gives every count nil.
+// nil where the step could not read it. A file that cannot be read gives every count nil. given
+// says the writer was told where the counts are (--oom-kills), so a count with no reading is
+// missing evidence, not a writer that reads none.
 type oomReading struct {
 	VMStat oomCounts `json:"vmstat"`
 	Cgroup oomCounts `json:"cgroup"`
+	given  bool
 }
 
 type oomCounts struct {
@@ -294,34 +297,45 @@ func (c oomCounts) rise() *int {
 func readOOMReading(name string) oomReading {
 	var oom oomReading
 	if b, err := os.ReadFile(name); err != nil || json.Unmarshal(b, &oom) != nil {
-		return oomReading{}
+		return oomReading{given: true}
 	}
+	oom.given = true
 	return oom
 }
 
 // legInfrastructure is why the leg's failure may be infrastructure's (FailedTargetsFile's
 // infrastructure), empty where it is not. It is the one rule of an unknown cause for the whole
-// verdict: Bazel's exit was none of 0, 1 and 3; the kernel's out-of-memory killer ended a process
-// while the run lasted, by the machine's count or the job cgroup's, which can end the compiler or
-// linker that rules_go's builder runs, after which the builder exits 1 as for a compile error; or
-// a target of the verdict failed to build with a failure that names no member
+// verdict: Bazel's exit was none of 0, 1 and 3; or a target of the verdict failed to build, and the
+// kernel's out-of-memory killer ended a process while the run lasted, by the machine's count or the
+// job cgroup's, or neither count read, since such a kill can end the compiler or linker that
+// rules_go's builder runs, after which the builder exits 1 as for a compile error; or a target of
+// the verdict failed to build with a failure that names no member
 // (FailedTarget.UnknownBuildFailure: an infrastructure class, a spawn a signal ended, no class or
 // no log line). It reads every target of the verdict, so a target that the file leaves out, for
-// inputs that did not read whole, or that limited cuts to the reader's size, still marks it.
+// inputs that did not read whole, or that limited cuts to the reader's size, still marks it. The
+// out-of-memory counts mark no file whose failures are all failed tests: R5 names the member a
+// failed test reaches, whatever else the runner's kernel killed.
 func legInfrastructure(verdict legVerdict, oom oomReading) string {
 	if verdict.InfrastructureExit != 0 {
 		return fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", verdict.InfrastructureExit)
 	}
-	for _, count := range []struct {
-		counts oomCounts
-		source string
-	}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
-		if n := count.counts.rise(); n != nil && *n > 0 {
-			noun := "processes"
-			if *n == 1 {
-				noun = "process"
+	if slices.ContainsFunc(verdict.Targets, func(t legTarget) bool { return t.Status == "FAILED_TO_BUILD" }) {
+		for _, count := range []struct {
+			counts oomCounts
+			source string
+		}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
+			if n := count.counts.rise(); n != nil && *n > 0 {
+				noun := "processes"
+				if *n == 1 {
+					noun = "process"
+				}
+				return fmt.Sprintf("the kernel's out-of-memory killer ended %d %s while the run lasted (%s %d to %d)", *n, noun, count.source, *count.counts.Before, *count.counts.After)
 			}
-			return fmt.Sprintf("the kernel's out-of-memory killer ended %d %s while the run lasted (%s %d to %d)", *n, noun, count.source, *count.counts.Before, *count.counts.After)
+		}
+		// Missing evidence is an unknown cause: with neither count read on both sides of the run, a
+		// kill during it cannot be ruled out. One count that reads is enough to rule it out.
+		if oom.given && oom.VMStat.rise() == nil && oom.Cgroup.rise() == nil {
+			return "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out"
 		}
 	}
 	for _, t := range verdict.Targets {
