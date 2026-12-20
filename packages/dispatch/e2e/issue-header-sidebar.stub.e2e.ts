@@ -302,8 +302,9 @@ async function expectReview(page: Page, scene: HeaderSidebarScene, width: number
     await expect(review.locator("[data-approval-loading]")).toHaveCount(0);
     const want = REVIEW_DRAWS[state];
     const where = `the Review group at ${width} px, ${state}`;
+    // A stale approval's Approve names the version it approves, "Approve v2" (`ApprovalChip`).
     await expect
-      .soft(review.getByRole("button", { exact: true, name: "Approve" }), where)
+      .soft(review.getByRole("button", { name: /^Approve( v\d+)?$/ }), where)
       .toHaveCount(want.approve);
     await expect
       .soft(review.getByRole("button", { exact: true, name: "Request changes" }), where)

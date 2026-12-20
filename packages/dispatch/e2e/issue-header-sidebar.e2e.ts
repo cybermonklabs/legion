@@ -179,11 +179,11 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
       .getByRole("button", { name: /^Copy reference/ })
       .click();
     await expect.poll(copied).toContain(`dispatch://${issue.key}`);
-    await head.getByRole("button", { name: "More" }).click();
-    await page
-      .locator("[data-issue-more-menu]")
-      .getByRole("button", { name: "Set the parent" })
-      .click();
+    // Copy reference keeps the menu open (its button says it copied); a press of "⋯" then would
+    // close it, so the menu is opened only where it is closed.
+    const menu = page.locator("[data-issue-more-menu]");
+    if (!(await menu.isVisible())) await head.getByRole("button", { name: "More" }).click();
+    await menu.getByRole("button", { name: "Set the parent" }).click();
     const parentBox = page.locator("#issue-parent");
     await expect(parentBox).toBeFocused();
     await parentBox.fill("");
