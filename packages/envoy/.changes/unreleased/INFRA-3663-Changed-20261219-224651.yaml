@@ -1,0 +1,5 @@
+kind: Changed
+body: Every listener that owns `ENVOY_NOTIFICATIONS` creates its build's durable `keep-to-max-age-g<stream generation>` over every stream subject except `notifications.github.*.*.ci.>`, before it writes the stream, and deletes the lower generations' durables it covers. With `ENVOY_NOTIFICATIONS_RETENTION=interest` it then switches the stream to interest retention, so a GitHub CI copy leaves once every consumer that covers it acknowledges it and every other message stays up to 72 hours as before. The default stays limits retention. `gcp:ClusteredNatsHub` and `gcp:Dispatch` take the setting as `notificationsRetention` (`limits` or `interest`) and refuse any other value before anything registers.
+time: 2026-12-19T22:46:51Z
+custom:
+  Issue: INFRA-3663

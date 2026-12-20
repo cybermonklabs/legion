@@ -160,6 +160,15 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	case len(restored) > 0:
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
 	}
+	if err == nil {
+		err = c.keeperStep(ctx, func(ctx context.Context) error {
+			return c.holdRetention(ctx, js, cfg, false)
+		})
+		if err != nil && !c.stopped() {
+			c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
+				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		}
+	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
 }
 
