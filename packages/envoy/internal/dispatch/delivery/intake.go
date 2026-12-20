@@ -173,11 +173,11 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // them. A Run whose ctx ends before that read returns at once, having bound and held nothing. As it
 // begins that wait it runs its tuning's awaitingSettings hook, when a test set one.
 //
-// The durable carries one filter subject, githubIntakeSubject, which no setting changes, so no
+// The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
 // runs, so a settings change -- saved settings, a different deploy repository or workflow path --
-// takes effect as soon as the cache has read it, with no restart and no rebind. route does all
-// the filtering, from those settings.
+// takes effect as soon as the cache has read it, with no restart and no rebind. route does the
+// rest of the filtering, from those settings.
 //
 // Several envoy-dispatch processes run at once during a rolling release, of this build and of the
 // one before it, and exactly one of them delivers from the durable: the one holding its hold
@@ -216,10 +216,11 @@ func (in *Intake) Run(ctx context.Context) {
 // route dispatches one envelope's payload by its kind field: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
 // handlePushEnvelope, a settlement of a pull request's checks to handleChecksEnvelope, and no
-// other kind to a handler of the delivery timeline. It is the whole
-// filter: the durable is handed every GitHub notification on the bus (githubIntakeSubject), CI
-// settlements and comments among them, and an envelope with no payload, which a NATS user granted
-// the lane can still put there (the listener's publish route refuses GitHub's lane by name). The
+// other kind to a handler of the delivery timeline. It is the whole filter but the durable's:
+// the durable is handed every GitHub notification on the bus but the copies of CI deliveries
+// (githubIntakeSubjects), CI settlements and comments among them, and an envelope with no payload,
+// which a NATS user granted the lane can still put there (the listener's publish route refuses
+// GitHub's lane by name). The
 // payload is decoded once, into its fields, which the handler and the merge window share. An
 // empty payload is discarded before any GitHub call or write; the handlers read only a payload's
 // string fields, as the flat string map they take (flatPayload). settings is what the settings
@@ -494,29 +495,16 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays.
-// The subscription callback uses intakeKey to identify wanted messages and acknowledges messages
-// with unhandled subjects without decoding them. route decides what to do with the rest.
+// githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
+// repository, but the copy of each CI delivery that GitHub's lane carries whole under the ci kind
+// (contracts.GithubFiltersWithoutCI). Those copies are the busiest kinds of the lane, and no
+// handler here reads one. The subscription callback uses intakeKey to identify wanted messages and
+// acknowledges messages with unhandled subjects without decoding them. route decides what to do
+// with the rest.
 //
-// One subject rather than the set this once carried -- the wildcard pull-request subject
-// notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
-// per configured workflow file, through FilterSubjects -- because a nats-server below v2.15 does
-// not hand that set's workflow messages over. Measured on 2.10.29, on one stream holding five
-// pull-request and twelve workflow-run messages: a durable carrying the set reports all of them in
-// NumPending, then delivers the five pull requests and none of the runs, by pull fetch or push
-// subscription alike. Each filter alone delivers its own messages, and so do two workflow filters
-// together, or a concrete pull-request subject beside the workflow filter; only the wildcard
-// pull-request filter beside it withholds the workflow messages, in either order. A withheld
-// message is silent -- the consumer reports it pending and never errors -- so this takes the one
-// shape that delivers everything and filters in the handler. It also means the filter no longer
-// depends on the settings row, so a settings change needs no rebind.
-//
-// nats-server v2.15.4, the server the Go tests link from the release that requires v2.15.0 or
-// later, hands every one of those shapes every message, the whole old set included
-// (TestWhichFilterShapeDeliversAWorkflowSubject, which measures the table on the linked server).
-// The one subject stays: it is what a hub below v2.15 needs, it costs nothing on one at or above
-// it, and the durables this release replaces were created against the older servers.
-const githubIntakeSubject = "notifications.github.>"
+// The durable uses multi-filter consumers. The server version requirement is natsversion's
+// (v2.11.12, v2.12.4, or v2.14.0 and later).
+var githubIntakeSubjects = contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -555,7 +543,7 @@ func (t *intakeTuning) ackWait() time.Duration {
 const intakeAckLanding = time.Minute
 
 // deliveryConsumerConfig is the policy a take-over creates the durable with
-// (bus.DispatchDeliveryDurable, one push consumer over githubIntakeSubject), unless the deployed
+// (bus.DispatchDeliveryDurable, one push consumer over githubIntakeSubjects), unless the deployed
 // durable carries a higher generation (takeOverConfig). The server holds a backlog undelivered
 // until a subscriber attaches, so a restart with events waiting loses none of them and none of
 // them count against MaxAckPending in the meantime.
@@ -564,20 +552,19 @@ const intakeAckLanding = time.Minute
 // with no start recorded turns into an explicit start at the stream's next sequence (takeOver;
 // takeOverStart says why the start is explicit): the first bind of a deployment that never had the
 // durable must not hand the intake the stream's whole retained history, 72 hours of every GitHub
-// event Envoy relays, none of which it ever processed. Its consumer generation, 2, is the job
-// durable's too (jobConsumerConfig).
+// event Envoy relays, none of which it ever processed. Its consumer generation is the job durable's
+// too (jobConsumerConfig).
 //
-// FilterSubject, AckWait and MaxAckPending keep the values of the build before generations: that
-// build's processes, still running during a rolling release, update a durable whose three differ
-// from theirs in place on every settings poll, so a change to any of them waits until no such
-// process is left. A change to this config takes a new consumerConfigGeneration and a new row in
+// AckWait and MaxAckPending keep the values of the build before generations, whose processes
+// update a durable whose values differ from theirs in place on every settings poll. A change to
+// this config takes a new consumerConfigGeneration and a new row in
 // TestTheConsumerConfigEqualsItsGenerationsPinnedRow. Its AckWait and MaxAckPending are tuning's,
 // production's values outside tests.
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubjects: githubIntakeSubjects,
 		DeliverPolicy:  natsgo.DeliverNewPolicy,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        tuning.ackWait(),
@@ -591,7 +578,7 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
 // creates it again, or keeps it, with the deployed config rather than this build's
 // (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
-const consumerConfigGeneration = 2
+const consumerConfigGeneration = 3
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
 // durable without it was last created by a build before generations: generation 0.

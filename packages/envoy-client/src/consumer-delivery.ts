@@ -1,4 +1,4 @@
-import { legacyAgentSubject, topicForms } from "@legion/contracts";
+import { GITHUB_TOPIC_PREFIX, legacyAgentSubject, topicForms } from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -303,6 +303,12 @@ function parseIdentity(data: string) {
   return event_id === undefined && dedupe_key === undefined ? undefined : identity.data;
 }
 
+/** Whether `subject` is under the CI kind on GitHub's lane, `notifications.github.<owner>.<repo>.ci.>`. */
+function isGithubCICopySubject(subject: string): boolean {
+  const tokens = subject.split(".");
+  return tokens.length >= 6 && subject.startsWith(GITHUB_TOPIC_PREFIX) && tokens[4] === "ci";
+}
+
 /**
  * Whether a followed topic, expanded as the subscription it stands for, reaches a frame whose
  * subject reads as `forms`: the one "does this topic reach this frame" check the follow filter
@@ -316,7 +322,8 @@ function parseIdentity(data: string) {
  * would drop every such frame, and drop it in silence (`receive` answers `done` and the resume
  * point passes it). Until the old form is refused only.
  */
-function reaches(topic: string, forms: readonly string[]): boolean {
+function reaches(topic: string, forms: readonly string[], ciSubject: boolean): boolean {
+  if (ciSubject && topic.split(".")[4] !== "ci") return false;
   const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
   return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
 }
@@ -505,9 +512,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
     const forms = topicForms(subject);
+    const ciSubject = forms.some(isGithubCICopySubject);
     let earliest: number | undefined;
     for (const [topic, at] of follows) {
-      if (!reaches(topic, forms)) continue;
+      if (!reaches(topic, forms, ciSubject)) continue;
       if (earliest === undefined || at < earliest) earliest = at;
     }
     return earliest;

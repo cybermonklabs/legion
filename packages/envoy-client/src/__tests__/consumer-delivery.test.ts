@@ -1416,9 +1416,73 @@ describe("frames already written", () => {
     expect(repliesTo(replies, "_INBOX.copy")).toEqual(["received", "done"]);
     expect(repliesTo(replies, "_INBOX.workflow")).toEqual(["received", "done"]);
   });
+  test("a session following the repository and CI receives both representations once", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const { delivery, handed, state, settled } = setup({ clock, ledger });
+    state.deliver = async (frame) => {
+      await ledger.recordDelivered(JSON.parse(frame.data));
+      frame.done();
+    };
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.>",
+    ]);
+    const normal = "notifications.github.acme.widgets.workflow.test.completed";
+    const ci = "notifications.github.acme.widgets.ci.workflow_run.completed";
+    const frame = (eventID: string, topic: string, key: string) =>
+      JSON.stringify({
+        event_id: eventID,
+        source: "github",
+        source_event_id: "delivery-1",
+        topic,
+        dedupe_key: key,
+        issued_at: T0,
+        payload_summary: "workflow completed",
+        payload: "{}",
+        trace_id: "trace-1",
+      });
+    delivery.receive(
+      relay({ seq: 1, subject: normal, payload: frame("normal-1", normal, "github.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 2, subject: ci, payload: frame("ci-1", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 3, subject: ci, payload: frame("ci-retry", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    expect(handed.map((item) => item.subject)).toEqual([normal, ci]);
+  });
 });
 
 describe("follow filter", () => {
+  test("a repository wildcard does not follow an unrelated CI copy", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.workflow_job.>",
+      "notifications.github.acme.*.ci.workflow_job.completed",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.ci.check_run.completed",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.ci.workflow_job.completed",
+        reply: "_INBOX.followed",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
   test("a frame on a subject the session does not follow is answered done and dropped", () => {
     const { delivery, handed, replies } = setup();
     delivery.receive(relay({ seq: 1, subject: ISSUE, reply: "_INBOX.1" }));

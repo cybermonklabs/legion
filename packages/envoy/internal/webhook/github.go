@@ -120,9 +120,10 @@ var (
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. A `status`
-// delivery is recorded only where the webhook of the App WithWebhookApp names delivered it
-// (GitHubAppWebhook); any other, and every one without that option, is answered 200 as ignored and
-// recorded nowhere. Each handler remembers the failed deliveries it has logged (failedDeliveries).
+// delivery is recorded only where the webhook of the App WithStatusApp names delivered it
+// (GitHubAppWebhook), the same gate its copy on GitHub's lane passes; any other, and every one
+// without that option, is answered 200 as ignored and recorded nowhere. Each handler remembers the
+// failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
@@ -189,7 +190,25 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
-		// A pull request's CI events only update durable state. The summary loop publishes one
+		// One line for each topic the publisher put an envelope on, its copy under a renamed
+		// repository's former name included: which App's webhook delivered which event under which
+		// key, and whether the stream stored it or already held that key, read from the stream's
+		// acknowledgement with whether it answers a resend, so the copies two Apps deliver of one
+		// event can be told apart and counted. A topic published before a later one failed is
+		// logged too.
+		publishedLine := func(key, group string) func(topic string, duplicate, resent bool) {
+			return func(topic string, duplicate, resent bool) {
+				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
+					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, group)
+			}
+		}
+		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+		// A copy's github published line names the delivery's object and change, as the github
+		// delivery identity line does, beside the App it already names (target_id).
+		copyIdentity := fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey))
+		// A pull request's CI events update durable state, and are published on GitHub's lane only
+		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
+		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, goes onto the records
 		// held of its commit below, and is published after that.
@@ -223,6 +242,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				}
 				logRecorded(o, false)
 				recorded++
+			}
+			// A copy's own github published line logs it; the outcome stays what the records make
+			// it, as for every CI kind but workflow_job and workflow_run (below).
+			if _, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine); !ok {
+				return
 			}
 			effect := "ignored"
 			if recorded > 0 {
@@ -288,7 +312,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// listener's App delivered goes onto every record the store already holds of its commit,
 		// where the record keeps its state (cistore.Store.RecordStatusHeld); any other is recorded
 		// nowhere.
-		if event == "status" && GitHubAppWebhook(targetType, targetID, options.webhookApp) {
+		if event == "status" && GitHubAppWebhook(targetType, targetID, options.statusApp) {
 			if o, ok := contracts.GithubStatusEventObservation(payload); ok {
 				records, err := ci.RecordStatusHeld(answer, o)
 				if records > 0 {
@@ -317,37 +341,34 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			// One line for each topic the publisher put the envelope on, its copy under a renamed
-			// repository's former name included: which App's webhook delivered which event under
-			// which key, and whether the stream stored it or already held that key, read from the
-			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
-			// deliver of one event can be told apart and counted. A topic published before a later
-			// one failed is logged too.
 			group := ""
 			if event == "merge_group" {
 				group = mergeGroupFields(item.Payload)
 			}
-			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
-				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
-					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
-			})
-			if err != nil {
+			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, group)); err != nil {
 				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
-		// The GitHub lane goes first, so a CI-lane failure never holds back an envelope the GitHub
-		// lane's readers take: GitHub's redelivery keeps the delivery's GUID, so its republish there
-		// is a duplicate the stream drops, and the CI lane then stores the delivery. The CI-record
-		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
-		// and check_suite alone.
+		copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine)
+		if !ok {
+			return
+		}
+		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
+		// back an envelope the GitHub lane's readers take: GitHub's redelivery keeps the delivery's
+		// GUID, so its republish there is a duplicate the stream drops, and the CI lane then stores
+		// the delivery. The CI-record branch above never takes a CI-lane event:
+		// contracts.GithubCIObservations reads check_run and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
 			return
 		}
+		// A stored copy makes the outcome published only for workflow_job and workflow_run, where
+		// it takes the CI lane's place; for every other CI kind the outcome is what it is without
+		// the copy, whose own github published line still logs it.
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || laneStored:
+		case len(items) > 0 || laneStored || (copied && contracts.IsCILaneEvent(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
@@ -366,23 +387,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
-}
-
-// GitHubAppWebhook reports whether a delivery's hook target headers, targetType and targetID,
-// name the webhook of the App appID: GitHub names there the resource whose webhook sent the
-// delivery, integration and the App's id for an App's webhook, a repository and its id for a
-// repository's. The signature does not cover those headers, but a forged pair can only make the
-// listener record a status GitHub signed. An empty appID names no App.
-func GitHubAppWebhook(targetType, targetID, appID string) bool {
-	return appID != "" && targetType == "integration" && targetID == appID
-}
-
-// WithWebhookApp names appID, the App whose webhook the listener serves, the one
-// ENVOY_MERGE_WINDOW_APP_ID names (GitHubWebhook.MergeWindowAppID): GitHubHandler records a
-// `status` delivery only where that App's webhook delivered it (GitHubAppWebhook). An empty appID
-// names no App, so no status is recorded.
-func WithWebhookApp(appID string) GitHubOption {
-	return func(o *githubOptions) { o.webhookApp = appID }
 }
 
 func githubVerdictKept(o contracts.CIObservation, verdictAppID string) bool {
@@ -546,6 +550,16 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")

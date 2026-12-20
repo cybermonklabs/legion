@@ -248,7 +248,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 			return fmt.Errorf("%s; its delete failed: %w", resumed, err)
 		}
 		return errors.New(resumed + "; it was deleted to be created again")
-	}, "subject", create.FilterSubject, "start_seq", create.OptStartSeq) != nil {
+	}, "subject", filterOf(create), "start_seq", create.OptStartSeq) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
@@ -295,7 +295,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 			return d.updateDurable(request, kept)
 		})
 		return err
-	}, "subject", kept.FilterSubject, "ack_floor", floor) != nil {
+	}, "subject", filterOf(kept), "ack_floor", floor) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
@@ -314,7 +314,7 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 	return d.retryHeld(finish, "bind NATS consumer", func(context.Context) error {
 		_, err := d.subscribe(config.DeliverSubject)
 		return err
-	}, "subject", config.FilterSubject) == nil
+	}, "subject", filterOf(config)) == nil
 }
 
 // recordBound is how every take-over that made the durable deliver on config's deliver subject
@@ -334,7 +334,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 		return
 	}
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
-	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", config.FilterSubject}, attributes...),
+	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", filterOf(config)}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
 	if d.bound != nil {
 		d.bound()

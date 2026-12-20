@@ -361,7 +361,7 @@ func (c *leftOutCache) of(sessionID string, topics []string) []filterLeftOut {
 	if ok {
 		return leftOut
 	}
-	_, leftOut = sessionFilter(sessionID, topics)
+	_, leftOut = sessionFilterRules(sessionID, topics)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reduced++

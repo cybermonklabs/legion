@@ -366,7 +366,11 @@ func TestRepairAnswersAreCountedByNeedAndResult(t *testing.T) {
 		}
 	}
 
-	envelope := ciEnvelope(contracts.GithubCheckRun, "run-2301", open.delivery("created"))
+	// A replay of a delivery the record never applied (run 2399's), so its claim is new and the
+	// intake applies it: a replay of an applied delivery is refused as a duplicate and counts nothing
+	// whatever the counter does.
+	fresh := runSeed{id: 2399, suite: 2300, sha: other, status: "queued", at: now}
+	envelope := ciEnvelope(contracts.GithubCheckRun, "run-2399", fresh.delivery("created"))
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +381,9 @@ func TestRepairAnswersAreCountedByNeedAndResult(t *testing.T) {
 	}
 	before := rig.metric("envoy_dispatch_ci_repair_answers_total")
 	rig.awaitAckFloor(rig.publish(replay))
+	if run := rig.storedRun(2399); !run.held || run.status != "queued" {
+		t.Fatalf("the replay of run 2399's delivery left %+v, want the run stored queued", run)
+	}
 	if after := rig.metric("envoy_dispatch_ci_repair_answers_total"); after != before {
 		t.Errorf("an applied replay moved the answers counter from\n%s\nto\n%s", before, after)
 	}
