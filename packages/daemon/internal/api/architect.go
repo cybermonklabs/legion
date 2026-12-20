@@ -1900,8 +1900,9 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 // closeRoot ends the architect's tree before any of its work ran — its root admitted, waiting on a
 // person, or held with no worker's turn, commit or open pull request (workflow's closeRoot): the
 // root's own architect only, with a reason Dispatch takes as a message. For a held root it first
-// reads the root's branches on GitHub (heldRootRead), which the fact carries to the workflow's
-// judgement. It writes done in Dispatch before the daemon records the close (acceptStatus), as
+// answers what the record alone refuses (refusedBeforeRead), then reads the root's branches on
+// GitHub (heldRootRead), which the fact carries to the workflow's judgement. It writes done in
+// Dispatch before the daemon records the close (acceptStatus), as
 // signOff writes retro, so Dispatch refuses it while a child of another project is open.
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
@@ -1945,6 +1946,9 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
 	if recorded.Phase == phase.Held {
+		if s.refusedBeforeRead(w, r, fact) {
+			return
+		}
 		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
 			return
 		}
