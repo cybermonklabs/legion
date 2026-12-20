@@ -1097,6 +1097,45 @@ async function standAtTheEnd(page: Page, end: MomentEnd, cell: string): Promise<
     .toEqual([]);
 }
 
+/**
+ * Waits until the end of the scroll `end` names has settled: the scroll stands at its end
+ * (`standAtTheEnd`) and two reads a poll apart agree on the top of its last content, the end room
+ * every marked element holds and where each scroll stands (`settledValue`), so the reading that
+ * follows starts after the foot pass of whatever float already shows has given its room and the
+ * page has laid itself out around it. Without it a page still settling - a Conversation just
+ * loaded, whose `Jump to latest` takes its room a frame or two later - moves its content under
+ * the reading, which the reading then reports as the float's doing.
+ */
+async function theEndHasSettled(page: Page, end: MomentEnd, cell: string): Promise<void> {
+  await standAtTheEnd(page, end, cell);
+  await settledValue(`${cell}: the end of the scroll`, () =>
+    page.evaluate(
+      ({ box, last, names }) => {
+        const scrollers = [
+          document.documentElement,
+          ...(box === null ? [] : [document.querySelector(box)]),
+        ];
+        const tail = [...document.querySelectorAll(last)].at(-1);
+        return {
+          marks: [...document.querySelectorAll(`[${names.mark}]`)]
+            .map((element) => `${element.tagName}:${getComputedStyle(element).paddingBottom}`)
+            .join(","),
+          scrolls: scrollers
+            .map((scroller) =>
+              scroller === null
+                ? "gone"
+                : `${Math.round(scroller.scrollTop)}/${scroller.scrollHeight}`
+            )
+            .join(","),
+          top: Math.round(tail?.getBoundingClientRect().top ?? Number.NaN),
+        };
+      },
+      { box: end.box, last: end.last, names: FOOT_NAMES }
+    )
+  );
+  await standAtTheEnd(page, end, cell);
+}
+
 /** Reads the end of a scroll in every animation frame from now until `framesOfTheMoment` stops
  *  it (`EndFrame`): the last element `end.last` matches, and whether the float `float` selects
  *  has a box. The first frame is read at once, before anything the row presses next, and
@@ -1224,10 +1263,10 @@ function momentReading(frames: readonly EndFrame[]): { readonly line: string; pr
 /**
  * Fails unless a float that shows for a moment moves no content the reader reads, from before it
  * shows until `AFTER_IT_GOES_MS` after it has gone, at the real end of the scroll `end` names:
- * the document and the box are scrolled there first (`standAtTheEnd`), then `show` brings the
- * float, or nothing where it already shows, and `hide` takes it away, and the top of the
- * scroll's last content is read in every animation frame between (`watchTheEnd`). Prints the
- * cell's `FOOT-CELL` line either way, with the four readings after it.
+ * the document and the box are scrolled there and left to settle first (`theEndHasSettled`), then
+ * `show` brings the float, or nothing where it already shows, and `hide` takes it away, and the
+ * top of the scroll's last content is read in every animation frame between (`watchTheEnd`).
+ * Prints the cell's `FOOT-CELL` line either way, with the four readings after it.
  *
  * Two of the readings are the row's own, taken where it knows what the page shows rather than
  * left to the animation frames: one while the float shows, before `hide`, and one the moment
@@ -1247,7 +1286,7 @@ async function expectStillWhenItGoes(
   show: () => Promise<unknown>,
   hide: () => Promise<unknown>
 ): Promise<void> {
-  await standAtTheEnd(page, end, cell);
+  await theEndHasSettled(page, end, cell);
   await watchTheEnd(page, end, float);
   await show();
   await expect(page.locator(float)).toBeVisible();
