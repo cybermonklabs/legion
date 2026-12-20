@@ -263,6 +263,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -536,6 +537,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
+		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
@@ -678,11 +680,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
-	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
-	// the supervision, which exists only now; the runtime was built inside openSupervision before
-	// it (launchRounds). No machine exists yet, so no launch has asked.
+	// a launch's own replacement of an issue pod is about to take, tell what it took, read whether
+	// a stop of a project's pause covers a pod they would end for a reason of their own, and record
+	// a keep of such a pod, through the supervision, which exists only now; the runtime was built
+	// inside openSupervision before it (launchRounds). No machine exists yet, so no launch has
+	// asked.
 	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
+		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCovers, s.recordPauseStopKept)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
@@ -800,8 +804,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
-		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// every issue the workflow records that is not done and does not linger and whose log the
+		// listing shows past the issue's cursor, after that cursor, a page at a time, several
+		// issues side by side, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
 		// retry reads on after the last event it handled. checkStatesAttempt classifies the

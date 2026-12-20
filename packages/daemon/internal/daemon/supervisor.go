@@ -61,6 +61,11 @@ type supervisor struct {
 	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
 	// openSupervision sets the plan's (plan.claimCall).
 	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run (workflowRuntime.worksCurrentRun, plan.worksCurrentRun), which claimBackgroundWork asks of
+	// every other claim whose background work would hold an adoption. nil, for a daemon with no
+	// workflow and a supervisor a test builds with none, answers that every claim does.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals
@@ -160,20 +165,31 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 	return "", false
 }
 
-// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting
-// claim included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where
-// the activity route writes it. A report of running work holds from when it was read until a
-// later report of the same launch says nothing runs, whatever turns came between: a pane sends
-// nothing while its jobs are unchanged. A claim whose process cannot run (RunsNothing,
-// ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the store keeps its
-// report until its relaunch is written.
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption from every
+// other claim of the issue. Each claim's report is read at the launch it runs now
+// (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
+// when it was read until a later report of the same launch says nothing runs, whatever turns came
+// between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
+// (RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
+// store keeps its report until its relaunch is written.
 //
-// Another claim holds only where its agent may work in the adopted working copy
-// (supervise.ClaimView.MayWorkIn): the copy of the last phase task it took, which its jobs go on
-// using after that task retired, or any copy where its machine does not know which. Its report is
-// not read otherwise. The adopting claim's own report holds whatever copy it adopts: its jobs run
-// in the copy its agent works in, which the task's prompt would move, and the copy they run in
-// would then read as free to the next claim that adopts it.
+// Another claim holds only where a job of its agent may run in the adopted working copy
+// (supervise.ClaimView.JobsMayRunIn): the copy of the last phase task it took, any other copy
+// whose phase task it took in the launch it runs, since its jobs go on there after it moves, or
+// any copy where its machine does not know which it works in. Its report is not read otherwise.
+// The adopting claim's own report holds nothing (supervise.Machine.AdoptionClaim): its jobs are its
+// own agent's, which the task goes to, and the copy it leaves stays among the copies its jobs may
+// run in, for the next claim that adopts that copy.
+//
+// Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
+// the architect always, and a worker while it works an open step of that run that is not its
+// retro. A worker whose step has ended, one in its retro beside the merge or after it, and one
+// that works no step of the issue's run now are passed over, whatever their reports say. A worker
+// that handed off while a subagent or job of its own still writes in the shared copy so no longer
+// holds the next role's task: the adoption runs under it, and what it writes after the adoption
+// lands in the next role's commit. A job such as a watcher can run for as long as its session
+// lives, and its report would otherwise hold every later phase task of the issue with no end. Its
+// turns still hold, through claimInTurn, and each turn's end lets the held task go (wakeIssue).
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
@@ -194,13 +210,25 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 		if err != nil {
 			return supervise.AdoptionBackgroundHold{}, err
 		}
-		if held && report.Background {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
+		running := held && report.Background
+		owed := !running && awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now)
+		if !running && !owed {
+			continue
 		}
-		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+		if s.worksCurrentRun != nil {
+			works, err := s.worksCurrentRun(ctx, c)
+			if err != nil {
+				return supervise.AdoptionBackgroundHold{}, err
+			}
+			if !works {
+				continue
+			}
 		}
+		if running {
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.BackgroundSince}, nil
+		}
+		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
 	}
 	return awaiting, nil
 }
@@ -855,7 +883,8 @@ func (s *supervisor) wait() {
 // reachable from any pod, Hello2 requires only a non-empty string, and holding an unresolved
 // connection with no deadline would let any client pin a goroutine and a file descriptor for the
 // whole boot wait by sending a garbage token, with no cap on how many could. Only a token
-// ClaimByBootTokenHash proves real — a durable Postgres fact independent of supervision — goes on
+// BootTokens.Resolve knows — its claim's current hash or a replaced launch's archived hash, each a
+// durable Postgres fact independent of supervision, or one this process minted — goes on
 // to wait for restoration: a live pane reconnecting while the boot's readiness gate still waits
 // out an unreachable NATS or Dispatch (daemon.go's run, LEGION-580) is held, not rejected, on
 // s.ctx alone with no deadline of its own, since the shim it answers waits for hello_ack the same
@@ -895,6 +924,11 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		}
 		if _, supervised := s.Machine(launch.Claim); !supervised {
 			return "", 0, false, false, nil
+		}
+		// Stale hellos never bind a connection, so refusing them must not wait for pane-user
+		// confirmation.
+		if launch.Stale {
+			return launch.Claim, launch.Generation, true, true, nil
 		}
 		// Under a pane user, a shim of a pane an earlier daemon left waits until the runtime has
 		// read that its agent runs as that user, or replaced it (runtime.PaneUserHelloChecker):
@@ -936,9 +970,22 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:
-		return supervise.StreamClosed{Claim: ev.Claim}, nil
+		return supervise.StreamClosed{Claim: ev.Claim, Generation: ev.Generation}, nil
 	}
 	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
+}
+
+// lockOutHold is what supervise.Deps.LockedOut answers from the stream's read of a claim's
+// lock-out: held now, or how long before now the last lock-out ended where it was the given
+// generation's, and nothing for another generation's lock-out or for none.
+func lockOutHold(out stream.LockOut, locked bool, generation uint64, now time.Time) (bool, time.Duration, bool) {
+	if locked {
+		return true, 0, false
+	}
+	if out.Ended.IsZero() || out.Newer != generation {
+		return false, 0, false
+	}
+	return false, now.Sub(out.Ended), true
 }
 
 // claimOf is the claim a stream event's supervise event is for.

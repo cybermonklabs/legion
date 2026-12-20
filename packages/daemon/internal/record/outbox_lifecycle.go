@@ -245,6 +245,9 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // pod with no live claim, which marks no release and stops no role: its clean read queues the
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
+// With AllHeads it is also the check of the idle release of a pod a stop of a project's pause
+// covers (internal/daemon's idleReleaseRows), since no role's shim
+// makes that read: the release's mark names the role it tells, and the row names none.
 // A release before these two fields refuses a row that carries either (DisallowUnknownFields), so
 // a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
 // no saved workspace").
@@ -272,8 +275,9 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
-	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
+	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld)
+	// or one a stop of a project's pause covers (pods.IdleView.PauseStopCovers; internal/daemon's
+	// unownedReleaseRows and idleReleaseRows), asks the launcher for its all-heads read
 	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
 	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
 	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
@@ -312,11 +316,32 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
 // rows to run, an issue_release row behind its check among them (docs/kubernetes.md, "Rolling back
 // the release that keeps no saved workspace").
+//
+// ReadScope is the scope of the read the release's workspace check made before the teardown, in
+// the words the daemon's lines name a read's scope by (shimwire.ReadScope):
+// shimwire.ReadScopeAllHeads for the pod's launcher's read of every head of the disk, which a
+// release of a pod a project's pause holds or one of its stops covers makes
+// (IssueWorkspaceCheck.AllHeads), and shimwire.ReadScopeOrdinary for the read of the work under
+// working copies and bookmarks. The teardown names it in its line, with the pod and what the read
+// found. "" is a release whose check read no disk (the release of a pod no claim owns whose Sandbox
+// keeps the volume), and on an idle release's row one the release before wrote, whose check made
+// the ordinary read. No row carries "unrecorded", which is only a word of the teardown's line
+// (internal/daemon's teardownScope). A release before this field refuses a row that carries it
+// (DisallowUnknownFields), so the way back of 20261205195710_pause_stop_pod takes the key off each
+// queued issue_release row; the release before then names no scope.
+//
+// ReadConfirmed is true when explicit no-reader confirmation let the workspace check proceed,
+// rather than a read proving the workspace clean. ReadScope stays set for the teardown's log, but
+// a confirmed all-head check is no clean-read proof. Missing or false preserves existing clean
+// checks. A release before this field refuses a row that carries it (DisallowUnknownFields), so
+// the way back of 20261205195710_pause_stop_pod takes it off each queued issue_release row.
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"treeGeneration"`
 	PodUID         string `json:"podUid,omitempty"`
+	ReadScope      string `json:"readScope,omitempty"`
+	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
 }
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
@@ -435,9 +460,10 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // IsCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
 // of a SHA-1 repository, or 64 of a SHA-256 one. It is the rule the decoder holds each of
-// TaskBranch.Heads to, so a writer of those heads refuses what it refuses. leakguard's isObjectID
-// is the same check, kept twice: an import either way would pull the other package's dependencies
-// into this one for one line.
+// TaskBranch.Heads to, so a writer of those heads refuses what it refuses, and the rule intake
+// holds the head of Dispatch's check.state_changed to. leakguard's isObjectID is the same check,
+// kept twice: an import either way would pull the other package's dependencies into this one for
+// one line.
 func IsCommitID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

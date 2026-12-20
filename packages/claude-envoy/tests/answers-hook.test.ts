@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import type { SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
@@ -15,11 +16,14 @@ import {
 } from "@legion/envoy-client/session-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { shellQuote } from "./channel-session-harness"
+import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The answers hook as Claude Code runs it: the bundle `hooks.json` names
@@ -167,9 +171,12 @@ function standinDispatch(): {
     requests: [] as string[],
     route: { kind: "list", items: [] } as Route,
   }
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `requests` holds only what this case's hooks sent. It
+  // reads no body, so no body can fail it.
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: (request) => {
       const url = new URL(request.url)
       state.requests.push(`${request.headers.get("authorization")} ${url.pathname}`)
@@ -207,7 +214,7 @@ function standinDispatch(): {
   cleanup.push(async () => {
     await server.stop(true)
   })
-  state.base = `http://127.0.0.1:${server.port}`
+  state.base = server.url.origin
   return state
 }
 
@@ -1060,6 +1067,109 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   expect(context.split("\n")[1]).toEndWith(`; this read failed: ${notFinishedReason(second)}.`)
   expect(context).toContain("Read with a slow command's token.")
   expectWithinDeadline(second)
+}, 60_000)
+
+/** The reason the hook's line names when the refresher it left a read with the device login to had
+ *  not answered by its deadline. */
+function deviceLoginNotFinished(run: HookRun): string {
+  return `the read with this machine's device login, which a process of its own makes, had not finished ${Math.round(printDeadline(run))} ms after the hook started`
+}
+
+// A read whose credential is a trade of this machine's device login may refresh the login, which
+// spends its refresh token and holds its lock until the refresh's answer is kept, for longer than
+// the 5 s the hosts give this hook before they kill it. The hook leaves that read to its refresher,
+// a process of its own that no host waits on or kills, and exits by its deadline; the refresher,
+// whose own read may give up first, exits only once the lock is let go. Here the first refresh's
+// answer never reaches the refresher. Its read gives up on the credential within the 9 s the read's
+// 10 s leaves it (`credentialDeadline`), and only a refresher still running when the refresh's own
+// bound sends it again, at half the trade attempt named here (12 s), keeps the login.
+test("a read with the device login is left to the refresher: the hook exits by its deadline while the refresher's trade holds the login's lock, and the refresher exits only after it kept the refreshed login", async () => {
+  const dispatch = standinDispatch()
+  dispatch.route = { kind: "list", items: [answer("ask-d", "Never read: the trade is held.", 1)] }
+  const { home, state, config, tmp } = await scratch()
+  const login = join(home, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  cleanup.push(async () => broker.stop())
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
+  )
+
+  const since = Date.now()
+  const run = await runHook(
+    { HOME: home, DISPATCH_STATE_DIR: state, CLAUDE_CONFIG_DIR: config, TMPDIR: tmp, ...env },
+    sessionStart("startup", home),
+  )
+  expect(contextOf(run, "SessionStart")).toBe(
+    sessionAnswersFailureLine(deviceLoginNotFinished(run)),
+  )
+  expectWithinDeadline(run)
+  const [refresher] = await namedRefreshers()
+  if (refresher === undefined) throw new Error("the hook started no refresher")
+
+  // The refresher, not the hook, refreshes the login, holding the login's lock.
+  await until("the refresher's refresh of the login", () => {
+    rowGoesOn()
+    return broker.refreshes.length > 0
+  })
+  expect(loginLockHeldBy(login, refresher.pid)).toBe(true)
+  // Its read gives up on the credential and it writes what it read, a failure line; then it goes on
+  // to the refresh's second send and keeps its answer before it exits.
+  await refresherFinished(state, since)
+  const outcome = JSON.parse(
+    await readFile(join(state, "sessions", SESSION, "answers-refresh.json"), "utf8"),
+  ) as { readonly text: string }
+  expect(outcome.text).toStartWith(sessionAnswersFailureLine("\u0000").split("\u0000")[0] as string)
+  await processEnded(refresher)
+  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+  expect(dispatch.requests).toEqual([])
+}, 60_000)
+
+// The reader's outcome cannot be written here: a directory stands at its path, so the rename that
+// writes it whole fails. Its read gives up on the credential first (9 s), while its trade still
+// holds the device-login lock, waiting on the refresh's second send (12 s, half the trade attempt
+// named here). The reader must still reach `endOnceWritten`, keep the refreshed login and let go of
+// the lock before it exits, saying what failed on its stderr.
+test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
+  const dispatch = standinDispatch()
+  const { home, state, config, tmp } = await scratch()
+  const login = join(home, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  cleanup.push(async () => broker.stop())
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
+  )
+  await mkdir(join(state, "sessions", SESSION, "answers-refresh.json", "in-the-way"), {
+    recursive: true,
+  })
+  rowGoesOn()
+  const reader = Bun.spawn(["bun", bundle, "answers-refresh", SESSION, home, "--host", "claude"], {
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      ...NO_TRANSPILER_CACHE,
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      CLAUDE_CONFIG_DIR: config,
+      TMPDIR: tmp,
+      ...env,
+    },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const ran = Promise.all([
+    reader.exited,
+    new Response(reader.stdout).text(),
+    new Response(reader.stderr).text(),
+  ])
+  currentRow().hooks.push({ process: reader, settled: ran.then(() => {}) })
+  const [exitCode, , stderr] = await ran
+  expect({ exitCode, failed: stderr.startsWith("envoy: answers-refresh: ") }).toEqual({
+    exitCode: 0,
+    failed: true,
+  })
+  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
 }, 60_000)
 
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
