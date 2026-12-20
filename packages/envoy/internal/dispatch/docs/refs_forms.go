@@ -199,30 +199,24 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 			return BlockIndexReconcileInterval
 		}
 	}
-	if s.oneSourcePass(ctx, duties.one) {
+	if s.oneSourcePass(ctx, duties.one, oneSourceTickBudget, clock.Real()) {
 		wait = blockIndexStep
 	}
 	return wait
 }
 
-// oneSourcePass shares one budget among the live drain, the seed and the bootstrap drain.
+// oneSourcePass shares budget, timed on clk, among the live drain, the seed and the bootstrap
+// drain: the live drain first, then the seed with what it left, then the bootstrap drain, once the
+// seed is finished, with what is left after that.
 // kept for one release: one-source-ref-repair
-func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork) bool {
-	return s.oneSourcePassOn(ctx, w, oneSourceTickBudget, clock.Real())
-}
-
-// oneSourcePassOn takes a clock and budget so the same pass can be checked with a planted cost. A
-// zero budget bounds nothing, so what the live drain spent leaves the seed unbounded too.
-func (s *Service) oneSourcePassOn(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
-	left := budget
-	more, spent := s.formsDrainPass(ctx, w.live, left, clk)
+func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
+	more, spent := s.formsDrainPass(ctx, w.live, budget, clk)
 	if ctx.Err() != nil {
 		return false
 	}
-	if budget > 0 {
-		if left -= spent; left <= 0 {
-			return true
-		}
+	left := budget - spent
+	if left <= 0 {
+		return true
 	}
 	if !w.seeder.done {
 		seeded, err := s.seedOneSource(ctx, w.seeder, left)
@@ -237,10 +231,8 @@ func (s *Service) oneSourcePassOn(ctx context.Context, w *oneSourceWork, budget 
 		if !w.seeder.done {
 			return true
 		}
-		if budget > 0 {
-			if left -= seeded; left <= 0 {
-				return true
-			}
+		if left -= seeded; left <= 0 {
+			return true
 		}
 	}
 	if !w.bootstrap.done {
@@ -317,18 +309,19 @@ func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 // oneSourcePass). The pass ends after the row that crossed it, so a pass takes at least one row and a
 // row is never cut.
 // kept for one release: one-source-ref-repair
-func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (tick RefsFormsTick, spent time.Duration, result error) {
+func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (RefsFormsTick, time.Duration, error) {
 	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
 	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
 	started := clk.Now()
-	defer func() { spent = clk.Now().Sub(started) }()
-	tick = RefsFormsTick{Cursor: after}
+	// elapsed is the time the pass has run on clk, which every return reports once, at its end.
+	elapsed := func() time.Duration { return clk.Now().Sub(started) }
+	tick := RefsFormsTick{Cursor: after}
 	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, queue, after, blockIndexItemBatch)
 	if err != nil {
-		return tick, 0, err
+		return tick, elapsed(), err
 	}
 	tick.Full = len(owed) == blockIndexItemBatch
 	taken := owed
@@ -340,7 +333,7 @@ rows:
 			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 			switch {
 			case ctx.Err() != nil:
-				return tick, 0, ctx.Err()
+				return tick, elapsed(), ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped text it could not index",
 					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", LoggedError(err))
@@ -351,7 +344,7 @@ rows:
 			document, retired, err := s.latestDocumentVersion(ctx, source.ID)
 			switch {
 			case ctx.Err() != nil:
-				return tick, 0, ctx.Err()
+				return tick, elapsed(), ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped a document it could not index",
 					"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
@@ -367,7 +360,7 @@ rows:
 				drained, err := s.drainFormsDocument(ctx, source, document, retired, liveAhead)
 				switch {
 				case ctx.Err() != nil:
-					return tick, 0, ctx.Err()
+					return tick, elapsed(), ctx.Err()
 				case errors.Is(err, ErrDocNewerContent):
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
@@ -396,9 +389,9 @@ rows:
 		tick.Cursor = refs.Owed{}
 	}
 	if tick.OwedTexts, err = queue.Count(ctx, s.store.Pool); err != nil {
-		return tick, 0, err
+		return tick, elapsed(), err
 	}
-	return tick, 0, nil
+	return tick, elapsed(), nil
 }
 
 // formsLiveAhead is the forms drain's memo of the owed documents its passes found live ahead

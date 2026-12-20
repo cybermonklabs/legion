@@ -127,7 +127,7 @@ func TestEachSeedBatchHoldsUnderItsBoundAndAnUnbatchedSeedDoesNot(t *testing.T) 
 }
 
 // One pass of the one-source work seeds within its remaining budget and the batch that crosses
-// it. The control removes the budget and seeds to the end.
+// it. The control runs the seed with no budget (seedOneSource with zero), and it seeds to the end.
 func TestAOneSourcePassSeedsWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -145,11 +145,12 @@ func TestAOneSourcePassSeedsWithinItsBudget(t *testing.T) {
 			work := newFormsDuty().one
 			var helds []time.Duration
 			work.seeder.held = plantedSeeder(&helds).held
-			budget := oneSourceTickBudget
-			if !row.budget {
-				budget = 0
+			var more bool
+			if row.budget {
+				more = service.oneSourcePass(ctx, work, oneSourceTickBudget, steppingClock(0))
+			} else if _, err := service.seedOneSource(ctx, work.seeder, 0); err != nil {
+				t.Fatal(err)
 			}
-			more := service.oneSourcePassOn(ctx, work, budget, steppingClock(0))
 			spent := sumHeld(helds)
 			if row.budget {
 				if !more || work.seeder.done || spent < oneSourceTickBudget || spent > oneSourceTickBudget+oneSourceSeedBatchTarget {
@@ -255,7 +256,7 @@ func TestOneSourceWorkSharesOneBudgetATick(t *testing.T) {
 				}
 				return
 			}
-			if !service.oneSourcePassOn(ctx, work, oneSourceTickBudget, clk) {
+			if !service.oneSourcePass(ctx, work, oneSourceTickBudget, clk) {
 				t.Fatal("one-source work did not report pending work")
 			}
 			if len(helds) != 0 || work.live.logged.Texts != 5 {
@@ -306,7 +307,7 @@ func TestTheSeedGetsWhatTheLiveDrainLeftOfTheBudget(t *testing.T) {
 				}
 				return
 			}
-			if !service.oneSourcePassOn(ctx, work, oneSourceTickBudget, clk) {
+			if !service.oneSourcePass(ctx, work, oneSourceTickBudget, clk) {
 				t.Fatal("the one source pass reports nothing waiting, want the unfinished seed")
 			}
 			if work.live.logged.Texts != 3 || len(helds) == 0 {
@@ -352,7 +353,7 @@ func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			service.oneSourcePassOn(ctx, work, oneSourceTickBudget, steppingClock(0))
+			service.oneSourcePass(ctx, work, oneSourceTickBudget, steppingClock(0))
 			logged := logs.Lines("dispatch: refs forms seed")
 			if row.cancel && logged != "" {
 				t.Fatalf("a seed its context stopped logged %q, want no line", logged)
