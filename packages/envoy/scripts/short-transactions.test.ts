@@ -26092,6 +26092,23 @@ test("MH8: the project-key fill's drive waits for the first boot's logs as long 
   expect(shell).toContain('printf \'%s\\n\' "$baseline_work/logs" >"$key_fill.logs"');
 });
 
+test("MH18: the project-key fill's drive holds the owner key at session level and gives it back by its own statement, so no transaction of the drive stays open across the first boot, whose concurrent index builds wait out every open transaction", () => {
+  expect(HOLDS["meaning-owner"].take).toBe(
+    "select pg_advisory_lock(hashtextextended('meaning_vectors:' || $1::text, 0))"
+  );
+  const script = readFileSync(SCRIPT, "utf8");
+  const start = script.indexOf("async function runKeyFillDrive(");
+  const drive = script.slice(start, script.indexOf("\n}\n", start));
+  // The undo control is a hold by pg_advisory_xact_lock in a transaction the drive begins: that
+  // transaction stays open across the boot, and each concurrent index build waits for it.
+  expect(drive).not.toContain('holder.unsafe("begin")');
+  expect(drive).not.toContain('holder.unsafe("rollback")');
+  expect(drive).not.toContain('MEANING_HOLDS["meaning-owner"]');
+  expect(drive).toContain('await holder.unsafe(HOLDS["meaning-owner"].take, [owner]);');
+  expect(drive).toContain('await holder.unsafe(HOLDS["meaning-owner"].free, [owner]);');
+  expect(drive).toContain('holder.unsafe(HOLDS["meaning-owner"].free, [drive.owner])');
+});
+
 test("MH9: a meaning case is judged by its measured lengths only on the cache a qualifying reset evicted and on its own windows' storage no faster per block than production's; a fast window, one of too few blocks, an unqualified reset or none leaves a pass unproven and a failure standing", () => {
   expect(MEANING_WINDOW_MIN_BLOCKS).toBe(1000);
   // Each transaction's own plans: a nested plan a top plan holds counts once, an AFTER trigger's

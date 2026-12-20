@@ -31754,7 +31754,9 @@ const KEY_FILL_PASSED = `select done or (kind, id) >= ($1::text, $2::text) as pa
  * it unlabels one live, resolvable row and puts the fill's cursor before it (KEY_FILL_STAGE), then
  * holds the row's owner key, which the fill's batch tries (store/embedding_project_key_fill.go:
  * 175-181) and, refused, reads again after its 1 s pause (271-279, logged at 352), and writes
- * --ready. Once --logs-file names the booted server's log directory it follows that log for the
+ * --ready. It holds the key at session level, in no transaction: the boot's concurrent index
+ * builds wait out every transaction open when they start, so a hold in one would stop the boot's
+ * migrations. Once --logs-file names the booted server's log directory it follows that log for the
  * fill's refusal naming the owner, captures the owner's debt then (readToken), holds past 5 s, lets
  * go, and follows the owner (afterRelease): the row labelled with the project it resolved to, then
  * its embedding all the way through, and when the cursor was read past it. It writes its WriterDrive
@@ -31806,9 +31808,8 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
       target.before_id ?? "",
     ]);
     if (staged.count !== 1) throw new Error("the copy has no embeddings_project_key_backfill row");
-    await holder.unsafe("begin");
+    await holder.unsafe(HOLDS["meaning-owner"].take, [owner]);
     held = true;
-    await holder.unsafe(MEANING_HOLDS["meaning-owner"], [owner]);
     const heldFromUs = nowMicros();
     writeFileSync(ready, `${heldFromUs}\n`);
     // st_drive names the logs once the first boot listens, its migrations done, and stops this
@@ -31836,7 +31837,7 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
       if (nowMicros() >= holdTo) break;
       await Bun.sleep(100);
     }
-    await holder.unsafe("rollback");
+    await holder.unsafe(HOLDS["meaning-owner"].free, [owner]);
     held = false;
     const heldToUs = nowMicros();
     const first = refusals[0];
@@ -31870,7 +31871,8 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
   } catch (error) {
     drive = { ...drive, unstaged: messageOf(error) };
   } finally {
-    if (held) await holder.unsafe("rollback").catch(() => undefined);
+    if (held)
+      await holder.unsafe(HOLDS["meaning-owner"].free, [drive.owner]).catch(() => undefined);
     await Promise.all([stage.close(), holder.close(), watch.close()]);
   }
   writeFileSync(out, canonical({ ...drive, observed_us: nowMicros() }));
