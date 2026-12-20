@@ -19,7 +19,7 @@ const model = "tests/models/delivery-promise/delivery_promise.qnt"
 // outcomes names each trace module of the model, the profile it starts from, the outcome its
 // trace ends in and the actions it takes, in this order, before it stops: a delivered message,
 // each kind of explicit gap, and delivery after an owner's restart and restore, including the
-// forced restart after the restore refuses the owner's fenced writes.
+// forced restart after the restore rolls back a fence or the owner key and stops the owner.
 var outcomes = []struct {
 	module, profile, outcome string
 	takes                    []string
