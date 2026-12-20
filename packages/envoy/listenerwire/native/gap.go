@@ -1,6 +1,9 @@
 package native
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // GapDigest is the scalar gap digest of a role gap: SHA-256 over GapDigestTag, the role mailbox
 // subject, the current mailbox stream identity and the covered message's current-history sequence
@@ -57,9 +60,7 @@ func CurrentHistorySeq(m CoveredMessage) (uint64, error) {
 	if m.Seq == 0 {
 		return 0, fmt.Errorf("native: a covered message is stored at a sequence above 0")
 	}
-	switch m.Copy {
-	case CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost:
-	default:
+	if !slices.Contains(coveredCopyStates, m.Copy) {
 		return 0, fmt.Errorf("native: unknown copy state %q", m.Copy)
 	}
 	pastTail := m.RecoveredThrough != nil && m.Seq > *m.RecoveredThrough

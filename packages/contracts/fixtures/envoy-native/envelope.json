@@ -7,6 +7,18 @@
       "status": "supported"
     },
     {
+      "name": "a Format key in another case, which names no format",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"Format\":\"x\"}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "a FORMAT key of 0 beside format 1",
+      "body": "{\"format\":1,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"FORMAT\":0}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
       "name": "one",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":1}",
       "format": 1,
@@ -92,6 +104,12 @@
     {
       "name": "unknown delivered keys",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"extra\":1},\"extra\":1}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "unknown root Format",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"Format\":2}",
       "format": 1,
       "status": "supported"
     },
@@ -787,6 +805,13 @@
       "name": "unknown root Source",
       "with": {
         "Source": "\"unknown\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "unknown root Format",
+      "with": {
+        "Format": "2"
       },
       "sender": "ses_a"
     },

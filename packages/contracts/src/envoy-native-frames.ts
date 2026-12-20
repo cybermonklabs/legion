@@ -936,17 +936,25 @@ export function buildRoleCopyHeader(input: RoleCopyInput): NativeHeaders {
   ];
 }
 
-/** A data copy as a frame carries it. */
-export interface FrameCopy {
+interface CopyOrigin {
   readonly publication_digest: string;
   readonly origin_subject: string;
   readonly origin_project: string;
-  /** A session copy's source; a role copy has none. */
-  readonly source_stream_id?: string;
-  readonly source_seq?: bigint;
-  /** A session copy's `Envoy-Session-Contexts`, when its copy carries one; a role copy has none. */
-  readonly session_contexts?: readonly string[];
 }
+
+/** A data copy as a frame carries it. A session copy names its source and its
+ *  `Envoy-Session-Contexts`, which every session copy carries; a role copy names neither. */
+export type FrameCopy =
+  | (CopyOrigin & {
+      readonly source_stream_id: string;
+      readonly source_seq: bigint;
+      readonly session_contexts: readonly string[];
+    })
+  | (CopyOrigin & {
+      readonly source_stream_id?: never;
+      readonly source_seq?: never;
+      readonly session_contexts?: never;
+    });
 
 /**
  * A gap as a frame carries it, which names no publication digest, so no reader can take it for a
@@ -1160,24 +1168,27 @@ function readItem(
   const marker = map.get(MARKER_HEADER);
   if (marker === undefined) {
     forbid(map, gapBefore ? [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER] : GAP_HEADERS);
-    const copy: FrameCopy = {
+    const origin: CopyOrigin = {
       publication_digest: requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader),
       origin_subject: requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject),
       origin_project: requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject),
     };
     if (mailbox === "role") {
       forbid(map, [SOURCE_STREAM_ID_HEADER, SOURCE_SEQ_HEADER, SESSION_CONTEXTS_HEADER]);
-      return { type: "copy", copy };
+      return { type: "copy", copy: origin };
     }
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
     const sourceSeq = requiredSequence(map, SOURCE_SEQ_HEADER);
     if (sourceSeq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
-    const sessionCopy = { ...copy, source_stream_id: sourceStreamId, source_seq: sourceSeq };
-    const contexts = map.get(SESSION_CONTEXTS_HEADER);
-    if (contexts === undefined) return { type: "copy", copy: sessionCopy };
+    const contexts = readSessionContexts(required(map, SESSION_CONTEXTS_HEADER), subject);
     return {
       type: "copy",
-      copy: { ...sessionCopy, session_contexts: readSessionContexts(contexts, subject) },
+      copy: {
+        ...origin,
+        source_stream_id: sourceStreamId,
+        source_seq: sourceSeq,
+        session_contexts: contexts,
+      },
     };
   }
   // A role mailbox holds role copies and the role service's gap markers; registration and
@@ -1603,24 +1614,29 @@ const JSON_SEQUENCE_DIGITS = JSON_SEQUENCE_MAX.toString().length;
 const LONGEST_CATCHUP_GAP_KIND = Math.max(...CATCHUP_GAP_KINDS.map((kind) => kind.length));
 
 /**
- * The most bytes one item of a page takes for a stored envelope of `envelopeBytes` bytes,
- * computed from the codec: `seq` at JSON_SEQUENCE_MAX's digits; `subject` at SUBJECT_MAX_BYTES
- * with every byte at its longest JSON escape, six bytes (`\u00xx`); `stored_at` at 30 characters;
- * and the envelope's base64, four characters for every three bytes or part of three. An envelope
- * size whose bound passes JSON_SEQUENCE_MAX is refused (`checkBudget`); `Math.ceil` of a third of
- * a safe integer is exact, since below 2^52 the quotient's third or two thirds never rounds to a
- * whole number.
+ * The most bytes one item of a page takes beside its envelope's base64, computed from the codec:
+ * `seq` at JSON_SEQUENCE_MAX's digits, `subject` at SUBJECT_MAX_BYTES with every byte at its
+ * longest JSON escape, six bytes (`\u00xx`), and `stored_at` at 30 characters.
+ */
+export const STORED_READ_ITEM_FIXED_MAX_BYTES =
+  `{"seq":,"subject":"","stored_at":"","envelope":""}`.length +
+  JSON_SEQUENCE_DIGITS +
+  6 * SUBJECT_MAX_BYTES +
+  NATS_TIME_STAMP_MAX_LENGTH;
+
+/**
+ * The most bytes one item of a page takes for a stored envelope of `envelopeBytes` bytes:
+ * STORED_READ_ITEM_FIXED_MAX_BYTES and the envelope's base64, four characters for every three
+ * bytes or part of three. An envelope size whose bound passes JSON_SEQUENCE_MAX is refused
+ * (`checkBudget`); `Math.ceil` of a third of a safe integer is exact, since below 2^52 the
+ * quotient's third or two thirds never rounds to a whole number.
  */
 export function storedReadItemMaxBytes(envelopeBytes: number): number {
   if (!Number.isSafeInteger(envelopeBytes) || envelopeBytes < 0) {
     throw new RangeError(`${envelopeBytes} is not a byte count`);
   }
   return checkBudget(
-    `{"seq":,"subject":"","stored_at":"","envelope":""}`.length +
-      JSON_SEQUENCE_DIGITS +
-      6 * SUBJECT_MAX_BYTES +
-      NATS_TIME_STAMP_MAX_LENGTH +
-      4 * Math.ceil(envelopeBytes / 3),
+    STORED_READ_ITEM_FIXED_MAX_BYTES + 4 * Math.ceil(envelopeBytes / 3),
     "envelope size",
     envelopeBytes
   );

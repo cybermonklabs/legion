@@ -1,5 +1,5 @@
 {
-  "description": "The keys of a context's records in envoy_context_records, the topic digest, the head, sync and retirement-request subjects, the context operation's change codecs and the source limit's case (src/envoy-native-context-records.ts and envoy-native-subjects.ts; packages/envoy/listenerwire/native's context_records.go and subjects.go). keys: for each (sid, ctx), its ckey (the length-prefixed SHA-256 of envoy-context-key-v1, the session id and the context id), its head key h.<sid>.<ctx> and that key's subject, as long as the head subject, a topic's digest (the length-prefixed SHA-256 of envoy-topic-v1 and the topic's UTF-8 bytes) and its topic-text key <ckey>.topic.<topic>, 161 bytes as a subject, and the authority-part keys <ckey>.authority.<n> and staged-part keys <ckey>.staged.<change>.<n> of parts 0 and 10, n in decimal with no leading zero; each refused row is refused by every builder that takes it. The JSON forms are one object with no white space, fields in the order given: a commit answer {v, change, seq, registration_seq, registration_stream, watermark {seq, at}}, a manifest {v, change, kind, topics [{t, f}], parts}, a part answer {v, change, stored} and a refusal answer {v, change, refused, retry_after_ms}, v 1, change 32 lowercase hexadecimal characters, digests 64, numbers whole from 0 to 2^53 - 1 (seq and registration_seq from 1), at a canonical RFC 3339 time in UTC. A part request body, in hexadecimal, is the version byte 01, the change id's 32 ASCII characters, then one or more items, each its kind's byte (01 topic_text, 02 staged_authority_part), its part index and its length as unsigned 64-bit big-endian integers, and its bytes, any bytes; a topic text's part index is 0. Each valid vector encodes to its value from its record and decodes back to its record; each refused vector is refused by its decoder.",
+  "description": "The keys of a context's records in envoy_context_records, the topic digest, the head, sync and retirement-request subjects, the context operation's change codecs and the source limit's case (src/envoy-native-context-records.ts and envoy-native-subjects.ts; packages/envoy/listenerwire/native's context_records.go and subjects.go). keys: for each (sid, ctx), its ckey (the length-prefixed SHA-256 of envoy-context-key-v1, the session id and the context id), its head key h.<sid>.<ctx> and that key's subject, as long as the head subject, a topic's digest (the length-prefixed SHA-256 of envoy-topic-v1 and the topic's UTF-8 bytes) and its topic-text key <ckey>.topic.<topic>, 161 bytes as a subject, and the authority-part keys <ckey>.authority.<n> and staged-part keys <ckey>.staged.<change>.<n> of parts 0 and 10, n in decimal with no leading zero; each refused row is refused by every builder that takes it. The JSON forms are one object with no white space, fields in the order given: a commit answer {v, change, seq, registration_seq, registration_stream, watermark {seq, at}}, a manifest {v, change, kind, topics [{t, f}], parts}, a part answer {v, change, stored} and a refusal answer {v, change, refused, retry_after_ms}, v 1, change 32 lowercase hexadecimal characters, digests 64, numbers whole from 0 to 2^53 - 1 (seq and registration_seq from 1), at a canonical RFC 3339 time in UTC. A part request body, in hexadecimal, is the version byte 01, the change id's 32 ASCII characters, then one or more items, each its kind's byte (01 topic_text, 02 staged_authority_part), its part index and its length as unsigned 64-bit big-endian integers, and its bytes, any bytes; a topic text's part index is 0. Each valid vector encodes to its value from its record and decodes back to its record; each refused vector is refused by its decoder. A refused vector's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends the decoder's refusal.",
   "sync_key": "h.sync",
   "sync_key_subject": "$KV.envoy_context_records.h.sync",
   "keys": [
@@ -413,6 +413,20 @@
           "at": "2026-12-12T15:04:05Z"
         }
       }
+    },
+    {
+      "name": "a commit answer whose watermark was read at the Unix epoch",
+      "value": "{\"v\":1,\"change\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":1,\"registration_seq\":1,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":0,\"at\":\"1970-01-01T00:00:00Z\"}}",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "seq": 1,
+        "registration_seq": 1,
+        "registration_stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+        "watermark": {
+          "seq": 0,
+          "at": "1970-01-01T00:00:00Z"
+        }
+      }
     }
   ],
   "commit_answer_refused": [
@@ -503,6 +517,12 @@
     {
       "name": "not JSON",
       "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}"
+    },
+    {
+      "name": "a watermark time holding a byte that is not UTF-8",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.12345678SPLICEZ\"}}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "reason": "not UTF-8"
     }
   ],
   "part_requests": [
@@ -756,6 +776,12 @@
     {
       "name": "version 2",
       "value": "{\"v\":2,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a change id holding an encoded surrogate",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3cSPLICE\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true}],\"parts\":3}",
+      "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
+      "reason": "not UTF-8"
     }
   ],
   "part_answers": [
@@ -796,6 +822,12 @@
     {
       "name": "an unknown field",
       "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"stored\":2,\"parts\":1}"
+    },
+    {
+      "name": "a change id holding a character cut short",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3cSPLICE\",\"stored\":2}",
+      "splice": { "at": "SPLICE", "bytes": [226, 130] },
+      "reason": "not UTF-8"
     }
   ],
   "refusals": [
@@ -909,6 +941,12 @@
     {
       "name": "a change of null",
       "value": "{\"v\":1,\"change\":null,\"refused\":\"unavailable\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "a refused word holding bytes past U+10FFFF",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"unavailableSPLICE\",\"retry_after_ms\":1000}",
+      "splice": { "at": "SPLICE", "bytes": [244, 144, 128, 128] },
+      "reason": "not UTF-8"
     }
   ],
   "source_limit": {

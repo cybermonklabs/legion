@@ -95,8 +95,8 @@ type MarkerSource struct {
 	Seq      uint64 `json:"seq,string"`
 }
 
-// FrameCopy is a data copy as a frame carries it. A session copy names its source, and its
-// Envoy-Session-Contexts when its copy carries one; a role copy has neither.
+// FrameCopy is a data copy as a frame carries it. A session copy names its source and its
+// Envoy-Session-Contexts, which every session copy carries; a role copy names neither.
 type FrameCopy struct {
 	PublicationDigest string   `json:"publication_digest"`
 	OriginSubject     string   `json:"origin_subject"`
@@ -392,10 +392,12 @@ func (r *frameReader) copyItem(f *Frame) (FrameItem, error) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderSourceSeq)
 	}
 	copy.SourceSeq = &sourceSeq
-	if value, ok := r.headers[HeaderSessionContexts]; ok {
-		if copy.SessionContexts, err = sessionContextsOf(value, f.Subject); err != nil {
-			return FrameItem{}, err
-		}
+	contexts, err := r.required(HeaderSessionContexts)
+	if err != nil {
+		return FrameItem{}, err
+	}
+	if copy.SessionContexts, err = sessionContextsOf(contexts, f.Subject); err != nil {
+		return FrameItem{}, err
 	}
 	return FrameItem{Type: ItemTypeCopy, Copy: &copy}, nil
 }
