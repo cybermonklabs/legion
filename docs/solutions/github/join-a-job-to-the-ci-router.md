@@ -69,6 +69,10 @@ CI by being a Bazel test target, and by nothing else.
    `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
    artifacts and its `ci-targets` manifest, both downloaded into one directory per run
    (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
+   `bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds
+   later runs of any event, downloaded the same way, into the committed table: the tests they
+   executed get new rows, rows they did not measure keep their old measurement, and
+   `supplemental_heads` names those runs.
 
 ## Listing the slow tests at a head
 

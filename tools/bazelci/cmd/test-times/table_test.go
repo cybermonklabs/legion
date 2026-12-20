@@ -51,14 +51,20 @@ func (f *fixture) write(path, value string) {
 	}
 }
 
-// run writes a run's run.json, a leg artifact for each stream, and ci-targets/selection.json in
-// the shape the targets job writes it: run_id and run_attempt strings, every test job with at
-// least one leg (a job no stream is of gets one empty leg its route did not start), and each
-// stream's job started, its leg's labels the targets the stream ran. manifest, where given,
-// replaces the manifest's keys it names.
+// run writes a named-job dispatch's run.json, a leg artifact for each stream, and
+// ci-targets/selection.json in the shape the targets job writes it: run_id and run_attempt
+// strings, every test job with at least one leg (a job no stream is of gets one empty leg its
+// route did not start), and each stream's job started, its leg's labels the targets the stream
+// ran. manifest, where given, replaces the manifest's keys it names.
 func (f *fixture) run(id int, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
-	meta, _ := json.Marshal(map[string]any{"id": id, "event": "workflow_dispatch", "head_sha": head, "path": workflowPath})
+	f.runEvent(id, "workflow_dispatch", head, streams, manifest...)
+}
+
+// runEvent is run for a run of the given event.
+func (f *fixture) runEvent(id int, event, head string, streams map[string][]result, manifest ...map[string]any) {
+	f.t.Helper()
+	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
 	f.write(fmt.Sprintf("%d/run.json", id), string(meta))
 	legs := map[string]map[string]any{}
 	started := []string{}
@@ -93,9 +99,20 @@ func (f *fixture) run(id int, head string, streams map[string][]result, manifest
 }
 func (f *fixture) table(args ...string) (*table, int, string, string) {
 	f.t.Helper()
+	return f.command("table", args...)
+}
+func (f *fixture) supplement(args ...string) (*table, int, string, string) {
+	f.t.Helper()
+	return f.command("supplement", args...)
+}
+
+// command runs test-times <name> on the fixture's runs with table.json as its output, and reads
+// the table it wrote.
+func (f *fixture) command(name string, args ...string) (*table, int, string, string) {
+	f.t.Helper()
 	out := filepath.Join(f.dir, "table.json")
 	var stdout, stderr bytes.Buffer
-	status := run(append([]string{"table", "--artifacts", f.dir, "--out", out}, args...), &stdout, &stderr)
+	status := run(append([]string{name, "--artifacts", f.dir, "--out", out}, args...), &stdout, &stderr)
 	if status != 0 {
 		return nil, status, stdout.String(), stderr.String()
 	}
@@ -542,6 +559,275 @@ func TestUsageRejectsObsoletePlacementFlags(t *testing.T) {
 		status := run([]string{"table", flag, "x"}, &stdout, &stderr)
 		if status != 2 {
 			t.Errorf("%s: status %d, want 2: %s", flag, status, stderr.String())
+		}
+	}
+}
+
+// previousTable is a committed table that supplement folds runs into, in marshalTable's format.
+const previousTable = `{
+  "head": "2222222222222222222222222222222222222222",
+  "runs": {
+    "pack": ["100"],
+    "ordinary": [],
+    "pair": ["100"]
+  },
+  "supplemental_heads": {
+    "150": "4444444444444444444444444444444444444444"
+  },
+  "targets": {
+    "//:kept": {
+      "uncached_seconds": 7.5,
+      "uncached_runs": ["100"]
+    },
+    "//:measured": {
+      "uncached_seconds": 3.9,
+      "uncached_runs": ["100", "150"]
+    }
+  },
+  "limits": {
+    "test-arm64": {
+      "ordinary_minutes": null,
+      "pair_minutes": 180,
+      "setup_minutes": 10
+    }
+  }
+}
+`
+
+// A group run, of no named-job dispatch, replaces the rows of the targets it executed and adds
+// rows for new ones; every other row, head, runs and limits stay as they were, and its head joins
+// supplemental_heads beside the earlier runs'.
+func TestSupplementReplacesMeasuredRowsAndKeepsTheRest(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:measured", shard: 1, seconds: 200.04},
+		{label: "//:measured", shard: 2, seconds: 48},
+		{label: "//:new", seconds: 3.26},
+		{label: "//:cached", seconds: 50, remote: true},
+	}})
+	_, status, stdout, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "head": "2222222222222222222222222222222222222222",
+  "runs": {
+    "pack": ["100"],
+    "ordinary": [],
+    "pair": ["100"]
+  },
+  "supplemental_heads": {
+    "150": "4444444444444444444444444444444444444444",
+    "200": "5555555555555555555555555555555555555555"
+  },
+  "targets": {
+    "//:kept": {
+      "uncached_seconds": 7.5,
+      "uncached_runs": ["100"]
+    },
+    "//:measured": {
+      "uncached_seconds": 248,
+      "uncached_runs": ["200"]
+    },
+    "//:new": {
+      "uncached_seconds": 3.3,
+      "uncached_runs": ["200"]
+    }
+  },
+  "limits": {
+    "test-arm64": {
+      "ordinary_minutes": null,
+      "pair_minutes": 180,
+      "setup_minutes": 10
+    }
+  }
+}
+`
+	if string(data) != want {
+		t.Fatalf("table output:\n%s\nwant:\n%s", data, want)
+	}
+	for _, line := range []string{"run 200 (merge_group at 5555555555555555555555555555555555555555) executed 2 target(s)",
+		"1 row(s) replaced, 1 added, 1 kept unchanged"} {
+		if !strings.Contains(stdout, line) {
+			t.Errorf("summary lacks %q:\n%s", line, stdout)
+		}
+	}
+}
+
+// Runs of any event at different heads each give a sample; the row is the largest, summed over
+// shards and attempts as the table sums them, and names every run that executed the target.
+func TestSupplementTakesTheLargerSampleOfRunsAtDifferentHeads(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:x", shard: 1, attempt: 1, seconds: 20},
+		{label: "//:x", shard: 1, attempt: 2, seconds: 5},
+		{label: "//:x", shard: 2, seconds: 15},
+		{label: "//:x", shard: 3, seconds: 99, cached: true},
+	}})
+	f.runEvent(201, "push", strings.Repeat("6", 40), map[string][]result{"bazel-bep-test-arm64-4": {{label: "//:x", seconds: 30}}})
+	got, status, _, stderr := f.supplement("--runs", "201,200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:x"]; row == nil || row.UncachedSeconds != 40 || strings.Join(row.UncachedRuns, ",") != "200,201" {
+		t.Fatalf("row = %+v", row)
+	}
+	if got.SupplementalHeads["200"] != strings.Repeat("5", 40) || got.SupplementalHeads["201"] != strings.Repeat("6", 40) {
+		t.Fatalf("supplemental_heads = %v", got.SupplementalHeads)
+	}
+}
+
+// A group run can lose a leg (a failed build, a cancelled leg, a failed upload): that leg's labels
+// give no sample and a warning names it, while the run's other legs still measure their targets.
+func TestSupplementWarnsOfAShortLegAndReadsTheOthers(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{
+		"bazel-bep-test-arm64-1":  {{label: "//:x", seconds: 4}},
+		"bazel-bep-test-arm64-3":  {{label: "//:u", seconds: 4}},
+		"bazel-bep-test-x86_64-1": {{label: "//:v", seconds: 6}},
+	}, map[string]any{
+		"started": []string{"test-arm64", "test-x86_64"},
+		"legs": map[string]any{
+			"test-arm64": map[string]any{
+				"1": map[string]any{"labels": []string{"//:x"}},
+				"2": map[string]any{"labels": []string{"//:y", "//:z"}},
+				"3": map[string]any{"labels": []string{"//:u"}},
+			},
+			"test-x86_64":  map[string]any{"1": map[string]any{"labels": []string{"//:v", "//:w"}}},
+			"test-browser": map[string]any{"1": map[string]any{"labels": []string{}}},
+		},
+	})
+	if err := os.Remove(filepath.Join(f.dir, "200", "bazel-bep-test-arm64-3", "ordinary", "bep.json")); err != nil {
+		t.Fatal(err)
+	}
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	lines := strings.Split(stderr, "\n")
+	for artifact, count := range map[string]string{"bazel-bep-test-arm64-2": "2 label(s)", "bazel-bep-test-arm64-3": "1 label(s)", "bazel-bep-test-x86_64-1": "1 label(s)"} {
+		named := 0
+		for _, line := range lines {
+			if strings.Contains(line, "run 200") && strings.Contains(line, artifact) && strings.Contains(line, count) {
+				named++
+			}
+		}
+		if named != 1 {
+			t.Errorf("%d warning lines name %s with %s, want 1:\n%s", named, artifact, count, stderr)
+		}
+	}
+	for _, label := range []string{"//:x", "//:v"} {
+		if got.Targets[label] == nil {
+			t.Errorf("%s has no row: %+v", label, got.Targets)
+		}
+	}
+	for _, label := range []string{"//:y", "//:z", "//:u", "//:w"} {
+		if got.Targets[label] != nil {
+			t.Errorf("%s has a row though no leg measured it: %+v", label, got.Targets[label])
+		}
+	}
+}
+
+// A started leg whose part is empty and which holds no empty-part record leaves no label without
+// a sample, but one warning line still names it, and the run's other legs measure their targets.
+func TestSupplementWarnsOfAnEmptyLegWithNoRecord(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{
+		"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 4}},
+		"bazel-bep-test-arm64-2": {},
+	})
+	if err := os.RemoveAll(filepath.Join(f.dir, "200", "bazel-bep-test-arm64-2", "ordinary")); err != nil {
+		t.Fatal(err)
+	}
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	named := 0
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "run 200") && strings.Contains(line, "bazel-bep-test-arm64-2 ran no test and holds no empty-part record") &&
+			strings.Contains(line, "0 label(s) of bazel-bep-test-arm64-2") {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Errorf("%d warning lines name bazel-bep-test-arm64-2 with 0 labels, want 1:\n%s", named, stderr)
+	}
+	if row := got.Targets["//:x"]; row == nil || row.UncachedSeconds != 4 || strings.Join(row.UncachedRuns, ",") != "200" {
+		t.Fatalf("row = %+v", row)
+	}
+}
+
+// A run that executed no test measures nothing, so it is refused and the table is left as it was.
+func TestSupplementRefusesARunThatExecutedNoTest(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 4, cached: true}}})
+	_, status, _, stderr := f.supplement("--runs", "200")
+	if status != 1 || !strings.Contains(stderr, "run 200 executed no test") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.dir, "table.json")); err != nil || string(data) != previousTable {
+		t.Fatalf("the refused run changed the table (%v):\n%s", err, data)
+	}
+}
+
+// supplement folds runs into a table and never writes one from nothing: a table that is missing,
+// is not JSON, or holds a key the table does not know (which a rewrite would drop) is refused.
+func TestSupplementRefusesAMissingOrUnreadablePreviousTable(t *testing.T) {
+	for name, previous := range map[string]string{
+		"missing":     "",
+		"not JSON":    "{",
+		"unknown key": strings.Replace(previousTable, `"runs"`, `"owners": {}, "runs"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if previous != "" {
+				f.write("table.json", previous)
+			}
+			f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 4}}})
+			_, status, _, stderr := f.supplement("--runs", "200")
+			if status != 1 || !strings.Contains(stderr, "table.json") {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+		})
+	}
+}
+
+// A table read and written again keeps supplemental_heads where it has them, and a fresh table,
+// which no later run supplements, has none.
+func TestTableKeepsSupplementalHeadsOnlyWhenPresent(t *testing.T) {
+	var previous table
+	if err := json.Unmarshal([]byte(previousTable), &previous); err != nil {
+		t.Fatal(err)
+	}
+	data, err := marshalTable(&previous)
+	if err != nil || string(data) != previousTable {
+		t.Fatalf("round trip (%v):\n%s\nwant:\n%s", err, data, previousTable)
+	}
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	if _, status, _, stderr := f.table("--pack-runs", "100"); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.dir, "table.json")); err != nil || bytes.Contains(data, []byte("supplemental_heads")) {
+		t.Fatalf("fresh table (%v):\n%s", err, data)
+	}
+}
+
+func TestSupplementRequiresRunsAndArtifacts(t *testing.T) {
+	for _, args := range [][]string{{"supplement"}, {"supplement", "--runs", "200"}, {"supplement", "--artifacts", "x"}, {"supplement", "--runs", "x", "--artifacts", "x"}} {
+		var stdout, stderr bytes.Buffer
+		if status := run(args, &stdout, &stderr); status != 2 {
+			t.Errorf("%v: status %d, want 2: %s", args, status, stderr.String())
 		}
 	}
 }

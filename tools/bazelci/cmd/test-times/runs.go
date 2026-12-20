@@ -35,7 +35,7 @@ type runInfo struct {
 }
 
 // readRunInfo reads <dir>/run.json and holds it to the run id, to CI's workflow and to the event
-// the run's list says it is.
+// the run's list says it is, where the list names one ("" takes a run of any event).
 func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	var info runInfo
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "run.json"))
@@ -52,7 +52,7 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 		return info, fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
 	case !fullSHA.MatchString(info.HeadSHA):
 		return info, fmt.Errorf("run %s: head_sha %q is not a full commit", id, info.HeadSHA)
-	case info.Event != event:
+	case event != "" && info.Event != event:
 		return info, fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, event)
 	}
 	return info, nil
@@ -78,7 +78,7 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads the build-event stream of each leg the run started (startedLegs) and rejects
+// readRun reads the build-event stream of each leg the run started (readLegs) and rejects
 // incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation at
 // ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
 // with a test result for each label of its part; where it ran no test, its empty-part record. Any
@@ -90,6 +90,43 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readLegs(artifacts, info, warn, func(_ string, _ int, what string) error {
+		return fmt.Errorf("run %s: UNKNOWN: %s, so its samples would be partial", id, what)
+	})
+}
+
+// readPartialRun reads a run of any event and head as readRun does, except that a started leg
+// short of its evidence (its artifact, its ordinary invocation, or a result for a label of its
+// part) gives no sample for the labels it leaves without a result, and one warning line names it,
+// while the run's other legs still give theirs. A run that executed no test is an error.
+func readPartialRun(artifacts, id string, warn io.Writer) (*runRead, error) {
+	info, err := readRunInfo(artifacts, id, "")
+	if err != nil {
+		return nil, err
+	}
+	r, err := readLegs(artifacts, info, warn, func(artifact string, missing int, what string) error {
+		fmt.Fprintf(warn, "test-times: run %s: %s, so %d label(s) of %s have no sample\n", id, what, missing, artifact)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(r.samples) == 0 {
+		return nil, fmt.Errorf("run %s executed no test, so it measures nothing", id)
+	}
+	return r, nil
+}
+
+// shortLeg answers a started leg short of its evidence: its artifact, how many labels of its part
+// it leaves without a result, and what it lacks. An error refuses the run; nil reads on without
+// the leg's missing results.
+type shortLeg func(artifact string, missing int, what string) error
+
+// readLegs reads the ordinary build-event stream of each leg the run started (startedLegs) into
+// the run's samples: per target, the executed attempts (executed) summed over its shards. A leg
+// short of its evidence goes to short.
+func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*runRead, error) {
+	id := strconv.FormatInt(info.ID, 10)
 	dir := filepath.Join(artifacts, id)
 	legs, older, err := startedLegs(dir, id)
 	if err != nil {
@@ -106,17 +143,25 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	for i := range legs {
 		leg := &legs[i]
 		if stat, err := os.Stat(filepath.Join(dir, leg.artifact)); err != nil || !stat.IsDir() {
-			return nil, fmt.Errorf("run %s: UNKNOWN: its selection says its route started %s, and the run holds no such artifact, so its samples would be partial", id, leg.artifact)
+			if err := short(leg.artifact, len(leg.labels), fmt.Sprintf("its selection says its route started %s, and the run holds no such artifact", leg.artifact)); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if len(leg.labels) == 0 {
 			if _, err := os.Stat(filepath.Join(dir, leg.artifact, "empty-part")); err != nil {
-				return nil, fmt.Errorf("run %s: UNKNOWN: %s ran no test and holds no empty-part record, so its samples would be partial", id, leg.artifact)
+				if err := short(leg.artifact, 0, fmt.Sprintf("%s ran no test and holds no empty-part record", leg.artifact)); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
 		ordinary := filepath.Join(dir, leg.artifact, "ordinary", "bep.json")
 		if _, err := os.Stat(ordinary); err != nil {
-			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, len(leg.labels))
+			if err := short(leg.artifact, len(leg.labels), fmt.Sprintf("%s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown", leg.artifact, len(leg.labels))); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		streams = append(streams, stream{path: ordinary, leg: leg})
 	}
@@ -153,8 +198,11 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
 		}
 		if missing := entry.leg.unreported(results); len(missing) > 0 {
-			return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
-				id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
+			what := fmt.Sprintf("%s's ordinary/bep.json holds no test result for %d label(s) of its part: %s",
+				entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
+			if err := short(entry.leg.artifact, len(missing), what); err != nil {
+				return nil, err
+			}
 		}
 		for label, byShard := range shards {
 			var total float64
