@@ -897,14 +897,17 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 }
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its
-// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard or
-// Subjects takes a new generation and a new row in
-// TestTheStreamConfigEqualsItsGenerationsPinnedRow. A build that finds a higher generation
-// deployed leaves the stream as it is, at the start (ensureStreamWithConfig) and in the keeper
-// (keepStream), so while two builds run, the older one never reverts what the newer one set.
-// The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
-// only ever raised, so two builds that compile different caps never lower each other's.
-const streamConfigGeneration = 5
+// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard, Subjects
+// or Retention, and every change to the retention durable's filters (retentionFilters, a new
+// GitHub kind included, even with the stream's subjects unchanged), takes a new generation and a
+// new row in TestTheStreamConfigEqualsItsGenerationsPinnedRow: the generation names that durable
+// (RetentionDurable), so two builds never give one name two filter sets. A build that finds a
+// higher generation deployed leaves the stream as it is, at the start (ensureStreamWithConfig,
+// holdRetention) and in the keeper (keepStream), so while two builds run, the older one never
+// reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
+// copies and the byte limit it is only ever raised, so two builds that compile different caps
+// never lower each other's.
+const streamConfigGeneration = 6
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -1077,10 +1080,15 @@ func versionNumber(field string) int {
 // (WithReplicas) and byte limit (WithStreamMaxBytes). Its age equals the duplicate window by
 // construction: the dashboard promises a same-mode retry cannot deliver twice for exactly as long
 // as the stream can still recognise the repeat, and a deployment where the two differed would break
-// that promise. A full stream refuses a new message (DiscardNew) rather than drop a stored one, so a
-// stored message leaves only by age: the stream holds every message it took for the whole window,
-// byte limit or not, and the promise holds. The refused publish's sender gets ErrStreamFull, which
-// is not an ErrRefused: the same publish is taken once age has made room.
+// that promise. The stream recognises a repeat by its record of message ids. While a server runs,
+// that record keeps each id for the whole window, also after interest retention removed the
+// message (nats-server v2.15.4 server/stream.go, purgeMsgIds); a server that starts again rebuilds
+// it from the stored messages only (rebuildDedupe), so a GitHub CI copy removed before the restart
+// is no longer recognised as a repeat: a reader of CI copies must dedupe them by delivery id.
+//
+// A stream starts with limits retention. WithInterestRetention switches it only after this
+// generation's retention durable (RetentionDurable) covers every non-CI subject. A full stream
+// refuses new messages (DiscardNew).
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
@@ -1397,6 +1405,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
+		// A create takes limits retention whatever cfg's: holdRetention switches it once this
+		// generation's retention durable exists, so nothing is stored uncovered meanwhile.
+		created.Retention = nats.LimitsPolicy
 		created.Metadata = stampGeneration(cfg.Metadata)
 		created.Metadata[StreamIDMetadataKey] = id.New()
 		// A create whose answer was lost is made again with the same configuration and the same
@@ -1440,6 +1451,10 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		logLeftToNewerBuild(logger, info)
 		return info.Config.Subjects, nil
 	}
+	if leftToTheRetentionDurable(ctx, info) {
+		logLeftToTheRetentionDurable(logger, info)
+		return info.Config.Subjects, nil
+	}
 	desired, reconciliation := reconciledStream(info, cfg, defaultsAnUnsetCap)
 	if reflect.DeepEqual(desired, info.Config) {
 		reconciliation.log(logger)
@@ -1463,7 +1478,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
 	// onto a stream a newer build stamped while this one's update went unanswered (updateStream).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) {
+		if newerBuild(current) || leftToTheRetentionDurable(ctx, current) {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
@@ -1487,7 +1502,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 				return nil, err
 			}
 		}
-		logLeftToNewerBuild(logger, update.from)
+		if newerBuild(update.from) {
+			logLeftToNewerBuild(logger, update.from)
+		} else {
+			logLeftToTheRetentionDurable(logger, update.from)
+		}
 		return update.from.Config.Subjects, nil
 	}
 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
@@ -1537,6 +1556,14 @@ func newerBuild(info *nats.StreamInfo) bool {
 func logLeftToNewerBuild(logger *slog.Logger, info *nats.StreamInfo) {
 	logger.Info("envoy nats stream settings belong to a newer build, so this build leaves them as they are",
 		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration))
+}
+
+// logLeftToTheRetentionDurable says why a write left an interest stream of a lower generation as
+// it is (leftToTheRetentionDurable).
+func logLeftToTheRetentionDurable(logger *slog.Logger, info *nats.StreamInfo) {
+	logger.Info("envoy nats stream runs interest retention at a lower generation and this client has not created its generation's retention durable, so it leaves the stream as it is",
+		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration),
+		slog.String("durable", RetentionDurable))
 }
 
 // MetadataGeneration is the generation metadata holds under key, as a stream or a durable consumer

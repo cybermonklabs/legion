@@ -10,7 +10,9 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
 
 - **NATS JetStream** holds the events. Events are messages on subjects under `notifications.`;
   the `ENVOY_NOTIFICATIONS` stream keeps those of GitHub, Slack, Dispatch, Legion and each
-  session's inbox for 72 hours, and team topics (`notifications.team.<name>`) with them. Role
+  session's inbox for 72 hours, and team topics (`notifications.team.<name>`) with them; under
+  interest retention (`ENVOY_NOTIFICATIONS_RETENTION`) a GitHub CI copy leaves sooner, once every
+  consumer that covers it acknowledges it, and one that no consumer covers is not kept. Role
   messages travel over core NATS and are not kept for a later subscriber, but the listener's
   forward of a role message to its current holder is kept on that holder's inbox, and a role
   message no live session can take is kept for one hour for the next session that holds the
@@ -1039,7 +1041,8 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_PROOF_ORIGINS` | Comma-separated origins the listener is reached at beside `ENVOY_PUBLIC_URL`, such as a second name while its callers move to it: a broker token's DPoP proof may name any of them, or `ENVOY_PUBLIC_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it. It is one of the broker-token settings, so it refuses startup without `ENVOY_AGENT_SECRETS_URL`. |
 | `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener creates the `ENVOY_NOTIFICATIONS` stream with this many copies, and so each bucket it opens that it keeps no copy of (`legion_agents`, and `envoy_dpop_proofs` on a listener that takes broker tokens). No listener creates a bucket it copies (`envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`): `envoy-infra buckets create` makes those, with this many copies when the variable is set for it or `--replicas` says so. The shared listener raises the stream and every bucket it opens, the copied ones included, when it finds fewer copies, at start and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it, and the listener then exits at start with an error naming the variable. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |
-| `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves only when it is 72 hours old, and the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every shared listener the same value. Dispatch does not read it. |
+| `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves when it is 72 hours old, or, under interest retention (`ENVOY_NOTIFICATIONS_RETENTION`), for a GitHub CI copy, once every consumer that covers it has acknowledged it; the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every shared listener the same value. Dispatch does not read it. |
+| `ENVOY_NOTIFICATIONS_RETENTION` | `limits` (default) leaves the deployed retention unchanged; `interest` switches the stream to interest retention, where a GitHub CI copy leaves once every consumer that covers it acknowledges it, is not stored while no consumer covers it, and goes with a deleted, reaped or taken-over consumer that alone still wanted it. Any other value refuses startup. The session listener, the shared listener whose NATS user holds the session consumers' calls, creates its build's retention durable whatever this setting: `keep-to-max-age-g<stream generation>`, a durable nothing reads over every stream subject except GitHub CI copies, made before it raises an interest stream of a lower generation and read before each later write, so every other message stays its 72 hours; the switch comes only once it exists ([Keeping the stream](#keeping-the-stream)). When it takes the durable on, it deletes each lower generation's retention durable that keeps nothing its own does not. Enable `interest` only after every consumer runs a build that supports interest retention, and set it on the session listener: the listener beside Dispatch makes no retention step. Enable it in production only once the NATS server checks, on a consumer delete, only the messages that consumer's filters cover: nats-server 2.15.4 checks every recent message against every consumer, and on a stream shaped like the hub each delete held every publish for seconds (the listener deploy guide's row gives the measurement). For rollback, remove `interest` from all listeners, then change the stream to limits retention, then roll back the binary; keep the durable. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
 | `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again. |
@@ -1094,7 +1097,7 @@ naming the bucket and the variable:
 Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deployment.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
-But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit or metadata it read before another start's update.
+But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
 
 A shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
@@ -1125,6 +1128,28 @@ again. When the server answers the refused request itself, with an error too, th
 is not there; a read that finds the bucket at its copies sends no update and so says nothing of a
 refused one. An ask that fails for another reason logs `envoy nats keeper could not raise a
 bucket` as usual.
+
+The session listener's keeper also holds the stream's retention durable, `keep-to-max-age-g<stream
+generation>` ([`ENVOY_NOTIFICATIONS_RETENTION`](#running-the-listener)): each pass first reads it
+and creates it when it is missing, before it writes the stream, and with `interest` set switches
+the stream to interest retention once it exists (`envoy nats stream retention switched; the
+retention durable keeps every non-CI message to the stream's age`, once). When the session listener
+takes the durable on at its start, it also deletes each lower generation's retention durable that
+its own covers (`envoy nats older retention durable deleted`) and leaves one that keeps more
+(`envoy nats older retention durable left in place: it keeps subjects this generation's does not`,
+WARN); a keeper pass deletes none. A durable of this build's name with other settings is left as it
+is and blocks the switch (`envoy nats retention durable differs from this build; the stream's
+retention is left as it is`, ERROR, once). A grant that refuses the durable is logged (`envoy nats
+stream retention left as it is: this user's grant does not reach its retention durable; it asks
+again after the backoff`) and asked again after ten minutes. A failed step logs one of `envoy nats
+retention durable not created before the stream's ensure`, `envoy nats retention durable not
+created before the keeper's stream pass`, `envoy nats stream not ensured once its retention
+durable was taken on; the keeper and the next reconnect try again` or `envoy nats stream retention
+not switched; the keeper tries again`, all WARN. A listener that has not created this generation's
+durable, the listener beside Dispatch among them, leaves an interest stream that a lower generation
+stamped as it is (`envoy nats stream runs interest retention at a lower generation and this client
+has not created its generation's retention durable, so it leaves the stream as it is`), so no
+subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
 

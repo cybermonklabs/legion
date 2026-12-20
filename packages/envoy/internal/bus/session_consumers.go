@@ -1558,7 +1558,6 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-		Replicas:          1,
 	}, "create")
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {

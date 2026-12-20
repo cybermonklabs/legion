@@ -532,6 +532,8 @@ go_test(
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
         "restart_test.go",
+        "retention_binary_test.go",
+        "retention_session_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
         "role_claim_copy_behind_test.go",

@@ -1,0 +1,12 @@
+package main
+
+import (
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+func retentionOption(want nats.RetentionPolicy) []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithRetentionDurable(), bus.WithInterestRetention(want == nats.InterestPolicy)}
+}
+
+func retentionDurable() string { return bus.RetentionDurable }
