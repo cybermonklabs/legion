@@ -42,8 +42,12 @@ func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buf
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if n, err := l.Migrate(ctx); err != nil || n > 1 {
-		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
+	embedded, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Migrate(ctx); err != nil || n != len(embedded) {
+		t.Fatalf("migrate an empty database: applied %d, %v; want every embedded migration, %d", n, err, len(embedded))
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
