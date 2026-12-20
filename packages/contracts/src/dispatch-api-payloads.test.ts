@@ -289,6 +289,29 @@ describe("check.state_changed as Go writes it", () => {
       }).success
     ).toBe(false);
   });
+
+  test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";
+    for (const head of ["a".repeat(40), sha256]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        true
+      );
+    }
+    for (const head of [
+      "",
+      "abc",
+      "A".repeat(40),
+      sha256.toUpperCase(),
+      "a".repeat(41),
+      sha256.slice(0, 63),
+      `${sha256}a`,
+    ]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        false
+      );
+    }
+  });
 });
 
 /**
