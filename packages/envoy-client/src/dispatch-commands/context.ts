@@ -63,7 +63,9 @@ export interface ExecuteDispatchToolInput {
    * second time.
    */
   readonly uploadBytes?: Uint8Array;
-  readonly host: DispatchHost;
+  /** The host the call runs under; none for a `dispatch` command run where no host is found
+   *  (`DispatchCommand.hostless`), whose writes then name no host. */
+  readonly host: DispatchHost | undefined;
   readonly sessionId?: string;
   readonly sessionTitle?: string;
   /** The resolved Dispatch (`activeDispatchSettings`): the server, the credential every request

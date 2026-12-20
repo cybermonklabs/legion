@@ -15,9 +15,9 @@ import (
 func TestReauditThreeWayRankOrder(t *testing.T) {
 	t.Parallel()
 	p, q, r := readyPull(1, 1), readyPull(2, 1), readyPull(3, 1)
-	p.Rank.Project, p.Rank.BoardRank = "ONE", "z"
-	q.Rank.Project, q.Rank.BoardRank = "TWO", "m"
-	r.Rank.Project, r.Rank.BoardRank = "ONE", "a"
+	setBoardRank(&p, "ONE", "z")
+	setBoardRank(&q, "TWO", "m")
+	setBoardRank(&r, "ONE", "a")
 	in := botInput([]mergewindow.PullRequest{p, q, r}, 4)
 	for k := range in.Evaluation.Admissions {
 		in.Evaluation.Admissions[k].Since = botPassAt.Add(time.Duration(k) * time.Minute)
@@ -52,8 +52,8 @@ func TestReauditThreeWayRankOrder(t *testing.T) {
 	})
 }
 
-// CompareRank can leave projects unordered while constraining members of one project.
-// A result must preserve every precedence edge, not only the adjacent pairs a sort compares.
+// Equal ranks belong to one issue; different issues of any projects have an order.
+// Every precedence edge must survive each permutation of the admissions and snapshot.
 // Enumerate both input lists independently so neither GitHub's list order nor snapshot order
 // can choose which linear extension is returned.
 func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T) {
@@ -69,8 +69,7 @@ func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T
 			ranks := make(map[int]mergewindow.DeliveryRank, len(prs))
 			for i := range prs {
 				p := readyPull(i+1, random.IntN(4))
-				p.Rank.Project = projects[random.IntN(len(projects))]
-				p.Rank.BoardRank = boardRanks[random.IntN(len(boardRanks))]
+				setBoardRank(&p, projects[random.IntN(len(projects))], boardRanks[random.IntN(len(boardRanks))])
 				if random.IntN(6) == 0 {
 					p.Rank.Priority = nil
 				}
@@ -81,20 +80,23 @@ func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T
 				}
 			}
 			if set%2 == 0 {
-				// Force incomparable ranks between a reversed comparable pair. Uniform
-				// sampling alone rarely exercises this shape at one priority.
-				project, priority := random.IntN(len(projects)), random.IntN(4)
+				// Keep the higher rank behind earlier readiness and a different project.
+				project := random.IntN(len(projects))
 				low := random.IntN(len(boardRanks) - 1)
 				high := low + 1 + random.IntN(len(boardRanks)-low-1)
 				for i := range 3 {
-					prs[i].Rank.Project, prs[i].Rank.Priority = projects[project], &priority
+					setBoardRank(&prs[i], projects[project], prs[i].Rank.BoardRank)
 					admissions[i].Since = botPassAt.Add(time.Duration(i) * time.Minute)
 				}
-				prs[1].Rank.Project = projects[(project+1)%len(projects)]
-				prs[0].Rank.BoardRank, prs[2].Rank.BoardRank = boardRanks[high], boardRanks[low]
+				setBoardRank(&prs[1], projects[(project+1)%len(projects)], prs[1].Rank.BoardRank)
+				setBoardRank(&prs[0], projects[project], boardRanks[high])
+				setBoardRank(&prs[2], projects[project], boardRanks[low])
 				for _, p := range prs[:3] {
 					ranks[p.Number] = p.Rank
 				}
+			} else {
+				prs[1].Rank = prs[0].Rank
+				ranks[prs[1].Number] = prs[1].Rank
 			}
 			for i, a := range prs {
 				for _, b := range prs[i+1:] {
