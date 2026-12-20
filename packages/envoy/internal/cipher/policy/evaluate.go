@@ -26,6 +26,13 @@ type Requester struct {
 	// so an account bound or listed for no service, or for a service other than those above,
 	// proves nothing here.
 	Service string
+	// PodNamespace is the role namespace of a person's pod that the pod person lookup admits now
+	// (requests.Machine.requester): a pod of that namespace's session account, on the person pods'
+	// cluster, whose namespace's roster group lists its person in a read two hours old or newer.
+	// Empty for every other session and pod, a person's box session and a pod BROKER_POD_OPERATORS
+	// maps among them. Evaluate reads it for a profile with podNamespaces alone
+	// (Secret.PodNamespaces).
+	PodNamespace string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,
 	// and every other name served from the same source (Set.Withholds), as a human-tier secret.
@@ -75,6 +82,13 @@ type Decision struct {
 // the broker's secrets are the deployment's own people's and a restricted member is a guest of the
 // projects that name them.
 const ReasonRestrictedMember = "restricted-member"
+
+// ReasonPodNamespaceNotListed is the Reason of a Deny for a profile with podNamespaces
+// (Secret.PodNamespaces) asked for by a requester that is no person's pod of a namespace the list
+// names (Requester.PodNamespace): such a profile is a role's box account, which goes to the role's
+// pods alone, never to a box session, a machine's session, a service's pod, or a person's pod of
+// another role, whatever the rest of the policy would have given them.
+const ReasonPodNamespaceNotListed = "pod-namespace-not-listed"
 
 // ReasonNoReason is the Reason of a Deny the request machine decided: the request named a
 // credential that would wait for a person's approval and carried no reason, so it is refused
@@ -171,7 +185,10 @@ const ReasonSignInOff = "a person must approve it, and this broker signs nobody 
 // calls a restricted member (Requester.Restricted) is denied every name the set serves, and every
 // name the profiles file answers, ReasonRestrictedMember, before anything else is read: such a
 // session is told nothing of a profile, its source or why it fails, and a name neither the store
-// nor the file holds is ErrUnknownSecret to it as to anyone. A secret whose requesters are listed
+// nor the file holds is ErrUnknownSecret to it as to anyone. A profile with podNamespaces
+// (Secret.PodNamespaces) is then denied, ReasonPodNamespaceNotListed, to every requester that is
+// no person's pod of a namespace it lists (Requester.PodNamespace), before the requesters list,
+// owner and tier are read. A secret whose requesters are listed
 // (Secret.Requesters) is denied, ReasonRequesterNotListed, to every requester the list does not
 // name, a group entry naming those the set's group reader admits (Set.Groups), before owner and
 // tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
@@ -196,6 +213,9 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	}
 	if r.Restricted {
 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+	}
+	if namespaces := secret.PodNamespaces(); namespaces != nil && !slices.Contains(namespaces, r.PodNamespace) {
+		return Decision{Outcome: Deny, Reason: ReasonPodNamespaceNotListed, Source: secret.Source}, nil
 	}
 	if secret.Requesters != "" {
 		if listed, unread := secret.lists(r, s.Groups()); !listed {

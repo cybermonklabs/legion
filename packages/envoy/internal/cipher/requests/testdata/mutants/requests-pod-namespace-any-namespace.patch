@@ -1,0 +1,18 @@
+# requests-pod-namespace-any-namespace: a profile with podNamespaces is served to a person's pod of
+# any namespace, so the request machine grants engineering's box account at once to a person's
+# research pod, which research's roster admits as theirs. Applied with patch -p1 from a copy; its
+# tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAnEngineeringPodIsGrantedTheBoxAccountAndNoOtherSessionIs
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -214,7 +214,8 @@
+ 	if r.Restricted {
+ 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+ 	}
+-	if namespaces := secret.PodNamespaces(); namespaces != nil && !slices.Contains(namespaces, r.PodNamespace) {
++	// MUTANT: a pod of any namespace is let through.
++	if namespaces := secret.PodNamespaces(); namespaces != nil && r.PodNamespace == "" {
+ 		return Decision{Outcome: Deny, Reason: ReasonPodNamespaceNotListed, Source: secret.Source}, nil
+ 	}
+ 	if secret.Requesters != "" {

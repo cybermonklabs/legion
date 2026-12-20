@@ -1,0 +1,17 @@
+# policy-pod-namespace-any-namespace: a profile with podNamespaces is served to a person's pod of
+# any namespace, not only of one it lists, so one role's box account goes to the pods of another
+# role whose roster lists the same person. Applied with patch -p1 from a copy.
+# must fail: TestABoxAccountProfileGoesOnlyToAPodOfAListedNamespace
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -214,7 +214,8 @@
+ 	if r.Restricted {
+ 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+ 	}
+-	if namespaces := secret.PodNamespaces(); namespaces != nil && !slices.Contains(namespaces, r.PodNamespace) {
++	// MUTANT: a pod of any namespace is let through.
++	if namespaces := secret.PodNamespaces(); namespaces != nil && r.PodNamespace == "" {
+ 		return Decision{Outcome: Deny, Reason: ReasonPodNamespaceNotListed, Source: secret.Source}, nil
+ 	}
+ 	if secret.Requesters != "" {

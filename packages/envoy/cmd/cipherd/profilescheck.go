@@ -449,10 +449,10 @@ func kindReport(k *proxyrules.Kind) *entryReport {
 
 // profileReport is every field of p, a profile of profiles, as the report writes it, in
 // policy.ParseProfiles' form: a source written out, accounts lowercased and sorted, repositories
-// sorted, or the project form in the file's own word (policy.RepositoriesProject), a value's
-// default written out, so that two spellings of one profile report alike. Its proxy block is its
-// dpop block, or, in an old file DecodeProfiles read, the proxy block the kinds replaced
-// (policy.Profiles.LegacyProxy).
+// sorted, or the project form in the file's own word (policy.RepositoriesProject), podNamespaces
+// sorted, a value's default written out, so that two spellings of one profile report alike. Its
+// proxy block is its dpop block, or, in an old file DecodeProfiles read, the proxy block the kinds
+// replaced (policy.Profiles.LegacyProxy).
 func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	maxGrant := sourcesWord
 	if p.MaxGrant != 0 {
@@ -465,6 +465,7 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 		textField("maxGrant", maxGrant),
 		textField("proxy", cmp.Or(p.ProxyKind, noneWord)),
 		allowField("allow", p.Allow, noneWord),
+		listOr("podNamespaces", p.PodNamespaces, noneWord),
 	}}
 	github := reportBlock{name: "github"}
 	if b := p.GitHub; b != nil {

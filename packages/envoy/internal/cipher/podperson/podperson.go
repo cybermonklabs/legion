@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -331,14 +330,11 @@ func RosterGroups(rosters map[string]string) []string {
 // rosterForm is the entry form every refusal of a roster entry quotes.
 const rosterForm = "<namespace>=<group address>"
 
-// namespacePattern is a Kubernetes namespace's name, an RFC 1123 label.
-var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
-
 // ParseRosters reads value's whitespace-separated entries, each <namespace>=<group address>, into
 // each namespace's roster group. It refuses, naming RosterSetting and the entry: one not of that
-// form; a namespace that is no Kubernetes namespace name; a group that is no lowercase email; a
-// namespace named twice, since one namespace is one role; and TrialNamespace. No entry answers
-// nil.
+// form; a namespace that is no Kubernetes namespace name (policy.ValidPodNamespace); a group that
+// is no lowercase email; a namespace named twice, since one namespace is one role; and
+// TrialNamespace. No entry answers nil.
 func ParseRosters(value string) (map[string]string, error) {
 	var rosters map[string]string
 	for _, text := range strings.Fields(value) {
@@ -348,7 +344,7 @@ func ParseRosters(value string) (map[string]string, error) {
 		}
 		namespace, group := fields[0], fields[1]
 		switch {
-		case !namespacePattern.MatchString(namespace):
+		case !policy.ValidPodNamespace(namespace):
 			return nil, fmt.Errorf("%s: %q names no Kubernetes namespace: a namespace is lowercase letters, digits and hyphens, at most 63, opening and closing with a letter or digit", RosterSetting, text)
 		case !policy.ValidGroupOwner(record.GroupPrefix + group):
 			return nil, fmt.Errorf("%s: %q must name its group by the group's lowercase email, such as engineering@example.com", RosterSetting, text)

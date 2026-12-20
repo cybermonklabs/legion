@@ -1,0 +1,18 @@
+# proxy-box-account-apex-bound: a kind's wildcard host binds its own apex too, so a call carrying a
+# box account's placeholder to googleapis.com, pkg.dev or cloudproxy.app, none of which its kind
+# binds, is decrypted and has the account's token put into it.
+# must fail: TestTheBoxAccountGoesToNoHostOutsideItsKind
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1467,7 +1467,8 @@
+ // hold host. It is the one predicate candidates and boundEntries both call, so a change to what
+ // is bound is made in one place.
+ func kindBinds(kind *proxyrules.Kind, host string, port uint16) bool {
+-	return port == 443 && kind != nil && proxyrules.HostBound(kind.Hosts, host)
++	// MUTANT: a wildcard binds its own apex too.
++	return port == 443 && kind != nil && (proxyrules.HostBound(kind.Hosts, host) || proxyrules.HostBound(kind.Hosts, "apex."+host))
+ }
+ 
+ // pair is one (name, slot) of a grant: which secret a request may be handled for, and which of

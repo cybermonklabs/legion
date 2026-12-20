@@ -83,6 +83,7 @@ profile "GITHUB_ADMIN_PAT": requesters the source's
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
 profile "GITHUB_ADMIN_PAT": proxy none
 profile "GITHUB_ADMIN_PAT": allow none
+profile "GITHUB_ADMIN_PAT": podNamespaces none
 profile "GITHUB_ADMIN_PAT": github none
 profile "GITHUB_ADMIN_PAT": google none
 profile "GITHUB_ADMIN_PAT": proxy block none
@@ -93,6 +94,7 @@ profile "OPENAI": requesters the source's
 profile "OPENAI": maxGrant the source's
 profile "OPENAI": proxy openai
 profile "OPENAI": allow none
+profile "OPENAI": podNamespaces none
 profile "OPENAI": github none
 profile "OPENAI": google none
 profile "OPENAI": proxy block none
@@ -241,7 +243,7 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 
 // everyField sets every kind field and uses separate valid profiles for incompatible blocks:
 // GITHUB_READ has repositories and a token, GITHUB_DELIVERIES selects App operations,
-// GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
+// GOOGLE_READ sets google and podNamespaces, and RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
    "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
@@ -251,7 +253,7 @@ const everyField = `{"kinds": [
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
   {"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github",
    "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}},
-  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
+  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}, "podNamespaces": ["research", "engineering"]},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
 
@@ -272,6 +274,7 @@ var everyFieldLines = map[string][]string{
 	"github.value":        {`profile "GITHUB_READ": github.value token`},
 	"github.operations":   {`profile "GITHUB_READ": github.operations none`, `profile "GITHUB_DELIVERIES": github.operations webhook-deliveries`},
 	"google.scopes":       {`profile "GOOGLE_READ": google.scopes devstorage.read_only`},
+	"podNamespaces":       {`profile "GOOGLE_READ": podNamespaces engineering`, `profile "GOOGLE_READ": podNamespaces research`},
 	"proxy.hosts":         {`profile "RESULTS_TOKEN": proxy.hosts dispatch.test`},
 	"proxy.headers":       {`profile "RESULTS_TOKEN": proxy.headers Authorization`},
 	"proxy.allow":         {`profile "RESULTS_TOKEN": proxy.allow POST /api/v1/`},
@@ -391,7 +394,7 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	// --against the every-field file, a file that holds the other two profiles alone removes
 	// both GitHub profiles and the kind, and the report holds a line for every field each had.
 	without := profilesFile(t, `{"profiles": [
-  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
+  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}, "podNamespaces": ["research", "engineering"]},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`)
 	code, stdout, stderr = runCheck(t, without, "--against", added)
@@ -1083,6 +1086,7 @@ profile "LEGACY": requesters the source's
 profile "LEGACY": maxGrant the source's
 profile "LEGACY": proxy none
 profile "LEGACY": allow none
+profile "LEGACY": podNamespaces none
 profile "LEGACY": github none
 profile "LEGACY": google none
 profile "LEGACY": proxy.hosts old.example.com
@@ -1131,6 +1135,40 @@ func TestProfilesCheckReportsABlockAddedAndABlockRemoved(t *testing.T) {
 	}
 	if strings.Contains(stdout, "google") {
 		t.Fatalf("the report names a google block neither file has:\n%s", stdout)
+	}
+}
+
+// TestProfilesCheckReportsAProfilesPodNamespaces: a profile's podNamespaces, which say whose pods
+// alone get its token, is a field of the report: a file read alone lists each namespace, and a
+// change against the file in force reads as each namespace added or removed, so a reviewer of the
+// change reads which role's pods it gives the account to, or takes it from.
+func TestProfilesCheckReportsAProfilesPodNamespaces(t *testing.T) {
+	t.Parallel()
+	box := func(namespaces string) string {
+		return profilesFile(t, `{"profiles": [{"name": "BOX_ENGINEERING", "podNamespaces": `+namespaces+
+			`, "proxy": {"hosts": ["*.googleapis.com"], "headers": ["Authorization"]}}]}`)
+	}
+	old, now := box(`["engineering", "trial"]`), box(`["research", "engineering"]`)
+	for _, row := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{old}, []string{`profile "BOX_ENGINEERING": podNamespaces engineering`, `profile "BOX_ENGINEERING": podNamespaces trial`}},
+		{[]string{now, "--against", old}, []string{`profile "BOX_ENGINEERING": podNamespaces research added`, `profile "BOX_ENGINEERING": podNamespaces trial removed`}},
+	} {
+		code, stdout, stderr := runCheck(t, row.args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("profiles check %v = exit %d with stderr %q, want exit 0 and nothing on stderr", row.args, code, stderr)
+		}
+		lines := strings.Split(stdout, "\n")
+		for _, want := range row.want {
+			if !slices.Contains(lines, want) {
+				t.Errorf("profiles check %v does not say %q:\n%s", row.args, want, stdout)
+			}
+		}
+		if slices.Contains(row.args, "--against") && strings.Contains(stdout, "podNamespaces engineering") {
+			t.Errorf("profiles check %v names engineering, which neither file changed:\n%s", row.args, stdout)
+		}
 	}
 }
 

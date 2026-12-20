@@ -523,9 +523,10 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
 //     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
-//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
-//     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
-//     follows;
+//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, it
+//     has an allow, which narrows only at the proxy, or it has podNamespaces, whose token a
+//     release would hand the pod itself, which no namespace then bounds
+//     (ReasonProfileSourceNotProxied); no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
@@ -572,6 +573,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("only Cipher's proxy puts the App's JSON Web Token into a call, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		case profile.Allow != nil:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
+		case profile.PodNamespaces != nil:
+			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its podNamespaces keep its source's token from the pods themselves only behind Cipher's proxy, since a release behind no kind hands the pod the token to send anywhere, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		}
 		return faults
 	}
@@ -716,8 +719,9 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 // source, since only an App's key signs the App's JSON Web Token, and a github-app-kms source's
 // key signs no token that leaves the broker; its RepositoriesProject form needs a source that mints
 // on request (ActsAsGitHubApp), since a github-installations source's tokens are minted ahead of any
-// request and cannot be cut to the repositories a request names; a google block needs a
-// google-service-account source. Both the load and profiles check can decide this from the type.
+// request and cannot be cut to the repositories a request names; a google block, and podNamespaces,
+// which serve a role's box account to the role's pods, need a google-service-account source. Both
+// the load and profiles check can decide this from the type.
 func blockTypeMismatch(profile *Profile, sourceType string) string {
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
@@ -730,6 +734,8 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 		return "github.repositories " + RepositoriesProject + " on a " + sourceType + " source, whose tokens were minted ahead of any request and cannot be cut to the repositories one names"
 	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
 		return "a google block on a " + kindOf(sourceType) + " source"
+	case profile.PodNamespaces != nil && sourceType != TypeGoogleServiceAccount:
+		return "podNamespaces on a " + kindOf(sourceType) + " source: they serve a google-service-account source alone"
 	}
 	return ""
 }

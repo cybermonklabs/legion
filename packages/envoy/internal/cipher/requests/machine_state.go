@@ -701,8 +701,9 @@ type enrollmentRow struct {
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
-// for a machine's own session), its service (serviceOf), and the names that person withheld from
-// it (RevokeByApprover's withhold).
+// for a machine's own session), its service (serviceOf), the role namespace of a person's pod the
+// pod person lookup admits now (podNamespaceOf), and the names that person withheld from it
+// (RevokeByApprover's withhold).
 // A pod acts for its enrollment's operator only while the enroll service's ActingPerson (Persons)
 // still names that same person for the account the enrollment recorded (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
@@ -743,7 +744,21 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), PodNamespace: m.podNamespaceOf(e),
+		Withheld: withheld, Restricted: e.Restricted}), nil
+}
+
+// podNamespaceOf is the role namespace of e, a person's pod whose namespace's roster group decides
+// whom it acts for (rosterOf), while the decision's one roster reading admits its person; "" for
+// every other enrollment, a person's box session and a pod BROKER_POD_OPERATORS maps among them,
+// and for such a pod the reading does not admit. A profile with podNamespaces goes to the pods of
+// the namespaces it lists alone (policy.Requester.PodNamespace), so it reaches a pod exactly while
+// the pod acts for its person, and the namespace is the one of the account the pod's token proved.
+func (m *Machine) podNamespaceOf(e enrollmentRow) string {
+	if snapshot, rostered := m.rosterOf(e); !rostered || snapshot.Err() != nil {
+		return ""
+	}
+	return podperson.Namespace(*e.Subject)
 }
 
 // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)

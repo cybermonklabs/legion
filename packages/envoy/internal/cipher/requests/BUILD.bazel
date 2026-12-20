@@ -134,6 +134,7 @@ go_test(
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
         "person_pod_test.go",
+        "pod_box_account_test.go",
         "pod_person_test.go",
         "pod_project_record_test.go",
         "profile_check_project_test.go",

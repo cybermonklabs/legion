@@ -65,6 +65,7 @@ go_test(
         "azure_bound_test.go",
         "azure_echo_test.go",
         "azure_test.go",
+        "box_account_test.go",
         "ca_test.go",
         "carry_hold_test.go",
         "chain_test.go",

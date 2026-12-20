@@ -1,0 +1,17 @@
+# policy-pod-namespaces-raw-value: a profile with podNamespaces behind no kind is served, so its
+# release hands the pod the box account's token itself, which the pod may then send to any host.
+# Applied with patch -p1 from a copy.
+# must fail: TestPodNamespacesNeedAGoogleServiceAccountBehindTheProxy
+
+--- a/packages/envoy/internal/cipher/policy/profileset.go
++++ b/packages/envoy/internal/cipher/policy/profileset.go
+@@ -573,8 +573,7 @@
+ 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("only Cipher's proxy puts the App's JSON Web Token into a call, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
+ 		case profile.Allow != nil:
+ 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
+-		case profile.PodNamespaces != nil:
+-			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its podNamespaces keep its source's token from the pods themselves only behind Cipher's proxy, since a release behind no kind hands the pod the token to send anywhere, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
++		// MUTANT: podNamespaces behind no kind is served, its token released as its value.
+ 		}
+ 		return faults
+ 	}

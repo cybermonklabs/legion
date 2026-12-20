@@ -983,12 +983,14 @@ secret is not, whether the broker serves the stored secret, refuses it or waits 
 is how a deployment moves a name from a key the broker held to the minted tokens that replace it
 and then retires the key; any other value, and no tag, leaves the profile refused),
 `profile-block-mismatch` (a `github` or `google` block that does not fit the source's type,
-`github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
-a block behind a kind with no `mint` way), `profile-looser` (looser than the
-source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
-`google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
-alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
+`github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret,
+`podNamespaces` on a source that is no `google-service-account` secret, or a block behind a kind
+with no `mint` way), `profile-looser` (looser than the source in tier, `requesters` or
+`maxGrant`), `profile-source-not-proxied` (a stored-token, `google-login`, `azure-login` or
+`anthropic-federation` source with no `proxy` tag and no `proxy` string, refused with its source,
+or a profile whose `github.value` is `app`, or that has `podNamespaces`, behind no kind, refused
+alone: [A role's box account](#a-roles-box-account)), one of the airlock's refusals
+([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
 An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
@@ -1004,7 +1006,7 @@ as a placeholder: a session's release of an earlier grant is answered `403 GRANT
 a new request for it `400 UNKNOWN_SECRET`. The release's own check of a dpop binding also refuses
 a stored secret's release, `403 MINTED_ONLY`, behind that policy rule. The profiles file is
 refused when that profile has no proxy block, or when a profile of kind `dpop` sets a `source`,
-`tier`, `requesters`, `maxGrant`, `github`, `google` or `allow` of its own.
+`tier`, `requesters`, `maxGrant`, `github`, `google`, `podNamespaces` or `allow` of its own.
 A profile's `requesters` may name a Google group as a `requesters` tag does, and a full load reads
 every group a profile names as it reads the stored secrets' groups. Against a source's list, a
 group entry is matched by that same group alone: a profile that names a person in the source's
@@ -1408,6 +1410,46 @@ before it, and the pod's requests and releases are refused `503 MEMBER_KIND_UNCH
 Dispatch cannot say what kind of member that person is and the broker last kept them as no full
 member.
 [Operate](/legion/broker/operate/#what-to-run) says what else a removal or a move does.
+
+### A role's box account
+
+A role's box account is the Google service account the role's boxes run as. A deployment can
+serve it to the role's person pods with no approval, as a box reaches it from its metadata server:
+a profile of a `google-service-account` source lists in `podNamespaces` the role namespaces whose
+pods alone may have it, each a Kubernetes namespace's name and each once.
+
+```json
+{"name": "BOX_ENGINEERING", "tier": "agent", "requesters": ["group:engineering@example.com"],
+ "podNamespaces": ["engineering"],
+ "proxy": {"hosts": ["*.googleapis.com", "*.pkg.dev", "*.gke.goog", "tunnel.cloudproxy.app"],
+           "headers": ["Authorization"]}}
+```
+
+Such a profile is granted only to a person's pod of a namespace it lists, while the broker admits
+the pod as its person's ([A person's pod](#a-persons-pod)): a pod of the namespace's
+`agent-session` account on the person pods' cluster, whose owner label names a person that the
+namespace's roster group lists in a read two hours old or newer. Every other session is denied it
+`pod-namespace-not-listed` before its `requesters`, owner and tier are read: a person's box
+session, a machine's own session, a service's pod, a pod `BROKER_POD_OPERATORS` maps, and a
+person's pod of another role namespace, of a person whom both roles' groups list. The rest of the
+policy still holds for a listed pod: its person must be one the profile's `requesters` admit, and
+the source's owner and tier decide whether the grant needs an approval. A pod whose roster group
+drops its person acts for nobody from its next call, and its grant of the account stops releasing
+with its other grants.
+
+The token never reaches the pod. Such a profile is served behind a kind alone, by its source's
+`proxy` tag, by its own `proxy` string or, in a file that declares no kinds, by its proxy block;
+behind none it is refused `profile-source-not-proxied`, since its release would hand the pod the
+token to send anywhere. A grant of it releases the placeholder alone, which the airlock's proxy
+swaps for the account's token in the kind's headers on the kind's hosts. On any other host a call
+carrying the placeholder is a tunnel, which the proxy reads nothing of and puts nothing into. A
+profile with `podNamespaces` whose source is no `google-service-account` secret is refused
+`profile-block-mismatch`. The list is in the profile's fingerprint, so a change of it ends the
+profile's grants, and `envoy-broker profiles check` prints each namespace a change adds or removes.
+
+The `broker: grant log` line of each grant of such a profile names the pod's person (`person`), the
+pod's UID (`session.runtime_id`) and the profile among the request's `secrets`
+([Health and logs](/legion/broker/operate/#health-and-logs)).
 
 ### A person's container
 

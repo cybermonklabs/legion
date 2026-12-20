@@ -1,0 +1,18 @@
+# policy-pod-namespace-box-session: a profile with podNamespaces is served to a requester that is
+# no person's pod at all (no Requester.PodNamespace), so a role's box account goes to a person's
+# box session, a machine's session and a service's pod as it does to the role's pods. Applied with
+# patch -p1 from a copy.
+# must fail: TestABoxAccountProfileGoesOnlyToAPodOfAListedNamespace
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -214,7 +214,8 @@
+ 	if r.Restricted {
+ 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+ 	}
+-	if namespaces := secret.PodNamespaces(); namespaces != nil && !slices.Contains(namespaces, r.PodNamespace) {
++	// MUTANT: a requester that is no pod of any namespace is let through.
++	if namespaces := secret.PodNamespaces(); namespaces != nil && r.PodNamespace != "" && !slices.Contains(namespaces, r.PodNamespace) {
+ 		return Decision{Outcome: Deny, Reason: ReasonPodNamespaceNotListed, Source: secret.Source}, nil
+ 	}
+ 	if secret.Requesters != "" {

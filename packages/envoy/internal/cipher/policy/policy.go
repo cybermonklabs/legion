@@ -819,6 +819,19 @@ func (secret Secret) ProxyAllow() []proxyrules.Allow {
 	return secret.Profile.Allow
 }
 
+// PodNamespaces is the role namespaces of the profile the secret is served as
+// (Profile.PodNamespaces), whose person pods alone may have it (Evaluate), and nil for a profile
+// with none and for a stored secret served by its own name. Like ProxyAllow, it is a method of the
+// profile the Secret holds rather than a field of its own, so a Secret stays comparable, and a
+// change of the list is a change of the profile's fingerprint (ProfileDigest), which ends the
+// grants decided under the old one.
+func (secret Secret) PodNamespaces() []string {
+	if secret.Profile == nil {
+		return nil
+	}
+	return secret.Profile.PodNamespaces
+}
+
 // Type is the type the secret is served as, read back from its Source (TypeSource), or "" for a
 // stored secret.
 func (secret Secret) Type() string {

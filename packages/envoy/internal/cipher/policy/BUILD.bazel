@@ -63,6 +63,7 @@ go_test(
         "minted_profile_test.go",
         "names_test.go",
         "pending_test.go",
+        "pod_namespaces_test.go",
         "policy_test.go",
         "profile_federation_test.go",
         "profile_groups_test.go",

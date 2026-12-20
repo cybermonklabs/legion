@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -79,6 +80,11 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
+	// PodNamespaces is the role namespaces whose person pods alone a google-service-account
+	// profile is served to (Evaluate, Requester.PodNamespace), sorted and each once, and nil for a
+	// profile any session the rest of the policy admits may have. Such a profile is served behind
+	// a kind alone (ProxyFaults), so its token reaches the kind's hosts and never the pod.
+	PodNamespaces []string `json:"podNamespaces,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -198,15 +204,16 @@ type proxyEntry struct {
 // duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
 // into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
-	Name       string             `json:"name"`
-	Source     string             `json:"source"`
-	Tier       string             `json:"tier"`
-	Requesters []string           `json:"requesters"`
-	MaxGrant   string             `json:"maxGrant"`
-	GitHub     *GitHubBlock       `json:"github"`
-	Google     *GoogleBlock       `json:"google"`
-	Proxy      *proxyField        `json:"proxy"`
-	Allow      []proxyrules.Allow `json:"allow"`
+	Name          string             `json:"name"`
+	Source        string             `json:"source"`
+	Tier          string             `json:"tier"`
+	Requesters    []string           `json:"requesters"`
+	MaxGrant      string             `json:"maxGrant"`
+	GitHub        *GitHubBlock       `json:"github"`
+	Google        *GoogleBlock       `json:"google"`
+	PodNamespaces []string           `json:"podNamespaces"`
+	Proxy         *proxyField        `json:"proxy"`
+	Allow         []proxyrules.Allow `json:"allow"`
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -219,10 +226,12 @@ type profileEntry struct {
 // at least a second; a github block of GitHub logins, repositories of those accounts, at most
 // githubname.MaxNarrowedRepositories of them and, where it names any, one of each account at
 // least, and permissions at levels GitHub gives, metadata at read among them; a google block of
-// scope names; never both; the minted shape (checkMinted): the results capability's profile,
-// oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every file, and no source,
-// tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
-// dpop; and a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
+// scope names; never both; podNamespaces of Kubernetes namespace names, each once, and never an
+// empty list, which would serve the profile to no pod; the minted shape (checkMinted): the results
+// capability's profile, oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every
+// file, and no source, tier, requesters, maxGrant, github, google, podNamespaces or allow on a
+// profile whose proxy block is of kind dpop; and a proxy key that names one of the file's kinds,
+// or is a proxy block of kind dpop whose
 // hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
@@ -311,13 +320,14 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
+			Name:          e.Name,
+			Source:        cmp.Or(e.Source, e.Name),
+			Tier:          e.Tier,
+			Requesters:    sortedOnce(e.Requesters),
+			GitHub:        e.GitHub.read(),
+			Google:        e.Google.read(),
+			PodNamespaces: sortedOnce(e.PodNamespaces),
+			Allow:         e.Allow,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -511,6 +521,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.Google.check(refuse); err != nil {
 		return err
 	}
+	if err := e.checkPodNamespaces(refuse); err != nil {
+		return err
+	}
 	if err := e.checkMinted(refuse); err != nil {
 		return err
 	}
@@ -620,7 +633,7 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 	}{
 		{"source", e.Source != ""}, {"tier", e.Tier != ""}, {"requesters", e.Requesters != nil},
 		{"maxGrant", e.MaxGrant != ""}, {"github", e.GitHub != nil}, {"google", e.Google != nil},
-		{"allow", e.Allow != nil},
+		{"podNamespaces", e.PodNamespaces != nil}, {"allow", e.Allow != nil},
 	} {
 		if f.set {
 			return refuse(f.field, "is set on a profile of kind dpop, a capability the broker mints and holds from no stored secret")
@@ -661,6 +674,41 @@ func (e profileEntry) checkRequesters(refuse func(field, why string) error) erro
 		if fields := strings.Fields(entry); len(fields) != 1 || fields[0] != entry {
 			return refuse(field, fmt.Sprintf("%q is not one entry: write each person, group and service as an entry of its own", entry))
 		}
+	}
+	return nil
+}
+
+// podNamespacePattern is a Kubernetes namespace's name: an RFC 1123 label, lowercase letters,
+// digits and hyphens, at most 63, opening and closing with a letter or digit.
+var podNamespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// ValidPodNamespace reports whether name is a Kubernetes namespace's name (podNamespacePattern),
+// the one rule a role namespace is held to: in a profile's podNamespaces and in the broker's
+// roster groups setting (podperson.ParseRosters) alike.
+func ValidPodNamespace(name string) bool {
+	return podNamespacePattern.MatchString(name)
+}
+
+// checkPodNamespaces holds the podNamespaces list to Kubernetes namespace names (ValidPodNamespace),
+// each once, and refuses an empty list, which would serve the profile to no pod where leaving it
+// out serves it to every session the rest of the policy admits.
+func (e profileEntry) checkPodNamespaces(refuse func(field, why string) error) error {
+	if e.PodNamespaces == nil {
+		return nil
+	}
+	if len(e.PodNamespaces) == 0 {
+		return refuse("podNamespaces", "is empty, which serves the profile to no pod; leave it out to serve it to every session the rest of the policy admits")
+	}
+	seen := make(map[string]int, len(e.PodNamespaces))
+	for j, namespace := range e.PodNamespaces {
+		field := fmt.Sprintf("podNamespaces[%d]", j)
+		if !ValidPodNamespace(namespace) {
+			return refuse(field, fmt.Sprintf("%q names no Kubernetes namespace: a namespace is lowercase letters, digits and hyphens, at most 63, opening and closing with a letter or digit", namespace))
+		}
+		if k, repeated := seen[namespace]; repeated {
+			return refuse(field, fmt.Sprintf("repeats podNamespaces[%d]: name each namespace once", k))
+		}
+		seen[namespace] = j
 	}
 	return nil
 }
