@@ -1704,7 +1704,7 @@ theorem moves_r2 {s : State} {T : Task} (h : MovesOn s T) :
 
 theorem moves_r3 {s : State} {T : Task} (h : MovesOn s T) :
     ((stepAt T T.«at»).1.phase == Reviewing && !onMain T &&
-      !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
+      !((stepRow s T).decision.state == DecisionApproved && carriedTo T (stepRow s T).decision.head &&
         (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = false := by
   obtain ⟨-, -, hl⟩ := h
   unfold ReviewLets at hl
@@ -1747,7 +1747,7 @@ theorem stands_of_r1 {s : State} {T : Task}
 
 theorem lets_of_r3 {s : State} {T : Task}
     (h : ((stepAt T T.«at»).1.phase == Reviewing && !onMain T &&
-      !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
+      !((stepRow s T).decision.state == DecisionApproved && carriedTo T (stepRow s T).decision.head &&
         (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = false) :
     ReviewLets s T := by
   intro hp hm
