@@ -286,8 +286,11 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	defer tx.Rollback(ctx)
 	// Every read and the document work run first, holding no transaction id; the asks' rows, their
 	// events and the document writes are queued on the ledger and run as one batch at its commit,
-	// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	// in the order made (INFRA-636), as the close and the reopen this stands in for run them. The
+	// events name the closer or the reopener the issue's own events record, but the repair pass
+	// writes them, so its graph transaction names the repair's own service, issue-ask-repair, not
+	// the documents ledger's fallback.
+	documentCtx, ledger := s.deps.Docs.Join(store.WithGraphWriter(ctx, store.ServiceGraphWriter("issue-ask-repair")), tx)
 	defer ledger.Discard()
 	var closed, owesSettlement bool
 	var open, withdrawn int
