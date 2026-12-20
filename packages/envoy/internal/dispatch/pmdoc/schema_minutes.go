@@ -84,7 +84,7 @@ func minutesDigits(value any) string {
 	if !ok {
 		return ""
 	}
-	return strconv.FormatUint(uint64(n), 10)
+	return strconv.FormatUint(uint64(n)/60, 10)
 }
 
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on

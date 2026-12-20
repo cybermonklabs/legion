@@ -573,6 +573,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Status != nil || parentProvided {
 		lock = lockPatchOwnersAndParent
 	}
+	before, err := s.loadIssue(ctx, tx, key)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	if err := lock(ctx, tx, key, named...); err != nil {
 		return issueWriteResult{}, err
 	}
@@ -585,10 +589,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := step.fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	before, err := s.loadIssue(ctx, tx, key)
-	if err != nil {
-		return issueWriteResult{}, err
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
