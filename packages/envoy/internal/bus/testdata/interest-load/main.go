@@ -9,21 +9,21 @@
 // three servers of the nats-server module it is built with, in a cluster in this process. Before it
 // measures, it names the build: for a running cluster, each server's name, version and git commit
 // from its /varz, since the git commit identifies a build whose fork keeps upstream's version
-// string; for the servers in this process, the nats-server module and version it is built with
-// (their /varz would give this program's own git commit, which nats-server takes from the binary's
-// build information). It keeps three copies of the stream as production does, fills it with
-// -stored messages of -payload
-// bytes, and makes -consumers session-like consumers, each over one subject of its own. Each
-// session consumer's ack floor lies -lag messages behind the stream's last message, drawn
-// log-uniformly between 100 and -stored (so about 0.68 of them lie within the 100,000 messages a
-// nats-server checks under the stream's write lock on a consumer delete of an interest stream, in
-// the cleanupNoInterestMessages of its server/consumer.go). The first -active of them receive one
-// publish in ten and acknowledge each one they get. For each rate of -rates it then publishes at
-// that rate for -for, one in ten a CI copy and one in ten to an active session, while it deletes an
-// idle session consumer every -delete-every and makes it again at the stream's end, as a session
-// stop and a new session do. It prints, for each retention and rate, the publishes made, the
-// publish acknowledgement times, the session acknowledgement times, the delete times, and the
-// slowest deletes with their lag.
+// string, and it refuses to measure when the server it connects to is not among those /varz names,
+// so the build it prints is the build it measures; for the servers in this process, the
+// nats-server module and version it is built with (their /varz would give this program's own git
+// commit, which nats-server takes from the binary's build information). It keeps three copies of
+// the stream as production does, fills it with -stored messages of -payload bytes, and makes
+// -consumers session-like consumers, each over one subject of its own. Each session consumer's ack
+// floor lies -lag messages behind the stream's last message, drawn log-uniformly between 100 and
+// -stored (so about 0.68 of them lie within the 100,000 messages a nats-server checks under the
+// stream's write lock on a consumer delete of an interest stream, in the cleanupNoInterestMessages
+// of its server/consumer.go). The first -active of them receive one publish in ten and acknowledge
+// each one they get. For each rate of -rates it then publishes at that rate for -for, one in ten a
+// CI copy and one in ten to an active session, while it deletes an idle session consumer every
+// -delete-every and makes it again at the stream's end, as a session stop and a new session do. It
+// prints, for each retention and rate, the publishes made, the publish acknowledgement times, the
+// session acknowledgement times, the delete times, and the slowest deletes with their lag.
 package main
 
 import (
@@ -93,6 +93,7 @@ func main() {
 		}
 	}
 	urls := strings.Split(servers, ",")
+	var builds []build
 	if servers == "" {
 		root, err := os.MkdirTemp("", "interest-load-")
 		if err != nil {
@@ -112,7 +113,12 @@ func main() {
 			fail("-servers needs -monitors: the git commit in each server's /varz is what identifies the build measured")
 		}
 		for _, monitor := range strings.Split(monitors, ",") {
-			printBuild(monitor)
+			b, err := readBuild(monitor)
+			if err != nil {
+				fail("%v", err)
+			}
+			builds = append(builds, b)
+			fmt.Println(b)
 		}
 	}
 	nc, err := nats.Connect(strings.Join(urls, ","), nats.MaxReconnects(-1))
@@ -120,6 +126,11 @@ func main() {
 		fail("connect: %v", err)
 	}
 	defer nc.Close()
+	if servers != "" {
+		if err := measuredAmong(nc.ConnectedServerName(), builds); err != nil {
+			fail("%v", err)
+		}
+	}
 	fmt.Printf("measuring nats-server %s at %s\n", nc.ConnectedServerVersion(), nc.ConnectedUrlRedacted())
 	js, err := nc.JetStream(nats.MaxWait(time.Minute), nats.PublishAsyncMaxPending(4000))
 	if err != nil {
@@ -383,36 +394,60 @@ func printModule() {
 	fail("this program's build information names no github.com/nats-io/nats-server/v2 module")
 }
 
-// printBuild prints the server name, version and git commit that monitor's /varz reports. A build
-// made without the release's -ldflags reports no git commit, and the line says so.
-func printBuild(monitor string) {
+// build is what a server's /varz says of it.
+type build struct {
+	Monitor   string `json:"-"`
+	Name      string `json:"server_name"`
+	Version   string `json:"version"`
+	GitCommit string `json:"git_commit"`
+}
+
+// String is the line the program prints for b. nats-server takes its git commit from the binary's
+// VCS build information (vcs.revision, server/const.go:55-63 in v2.15.4), so a binary built without
+// VCS stamping (-buildvcs=false, or a build context with no .git) reports none, and the line says so.
+func (b build) String() string {
+	commit := b.GitCommit
+	if commit == "" {
+		commit = "none (a binary built without VCS stamping: -buildvcs=false, or no .git in its build context)"
+	}
+	return fmt.Sprintf("server %s at %s: nats-server %s, git commit %s", b.Name, b.Monitor, b.Version, commit)
+}
+
+// readBuild reads monitor's /varz.
+func readBuild(monitor string) (build, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(monitor, "/")+"/varz", nil)
 	if err != nil {
-		fail("varz %s: %v", monitor, err)
+		return build{}, fmt.Errorf("varz %s: %w", monitor, err)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		fail("varz %s: %v", monitor, err)
+		return build{}, fmt.Errorf("varz %s: %w", monitor, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		fail("varz %s: %s", monitor, response.Status)
+		return build{}, fmt.Errorf("varz %s: %s", monitor, response.Status)
 	}
-	var varz struct {
-		Name      string `json:"server_name"`
-		Version   string `json:"version"`
-		GitCommit string `json:"git_commit"`
+	b := build{Monitor: monitor}
+	if err := json.NewDecoder(response.Body).Decode(&b); err != nil {
+		return build{}, fmt.Errorf("varz %s: %w", monitor, err)
 	}
-	if err := json.NewDecoder(response.Body).Decode(&varz); err != nil {
-		fail("varz %s: %v", monitor, err)
+	return b, nil
+}
+
+// measuredAmong refuses a measurement whose connected server, by its name, is none of the servers
+// whose /varz the program read: then the builds it printed describe other servers than the one it
+// measures.
+func measuredAmong(connected string, builds []build) error {
+	names := make([]string, 0, len(builds))
+	for _, b := range builds {
+		if b.Name == connected {
+			return nil
+		}
+		names = append(names, b.Name)
 	}
-	commit := varz.GitCommit
-	if commit == "" {
-		commit = "none (a build without the release's -ldflags reports none)"
-	}
-	fmt.Printf("server %s at %s: nats-server %s, git commit %s\n", varz.Name, monitor, varz.Version, commit)
+	return fmt.Errorf("the server this program connected to, %q, is none of the servers -monitors names (%s): the builds printed above are not the build it would measure", connected, strings.Join(names, ", "))
 }
 
 func add(js nats.JetStreamContext, cfg *nats.ConsumerConfig) {
