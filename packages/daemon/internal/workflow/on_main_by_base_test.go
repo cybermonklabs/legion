@@ -144,3 +144,65 @@ func TestAnInputWhosePassedHeadTheBaseHoldsIsDoneForTheMergesGate(t *testing.T) 
 		})
 	}
 }
+
+// C implements, and its reviewer reviews it. C's implementer passed at the head of C's own pull
+// request, which stays open, and the base of C's branch holds that head: a person merged C's work
+// outside Legion's merge, so it is already on main (R7). A maintainer requests changes on C's own
+// pull request. A rejection of a task whose own work is on main returns nothing (#11144, the core's
+// rejectedAttestation, which reads onMain both ways), so C keeps its place and its pass and waits
+// for nothing, and C's reviewer is told once, in the core's words (failureOnMainWords), to complete
+// the step with its failure, which records a defect of the task (R7).
+//
+// The control has no answer of the read of the base: C's work is not on main, so the rejection
+// sends C back to its implementer, one pass counted, and tells nothing.
+//
+// The fault it catches is the own merge read alone (record.IssueMerged of the round's own pull
+// request), which sends work a person merged outside Legion's merge back to its implementer.
+func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T) {
+	t.Parallel()
+	for _, onBase := range []bool{true, false} {
+		name := "c's passed head on the base"
+		if !onBase {
+			name = "control: no answer of the read of the base"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			pr := f.pulls["c"]
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
+			})
+			if onBase {
+				seedPassedHeadOnBase(t, f, "c", pr.HeadSHA)
+			}
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if before.PassedHead != pr.HeadSHA || pr.State != record.PullRequestOpen {
+				t.Fatalf("seeded C = %+v with its pull request %s, want it passed at %s with its pull request open", before, pr.State, pr.HeadSHA)
+			}
+			mustTake(t, "the request for changes on C's own pull request", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{
+				Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA,
+				Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			told := ownOnMainTells(t, f)
+			if !onBase {
+				if c.Place != stepPlace(1) || c.Counts.Pass != before.Counts.Pass+1 || len(told) != 0 {
+					t.Fatalf("with C's work not on main, after the rejection C = place %+v, pass %d (was %d), told %q; "+
+						"want it sent back to its implementer, one pass counted, nothing told", c.Place, c.Counts.Pass, before.Counts.Pass, told)
+				}
+				return
+			}
+			if c.Place != before.Place || c.State != before.State || c.StepWait != before.StepWait || c.Counts.Pass != before.Counts.Pass {
+				t.Fatalf("C, whose passed head the base holds, after the rejection = place %+v (was %+v), state %s (was %s), waits %q (was %q), "+
+					"pass %d (was %d); want it as it was", c.Place, before.Place, c.State, before.State, c.StepWait, before.StepWait,
+					c.Counts.Pass, before.Counts.Pass)
+			}
+			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head "+pr.HeadSHA) ||
+				!strings.Contains(told[0], "Complete this step with its failure, naming those tasks: Legion records a defect") {
+				t.Fatalf("C's reviewer was told %q; want once, in the core's words, that the failure of task c's pull request at head %s "+
+					"is main's and the step completes with its failure", told, pr.HeadSHA)
+			}
+		})
+	}
+}
