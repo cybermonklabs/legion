@@ -117,8 +117,9 @@ bun_test(
 # contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
 # the first command of the test script). Two files run a row under zsh, which skips where zsh is
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
-# replace-blocks-guard.test.ts and migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no
-# server.
+# replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
+# service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
+# LEGION_TEST_PG_DSN names no server (hostGate).
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
@@ -182,6 +183,7 @@ bun_test(
     git_index = True,
     overlay = API_GENERATED,
     script = "test:harness",
+    services = ["postgres_bun"],
     tags = ["cpu:8"],
 )
 
