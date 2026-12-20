@@ -165,6 +165,9 @@ type replicaConfig struct {
 	logger *slog.Logger
 	// env is more of the program's environment, after the rig's.
 	env []string
+	// responseThreshold is the replica's R where its cluster's export shortens R below what New
+	// allows; zero keeps the settings'.
+	responseThreshold time.Duration
 }
 
 // start starts a replica named name whose connections reach member through proxies of their own.
@@ -174,7 +177,7 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
-	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) {
+	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
 		c.Logger = config.logger
 		if config.chain != nil {
@@ -188,6 +191,10 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 		}
 		catchup.SetHooks(c, config.hooks)
 	}, env...)
+	if config.responseThreshold != 0 {
+		catchup.SetResponseThresholdForTest(service, config.responseThreshold)
+	}
+	catchuptest.StartService(r.t, r.cluster, service)
 	p := &replica{name: name, proxy: proxy, pinned: pinned, service: service}
 	r.replicas.mu.Lock()
 	r.replicas.all = append(r.replicas.all, p)
@@ -624,31 +631,41 @@ func (c *client) framesOf(requestID string, end int) []delivery {
 	return frames
 }
 
-// tail asks the client's context's tail check.
+// tail asks the client's context's tail check. A tail check whose read is inconsistent, or whose
+// value has not landed within landing_wait, answers unavailable with a retry interval, which a
+// loaded test machine reaches; a library asks again, and so does tail, at most tailRetries times.
 func (c *client) tail() listenerwire.CatchupTailResult {
 	c.t.Helper()
 	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), c.sid, c.ctx)
 	if err != nil {
 		c.t.Fatalf("the tail subject: %v", err)
 	}
-	requestID := newRequestID()
-	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: requestID})
-	if err != nil {
-		c.t.Fatalf("encode a tail request: %v", err)
+	for attempt := 0; ; attempt++ {
+		requestID := newRequestID()
+		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: requestID})
+		if err != nil {
+			c.t.Fatalf("encode a tail request: %v", err)
+		}
+		msg, err := c.conn.RequestWithContext(testnats.Context(c.t), subject, body)
+		if err != nil {
+			c.t.Fatalf("ask the tail check: %v", err)
+		}
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.Data)
+		if err != nil {
+			c.t.Fatalf("the tail answer %q does not decode: %v", msg.Data, err)
+		}
+		if answer.RequestID == requestID && answer.Refusal != nil && answer.Refusal.Code == listenerwire.CatchupRefusalUnavailable && attempt < tailRetries {
+			continue
+		}
+		if answer.RequestID != requestID || answer.Result == nil {
+			c.t.Fatalf("the tail check answered %s for request %s, want its result", msg.Data, requestID)
+		}
+		return *answer.Result
 	}
-	msg, err := c.conn.RequestWithContext(testnats.Context(c.t), subject, body)
-	if err != nil {
-		c.t.Fatalf("ask the tail check: %v", err)
-	}
-	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.Data)
-	if err != nil {
-		c.t.Fatalf("the tail answer %q does not decode: %v", msg.Data, err)
-	}
-	if answer.RequestID != requestID || answer.Result == nil {
-		c.t.Fatalf("the tail check answered %s for request %s, want its result", msg.Data, requestID)
-	}
-	return *answer.Result
 }
+
+// tailRetries bounds how many times tail asks again after an unavailable answer.
+const tailRetries = 2
 
 // caughtUp is what a client's catch-up following the library's rule ended with.
 type caughtUp struct {

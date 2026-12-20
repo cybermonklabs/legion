@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -590,6 +591,9 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	if got := landingSample(t, a.service, catchup.LandingSecondsSeries+"_sum") - seconds; got < 2*recoveryLandingWait.Seconds() {
 		t.Fatalf("landing duration increased by %g seconds, want at least %g", got, 2*recoveryLandingWait.Seconds())
 	}
+	if got, n := landingSample(t, a.service, catchup.LandingSecondsSeries+"_sum")-seconds, counter(t, a.service, catchup.LandingSecondsSeries+"_count")-observations; got > float64(n)*(recoveryLandingWait+time.Second).Seconds() {
+		t.Fatalf("landing duration increased by %g seconds over %d waits, want each wait to end once landing_wait %s has passed", got, n, recoveryLandingWait)
+	}
 	resumeHeadSource(t, r, 1)
 	cut := r.writer.Landed(c.sid, c.ctx, committed.Revision)
 	result, refusal := c.followAs(first, follow.Topics...)
@@ -904,6 +908,32 @@ func TestLandingIgnoresUnheaderedMessagesAndTheServerRefusesForgedSources(t *tes
 	seq, stale, err = catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx)
 	if err != nil || stale || seq != want {
 		t.Fatalf("the genuine source did not prove landing: seq %d stale %v error %v, want %d", seq, stale, err, want)
+	}
+}
+
+// A message on a context's head subject without the source header is no record of the change it
+// names (case 13): a test identity stores there, unheadered, a head value whose newest change is a
+// follow F, and the follow sent as F then commits a record of its own, which the source stored.
+func TestAnUnheaderedMessageThatNamesAChangeIsNoRecordOfIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	digest, err := native.TopicDigest(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow := newChangeID()
+	forged := *r.writer.Head(c.sid, c.ctx).Value
+	forged.StatusBefore, forged.Follows = listenerwire.CatchupStatusRegistered, slices.Sorted(slices.Values(append(slices.Clone(forged.Follows), digest)))
+	forged.Change = listenerwire.CatchupHeadChange{ID: follow, Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{{T: digest, F: true}}}
+	unheadered := r.writer.Notification(c.contextSubject(), encode(t, forged))
+	result, refusal := c.followAs(follow, betaTopic)
+	if seq := stored(t, "the follow the unheadered message names", result, refusal); seq == unheadered {
+		t.Errorf("the follow the unheadered message names answered that message's sequence %d, want a record of its own", seq)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID != follow || !slices.Contains(h.Value.Follows, digest) {
+		t.Errorf("the follow the unheadered message names left the head %+v, want its own commit following %s", h, betaTopic)
 	}
 }
 

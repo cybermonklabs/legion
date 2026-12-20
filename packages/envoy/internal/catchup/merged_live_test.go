@@ -886,6 +886,26 @@ func TestWritesBetweenTwoPagesAppearInTheNextRead(t *testing.T) {
 	}
 }
 
+// After N's activation point its reads name mailbox_seq, so they read N's own mailbox alone, even
+// while a sibling mailbox of the session holds an unread copy N's merged view admits.
+func TestAnOwnMailboxReadAfterActivationReturnsNoCopyOfAnotherMailbox(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	activation := v.r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+	handled := v.own()
+	eligible := v.direct(v.x)
+	outstanding := v.own()
+	v.r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: v.r.writer.RegistrationStream(), ReadSeq: activation})
+	// The merged read first proves the sibling's copy is in N's view, so its absence below comes
+	// from the own-mailbox read and not from the view.
+	if viewed := v.catchUp(handled).handled; !slices.Contains(viewed, eligible) {
+		t.Fatalf("N's merged read from %d handled %v, want the sibling's copy %d in it", handled, viewed, eligible)
+	}
+	v.r.idle(v.n)
+	if got := v.c.catchUp(handled).handled; !slices.Equal(got, []uint64{outstanding}) {
+		t.Errorf("N's own-mailbox read from mailbox_seq %d after its activation handled %v, want its own copy %d alone, not the sibling's copy %d", handled, got, outstanding, eligible)
+	}
+}
+
 // A copy of the daemon's agent-input family in another mailbox of the session is in N's view as
 // direct mail of its own session; a family copy addressed to another session is in no view, stamped
 // for N or not, and so is a family copy in another session's mailbox.

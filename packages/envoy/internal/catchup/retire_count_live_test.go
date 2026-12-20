@@ -140,3 +140,37 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 		t.Errorf("the retirement answered %d, want its sourced record's %d", seq, landed)
 	}
 }
+
+// With the bucket's source held while each retirement waits for its record, neither the retirement
+// of the context that follows 1 topic nor that of the one that follows 256 topics answers success
+// before its record has landed. Each answers unavailable once landing_wait passes, and its retry
+// after the source resumes answers its record's position.
+func TestARetirementWhoseRecordIsHeldAnswersNoSuccessBeforeItLands(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=250ms", catchup.ClockSkewSetting + "=0s"}})
+	topics := make([]string, listenerwire.CatchupTopicsMax)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("notifications.team.topic%03d", i)
+	}
+	one := r.contextOf(1, rigSession, 0)
+	one.registered(topics[:1]...)
+	many := r.contextOf(1, rigSession, 1)
+	many.registered(topics...)
+	for _, c := range []*contextClient{one, many} {
+		before := r.writer.Head(c.sid, c.ctx).Revision
+		pauseHeadSource(t, r, 1)
+		change := newChangeID()
+		result, refusal := c.retireAs(change)
+		contextRefusedAs(t, "the retirement whose record the held source keeps from landing", native.ContextRefusalUnavailable, result, refusal)
+		head := r.writer.Head(c.sid, c.ctx)
+		if head.Revision == before || head.Value == nil || head.Value.Change.ID != change {
+			t.Fatalf("the held retirement of %s left the head %+v, want its commit", c.ctx, head)
+		}
+		resumeHeadSource(t, r, 1)
+		landed := r.writer.Landed(c.sid, c.ctx, head.Revision)
+		result, refusal = c.retireAs(change)
+		if seq := stored(t, "the retry of the retirement once its record landed", result, refusal); seq != landed {
+			t.Errorf("the retry of the retirement of %s answered %d, want its record's %d", c.ctx, seq, landed)
+		}
+	}
+}
