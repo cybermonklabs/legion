@@ -4,7 +4,6 @@
   "payload": {
     "action": "created",
     "author": "octocat",
-    "author_association": "OWNER",
     "body": "This branch condition looks inverted.",
     "head_sha": "2222222222222222222222222222222222222222",
     "kind": "comment",

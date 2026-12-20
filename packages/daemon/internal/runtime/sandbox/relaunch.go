@@ -844,10 +844,8 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // volumes the pod carries), the settings overlays its role is told there and the arms it runs in
 // (keptOverlays: the entries the pod's record holds, or for a pod with no record the
 // configuration's, then the files of its unit's arms, each where the pod can be shown to hold
-// it), the leak check digest the pod records (recordedLeakChecker: its template's, else the
-// one this daemon pushed into it, the one its install hashes to), and whether the slot reaches
-// GitHub through its forwarder there (proxiesGitHubIn), with the port that forwarder takes among
-// the slots the template names (forwarderAddress). A launch that keeps such a pod
+// it), and the leak check digest the pod records (recordedLeakChecker: its template's, else the
+// one this daemon pushed into it, the one its install hashes to). A launch that keeps such a pod
 // builds its start command from these rather than adding settings the pod cannot carry
 // (launcherCommand, roleOperatorEnv, mainEnvironment). The role
 // works without what the pod lacks — until a release of the pod where its drift only drains, or
@@ -877,10 +875,7 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded, proxied: r.proxiesGitHubIn(&spec, slot)}
-	if kept.proxied {
-		kept.forwarder = forwarderAddress(builtRoles(spec), slot)
-	}
+		checker: checker, recorded: recorded}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
 }
@@ -2062,10 +2057,6 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}); err != nil {
 			return err
 		}
-		if r.proxiesGitHubIn(nil, role) {
-			r.log.Info("sandbox runtime: the role reaches GitHub through its forwarder; no GitHub token written", "sandbox", s.Name, "role", role)
-			continue
-		}
 		if bundle.Default == "" {
 			r.log.Info("sandbox runtime: no GitHub owner to act for; the role's gh acts as nobody", "sandbox", s.Name, "role", role)
 			continue
@@ -2111,13 +2102,6 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository. Each is asked for on the launch's issue, whose plan can define the
 // slot's role and then decides its App (appauth.RoleApps.Of).
-//
-// A slot behind the broker's proxy (proxiesGitHubIn) is minted nothing: its bundle is empty, so its
-// Secret records no directory and no default beside the deployment's trusted list
-// (writeLauncherSecrets), its gh volume projects that list alone (volumes), and the pod's
-// default is the first minted slot's. Its forwarder's port is its place among the pod's slots
-// (forwarderPort), so a pod whose slot behind the proxy would take a port from forwarderPortEnd up
-// is refused here, before anything of it is written.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = map[claim.Role][]string{}, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
@@ -2136,15 +2120,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
 	}
 	memo := r.newGitHubBundles()
-	for _, role := range l.roles {
-		if r.proxiesGitHubIn(nil, role) {
-			if _, fits := forwarderPort(l.roles, role); !fits {
-				return nil, fmt.Errorf("write the github credential for %s: its forwarder's port, by its place among the pod's %d slots, is not below %d",
-					role, len(l.roles), forwarderPortEnd)
-			}
-			bundles[role] = ghconfig.Bundle{}
-			continue
-		}
+	for i, role := range l.roles {
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		var err error
@@ -2163,13 +2139,13 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if err != nil {
 			return nil, fmt.Errorf("write the github credential for %s: %w", role, err)
 		}
-		if len(dirs) == 0 {
+		if i == 0 {
 			l.gitHubDefault = bundle.Default
 		}
 		bundles[role], dirs[role] = bundle, bundle.DirNames()
 	}
 	for _, role := range l.roles {
-		if _, minted := dirs[role]; minted && bundles[role].Default != l.gitHubDefault {
+		if bundles[role].Default != l.gitHubDefault {
 			return nil, fmt.Errorf("write the github credential for %s: its default owner %s is not the pod's %s",
 				role, bundles[role].Default, l.gitHubDefault)
 		}

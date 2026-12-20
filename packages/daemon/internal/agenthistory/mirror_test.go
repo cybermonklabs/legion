@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/registrywrite"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -88,12 +86,8 @@ func (s *fakeStore) RegisterConversation(_ context.Context, c store.AgentConvers
 	return c, nil
 }
 
-func (s *fakeStore) ScanConversations(context.Context, []store.AgentConversation) (int, error) {
-	return 0, fmt.Errorf("the mirror scans nothing")
-}
-
-func (s *fakeStore) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
-	return nil, fmt.Errorf("the mirror reads no held session")
+func (s *fakeStore) ScanConversation(context.Context, store.AgentConversation) (bool, error) {
+	return false, fmt.Errorf("the mirror scans nothing")
 }
 
 func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]store.AgentConversation, error) {
@@ -106,44 +100,6 @@ func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]sto
 		}
 	}
 	return rows, nil
-}
-
-// unreadStore is a history whose read ends with its context, as the store's does, and otherwise
-// fails with failure.
-type unreadStore struct {
-	fakeStore
-	failure error
-}
-
-func (s *unreadStore) AgentConversations(ctx context.Context, _ string) ([]store.AgentConversation, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("read the conversations: %w", err)
-	}
-	return nil, s.failure
-}
-
-// A read of the history that the daemon's stop ended, by cancelling the context the mirror runs on,
-// is no failure: the mirror logs nothing of it, and stops. The control is a read that fails under a
-// live context, logged at WARN to be tried again.
-func TestAHistoryReadTheStopEndedLogsNothing(t *testing.T) {
-	_, server := newStandIn(t)
-	log := &logs{}
-	st := &unreadStore{failure: errors.New("the database did not answer")}
-	m := NewMirror(MirrorConfig{BaseURL: server.URL + "/", Token: listenerToken, Project: legionProject, Store: st, Clock: newFakeClock(), Log: log.logger()})
-	stopped, stop := context.WithCancel(context.Background())
-	stop()
-	if result := m.writeAll(stopped); result != registrywrite.Failed {
-		t.Fatalf("a read the stop ended came to %v, want it tried again (Failed)", result)
-	}
-	if lines := log.lines("could not read its conversation history"); len(lines) != 0 {
-		t.Fatalf("a read the stop ended was logged: %q", lines)
-	}
-	if result := m.writeAll(context.Background()); result != registrywrite.Failed {
-		t.Fatalf("a failed read came to %v, want it tried again (Failed)", result)
-	}
-	if lines := log.lines("level=WARN", "could not read its conversation history"); len(lines) != 1 {
-		t.Fatalf("a failed read under a live context logged %q, want one WARN line", lines)
-	}
 }
 
 // beat is one heartbeat the stand-in took.
@@ -318,19 +274,12 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	role := claim.Role(entry.Role)
-	if role == claim.RoleController {
-		if entry.Issue != "" || entry.RoleToken != string(claim.ControllerToken(entry.LegionProject)) {
-			return Entry{}, fmt.Errorf("the controller's entry names issue %q and role_token %s, want none and %s",
-				entry.Issue, entry.RoleToken, claim.ControllerToken(entry.LegionProject))
-		}
-	} else {
-		_, agent, ok := claim.Token(entry.RoleToken).Cut()
-		token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
-		numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
-		ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
-		if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
-			return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
-		}
+	_, agent, ok := claim.Token(entry.RoleToken).Cut()
+	token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
+	numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
+	ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
+	if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
+		return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
 		return Entry{}, fmt.Errorf("started_at %q is not RFC 3339 UTC", entry.StartedAt)
@@ -418,7 +367,7 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 			t.Errorf("boot entry = %+v; want session %s under its actual token %s", got, row.Session, row.Token)
 		}
 	}
-	recorder := Recorder{Store: st, Harness: ompHarness,
+	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
 		Now: clock.Now, Mirror: m, Log: log.logger()}
 	recorder.Registered(context.Background(), supervise.Claim{
 		Token: numbered.Token, Project: legionProject, Tree: "LEGION-1", Issue: numbered.Issue, Role: numbered.Role,
@@ -428,40 +377,6 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 	_, puts, _ := listener.snapshot()
 	if len(puts) != 1 || puts[0].SessionID != "ses-implementer-2-next" || puts[0].RoleToken != string(numbered.Token) || puts[0].Role != "implementer" {
 		t.Fatalf("registration puts = %+v; want the numbered agent's session and actual token", puts)
-	}
-}
-
-// The project's controller is a Legion agent of its project and of no issue: its registration is
-// recorded as an agent's is, and the mirror puts its entry, naming no issue, the role controller
-// and the token legion-<project>-controller, titled `Legion controller`. A registration with no
-// session, the control, records nothing.
-func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testing.T) {
-	t.Parallel()
-	listener, server := newStandIn(t)
-	st := &fakeStore{}
-	log := &logs{}
-	m, clock := runMirror(t, server, st, log)
-	clock.wait(t)
-	recorder := Recorder{Store: st, Harness: ompHarness,
-		Now: clock.Now, Mirror: m, Log: log.logger()}
-	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController}
-	recorder.Registered(context.Background(), controller)
-	controller.Session, controller.SessionFile = "ses-controller", "/sessions/ses-controller.jsonl"
-	recorder.Registered(context.Background(), controller)
-	clock.wait(t)
-	_, puts, _ := listener.snapshot()
-	want := Entry{SessionID: "ses-controller", LegionProject: legionProject, Role: "controller",
-		RoleToken: string(claim.ControllerToken(legionProject)), Title: "Legion controller", Harness: "omp"}
-	if len(puts) != 1 {
-		t.Fatalf("registration puts = %+v; want the controller's entry alone", puts)
-	}
-	got := puts[0]
-	got.StartedAt = ""
-	if got != want {
-		t.Fatalf("the controller's entry = %+v; want %+v", got, want)
-	}
-	if rows, _ := st.AgentConversations(context.Background(), legionProject); len(rows) != 1 || rows[0].Session != "ses-controller" {
-		t.Fatalf("recorded conversations = %+v; want the controller's alone", rows)
 	}
 }
 
@@ -662,8 +577,8 @@ func TestAStoredEntryTheListenerCannotDecodeCostsOnlyItself(t *testing.T) {
 }
 
 // Each registration is one PUT of its session with exactly the contract's fields: the role's
-// harness, the registration's time, the title the agent gives itself. A registration that names no
-// session records and writes nothing. The controller's is TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt.
+// harness, the registration's time, the title the agent gives itself. The daemon's own controller,
+// which is no agent of an issue, records and writes nothing.
 func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
@@ -673,13 +588,12 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	clock.wait(t)
 
 	registeredAt := clock.Now()
-	claudeHarness := func(context.Context, string, claim.Role) runtime.Backend { return runtime.BackendClaude }
-	recorder := Recorder{Store: st, Harness: claudeHarness, Now: clock.Now, Mirror: m, Log: log.logger()}
+	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendClaude }, Now: clock.Now, Mirror: m, Log: log.logger()}
 	implementer := supervise.Claim{Token: token(t, "LEGION-7", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-7",
 		Role: claim.RoleImplementer, Session: "4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10", SessionFile: "/state/claude/x/projects/-work/4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10.jsonl"}
 	recorder.Registered(context.Background(), implementer)
 	clock.wait(t)
-	recorder.Registered(context.Background(), supervise.Claim{Token: token(t, "LEGION-8", claim.RoleTester), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8", Role: claim.RoleTester})
+	recorder.Registered(context.Background(), supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController, Session: "ses-controller"})
 
 	_, puts, _ := listener.snapshot()
 	want := Entry{SessionID: implementer.Session, LegionProject: legionProject, Issue: "LEGION-7", Role: "implementer",
@@ -798,40 +712,6 @@ func TestAnOlderListenersNotFoundIsLoggedOnceAndRetriedEachMinute(t *testing.T) 
 	batches, _, beats := listener.snapshot()
 	if len(batches) != 1 || batches[0][0].SessionID != "ses-0" || len(beats) != 1 {
 		t.Errorf("after the listener took the routes: batches %+v, beats %+v; want the history and a heartbeat", batches, beats)
-	}
-}
-
-// A listener that refuses the daemon's credential, a 401 or a 403, refuses every write until an
-// operator changes the credential or the listener's rule: each route's first refusal is logged once
-// at ERROR, naming the status, and every write is tried again each minute, as a 404 is, never on
-// the backoff of a failure that can pass. The control is TestAnyOtherFailureIsRetriedOnABackoff.
-func TestARefusedCredentialIsLoggedOnceAtErrorAndRetriedEachMinute(t *testing.T) {
-	listener, server := newStandIn(t)
-	listener.setStatus("batch", http.StatusForbidden)
-	listener.setStatus("project", http.StatusUnauthorized)
-	st := &fakeStore{rows: []store.AgentConversation{testerRow(t, "ses-0", 0)}}
-	log := &logs{}
-	_, clock := runMirror(t, server, st, log)
-	for range 3 {
-		w := clock.wait(t)
-		if w.d != time.Minute {
-			t.Fatalf("the mirror waits %s after a refused credential, want a minute", w.d)
-		}
-		clock.fire(w)
-	}
-	w := clock.wait(t)
-	for route, status := range map[string]string{"PUT /v1/legion/agents": "status=403", "PUT /v1/legion/projects/{project}": "status=401"} {
-		if lines := log.lines("level=ERROR", "refuses the daemon's credential", route, status); len(lines) != 1 {
-			t.Errorf("ERROR lines for %s after four tries = %d, want one:\n%s", route, len(lines), strings.Join(log.lines(), "\n"))
-		}
-	}
-	listener.setStatus("batch", 0)
-	listener.setStatus("project", 0)
-	clock.fire(w)
-	clock.wait(t)
-	batches, _, beats := listener.snapshot()
-	if len(batches) != 1 || batches[0][0].SessionID != "ses-0" || len(beats) != 1 {
-		t.Errorf("after the listener took the credential: batches %+v, beats %+v; want the history and a heartbeat", batches, beats)
 	}
 }
 

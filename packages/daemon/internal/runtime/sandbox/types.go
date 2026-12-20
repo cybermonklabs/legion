@@ -473,11 +473,6 @@ type Options struct {
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
 	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	// GitHubRoute is the rename rule the App-token bundle routes by (appauth.Route): the directory
-	// repo routes to and the configured pairs that resolve, which a role whose GitHub is behind the
-	// broker's proxy writes its forwarder's bundle by. New refuses nil where AgentSecrets names a
-	// role's GitHub secrets.
-	GitHubRoute func(repo ghrepo.Repository) (dir string, pairs []ghrepo.Rename)
 	// PrepushRepositories is the deployment's trusted list (`prepush_repositories`,
 	// config.Config.PrepushRepositories): the repository URLs a push from a pod runs the push step
 	// for. Every launcher role's Secret holds it, rendered one URL a line
@@ -662,19 +657,11 @@ type DispatchTokens struct {
 // pod's `agent-secrets` client calls, and the audience and lifetime of the projected token each
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience is the audience of a second projected token
-// every enrolled pod carries. Empty, no pod carries an exchange identity. GitHub is
-// runtime.kubernetes.agent_secrets.github: by role, the secret names whose grant the GitHub access
-// of each slot named for the role goes through (slotRole: the role's own slot and its numbered
-// agents'), by way of the slot's forwarder (proxiesGitHubIn); a slot it names gets no App token,
-// and its forwarder's bundle routes by Options.GitHubRoute. GitHubHosts is
-// runtime.kubernetes.agent_secrets.github_hosts, the hosts the broker's GitHub kind binds, which
-// each forwarder is told (--github-host); the config refuses a GitHub map without them.
+// every enrolled pod carries. Empty, no pod carries an exchange identity.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration
 	ExchangeAudience string
-	GitHub           map[claim.Role][]string
-	GitHubHosts      []string
 }
 
 // InstallRef names the pieces of Agent Sandbox a cluster must have: the Sandbox CRD, and the

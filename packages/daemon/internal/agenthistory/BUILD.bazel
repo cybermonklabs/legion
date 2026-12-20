@@ -30,7 +30,6 @@ go_test(
         "backfill_test.go",
         "listener_contract_test.go",
         "mirror_test.go",
-        "restored_test.go",
     ],
     data = [
         "//packages/envoy/cmd/listener:testdata/legion-daemon-writes.json",  # keep

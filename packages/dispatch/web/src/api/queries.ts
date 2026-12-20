@@ -187,15 +187,6 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
-/** The live document's text as the server reads it now, with its whole-document token. A read of
- * it decides whether the editor may connect: the server answers `409 DOC_SCHEMA` for a stored tree
- * outside the Proof schema. */
-export const liveTextQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
-  });
-
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
  *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
  *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined

@@ -41,20 +41,5 @@
       "harness": "omp",
       "started_at": "2026-10-20T09:05:00.000Z"
     }
-  },
-  {
-    "route": "PUT /v1/legion/agents/sessions/{id}",
-    "method": "PUT",
-    "path": "/v1/legion/agents/sessions/ses-controller",
-    "body": {
-      "session_id": "ses-controller",
-      "legion_project": "sjawharlegion",
-      "issue": "",
-      "role": "controller",
-      "role_token": "legion-sjawharlegion-controller",
-      "title": "Legion controller",
-      "harness": "omp",
-      "started_at": "2026-10-20T09:10:00.000Z"
-    }
   }
 ]
