@@ -48,21 +48,22 @@ type NATSServiceKind string
 // (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. A
 // client asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for every other
 // kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry
-// of another kind.
+// of another kind. Each kind's string is natsgrant's name for it, which the account layout places
+// identities by, so a kind has one spelling.
 const (
-	NATSDispatch          NATSServiceKind = "dispatch"
-	NATSListener          NATSServiceKind = "listener"
-	NATSWebhookListener   NATSServiceKind = "webhook-listener"
-	NATSDaemon            NATSServiceKind = "daemon"
-	NATSMeasure           NATSServiceKind = "measure"
-	NATSJSRead            NATSServiceKind = "jsread"
-	NATSProofFrontier     NATSServiceKind = "proof-frontier"
-	NATSStepDown          NATSServiceKind = "stepdown"
-	NATSOSSVFind          NATSServiceKind = "ossv-find"
-	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
-	NATSOperator          NATSServiceKind = "operator"
-	NATSProbe             NATSServiceKind = "probe"
-	NATSEdgeListener      NATSServiceKind = "edge-listener"
+	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
+	NATSListener          NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
+	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
+	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
+	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
+	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
+	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
+	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
+	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
+	NATSOperator          NATSServiceKind = natsgrant.KindOperator
+	NATSProbe             NATSServiceKind = natsgrant.KindProbe
+	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
 	// NATSTopology is the topology service, the provisioning Job that applies topology's public
 	// table: its grant creates and updates only the declared streams and their declared consumers
 	// (natsgrant.Topology). A stream create or update carries a configuration of the caller's
@@ -70,12 +71,12 @@ const (
 	// runs a topology entry's account only in that Job, an account of its own, since it can hold
 	// no other entry asked for with the CONNECT user service. Its entry takes no machine id and
 	// refuses -; a deployment may list one for each account of its provisioning Job.
-	NATSTopology NATSServiceKind = "topology"
+	NATSTopology NATSServiceKind = natsgrant.KindTopology
 	// NATSConsumerAge is the job that measures the age of the oldest message each of ClickHouse's
 	// durables has not acknowledged: its grant reads the info of ClickHouse's durable of each
 	// stream and one stored message at a time of each, and nothing else
 	// (natsgrant.ConsumerAge). Its entry takes no machine id and refuses -.
-	NATSConsumerAge NATSServiceKind = "consumer-age"
+	NATSConsumerAge NATSServiceKind = natsgrant.KindConsumerAge
 )
 
 // onlyOne reports whether a deployment may list at most one entry of kind.

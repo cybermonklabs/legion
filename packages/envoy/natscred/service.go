@@ -33,6 +33,15 @@ const StepDownUser = "stepdown"
 // password reaches the auth service.
 const ClickHouseUser = "clickhouse"
 
+// HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
+// admits only while the hold row reads held, in the system account.
+const HoldCensusUser = "hold-census"
+
+// OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
+// of the account layout, operator-<account word>, which the auth service admits only while the
+// hold row reads held, in that account.
+const OperatorUserPrefix = "operator-"
+
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
 // projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity

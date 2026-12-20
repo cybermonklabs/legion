@@ -17,16 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // envoyAccount is the account a private render keeps every client in, and jetStreamAccount the one
 // it keeps JetStream in, which no client sits in: plan C's t-c-29, whose render is
 // cybermonklabs/legion#4851's accounts block in packages/envoy/infra/core (core.ClientAccount and
 // core.JetStreamAccount there). That package is a module of its own, which this one cannot import,
-// so the names are written here; config.JetStreamNATSAccount is the name the broker refuses.
+// so the client account's name is written here; natslayout.JetStreamAccount is the name the broker
+// refuses.
 const (
 	envoyAccount     = "ENVOY"
-	jetStreamAccount = config.JetStreamNATSAccount
+	jetStreamAccount = natslayout.JetStreamAccount
 )
 
 // privateRender is a private render's two accounts as t-c-29 lays them out
