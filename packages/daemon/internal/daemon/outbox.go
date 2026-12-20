@@ -691,9 +691,9 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 // transaction and only where the delete removed the row (finishOwnerStep). A role message's finish
 // also makes the next role message to its role due (expediteNextRoleMessage). A lease no longer
 // held finishes nothing and returns no error, for an owner-step as for every other row
-// (FinishOutbox). A notice holding the owner-step's key, or a role message, that this build cannot
-// read, which no claimed row is (ownerStepOfRow, expediteNextRoleMessage), finishes nothing and
-// returns the error, so its lease runs out.
+// (FinishOutbox). A notice or a role message this build cannot read, which no claimed row is
+// (ownerStepOfRow, expediteNextRoleMessage), finishes nothing and returns the error, so its lease
+// runs out.
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
@@ -1014,14 +1014,14 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // endRefused is finishRefused's transaction, the one finish of a refused row: follow, where set,
 // then the delete of row while its lease holds (FinishLeasedOutbox), and told logged once it
 // commits (pg.OnCommit). An owner step's notice is finished through finishOwnerStep, which ends
-// its notice beside the delete, as finish does; a notice holding the owner-step's key that this
-// build cannot read, which no claimed row is (ownerStepOfRow), runs no transaction and returns
-// the error. Unlike finish, a lost lease is returned rather than ignored, so no terminal refusal
-// line is logged for a row this worker did not remove. It uses settling where dropsFence says
-// follow deletes a hand-over's fence, and store.Transact otherwise. Either transaction can take
-// the fact serializer through follow's own writes (a no-reader notice's end, refusedNoReaderEnd,
-// does), and the fact lock refuses a connection not counted in facts, so a plain finish with a
-// follow counts in facts; one without counts in its caller's class.
+// its notice beside the delete, as finish does; a notice this build cannot read, which no claimed
+// row is (ownerStepOfRow), runs no transaction and returns the error. Unlike finish, a lost lease
+// is returned rather than ignored, so no terminal refusal line is logged for a row this worker did
+// not remove. It uses settling where dropsFence says follow deletes a hand-over's fence, and
+// store.Transact otherwise. Either transaction can take the fact serializer through follow's own
+// writes (a no-reader notice's end, refusedNoReaderEnd, does), and the fact lock refuses a
+// connection not counted in facts, so a plain finish with a follow counts in facts; one without
+// counts in its caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		if follow != nil {

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 
@@ -58,20 +57,14 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 	return nil
 }
 
-// ownerStepKey is the key an owner-step notice's payload carries its run under
-// (record.Notice.OwnerStep), as the payload's JSON spells it: a key and its colon, which no string
-// value holds unescaped.
-var ownerStepKey = []byte(`"ownerStep":`)
-
 // ownerStepOfRow is the run that row tells where row is an owner-step (record.Notice.OwnerStep),
 // and nil for every other row: what the finish of a row reads to end the notice (finishOwnerStep).
-// Only a notice row whose payload holds the owner-step's key is decoded, so the finish of every
-// other row decodes nothing the executor decoded already. It reads only a row the runner claimed,
-// and the claim leases only a row that decodes (record.Store.ClaimRow), so a notice holding the
-// owner-step's key that this build cannot read answers an error, never a run: its finish then
-// writes nothing.
+// Every notice row is decoded, whatever keys its payload holds, so a notice this build cannot read
+// answers an error, never a run (R6): its finish then writes nothing. It reads only a row the
+// runner claimed, and the claim leases only a row that decodes (record.Store.ClaimRow), so no
+// finish meets that error.
 func ownerStepOfRow(row record.OutboxRow) (*record.NoticeStep, error) {
-	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, ownerStepKey) {
+	if row.Kind != record.OutboxKindNotice {
 		return nil, nil
 	}
 	payload, unreadable := record.DecodeOutboxPayload(row)

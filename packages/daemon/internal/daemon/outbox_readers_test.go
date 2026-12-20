@@ -197,10 +197,10 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	})
 	// The four readers below never see a row this build cannot read, since each reads only a row
 	// the runner claimed, and the claim leases only a row that decodes (record.Postgres.ClaimRow).
-	// So each answers an error, and writes nothing, for such a row of the rows it decodes if it is
-	// handed one (R6): finishesItsOwnRow an issue bundle, ownerStepOfRow a notice holding the
-	// owner-step key, refusedNoReaderEnd a notice or a controller notice, and
-	// expediteNextRoleMessage a role message.
+	// So each answers an error, and writes nothing, for such a row of the kinds it reads if it is
+	// handed one (R6): finishesItsOwnRow an issue bundle, ownerStepOfRow a notice,
+	// refusedNoReaderEnd a notice or a controller notice, and expediteNextRoleMessage a role
+	// message. A row of another kind never reaches its decode.
 	t.Run("finishesItsOwnRow", func(t *testing.T) {
 		row := record.OutboxRow{ID: 9, Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
 		if finishes, err := finishesItsOwnRow(row); err != nil || !finishes {
@@ -230,7 +230,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		if step, err := ownerStepOfRow(plain); err != nil || step != nil {
 			t.Fatalf("readable notice with no owner step = %#v, %v; want none", step, err)
 		}
-		// A null owner step holds the key, so the decode reads it.
+		// A null owner step is read as no step.
 		if step, err := ownerStepOfRow(readerRowWith(t, plain, "ownerStep", `null`)); err != nil || step != nil {
 			t.Fatalf("readable notice with a null owner step = %#v, %v; want none", step, err)
 		}
@@ -238,6 +238,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			"crit":  criticalReaderRow(t, readable),
 			"value": readerRowWith(t, readable, "kind", `"probe-kind"`),
 			"shape": readerRowWith(t, readable, "ownerStep", `5`),
+			// A notice that holds no owner step is read all the same, so it answers an error too.
+			"crit-without-owner-step": criticalReaderRow(t, plain),
 		} {
 			if step, err := ownerStepOfRow(unreadable); err == nil {
 				t.Errorf("owner step unreadable by %s = %#v and no error; a reader that never sees such a row answers an error", name, step)
