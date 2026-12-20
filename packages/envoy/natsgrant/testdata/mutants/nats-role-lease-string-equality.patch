@@ -1,0 +1,15 @@
+# nats-role-lease-string-equality: the role-lease rule denies a key only when an allow is that key's string, so an allow of the lease bucket, or of one group's rebuilt key, gets no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/lease-bucket
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/one-group
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -39,7 +39,7 @@
+ 		if slices.ContainsFunc(kept, overlaps) || slices.Contains(p.PublishDeny, key) {
+ 			continue
+ 		}
+-		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {
++		if len(p.Publish) == 0 || slices.Contains(p.Publish, key) {
+ 			missing = append(missing, key)
+ 		}
+ 	}

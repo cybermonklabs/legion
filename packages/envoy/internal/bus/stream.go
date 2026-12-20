@@ -110,6 +110,17 @@ const (
 	RoleSuccessionBucket = "envoy_role_succession"
 )
 
+// The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
+// keys of the groups whose dropped leases were rebuilt, the hold's barrier key, and the record that
+// the accounts moved. Every other grant natsgrant builds denies each one its publish allow
+// overlaps (natsgrant.WithRoleLeaseKeyDeny). The barrier key is the literal key of this bucket
+// alone; a barrier key of another bucket is no role-lease key.
+const (
+	RoleLeaseDroppedRebuiltKeys = "$KV." + RoleLeasesBucket + ".dropped.rebuilt.>"
+	RoleLeaseHoldBarrierKey     = "$KV." + RoleLeasesBucket + ".hold.barrier"
+	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
+)
+
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
 // them: the interest and role-claim buckets (internal/store), the session registry and the
 // known-session store (internal/session), the Legion agent registry (internal/legionagents), the

@@ -93,7 +93,7 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
 		}
 	}
-	return WithFlowControlDeny(grant)
+	return built(grant)
 }
 
 // publishing is grant with lanes taken off its publish deny: the grant of those lanes' one

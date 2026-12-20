@@ -7,7 +7,7 @@
  			jsAck+durable+".>",
  		)
  	}
--	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
 +	return Permissions{Publish: append(publish, "$JS.FC.>"), Subscribe: []string{inboxes}}
  }
  

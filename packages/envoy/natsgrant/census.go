@@ -24,7 +24,7 @@ const (
 // system subject (NamesSystemSubject); it names no other, so the census reads every server's
 // connections and accounts and kicks a connection, and reads no other system request or event.
 func HoldCensus() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusKick},
 		Subscribe: []string{HoldCensusInbox + ".>"},
 	})

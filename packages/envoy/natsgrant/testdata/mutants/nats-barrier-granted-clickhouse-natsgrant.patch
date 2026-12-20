@@ -7,8 +7,8 @@
  			jsAck+durable+".>",
  		)
  	}
--	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{inboxes}})
-+	return WithFlowControlDeny(Permissions{Publish: append(publish, bus.NotificationsHoldBarrier), Subscribe: []string{inboxes}})
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	return built(Permissions{Publish: append(publish, bus.NotificationsHoldBarrier), Subscribe: []string{inboxes}})
  }
  
  // ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of

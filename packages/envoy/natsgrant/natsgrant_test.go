@@ -1271,10 +1271,11 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 		"HoldCensus()":        natsgrant.HoldCensus(),
-		// One store account's part of the held operator's grant, and a grant the flow-control rule
-		// runs over again, as a derived builder sends it.
+		// One store account's part of the held operator's grant, and grants each deny rule runs
+		// over again, as a derived builder sends them.
 		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": natsgrant.OperatorHeldIn([]string{bus.Stream}),
 		"WithFlowControlDeny(HoldProbe())":    natsgrant.WithFlowControlDeny(natsgrant.HoldProbe()),
+		"WithRoleLeaseKeyDeny(HoldProbe())":   natsgrant.WithRoleLeaseKeyDeny(natsgrant.HoldProbe()),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)

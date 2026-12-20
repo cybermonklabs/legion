@@ -7,3 +7,7 @@ var HeldEntryStream = heldEntryStream
 func OperatorHeldShared() []string {
 	return operatorHeldShared()
 }
+
+// OperatorGrant is operatorGrant, the operator's grant in a phase from a publish list of the
+// caller's, so a test can give a phase a row it does not hold.
+var OperatorGrant = operatorGrant

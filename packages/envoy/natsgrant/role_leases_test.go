@@ -1,0 +1,140 @@
+package natsgrant_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// The three role-lease keys, as the spec writes them, and a barrier key of another bucket, which
+// is INFRA-7057's and no role-lease key.
+const (
+	droppedRebuilt = "$KV.envoy_role_leases.dropped.rebuilt.>"
+	leaseBarrier   = "$KV.envoy_role_leases.hold.barrier"
+	accountsMoved  = "$KV.envoy_role_leases.accounts.moved"
+	rolesBarrier   = "$KV.envoy_roles.hold.barrier"
+)
+
+// overlappedRoleLeaseKeys is each role-lease key, in the spec's order, that some subject matches
+// together with an entry of allow, by nats-server's relation (SubjectsCollide), or every key for
+// an empty allow, which admits every subject.
+func overlappedRoleLeaseKeys(allow []string) []string {
+	var keys []string
+	for _, key := range []string{droppedRebuilt, leaseBarrier, accountsMoved} {
+		if len(allow) == 0 || slices.ContainsFunc(allow, func(entry string) bool { return natsserver.SubjectsCollide(entry, key) }) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// admittedRoleLeaseKeys is each role-lease key grant's publish rules admit: its allow overlaps the
+// key and no deny entry covers the key whole (SubjectMatchesFilter), since a deny that refuses
+// only part of the key leaves the rest of it admitted.
+func admittedRoleLeaseKeys(grant natsgrant.Permissions) []string {
+	return slices.DeleteFunc(overlappedRoleLeaseKeys(grant.Publish), func(key string) bool {
+		return slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(key, deny) })
+	})
+}
+
+// The keys an accessor hands out are the spec's three, in its order, and a caller that changes its
+// list changes no other caller's.
+func TestRoleLeaseKeysAreTheSpecsKeys(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{droppedRebuilt, leaseBarrier, accountsMoved}, natsgrant.RoleLeaseKeys())
+	keys := natsgrant.RoleLeaseKeys()
+	keys[1] = "changed"
+	require.Equal(t, leaseBarrier, natsgrant.RoleLeaseKeys()[1], "RoleLeaseKeys hands out a list another caller changed")
+}
+
+// Allows that overlap the role-lease keys in each way a grant could name them: each key itself,
+// one group's rebuilt key, the lease bucket, every bucket's barrier key, every key, and every
+// subject.
+var roleLeaseAllows = map[string]string{
+	"dropped-rebuilt": droppedRebuilt,
+	"one-group":       "$KV.envoy_role_leases.dropped.rebuilt.g1",
+	"hold-barrier":    leaseBarrier,
+	"accounts-moved":  accountsMoved,
+	"lease-bucket":    "$KV.envoy_role_leases.>",
+	"every-barrier":   "$KV.*.hold.barrier",
+	"every-key":       "$KV.>",
+	"every-subject":   ">",
+}
+
+// Every grant this package builds refuses each role-lease key its publish allow overlaps, by a
+// deny of exactly that key, judged by the server's subject matcher. The held operator's grant
+// under a hold is the one exception, for the keys its own allows name, where a deny would
+// override the allow; its released and prepared grants, and a phase outside the three, stay under
+// the rule.
+func TestEveryBuiltGrantRefusesTheRoleLeaseKeys(t *testing.T) {
+	t.Parallel()
+	t.Run("census", func(t *testing.T) {
+		t.Parallel()
+		for name, grant := range grantTable(t) {
+			admitted := admittedRoleLeaseKeys(grant)
+			if heldOperator(name) {
+				held := overlappedRoleLeaseKeys(grant.Publish)
+				admitted = slices.DeleteFunc(admitted, func(key string) bool { return slices.Contains(held, key) })
+			}
+			require.Empty(t, admitted, "%s admits a role-lease key", name)
+		}
+	})
+	for name, allow := range roleLeaseAllows {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			overlapped := overlappedRoleLeaseKeys([]string{allow})
+			require.NotEmpty(t, overlapped, "%s overlaps no role-lease key", allow)
+			got := natsgrant.WithRoleLeaseKeyDeny(natsgrant.Permissions{Publish: []string{allow}, Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.dispatch.>"}})
+			require.Equal(t, natsgrant.Permissions{
+				Publish:     []string{allow},
+				Subscribe:   []string{"_INBOX.>"},
+				PublishDeny: append([]string{"notifications.dispatch.>"}, overlapped...),
+			}, got, "WithRoleLeaseKeyDeny of an allow of %s", allow)
+			if serverAllows([]string{allow}, rolesBarrier) {
+				require.True(t, serverPublishes(got, rolesBarrier), "the deny of %s refuses another bucket's barrier key", allow)
+			}
+		})
+	}
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld, "unknown"} {
+		t.Run("operator-"+string(phase), func(t *testing.T) {
+			t.Parallel()
+			for name, allow := range roleLeaseAllows {
+				grant := natsgrant.OperatorGrant(phase, append(natsgrant.Operator(phase).Publish, allow))
+				if phase != natsgrant.OperatorPhaseHeld {
+					require.Empty(t, admittedRoleLeaseKeys(grant), "Operator(%s) with an allow of %s (%s) admits a role-lease key", phase, allow, name)
+					continue
+				}
+				for _, key := range overlappedRoleLeaseKeys([]string{allow}) {
+					require.NotContains(t, grant.PublishDeny, key, "Operator(held) denies %s, which its allow of %s holds", key, allow)
+				}
+				if !strings.ContainsAny(allow, "*>") {
+					require.True(t, serverPublishes(grant, allow), "Operator(held) may not publish %s, which it allows", allow)
+				}
+			}
+		})
+	}
+	t.Run("unrelated", func(t *testing.T) {
+		t.Parallel()
+		for _, allow := range []string{rolesBarrier, "$KV.envoy_role_leases_other.hold.barrier", "$KV.envoy_role_leases.hold.barrier.g1", "$KV.envoy_role_leases.dropped", "$KV.envoy_role_leases.leases.>"} {
+			require.Empty(t, overlappedRoleLeaseKeys([]string{allow}), "%s overlaps a role-lease key", allow)
+			given := natsgrant.Permissions{Publish: []string{allow}, Subscribe: []string{"_INBOX.>"}}
+			require.Equal(t, given, natsgrant.WithRoleLeaseKeyDeny(given), "WithRoleLeaseKeyDeny changed a grant of %s", allow)
+		}
+	})
+}
+
+// The rule adds each missing deny once and keeps every entry a grant has, so a grant it already
+// went through comes back unchanged, and the grant it was given is not changed.
+func TestRoleLeaseKeyDenyIsIdempotent(t *testing.T) {
+	t.Parallel()
+	given := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.dispatch.>", leaseBarrier}}
+	once := natsgrant.WithRoleLeaseKeyDeny(given)
+	require.Equal(t, []string{"notifications.dispatch.>", leaseBarrier, droppedRebuilt, accountsMoved}, once.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", leaseBarrier}, given.PublishDeny, "the rule changed the grant it was given")
+	require.Equal(t, once, natsgrant.WithRoleLeaseKeyDeny(once))
+}

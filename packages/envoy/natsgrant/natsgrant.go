@@ -192,7 +192,7 @@ func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
-	return WithFlowControlDeny(grant)
+	return built(grant)
 }
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
@@ -212,7 +212,7 @@ func Listener(machineID string) Permissions {
 func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
-	return WithFlowControlDeny(grant)
+	return built(grant)
 }
 
 // edgeInboxPrefix begins the inbox prefix of every edge listener (EdgeInboxPrefix).
@@ -452,7 +452,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			publish = append(publish, entry)
 		}
 	}
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
 		PublishDeny: listener.PublishDeny,
@@ -708,7 +708,7 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
@@ -723,7 +723,7 @@ func Dispatch(machineID string) Permissions {
 // every message of the session's consumer (bus.SessionConsumerName) on, then its agent stream's
 // control subject (contracts.AgentStreamControlSubject), and no other subject.
 func session(sessionID, replies string) Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
@@ -821,7 +821,7 @@ func ServiceMachineID(id string) bool {
 //
 // It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
@@ -875,7 +875,7 @@ func Host(machineID string) Permissions {
 	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish:       union(listener.Publish, agent.Publish),
 		Subscribe:     union(subscribe, outside),
 		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
@@ -916,7 +916,7 @@ func Host(machineID string) Permissions {
 // it sets once it moves; the cutover inbox is under each. The legacy one goes when no measurement
 // job sets it.
 func Measure() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -956,7 +956,7 @@ const JSReadInbox = "_INBOX_legion_jsread"
 // It has no deny list. Its lists are written here and not shared with Measure, whose first seven
 // publish entries are the same, so a change to either grant changes no other's.
 func JSRead() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -994,7 +994,7 @@ func ProofFrontier(projects []string) (Permissions, error) {
 			jsAck+durablePrefix+project+".>",
 		)
 	}
-	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
+	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
 }
 
 // StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one
@@ -1019,7 +1019,7 @@ const StepDownInbox = "_INBOX_envoy_stepdown"
 // own inbox prefix alone (StepDownInbox), never _INBOX.>, where other clients' replies arrive. It
 // has no deny list.
 func StepDown() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
@@ -1072,7 +1072,7 @@ const OSSVFindDurable = "ossv-find-builder"
 // their own subjects (operatorReleased's comment). Subscribe: its own inbox prefix alone
 // (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func OSSVFind() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
@@ -1111,7 +1111,7 @@ func OSSVFind() Permissions {
 // reaches. Subscribe: its own inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where
 // other clients' replies arrive. It has no deny list.
 func OSSVFindConsumers() Permissions {
-	return WithFlowControlDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
@@ -1171,7 +1171,7 @@ func ClickHouse() Permissions {
 			jsAck+durable+".>",
 		)
 	}
-	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
 }
 
 // ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of
@@ -1198,7 +1198,7 @@ func ConsumerAge() Permissions {
 			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
-	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
 }
 
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
@@ -1242,7 +1242,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
+	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
 // declaredConsumerCalls are the calls that read and make each consumer store declares, by its
@@ -1505,7 +1505,19 @@ func Operator(phase OperatorPhase) Permissions {
 	default:
 		publish = operatorReleased()
 	}
-	return WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+	return operatorGrant(phase, publish)
+}
+
+// operatorGrant is the operator's grant in phase, whose publish list is publish, under both deny
+// rules (built), except that under a hold the role-lease rule leaves out each key an entry of
+// publish overlaps: the held operator writes those keys, and a deny would override its allow. Its
+// released and prepared grants, and a phase outside the three, stay under the rule.
+func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+	if phase == OperatorPhaseHeld {
+		return withRoleLeaseKeyDeny(grant, grant.Publish)
+	}
+	return WithRoleLeaseKeyDeny(grant)
 }
 
 // holdProbeSubject is the hold probe's one subject, which nothing else uses.
@@ -1516,7 +1528,7 @@ const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"
 // admits a connection; both directions are non-empty because the auth service refuses an empty
 // direction as open (OpenDirection).
 func HoldProbe() Permissions {
-	return WithFlowControlDeny(Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}})
+	return built(Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}})
 }
 
 // systemAccountPrefix is the first token of every subject of nats-server's own, the auth

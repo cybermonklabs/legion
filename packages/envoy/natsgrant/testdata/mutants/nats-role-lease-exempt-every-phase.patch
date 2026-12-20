@@ -1,0 +1,15 @@
+# nats-role-lease-exempt-every-phase: the operator's grant leaves out the keys its allows overlap in every phase, not under a hold alone, so a released or prepared operator grant that overlaps a key has no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-released
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-prepare
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1514,7 +1514,7 @@
+ // released and prepared grants, and a phase outside the three, stay under the rule.
+ func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+ 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+-	if phase == OperatorPhaseHeld {
++	if true {
+ 		return withRoleLeaseKeyDeny(grant, grant.Publish)
+ 	}
+ 	return WithRoleLeaseKeyDeny(grant)
