@@ -1,8 +1,8 @@
 import Cores.Workflow.ProgressKept
 import Cores.Workflow.ProgressHeads
 import Cores.Workflow.ProgressSelfCoveredStep9
+import Cores.Workflow.ProgressJoinedHeadWrites
 import Cores.Workflow.ProgressPullKeptFact
-import Cores.Workflow.ProgressJoinedHead
 
 /-!
 # The evidence's invariants and the loads a fact reads, together (INFRA-6532)
@@ -16,9 +16,11 @@ task done or verifying, waiting for nothing, after an end of every task: the lea
 a change with no pull request; `ProgressHeads.lean`) with its sibling `Heads.StartsKept` (a started task's needs are
 started tasks, a task that waits for its agent stands at a step; `ProgressHeads.lean`), that is `Heads.HeadsInv`;
 `SelfFrame` (a passed task that implements holds its own current pass at each of its attesting places, inductively;
-`ProgressSelfCoveredStep*.lean`); and `PullKept` (a merge whose merger reported stands on a recorded pull request;
-`ProgressPullKept.lean`). Out of the workflow a version is written and starts nothing, no core event takes the issue
-back (`step_outOfWorkflow`), and `Progressing` reads no such issue (LEGION 2026-12-19 05:54:34Z).
+`ProgressSelfCoveredStep*.lean`); and the issue out of the workflow or `JoinedHead.JoinedHeadKept` (a task that
+implements nothing, at its last step place an acceptance, has a joined head once it stands past its first join;
+`ProgressJoinedHead.lean`, kept by every event, write and fact in `ProgressJoinedHeadWalk.lean` and
+`ProgressJoinedHeadWrites.lean`). Out of the workflow a version is written and starts nothing, no core event takes the
+issue back (`step_outOfWorkflow`), and `Progressing` reads no such issue (LEGION 2026-12-19 05:54:34Z).
 
 `FactLoads stepFn s acts at mid`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
 proofs' act contracts, and the shape of the lines the fact leaves:
@@ -62,6 +64,7 @@ structure KeptAll (s : State) : Prop where
   heads : s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s
   starts : s.outOfWorkflow = true ∨ Heads.StartsKept s
   frame : SelfFrame s
+  joinedHead : s.outOfWorkflow = true ∨ JoinedHead.JoinedHeadKept s
   pull : PullKept s
 
 /-- `KeptAll`'s two heads fields are `Heads.HeadsInv`. -/
@@ -115,8 +118,11 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid :
   have hN := h.frame.nodup
   have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
     (actsHeadsOf_step _ _ hL.closeHeads)
+  have hJ := JHWalk.factOf_joinedHeadKept
+    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
+    h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads) hL.readsCommit
   exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,
-    SelfCovStep.factOf_selfFrame h.frame hL.contract,
+    SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.imp id And.left,
     PullKeptFact.factOf_pullKept h.pull hN hF (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
       hL.pulls hL.closePulls⟩
 
@@ -215,10 +221,11 @@ instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; inf
 instance (s : State) : Decidable (Kept s) :=
   decidable_of_iff (PassReadHead s ∧ PassedNoMerge s) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
-instance (s : State) : Decidable (KeptAll s) :=
+noncomputable instance (s : State) : Decidable (KeptAll s) :=
   decidable_of_iff (Kept s ∧ (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧
-      (s.outOfWorkflow = true ∨ Heads.StartsKept s) ∧ SelfFrame s ∧ PullKept s)
-    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
+      (s.outOfWorkflow = true ∨ Heads.StartsKept s) ∧ SelfFrame s ∧
+      (s.outOfWorkflow = true ∨ JoinedHead.JoinedHeadKept s) ∧ PullKept s)
+    ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
 
 end Progress
 

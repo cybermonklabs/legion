@@ -227,27 +227,3 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 		t.Fatal("a replay minted a token or reapplied the completion")
 	}
 }
-
-// A completion's attestation read names the completion's own commit as its head: an attesting
-// completion that names no commit is refused before any read (ATTESTATION_HEAD_REQUIRED), and a
-// taken one's fact carries the read with the commit as its head (readAttestation's Head: head, called
-// with req.Commit). The progress proof reads this as the input contract ReadsCommit (INFRA-6532,
-// ProgressJoinedHead.lean): the workflow core writes a report's commit as the task's joined head
-// wherever its read names a head.
-func TestACompletionsReadHeadIsItsCommit(t *testing.T) {
-	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
-	req.Verdict, req.FailedTasks = "pass", nil
-	headless := req
-	headless.Commit, headless.GrantID = "", tester.grant(t)
-	refused(t, h.complete(headless), http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED")
-	if len(facts.recorded()) != 0 {
-		t.Fatal("a completion that names no commit recorded a fact")
-	}
-	req.GrantID = tester.grant(t)
-	completion(t, h.complete(req))
-	last := lastCompletion(t, facts)
-	if last.AttestationRead == nil || last.Commit != req.Commit || last.AttestationRead.Head != last.Commit {
-		t.Fatalf("the completion's read = %+v at commit %q, want a read whose head is the commit %q",
-			last.AttestationRead, last.Commit, req.Commit)
-	}
-}

@@ -613,6 +613,7 @@ theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.le
     (fun h => absurd h (not_passed_of_running hidle.1))
     (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩)) (fun h => absurd h (by decide)) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
+    (fun hw => absurd (hidle.2.symm.trans hw) (by decide))
   rw [ite_eq_right hnd] at hW
   have hW' : EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] := by
@@ -646,18 +647,18 @@ places. Where it did not, the acceptance is the task's last recording place, and
 acceptance implements nothing, `Rows.ImplementsAtSteps`): there the owner's sign-off writes as the passed head what the
 task joined, its joined head (LEGION 2026-12-19 06:55:33Z: `passHead_signOff`, `sign_off_moves` in `SignOffRules.lean`;
 `engineMove`'s second head disjunct, which writes the joined head at such a sign-off). The joined head of a task that
-implements nothing is known at its sign-off (`hJ`), the loader's contract `SignOffRules.SignOffMoves` reads: such a
-task needs a task, so it joins, and a join that read no head joins again (`workflow/task_copy.go:108-116`). This
-replaces the named gap `head ≠ ""` (ClassifyB 21ff3a8e): today's two refusals of such a sign-off are the planted faults
-`sign-off-no-commit` ('no commit', the line `planner acceptance:owner` with no pull request) and
+implements nothing is known at its sign-off: the field `JoinedHeadKept` (`ProgressJoinedHead.lean`) reads it, since the
+acceptance is then the task's last step place (`LastAccept`), and the task, idle there, waits for no join and no
+attestation (`JoinedHead.jg_of_kept`; it replaced the premise `hJ`, the loader contract `SignOffRules.SignOffMoves`
+read). This replaces the named gap `head ≠ ""` (ClassifyB 21ff3a8e): today's two refusals of such a sign-off are the
+planted faults `sign-off-no-commit` ('no commit', the line `planner acceptance:owner` with no pull request) and
 `sign-off-no-step-before` (the line `acceptance:owner` alone), `Faults/SignOffRefused.lean`, each refuting
 `SignOffRules.sign_off_moves`. -/
 theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
     (hidle : Idle (s.tasks.getD i default)) (hacc : phaseAt (s.tasks.getD i default) = Accepting)
     (hna : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.attests = false)
     (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true)
-    (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
-    (hJ : implements (s.tasks.getD i default) = false → (s.tasks.getD i default).joinedHead ≠ "") :
+    (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u) (hK : JoinedHead.JoinedHeadKept s) :
     ∃ ph, (ph = (s.tasks.getD i default).passedHead ∨
         implements (s.tasks.getD i default) = false ∧ ph = (s.tasks.getD i default).joinedHead) ∧
       SignOffMoves s i ph := by
@@ -667,37 +668,58 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
       HeadRecordedAt (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) ∧
       (s.tasks.getD i default).passedHead = "") with hcase | hcase
   · obtain ⟨ha, hr, he⟩ := hcase
+    have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
+      fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) he
+    have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
+      (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
+        (v := s.tasks.getD i default) rfl).2 hSt
+    have hpast : Heads.PastRecord (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1) := by
+      rcases prem_of_headRecordedAt hS0 hr with hsp | hpr
+      · exfalso
+        have hsp' : stepsPassed (s.tasks.getD i default) = true := hsp
+        unfold stepsPassed at hsp'
+        rw [hidle.1] at hsp'
+        exact absurd hsp' (by decide)
+      · exact (Heads.pastRecord_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
+          (v := s.tasks.getD i default) rfl _).1 hpr
+    obtain ⟨j, hj, hrj, hat, hmax⟩ := Heads.last_record hSt hnp (Or.inl hpast)
+    have hphj : ((s.tasks.getD i default).line.getD j default).phase = Accepting := by
+      have h1 : phaseAt (s.tasks.getD i default) =
+          (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase := rfl
+      rw [h1, hat, Rows.stepAt_place _ hj hSt.1] at hacc
+      exact hacc
     cases himp : implements (s.tasks.getD i default)
-    · exact ⟨(s.tasks.getD i default).joinedHead, Or.inr ⟨rfl, rfl⟩,
-        acceptance_move s i _ hi hidle hacc hna hp (Or.inr ⟨hJ himp, Or.inr himp, fun _ _ => rfl⟩)
-          fun _ _ => hJ himp⟩
+    · have hsj : Heads.stepPlaced ((s.tasks.getD i default).line.getD j default) = true := hrj.2 himp
+      have hL : JoinedHead.LastAccept (s.tasks.getD i default) :=
+        JoinedHead.lastAccept_of_nat hSt.1 ⟨j, hj, hsj⟩ fun k hk hsk hnext => by
+          have hkj : k ≤ j := hmax k hk ⟨fun h => by rw [himp] at h; exact absurd h (by decide), fun _ => hsk⟩
+          rcases Nat.lt_or_eq_of_le hkj with hlt | heq
+          · exfalso
+            have h2 : Heads.stepPlaced ((s.tasks.getD i default).line.getD (k + 1) default) = true := by
+              rcases Nat.lt_or_eq_of_le (show k + 1 ≤ j by omega) with h3 | h3
+              · exact hSt.2.2.2.1 j hj hsj (k + 1) h3
+              · rw [h3]; exact hsj
+            rw [hnext (by omega)] at h2
+            exact absurd h2 (by decide)
+          · rw [heq]; exact hphj
+      have h0 : (s.tasks.getD i default).«at» ≠ 0 :=
+        Heads.ne_zero_of_stepOk (by rw [hat, Rows.stepAt_place _ hj hSt.1])
+      have hJ : (s.tasks.getD i default).joinedHead ≠ "" := by
+        rcases JoinedHead.jg_of_kept hK htm ha himp hL h0 (by rw [hidle.1]; decide) (by rw [hidle.1]; decide)
+          with h | ⟨hw, -⟩ | hw
+        · exact h
+        · rw [hidle.2] at hw; exact absurd hw (by decide)
+        · rw [hidle.2] at hw; exact absurd hw (by decide)
+      exact ⟨(s.tasks.getD i default).joinedHead, Or.inr ⟨rfl, rfl⟩,
+        acceptance_move s i _ hi hidle hacc hna hp (Or.inr ⟨hJ, Or.inr himp, fun _ _ => rfl⟩)
+          fun _ _ => hJ⟩
     · exfalso
-      have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
-        fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) he
-      have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
-        (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
-          (v := s.tasks.getD i default) rfl).2 hSt
-      have hpast : Heads.PastRecord (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1) := by
-        rcases prem_of_headRecordedAt hS0 hr with hsp | hpr
-        · exfalso
-          have hsp' : stepsPassed (s.tasks.getD i default) = true := hsp
-          unfold stepsPassed at hsp'
-          rw [hidle.1] at hsp'
-          exact absurd hsp' (by decide)
-        · exact (Heads.pastRecord_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
-            (v := s.tasks.getD i default) rfl _).1 hpr
-      obtain ⟨j, hj, hrj, hat, -⟩ := Heads.last_record hSt hnp (Or.inl hpast)
       have hij : ((s.tasks.getD i default).line.getD j default).implements = true := hrj.1 himp
       have hmem : (s.tasks.getD i default).line.getD j default ∈ (s.tasks.getD i default).line := by
         generalize (s.tasks.getD i default).line = L at hj ⊢
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
         exact List.getElem_mem hj
-      have hph : ((s.tasks.getD i default).line.getD j default).phase = Accepting := by
-        have h1 : phaseAt (s.tasks.getD i default) =
-            (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase := rfl
-        rw [h1, hat, Rows.stepAt_place _ hj hSt.1] at hacc
-        exact hacc
-      exact (hSt.2.1 _ hmem hij).1 hph
+      exact (hSt.2.1 _ hmem hij).1 hphj
   · refine ⟨(s.tasks.getD i default).passedHead, Or.inl rfl,
       acceptance_move s i _ hi hidle hacc hna hp (Or.inl rfl) fun ha hr hph0 => hcase ⟨ha, hr, hph0⟩⟩
 
@@ -796,7 +818,9 @@ place (`EngineWrite.engineMove`'s done branch, with the running steps kept and n
 that has started; the task moved is not finished (`hfin`, the guard). A finished task has recorded its head, so the
 contract asks it not empty: the heads' invariant gives it of the task before the move (`hG`, `Heads.Good`) where that
 task stood past its recording places (`hP`), and a head the move writes is not empty by its own premise. The moved
-task keeps its joined head or writes one (`hjh`), and waits for no join (`hwj`, the named gap of `engineMove`). -/
+task keeps its joined head or writes one (`hjh`), waits for no join (`hwj`, `engineMove`'s join-wait guard), and is no
+task that implements nothing waiting for its attestation with no joined head (`hwa`, `engineMove`'s engine-path
+contract). -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
     (ht : t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                                 passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false })
@@ -813,7 +837,9 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     (hd : isDone t = true) (hw : t.wait = "")
     (hjh : implements (s.tasks.getD i default) = false →
       t.joinedHead = (s.tasks.getD i default).joinedHead ∨ t.joinedHead ≠ "")
-    (hwj : (s.tasks.getD i default).wait ≠ WaitJoin) :
+    (hwj : (s.tasks.getD i default).wait ≠ WaitJoin)
+    (hwa : (s.tasks.getD i default).wait = WaitAttestation → implements (s.tasks.getD i default) = false →
+      (s.tasks.getD i default).joinedHead ≠ "") :
     EngineWrite s { moveWrite s i t false with runningAgents := s.runningAgents } []
       [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hr : ¬ t.state = TaskRunning := by
@@ -828,7 +854,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
     (Or.inl ⟨hd, hw⟩)
-    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj
+    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa
   rw [ite_eq_right (fun hc => hr hc.1), ite_eq_left hd] at h
   exact h
 
@@ -852,7 +878,8 @@ theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw :
   refine ⟨engineMove_releases s i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
       (hH.2.1 _ (getD_mem_of_lt hi)) hSt (Or.inr (Heads.pastRecord_merging hSt hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hrun))
-      (by simp [t', isDone]) hw (fun _ => Or.inl rfl) (by rw [hw]; decide),
+      (by simp [t', isDone]) hw (fun _ => Or.inl rfl) (by rw [hw]; decide)
+      (fun h => absurd (hw.symm.trans h) (by decide)),
     finished_verifying rfl, ?_⟩
   show (moveWrite s i t' false).tasks.getD i default = t'
   rw [moveWrite_verifying (t := t') rfl]
@@ -944,7 +971,8 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
       (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi))
       (Or.inr (Heads.pastRecord_merging (hS _ (getD_mem_of_lt hi)) hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hidle.1))
-      (by simp [t', isDone]) hidle.2 (fun _ => Or.inl rfl) (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide),
+      (by simp [t', isDone]) hidle.2 (fun _ => Or.inl rfl) (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
+      (fun h => absurd (hidle.2.symm.trans h) (by decide)),
     finished_verifying rfl⟩
   unfold mergeTakes
   simp only [ne_eq, hnm, not_false_eq_true, hpr, hmib, and_self, ↓reduceIte]
@@ -1039,9 +1067,11 @@ runs at its first step (place 1), waiting for its join, its handoff cleared; its
 join's answer (naming a head on an attesting plan, `hhead`) and the start of its run (`join_run`) then give the start:
 the task is started, idle, its run open (M3). The engine starts no task while the issue stands in verifying (`hV`):
 there the change is over, and a task waiting at no act is one a kept request added, whose move is the judge's change at
-the controller's next tick (`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). -/
+the controller's next tick (`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). No run of the task
+stands at its first step place (`hRun`, `EngineWrite.readyJoin`'s named gap, ClassifyLateCompletion). -/
 theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool)
     (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
+    (hRun : ∀ r' ∈ s.runs, r'.task = (s.tasks.getD i default).id → r'.place ≠ 1)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -1092,7 +1122,8 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
       exact hM hph' hm)
     (by show (stepAt tj 1).1.role = r.role; rw [Rows.stepAt_congr (a := tj) (b := t) rfl]; exact hrr)
     (by rw [hru1, hen1]; exact hE) (fun ha => hhead (hat1 ▸ ha))
-  exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR hV, hget, fun _ => NextMove.join hu.1 rfl, hW2, hW3,
+  exact ⟨CloseAct.readyJoin s i hR hRun, EngineWrite.readyJoin s i hR hV hRun, hget, fun _ => NextMove.join hu.1 rfl,
+    hW2, hW3,
     hC3, hget3, hidle, fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide), hopen⟩
 
 /-- **M9 for the run's task with no plan** (`noPlanTask`, id `""`, the one task a new generation with no plan rows
@@ -1101,12 +1132,15 @@ loads, `EngineWrite.newRun`): Go's `startReady` starts no task of a run with no 
 first version (`EngineWrite.replan`: `takeFirstPlan`, `workflow/plan.go:164-190`, after the promotion that opens the
 tree, `admit/admit.go:3705-3730`): the plan's tasks, each with an id and waiting at no act, take its place, and it is
 no task of the state after; each of them is then M9's or M6's (`needsWait`) as its needs stand. The version meets the
-plan contract (`hP`: a task with no implementer needs a task, `noImplementer`, `plan/validate_steps.go:99-108`), and the
-run with no plan rows holds runs of its one task alone (`hR`), so no task the version adds has a run. -/
+plan contract (`hP`: a task with no implementer needs a task, `noImplementer`, `plan/validate_steps.go:99-108`; `hI`:
+each step of an implementing phase implements, `ImplementingImplements`), its tasks hold no joined inputs where they
+hold no joined head (`hJI`: the version writes no join, `record/plan.go:924-927`), and the run with no plan rows holds
+runs of its one task alone (`hR`), so no task the version adds has a run. -/
 theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String) (line : List LineStep)
     (hl : s.lingers = false) (hwf : s.outOfWorkflow = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line])
     (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "")
-    (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) (hR : ∀ r ∈ s.runs, r.task = "") :
+    (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) (hI : ∀ t' ∈ tasks, ImplementingImplements t')
+    (hJI : ∀ t' ∈ tasks, t'.joinedHead = "" → t'.joinedInputs = []) (hR : ∀ r ∈ s.runs, r.task = "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
   have hV : VersionAtWork s tasks := by
     intro _ hv
@@ -1120,8 +1154,8 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     subst hu
     exact absurd huid.symm (hid t ht)
   refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows hP
-    (fun t' ht' _ r hr he => hid t' ht' (he.symm.trans (hR r hr))) (fun w hw => absurd hw List.not_mem_nil)
-    (fun t ht hnu => ?_), fun hm => hid _ hm rfl⟩
+    hI (fun t' ht' _ r hr he _ => hid t' ht' (he.symm.trans (hR r hr))) (fun t' ht' _ => hJI t' ht')
+    (fun w hw => absurd hw List.not_mem_nil) (fun t ht hnu => ?_), fun hm => hid _ hm rfl⟩
   all_goals
     rw [hT, List.mem_singleton] at ht
     subst ht

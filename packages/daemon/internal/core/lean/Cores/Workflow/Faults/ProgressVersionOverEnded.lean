@@ -40,8 +40,14 @@ def OldReplan (s : State) (tasks : List Task) (rows : List Row) : Prop :=
 instance (s : State) (tasks : List Task) (rows : List Row) : Decidable (OldReplan s tasks rows) := by
   unfold OldReplan; infer_instance
 
+/-- The version's text as Go admits it (`EngineWrite.versionChange`'s plan contract, `noImplementer`,
+`plan/validate_steps.go:99-108`): its merge task `m`, which implements nothing, needs `a`. The version keeps the started
+`m` where it stands (`VersionRules.written`), so the plan it writes is `v2`'s. -/
+def v2c : VersionRules.Version :=
+  { v2 with tasks := v2.tasks.map fun t => if t.id = "m" then { t with needs := ["a"] } else t }
+
 /-- The next change the copy's version opens over `endedS`. -/
-def changed : State := VersionRules.openChange endedS (VersionRules.written endedS v2)
+def changed : State := VersionRules.openChange endedS (VersionRules.written endedS v2c)
 
 /-- `w` started at the change's gate, waiting for its join. -/
 def changedJoined : State := joinStart changed 4
@@ -70,8 +76,9 @@ theorem control :
     EngineWrite endedS changed [] [] ∧ (changed.tasks.getD 2 default).endedUnmerged = true ∧ Contract changed ∧
       HeadsKept changed ∧ StartsKept changed ∧ ReadyAt changed 4 ∧
       joinInputs changedJoined.tasks (changedJoined.tasks.getD 4 default) = ([], true) := by
-  refine ⟨EngineWrite.versionChange endedS v2 (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel), by decide +kernel, ?_,
+  refine ⟨EngineWrite.versionChange endedS v2c (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel), by decide +kernel, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   unfold Contract
   refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
