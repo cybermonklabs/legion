@@ -1608,8 +1608,8 @@ theorem NR.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
 
 theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
     {words : String → String → String} (h : NR K I x) : NR K I (tellReviewerOnce x t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ro_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  cases prompt
+  all_goals ro_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
   all_goals repeat' ro_step
 
 theorem NR.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NR K I x) :
@@ -1897,8 +1897,8 @@ theorem NoRead.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRe
 theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
     {words : String → String → String} (h : NoRead K I x) :
     NoRead K I (tellReviewerOnce x t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ro_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  cases prompt
+  all_goals ro_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
   all_goals repeat' ro_step
 
 theorem NoRead.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NoRead K I x) :

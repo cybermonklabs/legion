@@ -843,10 +843,10 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
     | (with_reducible refine (fixed_decideEach _ _ _ _ _ _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
-    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+    | (with_reducible refine (fixed_tellRejection _ _ _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
-    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+    | (with_reducible refine (fixed_tellRejection _ _ _ _ _).keeps ?_
        refine (fixed_startApproval _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
