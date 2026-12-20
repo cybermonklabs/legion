@@ -38,6 +38,7 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
     ],

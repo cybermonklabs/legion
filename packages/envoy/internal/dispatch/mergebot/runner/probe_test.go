@@ -152,8 +152,10 @@ func healthyREAPI() *fakeREAPI {
 }
 
 // detect is the probe tests' detection bound, in place of 120 s; a long command runs three times
-// it, as the plan's 180 s action outlasts 120 s.
-const detect = 2 * time.Second
+// it, as the plan's 180 s action outlasts 120 s. It is 5 s, not the 2 s these tests first had: a
+// probe's dial, upload and Execute take longer than 2 s on a loaded machine, and a bound a busy
+// machine misses makes a healthy run read as stalled.
+const detect = 5 * time.Second
 
 // probeRun runs one staging push on an x86_64 runner whose selection holds one browser test, so its
 // only test command is its part's, against f; mode files of the fake bazel set how that command
