@@ -61,6 +61,26 @@ func (rig *taskBranchRig) rawPayload(t *testing.T, id int64) string {
 	return payload
 }
 
+// loseFirstMergeInto has the rig's GitHub make the first merge whose base is branch, and lose its
+// answer (githubtest.TookThenLost); every later merge is answered as GitHub answers it.
+func (rig *taskBranchRig) loseFirstMergeInto(t *testing.T, branch string) {
+	t.Helper()
+	var mu sync.Mutex
+	lost := false
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != branch {
+			return false
+		}
+		lost = true
+		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
+			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", branch, made)
+		}
+		return true
+	})
+}
+
 // GitHub's merge API takes no idempotency key, so a retry of a row whose merge of the join branch
 // into the task's branch was made and its answer lost must not merge work pushed to the join branch
 // since: the row keeps the join branch's head before that merge and sends it as the merge's head,
@@ -154,7 +174,8 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 // joins: under task attestations an input that goes back to its implementer and passes again at
 // another commit, within the same join attempt, is joined at that commit. Task d needs a and c,
 // both passed. GitHub makes the join's merge into d and the answer is lost. Then a goes back to
-// running and passes again at a2. The row runs again, at most twice more, and d's branch holds a2.
+// running and passes again at a2. The row runs again, at most three times more, and d's branch
+// holds a2.
 // The fault it catches is a retry that merges the join head kept before a2, which GitHub answers
 // with nothing to merge, so the check that d holds every input fails on every retry and the join
 // never ends.
@@ -165,20 +186,7 @@ func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
 	d := rig.branch(t, "d")
 	rig.attestNeeds(t, map[string]string{"a": a, "c": c}, "a", "c")
-	var mu sync.Mutex
-	lost := false
-	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != d {
-			return false
-		}
-		lost = true
-		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
-			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", d, made)
-		}
-		return true
-	})
+	rig.loseFirstMergeInto(t, d)
 	row, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue task d's row: %v", err)
@@ -224,20 +232,7 @@ func TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead(t *testing.T) {
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
 	d := rig.branch(t, "d")
 	rig.attestNeeds(t, map[string]string{"a": a, "c": rig.branch(t, "c")}, "a", "c")
-	var mu sync.Mutex
-	lost := false
-	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != d {
-			return false
-		}
-		lost = true
-		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
-			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", d, made)
-		}
-		return true
-	})
+	rig.loseFirstMergeInto(t, d)
 	row, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue task d's row: %v", err)
@@ -264,20 +259,7 @@ func TestASupersededRowKeepsNoJoinHead(t *testing.T) {
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
 	d := rig.branch(t, "d")
-	var mu sync.Mutex
-	lost := false
-	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != d {
-			return false
-		}
-		lost = true
-		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
-			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", d, made)
-		}
-		return true
-	})
+	rig.loseFirstMergeInto(t, d)
 	r1, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue R1: %v", err)

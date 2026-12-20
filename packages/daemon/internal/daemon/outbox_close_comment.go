@@ -30,17 +30,20 @@ const closeCommentSkew = time.Minute
 // closeComment writes body once on pull request number of repo, for close row row of issue, as
 // github. GitHub's comment API takes no idempotency key, so the comment's key (record.CloseCommentKey)
 // is admitted in the store before the comment is sent, and the comment ends with the key's marker
-// (ghbranch.CommentMarker). A comment recorded as written is not sent again. A send whose outcome is
-// not known (writeOutcomeUnknown) leaves the key unresolved: a run before closeCommentSettle after it
-// waits until then, and a run after reads the pull request's comments for the marker, recording one
-// it finds and sending again where none holds it. A send GitHub refused clears the attempt, so the
+// (ghbranch.CommentMarker). The key names recorded, the repository as the issue's record names it,
+// which the rename pass rewrites together with the key (record.RenameIssueRepository), not repo,
+// the name the daemon writes to, which a configured rename moves before the pass writes the issue.
+// A comment recorded as written is not sent again. A send whose outcome is not known
+// (writeOutcomeUnknown) leaves the key unresolved: a run before closeCommentSettle after it waits
+// until then, and a run after reads the pull request's comments for the marker, recording one it
+// finds and sending again where none holds it. A send GitHub refused clears the attempt, so the
 // row's next run sends again. A body the private-name rules refuse is refused before the key is
 // admitted, so it keeps no row and reads nothing.
-func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue string, github githubrest.Client, repo ghrepo.Repository, number int, body string) error {
+func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue string, github githubrest.Client, repo, recorded ghrepo.Repository, number int, body string) error {
 	if err := ghbranch.CheckComment(ctx, body, r.privateNameRules); err != nil {
 		return err
 	}
-	comment := record.NewCloseComment(issue, repo.String(), number, body)
+	comment := record.NewCloseComment(issue, recorded.String(), number, body)
 	key := comment.Key
 	id := key[:16]
 	now := r.now().UTC()

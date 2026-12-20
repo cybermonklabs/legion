@@ -31,6 +31,10 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 	if err != nil {
 		return err
 	}
+	recorded, err := issue.Repository()
+	if err != nil {
+		return err
+	}
 	for _, number := range payload.Numbers {
 		failed := func(err error) error {
 			return fmt.Errorf("close the pull request #%d of a task of %s: %w", number, issue.Key, err)
@@ -42,7 +46,7 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 		if !open {
 			continue
 		}
-		if err := r.closeComment(ctx, row, issue.Key, github, repo, number, payload.Comment); err != nil {
+		if err := r.closeComment(ctx, row, issue.Key, github, repo, recorded, number, payload.Comment); err != nil {
 			return failed(err)
 		}
 		if err := ghbranch.ClosePullRequest(ctx, github, repo, number); err != nil {
