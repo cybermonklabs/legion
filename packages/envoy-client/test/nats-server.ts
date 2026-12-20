@@ -305,11 +305,14 @@ async function connectedClients(monitor: string, window: AbortSignal): Promise<s
 /**
  * The `host:port` that container `name`'s server logged after `line` in `log`, as nats-server
  * names each port it binds ("Listening for client connections on 127.9.8.7:44149", "Starting
- * http monitor on 127.9.8.7:40495"). It throws naming the container and the line when the log
- * holds no such line, or names an address other than `host`, the one the start gave the server.
+ * http monitor on 127.9.8.7:40495"). `line` is literal text: it is escaped before it goes into the
+ * pattern, as packages/cipher-client/src/refusal-text.ts escapes a Go format's words. It throws
+ * naming the container and the line when the log holds no such line, or names an address other
+ * than `host`, the one the start gave the server. Exported for its own test (nats-server.test.ts).
  */
-function boundAddress(name: string, log: string, line: string, host: string): string {
-  const bound = new RegExp(`${line} (\\S+):(\\d+)$`, "m").exec(log);
+export function boundAddress(name: string, log: string, line: string, host: string): string {
+  const literal = line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const bound = new RegExp(`${literal} (\\S+):(\\d+)$`, "m").exec(log);
   if (bound === null || bound[1] !== host) {
     throw new Error(
       `NATS container ${name}: its log names no port on ${host} after "${line}": ${log}`
