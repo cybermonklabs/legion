@@ -39,7 +39,12 @@ func requiredCheckNames() []string {
 // carrier is a job that posts a required check: its workflow file, its job id, and its name: and
 // if: as written, empty where it has none. GitHub evaluates a job's name only where its if: lets it
 // run, and posts a skipped job's check as a pass, so the two together say where the check is posted.
-type carrier struct{ file, job, name, cond string }
+// judgeNeeds, where set, is the NEEDS: of the job's step that runs judge: the judge finds a failed
+// job only in the NEEDS it is handed, so an empty or narrower one passes a run whose job failed.
+type carrier struct{ file, job, name, cond, judgeNeeds string }
+
+// judge is the verdict step's script, which reads every job's result from its NEEDS.
+const judge = ".github/scripts/ci-ok-judge.sh"
 
 // carriers pins every job that may post a required check. A name with no carrier here is posted by
 // an App, and no job may carry it. pr-title.yaml posts pr-title on the edited event, on which
@@ -48,10 +53,11 @@ type carrier struct{ file, job, name, cond string }
 // merge bot's staging push.
 var carriers = map[string][]carrier{
 	"ci-ok": {{
-		file: "ci.yaml",
-		job:  "ci-ok",
-		name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}",
-		cond: "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}",
+		file:       "ci.yaml",
+		job:        "ci-ok",
+		name:       "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}",
+		cond:       "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}",
+		judgeNeeds: "${{ toJSON(needs) }}",
 	}},
 	"pr-title": {{
 		file: "ci.yaml",
@@ -76,8 +82,9 @@ var carriers = map[string][]carrier{
 }
 
 // carrierFaults names each job of the workflows in dir that can carry a required check and is not
-// one of its carriers, each carrier whose name: or if: is not the one pinned, each carrier that is
-// gone, and each workflow that cannot be read.
+// one of its carriers, each carrier whose name: or if: is not the one pinned, each carrier whose
+// judge step is gone or hands it another NEEDS: than the one pinned, each carrier that is gone,
+// and each workflow that cannot be read.
 func carrierFaults(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -120,6 +127,13 @@ func carrierFaults(dir string) []string {
 							faults = append(faults, fmt.Sprintf("%s job %s posts the required check %s, and its %s is now %q, not %q, the text this test pins: a carrier's name: and if: say where its check is posted, so a change to either changes the pin with it", path, job.id, name, field[0], field[1], field[2]))
 						}
 					}
+					switch {
+					case pinned.judgeNeeds == "":
+					case job.judgeNeeds == nil:
+						faults = append(faults, fmt.Sprintf("%s job %s posts the required check %s, and no step of it runs %s, which judges every job of the run", path, job.id, name, judge))
+					case *job.judgeNeeds != pinned.judgeNeeds:
+						faults = append(faults, fmt.Sprintf("%s job %s posts the required check %s, and the NEEDS: of its step that runs %s is now %q, not %q: the judge finds a failed job only in the NEEDS it is handed, so an empty or narrower one passes a run whose job failed", path, job.id, name, judge, *job.judgeNeeds, pinned.judgeNeeds))
+					}
 				}
 			}
 		}
@@ -134,8 +148,12 @@ func carrierFaults(dir string) []string {
 	return faults
 }
 
-// workflowJob is a job's id and its name: and if: as written, empty where it has none.
-type workflowJob struct{ id, name, cond string }
+// workflowJob is a job's id and its name: and if: as written, empty where it has none, and the
+// NEEDS: of its step that runs judge, nil where no step runs it.
+type workflowJob struct {
+	id, name, cond string
+	judgeNeeds     *string
+}
 
 // workflowJobs reads a workflow's jobs, or none for a workflow that runs only when another calls it.
 func workflowJobs(path string) ([]workflowJob, error) {
@@ -179,6 +197,28 @@ func workflowJobs(path string) ([]workflowJob, error) {
 					return nil, fmt.Errorf("its job %s has a %s: that is not text", key.Value, field)
 				}
 				*text = value.Value
+			}
+		}
+		if steps, found := fields.values["steps"]; found && steps.Kind == yaml.SequenceNode {
+			for _, step := range steps.Content {
+				stepFields, err := mappingPairs(step)
+				if err != nil {
+					return nil, fmt.Errorf("its job %s has a step this test cannot read: %w", key.Value, err)
+				}
+				if run, found := stepFields.values["run"]; !found || strings.TrimSpace(run.Value) != judge {
+					continue
+				}
+				needs := ""
+				if env, found := stepFields.values["env"]; found {
+					envFields, err := mappingPairs(env)
+					if err != nil {
+						return nil, fmt.Errorf("its job %s's step that runs %s has an env: this test cannot read: %w", key.Value, judge, err)
+					}
+					if value, found := envFields.values["NEEDS"]; found {
+						needs = value.Value
+					}
+				}
+				job.judgeNeeds = &needs
 			}
 		}
 		out = append(out, job)
@@ -277,6 +317,14 @@ func TestRequiredCheckCarriersPlanted(t *testing.T) {
 			[]string{".github/workflows/pr-title.yaml job pr-title posts the required check pr-title, and its if: is now"}},
 		{"second ci-ok job in ci.yaml", []planted{{file: "ci.yaml", appended: sprintfJob(job, "verdict", "ci-ok")}},
 			[]string{".github/workflows/ci.yaml job verdict can carry the required check ci-ok", "only .github/workflows/ci.yaml job ci-ok may post it"}},
+		{"ci-ok's name on a dispatch", []planted{{file: "ci.yaml", old: "'ci-ok (dispatch)'", new: "'ci-ok'"}},
+			[]string{".github/workflows/ci.yaml job ci-ok posts the required check ci-ok, and its name: is now"}},
+		{"empty NEEDS of ci-ok's verdict step", []planted{{file: "ci.yaml", old: "NEEDS: ${{ toJSON(needs) }}", new: "NEEDS: '{}'"}},
+			[]string{".github/workflows/ci.yaml job ci-ok posts the required check ci-ok, and the NEEDS: of its step that runs .github/scripts/ci-ok-judge.sh is now \"{}\""}},
+		{"NEEDS of ci-ok's verdict step that holds one job", []planted{{file: "ci.yaml", old: "NEEDS: ${{ toJSON(needs) }}", new: "NEEDS: ${{ toJSON(needs.gate) }}"}},
+			[]string{".github/workflows/ci.yaml job ci-ok posts the required check ci-ok, and the NEEDS: of its step that runs .github/scripts/ci-ok-judge.sh is now"}},
+		{"ci-ok's verdict step gone", []planted{{file: "ci.yaml", old: "        run: .github/scripts/ci-ok-judge.sh", new: "        run: 'true'"}},
+			[]string{".github/workflows/ci.yaml job ci-ok posts the required check ci-ok, and no step of it runs .github/scripts/ci-ok-judge.sh"}},
 		{"second private-names job in ci.yaml", []planted{{file: "ci.yaml", appended: sprintfJob(job, "scan", "private-names")}},
 			[]string{".github/workflows/ci.yaml job scan can carry the required check private-names", "only .github/workflows/ci.yaml job private-names and .github/workflows/private-names.yaml job private-names may post it"}},
 		{"changed private-names name expression", []planted{{file: "private-names.yaml", old: "'private-names (fork)'", new: "'private-names'"}},
