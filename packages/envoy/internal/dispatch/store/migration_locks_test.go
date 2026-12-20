@@ -191,7 +191,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
 		// fill's batch and the outbox's role-expiry check, are short, and the wait for the lock is
 		// bounded by pgmigrate's LockTimeout (the migration's comment names what that wait costs).
-		"20261219060036_duty_holds_token_write": {
+		"20261220190039_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
 	}

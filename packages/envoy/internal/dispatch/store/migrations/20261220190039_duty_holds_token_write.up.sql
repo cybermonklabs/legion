@@ -14,13 +14,15 @@
 -- holds past its loss deadline, as the events outbox's can (a 6 s TTL, a 2 s margin), hands off to
 -- a standby, which loses no message. The release before this one names its columns in every
 -- statement on the table, so it neither reads nor writes token_write, which is what a rolling update
--- requires of a migration (cmd/dispatch/README.md, "Database migrations"); a holder of that release
--- and a holder of this one are different holders, which the holder guard keeps apart.
+-- requires of a migration (internal/dispatch/store/README.md, "Rolling releases"); a holder of that
+-- release and a holder of this one are different holders, which the holder guard keeps apart.
+-- During the rolling release that ships it, a holder still on the release before writes its token
+-- as before, guarded by the holder alone, so the fix holds once every process runs this release.
 --
 -- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
 -- that carries it serving, the column goes with
 --   alter table duty_holds drop column token_write;
---   delete from schema_migrations where version = 20261219060036;
+--   delete from schema_migrations where version = 20261220190039;
 -- after which a late token write of a hold can land on a later write of the same hold again. With
 -- the version row deleted, the next boot of a release that carries this migration adds the column
 -- again, empty.
