@@ -25,7 +25,9 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
+// takes 20261219212319_task_stop_cause out of order, since record's writes and reads of a plan's
+// tasks name its columns; it adds columns with defaults and gives no task of the fixture a stop. Its
 // Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
 // and a release that ships no conversion of legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
@@ -42,8 +44,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != stopCauseMigration {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -27,6 +27,10 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
+// stopCauseStamp is the stamp of 20261219212319_task_stop_cause, whose columns record's writes and
+// reads of a plan's tasks name, so the fixture below the legacy wait conversion takes it out of order.
+const stopCauseStamp = 20261219212319
+
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
 // generation, at the task's place, of an episode other than 0, whose start obligation of that place
@@ -74,7 +78,8 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and
+// 20261219212319_task_stop_cause out of order (stopCauseStamp). It answers
 // a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
 // deploy of this release: it applies what the binary embeds at or above that stamp.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
@@ -92,8 +97,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
-			break
+		if migration.Version >= legacyWaitConversionStamp && migration.Version != stopCauseStamp {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
