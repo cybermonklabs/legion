@@ -20,8 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -335,7 +335,7 @@ func requireConvertedPlan(t *testing.T, plan string, answer httpAnswer) {
 		} `json:"version"`
 	}
 	if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &uploaded) != nil || uploaded.Artifact.ID != plan ||
-		uploaded.Artifact.Kind != "doc" || uploaded.Artifact.Role != model.ArtifactRolePlan || uploaded.Version.Number != 2 {
+		uploaded.Artifact.Kind != "doc" || uploaded.Artifact.Role != documentwire.ArtifactRolePlan || uploaded.Version.Number != 2 {
 		t.Fatalf("seed: a Markdown upload under plan.md onto the file %s answers %s; want 201, that artifact the issue's plan document at version 2", plan, answer)
 	}
 }

@@ -203,7 +203,7 @@ func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 				t.Fatalf("a line of %d bytes of %s cut at %d runes: the cut read %d bytes, where the same cut of its first %d bytes read %d; want the same",
 					len(body.text), body.name, limit, read, len(short), want)
 			}
-			if window := uint64(len(text.HeadRunes(body.text, limit+longestWholeReferenceRunes))); read < 2*window {
+			if window := uint64(len(text.HeadRunes(body.text, limit+LongestWholeReferenceRunes))); read < 2*window {
 				t.Fatalf("a line of %d bytes of %s cut at %d runes: the cut read %d bytes; want at least %d, its %d-byte window twice over: a read the cut made is not counted",
 					len(body.text), body.name, limit, read, 2*window, window)
 			}

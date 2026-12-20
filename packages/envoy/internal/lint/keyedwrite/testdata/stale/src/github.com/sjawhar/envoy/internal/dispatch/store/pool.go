@@ -45,3 +45,7 @@ func LockOwners(ctx context.Context, q OwnerLocker) error {
 func LockOwnersShared(ctx context.Context, q OwnerLocker) error {
 	return q.Exec(ctx, "select pg_advisory_xact_lock_shared(1)")
 }
+
+func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch any) error {
+	return p.pool.SendBatch(ctx, batch)
+}
