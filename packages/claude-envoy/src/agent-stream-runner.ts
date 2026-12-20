@@ -261,7 +261,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       placement.noteRow(row)
       if (row.stepId === undefined) return
       if (restoredKeys === undefined) {
-        rememberBoundedEntry(notedSteps, row.uuid, row.stepId, AGENT_STREAM_SEEN_ROWS_MAX)
+        rememberBoundedEntry(
+          notedSteps,
+          row.uuid,
+          row.stepId,
+          AGENT_STREAM_SEEN_ROWS_MAX,
+          droppedNotedStep,
+        )
       } else supersedeRestored(row.uuid, row.stepId)
     },
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
@@ -280,6 +286,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const copy = restoredKeys?.get(uuid)
     if (copy === undefined) return
     publisher.supersede(framesSubject(), `m:${claudeStepStreamId(stepId)}`, `m:${copy}`)
+  }
+
+  /** The bound drops the oldest noted step (`notedSteps`). While a restore applies, the restore
+   *  may have drawn that row under its transcript key, and then the copy stays beside the step, so
+   *  the drop is reported. Before any restore applies, the drop costs nothing: a restore begun later
+   *  reads the row's identity from the transcript's own record (`ClaudeTranscript.noteRow`). */
+  function droppedNotedStep(uuid: string, stepId: string): void {
+    if (restoring === undefined) return
+    warn(
+      `the live view dropped its note that row ${uuid} is step ${stepId}, the oldest of the ${AGENT_STREAM_SEEN_ROWS_MAX} it keeps until the restore of the transcript has applied: if the restore drew that row under its transcript key, that copy stays beside the step`,
+    )
   }
 
   function attachTranscript(changed = false): void {

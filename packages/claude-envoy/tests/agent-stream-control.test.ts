@@ -5121,6 +5121,59 @@ test("a step reported while a restore of its row is applying keeps the step once
   }
 })
 
+// The live view keeps the step each noted row is, until the restore has applied, at a bound of
+// AGENT_STREAM_SEEN_ROWS_MAX rows. A note it drops at that bound while a restore applies may be
+// one the restore needs: had the restore drawn that row under its transcript key, the copy would
+// stay beside the step. Before any restore applies a note dropped costs nothing, since a restore
+// begun later reads the row's identity from the transcript's own record.
+test("a step note dropped at the bound while a restore applies is warned of, and one dropped before any restore is not", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  // As above: the restore's second open of the transcript waits until the test lets it on.
+  let opens = 0
+  let held = false
+  const bodies = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path && typeof args[1] === "number" && ++opens === 2) {
+      held = true
+      await bodies.promise
+    }
+    return realOpen(...args)
+  })
+  const last = `row-${AGENT_STREAM_SEEN_ROWS_MAX}`
+  try {
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, row) =>
+        responseRow(`row-${row}`, "An answer."),
+      ),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, [last])).length > 0,
+      "the last row's identity",
+    )
+    expect(live.warnings).toEqual([])
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => held, "the restore's read of the response bodies")
+    live.mod.push(responseRow("row-past", "An answer."))
+    await waitFor(
+      async () => (await identityPlaces(identities, ["row-past"])).length > 0,
+      "the identity of the row past the bound",
+    )
+    expect(live.warnings).toEqual([
+      `the live view dropped its note that row row-1 is step turn:0, the oldest of the ${AGENT_STREAM_SEEN_ROWS_MAX} it keeps until the restore of the transcript has applied: if the restore drew that row under its transcript key, that copy stays beside the step`,
+    ])
+  } finally {
+    bodies.resolve()
+    spy.mockRestore()
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 /** Each row's id and place the frames hold, a tool result's by its call, in the frames' order. */
 function rowPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: string }[] {
   return frames.flatMap((frame) => {
