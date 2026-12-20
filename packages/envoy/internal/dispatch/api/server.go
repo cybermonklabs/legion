@@ -336,9 +336,10 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
-	// DispatchChecks is the check runs Dispatch writes itself (cievents.NewDispatchChecks), which the
-	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). Nil
-	// counts every run, as a test that names no App does.
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
+	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
+	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
 	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.

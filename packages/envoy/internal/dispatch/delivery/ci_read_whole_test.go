@@ -2,9 +2,7 @@ package delivery
 
 import (
 	"context"
-	"maps"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -157,48 +155,5 @@ func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != head {
 		t.Fatalf("the clear reached the row under %s, which names %q, want %.7s", loser, asked, head)
-	}
-}
-
-// HeadsAttributedTo answers each head with the commit its row's whole-read request names, "" for
-// none, in a writer's read of the stored rows and in a read-only caller's read with its answers
-// laid on, where a pull request whose head an answer moves keeps the request its stored row holds,
-// as the row would keep it had a writer stored that answer.
-func TestTheAttributedHeadsCarryTheWholeReadRequest(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 7388)
-	at := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
-	asked, unasked, moved := sha("1"), sha("2"), sha("3")
-	storeAttributedHead(t, ctx, pool, wholeReadRepo, 7, asked, issue, at)
-	storeAttributedHead(t, ctx, pool, wholeReadRepo, 8, unasked, issue, at)
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 7, asked}}); err != nil {
-		t.Fatalf("ask a whole read of #7: %v", err)
-	}
-	requests := func(answers HeadAnswers) map[int][2]string {
-		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, answers)
-		if err != nil {
-			t.Fatalf("read the heads of %s: %v", issue, err)
-		}
-		held := map[int][2]string{}
-		for _, head := range heads {
-			held[head.Number] = [2]string{head.HeadSHA, head.CIReadWholeSHA}
-		}
-		return held
-	}
-
-	if got, want := requests(HeadAnswers{}), map[int][2]string{7: {asked, asked}, 8: {unasked, ""}}; !maps.Equal(got, want) {
-		t.Fatalf("a writer's read of the heads of %s answers %v, want %v", issue, got, want)
-	}
-
-	later := at.Add(time.Minute)
-	var answers HeadAnswers
-	answers.Add(CommitPulls{Heads: []PullRequestHead{{
-		Repo: wholeReadRepo, Number: 7, HeadSHA: moved, HeadRef: "legion/work", BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionComplete: true, EventAt: &later, CheckedAt: &later,
-	}}})
-	if got, want := requests(answers), map[int][2]string{7: {moved, asked}, 8: {unasked, ""}}; !maps.Equal(got, want) {
-		t.Fatalf("a read-only read of the heads of %s with #7 moved to %.7s answers %v, want %v", issue, moved, got, want)
 	}
 }

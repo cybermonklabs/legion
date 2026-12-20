@@ -2,9 +2,9 @@
 --
 -- check_states_owe_commit(repo, sha) marks owed the check states of every issue that holds an open
 -- pull request at a commit, as Dispatch's CI record keys a head: repo, owner/name in any case, and
--- the commit. The CI-lane intake calls it for each head a batch changed, in the batch's own
--- transaction (delivery's CI intake, ciOwedHeads), so the mark commits with the change it marks and
--- the settler reads the committed record. A pull request is at the commit where
+-- the commit. The CI-lane intake and the replayer of parked CI messages call it for each head a
+-- batch changed, in the batch's own transaction (cievents.MarkOwed), so the mark commits with the
+-- change it marks and the settler reads the committed record. A pull request is at the commit where
 --
 --   - its open row's head is the commit, under any spelling of repo (check_states_repo_spellings),
 --     or, for a pull request of a fork's parent, whose row is keyed under the parent while its head
