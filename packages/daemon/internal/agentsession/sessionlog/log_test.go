@@ -474,20 +474,22 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	)
 	rng := rand.New(rand.NewPCG(1, 2))
 	letters := []byte("abcdefghijklmnopqrstuvwxyz ")
-	text := make([]byte, eventSize/2)
-	raw := make([]byte, eventSize/2)
+	textPool := make([]byte, 1<<20)
+	rawPool := make([]byte, 1<<20)
+	for i := range textPool {
+		textPool[i] = letters[rng.IntN(len(letters))]
+		rawPool[i] = byte(rng.Uint32())
+	}
+	slice := func(pool []byte) []byte {
+		at := rng.IntN(len(pool) - eventSize/2)
+		return pool[at : at+eventSize/2]
+	}
 	reply := func() event.Event {
-		for i := range text {
-			text[i] = letters[rng.IntN(len(letters))]
-		}
-		for i := range raw {
-			raw[i] = byte(rng.Uint32())
-		}
 		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
 			Turn: 1, Step: 1, Model: "m",
-			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(text)}}}},
+			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(slice(textPool))}}}},
 		})
-		ev.Raw = slices.Clone(raw)
+		ev.Raw = slice(rawPool)
 		return ev
 	}
 	start := time.Now()
