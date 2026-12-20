@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -554,11 +555,19 @@ func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, wo
 }
 
 // tellOnce tells claim, the worker of role in t's step, body once: the told record of kind is keyed
-// on the issue, its generation, t, entry, t's join attempt, the pull request pull and the head, and
-// a second tell with the same key tells nothing. The role message goes only to a claim, and only
+// on the issue, its generation, t, role where it is not the reviewer, entry, t's join attempt, the
+// pull request pull and the head, and a second tell with the same key tells nothing. Each role
+// numbers its runs' entries apart (enterReady), so a tester's run and a reviewer's run of t can
+// both be entry 1: the role keeps the tell of one step's agent from standing for another's at the
+// same head. The reviewer's key names no role, since the engine's tell of a request for changes
+// shares it (workflow's rejectionReturnsWork). The role message goes only to a claim, and only
 // where the issue's key is an issue key.
 func (st *stepping) tellOnce(t Task, kind string, entry int64, pull, head, claim, role, body string) {
-	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry, t.JoinAttempt, pull, head)}
+	run := strconv.FormatInt(entry, 10)
+	if role != Reviewer {
+		run = role + ":" + run
+	}
+	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%s:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, run, t.JoinAttempt, pull, head)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
