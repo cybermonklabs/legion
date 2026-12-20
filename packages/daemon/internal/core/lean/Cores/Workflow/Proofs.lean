@@ -116,8 +116,12 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
     T still waits for its attestation, waits for a verifying that holds it, or is done, unless the settle
     emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
-    task verifies the settle moves no task but to wait for that verifying (`settle_soFar`). So a step that
-    takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
+    task verifies the settle moves no task but to wait for that verifying (`settle_soFarWait`). Where the
+    state the report read has distinct task ids, as the loader's contract keeps them, the verifying T waits
+    for is a task of the state the step leaves (`KeptFrom`, `settle_soFar`): the settle writes the task its
+    `taskIndex` finds by the id it read, so the ids are what makes its guard a guard on the task it writes
+    (`SettleFrame.settle_moves_false_dup` without them, `SettleFrame.settle_moves_coverage` with them). So a
+    step that takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
     allocator `lastEffect` it leaves holds the last number given (`Numbered`). Arithmetic wraps as
