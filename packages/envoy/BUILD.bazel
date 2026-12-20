@@ -1719,7 +1719,8 @@ step_test(
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# go. Its data are what those two read: every file go list classifies (:operating_limits_files),
+# the files the module's packages embed (:go_tree) and the workspace and module files.
 # keep
 step_test(
     name = "operating_limits_linked",
@@ -1728,7 +1729,8 @@ step_test(
         ".github/scripts/check-operating-limits-linked.sh",
     ],
     data = [
-        ":tree",
+        ":go_tree",
+        ":operating_limits_files",
         "//.github/scripts:check-operating-limits-linked.sh",
         "//:go_work",
     ],
@@ -1736,6 +1738,42 @@ step_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# The files of the module that go list reads to load a package, test files among them (it parses
+# each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
+# syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the
+# module (bazel/tree_files.bzl). Every operating_limits.go file the check lists is among them.
+# keep
+tree_files(
+    name = "operating_limits_files",
+    srcs = [":tree"],
+    name_suffixes = [
+        ".F",
+        ".S",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".cxx",
+        ".f",
+        ".f90",
+        ".for",
+        ".go",
+        ".h",
+        ".hh",
+        ".hpp",
+        ".hxx",
+        ".m",
+        ".s",
+        ".swig",
+        ".swigcxx",
+        ".sx",
+        ".syso",
+    ],
+    names = [
+        "go.mod",
+        "go.sum",
     ],
 )
 
