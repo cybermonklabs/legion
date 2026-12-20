@@ -42,12 +42,12 @@ func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buf
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	all, err := loadMigrations(migrationFiles)
+	embedded, err := loadMigrations(migrationFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := l.Migrate(ctx); err != nil || n > len(all) {
-		t.Fatalf("migrate: applied %d, %v; want at most %d, nil", n, err, len(all))
+	if n, err := l.Migrate(ctx); err != nil || n != len(embedded) {
+		t.Fatalf("migrate an empty database: applied %d, %v; want every embedded migration, %d", n, err, len(embedded))
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
@@ -556,6 +556,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		Method: event.MethodSoft, CoversToSeq: covers, CoreState: []byte{1, 2, 3}, WindowHead: head,
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, "summary")},
 		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
+		Turn:        &event.CheckpointTurn{Turn: 1, Model: "m-2026", Usage: event.Usage{Input: 7}},
+		Totals:      event.CheckpointTotals{Tokens: 1234, CostUSD: 0.5, ChangedFiles: []string{"a.go"}},
+		Usage:       event.Usage{Output: 9},
 	})
 	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
 	if err != nil {
@@ -591,7 +594,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	}
 	newest, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
 	if err != nil || newest.Method != event.MethodSoft || newest.WindowHead == nil ||
-		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" {
+		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" ||
+		newest.Turn == nil || newest.Turn.Model != "m-2026" || newest.Turn.Usage.Input != 7 ||
+		newest.Totals.Tokens != 1234 || !slices.Equal(newest.Totals.ChangedFiles, []string{"a.go"}) || newest.Usage.Output != 9 {
 		t.Fatalf("the newest checkpoint read back %+v, %v", newest, err)
 	}
 	var tail []int64

@@ -31,7 +31,14 @@
 // Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init (an empty
 // one is a new session: it then feeds Opened with the session's parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
-// carried out by an earlier holder or is still owed. It then reconciles the unfinished calls with
+// carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
+// kind as the event of the same name, compact_requested as ContextFull{Method}, and
+// compaction_failed as CompactFailed, except one whose reason is nothing_to_compact (the record of
+// a CompactSkipped), which it does not feed. The driver's own events with no log record are not
+// fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
+// each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
+// is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
+// such a turn as its holder did. It then reconciles the unfinished calls with
 // the executor and feeds Recovered once, whose lists may be empty. Recovered emits every decision
 // not yet confirmed and the outstanding work: StartTurn of a turn still starting, ApplyCancel of a
 // cancel not yet applied, PlanTool of a call still planning, RunTool of a planned call the executor
@@ -45,31 +52,55 @@
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
 // at its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
 // a wake input waits, which takes another model call; a Reply that is not Final and has no calls
-// takes another model call (a paused turn). A Reply with a Fault ends the turn with the fault's
-// code. When the last open call of a step gets its result, the turn calls the model again. EndTurn
-// lists every input the turn took: those of its StartTurn and each one a later model call took.
+// takes another model call (a paused turn, or a Stop hook that continues the run: the driver feeds
+// that reply with Final false). A Reply with a Fault ends the turn with the fault's code. When the
+// last open call of a step gets its result, the turn ends done when one of the step's calls ends
+// the turn (ToolPlanned with EndsTurn; EndTurn names it in EndedBy), and calls the model again
+// otherwise. EndTurn lists every input the turn took: those of its StartTurn and each one a later
+// model call took.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
-// started, marked may-have-run or done. A ToolStarted or ToolResult for a call the state does not
+// started, marked may-have-run or done. A call a before-tool hook refused ends with its
+// tool_result after RunTool and never starts. A ToolStarted or ToolResult for a call the state does not
 // know is remembered as done, so no later reply runs that id. The state remembers each call until
 // the checkpoint that covers its result.
 //
-// Cancel. CancelRequested applies to the turn starting or running when Step reads it, and is a
-// no-op otherwise: ApplyCancel lists the calls that may have a process, KillTool kills each, and
-// the turn ends cancelled once no call is open. No call of that turn runs after it. A cancel_applied
-// closes each call of the turn that never started; a started one closes with its own result.
+// Stopping a turn. CancelRequested (code cancelled), LimitReached (the turn reached its cost limit;
+// cost_limit) and CompactFailed (context_overflow) stop the turn starting or running when Step
+// reads them, and are no-ops otherwise or under a standing cancel: ApplyCancel{Turn, Kill, Code}
+// writes cancel_applied with the code and lists the calls that may have a process, KillTool kills
+// each, and the turn ends with the code once no call is open. No call of that turn runs after it:
+// the log refuses a later tool_started of the turn. A cancel_applied sets the turn's code and closes
+// each call of the turn that never started; a started one closes with its own result. A cancel and
+// a failed compaction stop the turn at their own record (cancel_requested, compaction_failed). A
+// limit has none, so LimitReached only emits the stop's records and changes no state: the stop
+// applies at its cancel_applied, as a replay applies it, and a tool's result that commits between
+// the two applies alike. Until then Step may still emit RunTool (a tool_planned in that window; the
+// log refuses its tool_started, as ApplyCancel is carried out first) and CallModel (the last result
+// in that window): the driver drops or aborts a CallModel once the state no longer calls and writes
+// no model_reply for it, as for a cancel. The driver feeds LimitReached once per turn; a second one
+// before the cancel_applied writes a second cancel_applied, which Step ignores. A crash between
+// LimitReached and its cancel_applied loses the limit, which has no record yet: the new holder must
+// detect it again.
 //
 // Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
-// seq that splits no call (no call's reply at or before it with its result after it, or none), and
-// emits nothing when no such seq is above the newest checkpoint's, or while a Compact waits for its
-// checkpoint. The checkpoint's core_state is the State after the event at CoversTo.
+// seq that splits no call: no CoversTo lies between the reply that made a call (the last Reply
+// before its ToolPlanned, whose seq the state records as the call's Opened) and the call's result.
+// When no such seq is above the newest checkpoint's, Step emits CompactSkipped{nothing_to_compact},
+// so every request ends in a logged outcome; while a Compact waits for its checkpoint it emits
+// nothing, as that compaction's outcome ends the request. The checkpoint's core_state is the State
+// after the event at CoversTo. CompactFailed says no method produced a checkpoint: Step drops the
+// owed Compact and stops an open turn with context_overflow (see Stopping a turn); with none open
+// it emits nothing, and the next input tries again.
 //
 // Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
-// the turn's code, then PublishChildEnd once session_ended is in. A root session does not end in
-// this release.
+// the turn's code, then PublishChildEnd once session_ended is in. CloseRequested ends any session,
+// a root's too: it cancels an open turn as CancelRequested does and emits EndSession{closed} once
+// that turn ends, at once when no turn is open.
 //
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
-// (*.sched, one event per line, as leancopy.FormatSchedule writes and ParseSchedule reads): the
-// simulation tests write the events their driver fed to Step there, and TestStepAgreesWithLean runs
-// each against the Lean copy.
+// (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes
+// and ParseSchedule reads): the simulation tests write the events their driver fed to Step there,
+// TestStepAgreesWithLean runs each against the Lean copy, and the replay tests rebuild the saved
+// runs of a limit, a limit fed while a call runs, and a failed compaction.
 package agentsession

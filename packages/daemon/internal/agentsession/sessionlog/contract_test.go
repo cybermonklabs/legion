@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"slices"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,6 +167,39 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	})
 	if err != nil || where != "http://127.0.0.1:1" {
 		t.Fatalf("the reader's read of an executor's url: %q, %v", where, err)
+	}
+}
+
+// Migrate takes a database through every migration of its set, a second one included, each once.
+func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	names, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", names, err)
+	}
+	set := fstest.MapFS{"migrations/29991231235959_second.up.sql": {Data: []byte("create table second_migration (id integer)")}}
+	for _, name := range names {
+		text, err := fs.ReadFile(migrationFiles, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set[name] = &fstest.MapFile{Data: text}
+	}
+	all, err := loadMigrations(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(names)+1 {
+		t.Fatalf("migrate a set with a second migration: applied %d, %v; want %d", n, err, len(names)+1)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != 0 {
+		t.Fatalf("migrate the set again: applied %d, %v; want 0", n, err)
 	}
 }
 
@@ -559,5 +594,39 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	}
 	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
 		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	}
+}
+
+// A turn ends with one of event.TurnCodes, each of which the log takes and reads back; it refuses
+// closed, a session's code, and an empty code.
+func TestATurnEndsWithATurnCode(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	codes := event.TurnCodes()
+	codes[0] = "changed by a caller"
+	if event.TurnCodes()[0] != event.CodeDone || event.TurnCode("changed by a caller").Valid() {
+		t.Fatal("a caller's change to its copy reached the turn codes")
+	}
+	for i, code := range event.TurnCodes() {
+		turn := i + 1
+		seqs := mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
+		evs, err := l.Range(ctx, sid, seqs[1], seqs[1])
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("range turn %d's end: %v, %v", turn, evs, err)
+		}
+		if back, err := event.Decode[event.TurnEnded](evs[0].Body); err != nil || back.Code != code {
+			t.Fatalf("turn %d ended with %q and read back %+v, %v", turn, code, back, err)
+		}
+	}
+	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
+			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
+		}
 	}
 }
