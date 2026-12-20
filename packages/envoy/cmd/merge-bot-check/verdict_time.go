@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -24,11 +26,15 @@ const (
 	// pull_request.updated_at, and GitHub's issue event by its own created_at, which need not fall
 	// in the same second.
 	verdictJoinSlack = 2 * time.Second
+	// workflowWriteLag is how long after a plan or acceptance write's own time its journal row may
+	// be stamped: the handler stamps the write, and the journal's trigger stamps the row a moment
+	// later, by the database's clock.
+	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	// labelWriterAppID is the App Dispatch writes heldLabel through.
 	labelWriterAppID = legionAppID
 	zeroSHA          = "0000000000000000000000000000000000000000"
-	attributionEvent = "issue.pull_request_attribution_changed"
+	attributionEvent = delivery.AttributionEventType
 )
 
 var (
@@ -51,7 +57,7 @@ var (
 	journalEventTypes = []string{"issue.updated", attributionEvent, "result.recorded", "result.retracted"}
 	// windowChecks are the window's own check, under either name its writer gives it, and the
 	// bot's: neither is a fact of a verdict, so the journal records no run of them.
-	windowChecks = []string{mergewindow.CheckRunName, "Legion merge order", mergewindow.BotCheckRunName}
+	windowChecks = []string{mergewindow.CheckRunName, mergewindow.OrderCheckRunName, mergewindow.BotCheckRunName}
 )
 
 // verdictTimeRecord is one UTC day of Dispatch's merge-window journal, and each source of the
@@ -299,7 +305,7 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 		}
 		for _, logged := range page {
 			event := dispatchEvent{ID: logged.ID, IssueKey: logged.IssueKey, Type: logged.Type, CreatedAt: logged.CreatedAt}
-			if logged.CreatedAt.Before(day) || !logged.CreatedAt.Before(end) || !slices.Contains(journalEventTypes, logged.Type) {
+			if !within(logged.CreatedAt, day, end) || !slices.Contains(journalEventTypes, logged.Type) {
 				continue
 			}
 			if err := json.Unmarshal(logged.Payload, &event.Payload); err != nil {
@@ -547,19 +553,22 @@ type headSpan struct {
 // close: a branch pushed after that is no longer this pull request's.
 func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
+	ref := "refs/heads/" + p.HeadRef
 	for _, entry := range activity {
-		if entry.Ref == "refs/heads/"+p.HeadRef && slices.Contains(branchPushTypes, entry.ActivityType) && entry.After != zeroSHA &&
+		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && entry.After != zeroSHA &&
 			(p.ClosedAt == nil || !entry.Timestamp.After(*p.ClosedAt)) {
 			pushes = append(pushes, entry)
 		}
 	}
 	slices.SortFunc(pushes, func(a, b repoActivity) int {
-		if c := a.Timestamp.Compare(b.Timestamp); c != 0 {
-			return c
-		}
-		return int(a.ID - b.ID)
+		return cmp.Or(a.Timestamp.Compare(b.Timestamp), cmp.Compare(a.ID, b.ID))
 	})
 	return pushes
+}
+
+// within is whether t falls in [from, until).
+func within(t, from, until time.Time) bool {
+	return !t.Before(from) && t.Before(until)
 }
 
 // headAt is the head the pull request held at t: the last push at or before t, else what the
@@ -746,7 +755,7 @@ func (r *verdictTimeRecord) unread() []string {
 // approvals and reviews that request changes, and each run of a required check that completed at
 // the head it then held.
 func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]repoActivity) []sourceEvent {
-	inDay := func(t time.Time) bool { return !t.Before(day) && t.Before(end) }
+	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
 	for _, entry := range r.Activity {
 		if entry.Ref == "refs/heads/main" && slices.Contains(mainPushTypes, entry.ActivityType) && inDay(entry.Timestamp) {
@@ -786,7 +795,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		}
 		for _, span := range p.heads(branch, day, end) {
 			for _, run := range p.CheckRuns {
-				if run.HeadSHA == span.sha && run.Status == "completed" && !run.CompletedAt.Before(span.from) && run.CompletedAt.Before(span.until) && required.holds(run) {
+				if run.HeadSHA == span.sha && run.Status == "completed" && within(run.CompletedAt, span.from, span.until) && required.holds(run) {
 					events = append(events, sourceEvent{source: "github", kind: "check_run", sourceID: strconv.FormatInt(run.ID, 10), head: span.sha, number: p.Number, at: run.CompletedAt})
 				}
 			}
@@ -801,7 +810,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 // a bot group's start and end for each member. It also names each issue whose pull request the
 // record did not read.
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, []string) {
-	inDay := func(t time.Time) bool { return !t.Before(day) && t.Before(end) }
+	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
 	var unread []string
 	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
@@ -844,7 +853,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 	}
 	for _, change := range r.WorkflowChanges {
 		if inDay(change.ChangedAt) {
-			on("result", change.Node, pullsOf(change.Issue), change.ChangedAt, verdictJoinSlack)
+			on("result", change.Node, pullsOf(change.Issue), change.ChangedAt, workflowWriteLag)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
@@ -913,7 +922,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	}
 	checked := map[pass]bool{}
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || row.EventAt.Before(day) || !row.EventAt.Before(end) {
+		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
 			continue
 		}
 		decided := pass{row.Number, *row.DecidedAt}
@@ -948,15 +957,11 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 
 // labeledAt is whether the pull request carried heldLabel just before at, by its timeline.
 func (p dayPull) labeledAt(at time.Time) bool {
-	events := slices.Clone(p.IssueEvents)
-	slices.SortStableFunc(events, func(a, b issueEvent) int { return a.CreatedAt.Compare(b.CreatedAt) })
-	labeled := false
-	for _, e := range events {
-		if !e.CreatedAt.Before(at) {
-			break
-		}
-		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") {
-			labeled = e.Event == "labeled"
+	labeled, last := false, time.Time{}
+	for _, e := range p.IssueEvents {
+		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") &&
+			e.CreatedAt.Before(at) && !e.CreatedAt.Before(last) {
+			labeled, last = e.Event == "labeled", e.CreatedAt
 		}
 	}
 	return labeled

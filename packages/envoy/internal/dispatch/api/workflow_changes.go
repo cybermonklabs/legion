@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -70,20 +72,13 @@ func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer rows.Close()
-	answer := workflowChangesV2{Changes: []workflowChangeV2{}}
-	for rows.Next() {
-		var change workflowChangeV2
-		if err := rows.Scan(&change.Node, &change.Kind, &change.Issue, &change.ChangedAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		change.ChangedAt = change.ChangedAt.UTC()
-		answer.Changes = append(answer.Changes, change)
-	}
-	if err := rows.Err(); err != nil {
+	changes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[workflowChangeV2])
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	for i := range changes {
+		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
+	}
+	WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
 }
