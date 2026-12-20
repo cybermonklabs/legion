@@ -199,41 +199,82 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 	}
 }
 
-// A child's production check that waits for a task's branch of its parent is not carried by the
-// merge of the parent's task that merges, though that task holds the change: ACME-1, a child of
-// ACME-0, merges #43 into legion/ACME-0.b, the branch of ACME-0's task b, and closes, so its check
-// waits for legion/ACME-0.b. b's own #44 merges into its join branch legion/ACME-0.b.join, the base
-// record.StoredPlan.BaseOf gives a task with two needs that is not the task that merges: the wait
-// stands on legion/ACME-0.b, since the join was made of #44's own head (stackedMergePath). Then
-// ACME-0's #42, the pull request of the task that merges on legion/ACME-0, merges into main. That
-// task starts from b's branch, so main now holds the child's change, but no merge Legion records
-// leads from legion/ACME-0.b to main: the child's check opens on nothing and its wait stands for
-// good. The stacked path reads branch names and merge rows alone, so ACME-0 here runs no plan.
+// The merge of the task that merges into the issue's default branch carries a production check
+// that waits for the branch of a task that task needs, as it carries one that waits for its own
+// branch (openStackedChecks, stackedBasesCarriedBy): the task that merges starts from the branches
+// of its needs, so its merge holds their changes. ACME-0 runs a plan of four tasks: z, the task
+// that merges, on legion/ACME-0, needs b, and b, on legion/ACME-0.b, needs a and c, so its pull
+// request #44 is based on its join branch legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1,
+// a child of ACME-0, merges #43 into legion/ACME-0.b and closes, so its check waits for that
+// branch. #44 merges into legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b, since
+// the join was made of #44's own head (stackedMergePath). Then z's own #45 merges legion/ACME-0
+// into main at its merge, which opens ACME-1's check on #45. The controls: a wait on another
+// issue's branch (legion/ACME-7) is not carried by #45's merge, and a wait whose time is later
+// than #45's merge (#44 merged a minute after #45, its event first) is not carried either.
 //
-// This test shows that gap, which this pull request does not close; it pins today's outcome, so a
-// change that carries such a wait to the merge of the task that merges changes this test.
-func TestAChildWaitingOnATaskBranchIsNotCarriedByTheMergeOfTheTaskThatMerges(t *testing.T) {
+// The fault it catches is a merge of the task that merges that carries only the waits on its own
+// branch, under which a child stacked on a needed task's branch waits for good, though main holds
+// its change.
+func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	pool, apply := stackedJoinTree(t)
-	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 44, Branch: task, Base: task + claim.JoinBranchSuffix, HeadSHA: "head-44", State: record.PullRequestOpen})
-	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
-	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: task, HeadSHA: "head", State: record.PullRequestOpen})
-	mergeChildAndClose(t, pool, apply, task, childAt)
-	apply("task-merged", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
-		MergedAt: childAt.Add(time.Minute)})
-	assertWaitOf(t, pool, child, task, childAt.Add(time.Minute))
-	apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
-	if check := productionCheck(t, pool, child); check != nil {
-		t.Errorf("production check of %s after #42 merged legion/ACME-0 into main = %+v; today it opens none (the gap this test shows)", child, check)
+	for _, tc := range []struct {
+		name string
+		// base is where #43 merges; joinedAt is when #44 merges into its join branch, after
+		// childAt; opens says #45's merge, two minutes after childAt, opens the check.
+		base     string
+		joinedAt time.Duration
+		opens    bool
+	}{
+		{"needed_tasks_branch", task, time.Minute, true},
+		{"control_another_issues_branch", "legion/ACME-7", time.Minute, false},
+		{"control_wait_later_than_the_merge", task, 3 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-a"}, state: record.TaskDone},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-c"}, state: record.TaskDone},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, needs: []string{"a", "c"}, state: record.TaskDone},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			for id, branch := range map[string]string{"a": "legion/ACME-0.a", "c": "legion/ACME-0.c", "b": task, "z": claim.IssueBranch(root)} {
+				seedTaskBranch(t, pool, root, id, branch)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 44, Branch: task, Base: task + claim.JoinBranchSuffix, HeadSHA: "head-44", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base, HeadSHA: "head", State: record.PullRequestOpen})
+			mergeChildAndClose(t, pool, apply, tc.base, childAt)
+			waitAfter := childAt
+			joined := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
+				MergedAt: childAt.Add(tc.joinedAt)}
+			apply("task-merged", joined)
+			if tc.base == task {
+				waitAfter = joined.MergedAt
+			}
+			assertWaitOf(t, pool, child, tc.base, waitAfter)
+			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+			check := productionCheck(t, pool, child)
+			if !tc.opens {
+				if check != nil {
+					t.Errorf("production check of %s after #45 merged into main = %+v, want none: its wait on %s after %s is not carried by that merge", child, check, tc.base, waitAfter)
+				}
+				assertWaitOf(t, pool, child, tc.base, waitAfter)
+				return
+			}
+			if check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-45" {
+				t.Errorf("production check of %s after z's #45 merged into main = %+v, want open on #45's merge-45: z needs b, whose branch %s the check waited for", child, check, task)
+			}
+		})
 	}
-	assertWaitOf(t, pool, child, task, childAt.Add(time.Minute))
 }
 
-// stackedJoinTree seeds ACME-0, a root implementing, and its child ACME-1 in merging, with their
-// architects, on an engine that checks production, and answers the pool and the apply of a fact.
-func stackedJoinTree(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
+// stackedJoinTree seeds ACME-0, a root, and its child ACME-1 in merging, with their architects, on
+// an engine that checks production, and answers the pool and the apply of a fact. With no tasks
+// ACME-0 stands implementing on no plan rows (seedAt); with tasks it stands where their plan puts
+// it (seedTasks).
+func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
 	pool := migratedPool(t)
@@ -246,8 +287,16 @@ func stackedJoinTree(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}
-	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
+	rootIssue := record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}
+	if len(tasks) == 0 {
+		seedAt(t, pool, rootIssue, phase.Implementing)
+	} else {
+		rootIssue.Phase, rootIssue.LastDispatchSeq = phase.Merging, 1
+		seedIssue(t, pool, rootIssue)
+		seedTreeLifecycle(t, pool, root)
+		seedTasks(t, pool, root, rootIssue.Generation, tasks...)
+	}
 	seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}, phase.Merging)
 	seedStackedArchitects(t, pool, root, child)
