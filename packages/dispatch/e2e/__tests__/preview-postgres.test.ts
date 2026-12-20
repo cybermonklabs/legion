@@ -1,15 +1,22 @@
 /** e2e/preview/postgres.sh's preview_postgres, started for real: a port-forward to the serving
  *  pod reaches its loopback ports, and Postgres's superuser can run a command and read a file, so
  *  a TCP connection without the pod's own password is refused, and the exported DATABASE_URL
- *  connects. It needs the image's Postgres (PREVIEW_PG_BIN, else /usr/lib/postgresql/18/bin), and
- *  skips where that is missing. */
+ *  connects. It needs a Postgres server: PREVIEW_PG_BIN, else the newest version under
+ *  /usr/lib/postgresql that holds initdb (the serving image's is 18). It skips where there is none,
+ *  as in the remote test image. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const bin = process.env.PREVIEW_PG_BIN ?? "/usr/lib/postgresql/18/bin";
+const installed = existsSync("/usr/lib/postgresql")
+  ? readdirSync("/usr/lib/postgresql")
+      .map((version) => `/usr/lib/postgresql/${version}/bin`)
+      .filter((dir) => existsSync(`${dir}/initdb`))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  : [];
+const bin = process.env.PREVIEW_PG_BIN ?? installed.at(-1) ?? "/usr/lib/postgresql/18/bin";
 const preview = `${import.meta.dir}/../preview`;
 let dir: string;
 
