@@ -30,8 +30,12 @@ func (s pointState) String() string {
 	if !s.present {
 		return "gone"
 	}
-	return fmt.Sprintf("payload %s, attempts %d, next_at %s, last_error %q, lease_token %q, lease_until %v",
-		s.payload, s.attempts, s.nextAt.Format(time.RFC3339Nano), s.lastError, s.leaseToken, s.leaseUntil)
+	lane := "none"
+	if s.lane != nil {
+		lane = *s.lane
+	}
+	return fmt.Sprintf("payload %s, attempts %d, next_at %s, last_error %q, lease_token %q, lease_until %v, lane %s",
+		s.payload, s.attempts, s.nextAt.Format(time.RFC3339Nano), s.lastError, s.leaseToken, s.leaseUntil, lane)
 }
 
 func (s pointState) equal(o pointState) bool {
