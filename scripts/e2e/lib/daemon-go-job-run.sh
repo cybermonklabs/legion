@@ -30,8 +30,11 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
-# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
+# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
+# the client took out of the pinned release tarball and keeps in the build bucket, held to the
+# SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
+# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
 # nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
 # set), fetches the release tarball from its primary under the row's max_time, falls back to its
 # second source, refuses a tarball of another digest, and takes the binary out of it.
@@ -41,7 +44,19 @@ daemon_go_results() {
 # source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
 # What it says goes to standard output where it succeeds and to standard error where it fails.
 daemon_go_nats_server() {
-  local dir=$1 said fetch
+  local dir=$1 config=${2:-} said fetch copy=''
+  [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
+  if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$copy")" "$dir/nats-server.part" >&2 || return 1
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part" | sha256sum --check --status; then
+      echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
+      return 1
+    fi
+    chmod 0555 "$dir/nats-server.part"
+    mv -f "$dir/nats-server.part" "$dir/nats-server"
+    echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
+    return 0
+  fi
   fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
   if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
     printf '%s\n' "$said" >&2
@@ -102,7 +117,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    daemon_go_nats_server "$scratch/bin" || return 3
+    daemon_go_nats_server "$scratch/bin" "$config" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"

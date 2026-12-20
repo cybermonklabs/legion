@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Needs git, jq, python3, gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
@@ -137,13 +137,43 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # (LEGION_PREPUSH_STRACE). The worker image has no make, so the Job cannot build it: the bucket
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input.
-prepush_strace=null
+prepush_strace=null nats_server=null
+# daemon_go_shared <object> <file> <build> [arg…]: prints "<generation> <sha256>" of <object>, a copy
+# every run of the same inputs reads, so the Job fetches it from the bucket and not through the
+# cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
+# its SHA-256; a run that loses the race to upload reads the copy that won.
+daemon_go_shared() {
+  local object=$1 file=$2 read
+  shift 2
+  if ! read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$read" ]; then
+    "$@" "$file" >&2 || return 1
+    gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$(sha256sum "$file" | cut -d ' ' -f1)" "$file" "$object" >&2 || true
+    read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || return 1
+  fi
+  [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
+  printf '%s\n' "$read"
+}
+# daemon_go_snapshot <commit> <file>: the pack of <commit> and every object of its tree.
+daemon_go_snapshot() { git -C "$root" rev-list --objects --no-walk "$1" | git -C "$root" pack-objects --stdout -q > "$2"; }
+# daemon_go_modules <file>: the tar of a Go module download cache (cache/download) holding each
+# module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
+# What this machine's own module cache lacks comes through this machine's GOPROXY.
+daemon_go_modules() {
+  local tree=$work/modules proxy dir
+  mkdir -p "$tree" "$work/gomod"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
+  proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+  for dir in "${module_dirs[@]}"; do
+    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+  done
+  tar -C "$work/gomod/cache" -cf "$1" download
+}
 if [ "$dry" = false ]; then
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
-  GIT_INDEX_FILE="$work/strace.index" git -C "$root" read-tree "$ref"
-  [ -z "$patch" ] || GIT_INDEX_FILE="$work/strace.index" git -C "$root" apply --cached "$patch"
-  GIT_INDEX_FILE="$work/strace.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
+  [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
     refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
   strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
@@ -158,33 +188,55 @@ if [ "$dry" = false ]; then
   strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
+  # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
+  # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
+  if [ "$nats" = true ]; then
+    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
+    nats_digest=$(awk '$1 == "-" && $2 == "name:" { row = $3 } row == "nats-server" && $1 == "digest:" { print $2; exit }' "$root/.github/ci-tools.yaml")
+    [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
+    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+      refuse "no copy of nats-server at $nats_object"
+    read -r nats_gen nats_sha <<<"$nats_copy"
+    nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
+  fi
 fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace,nats_server:$nats_server}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
-bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none config_gen=none
+main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
+patch_gen=none tools_gen=none tools_sha=none config_gen=none
 if [ "$dry" = false ]; then
-  if ! git -C "$root" merge-base --is-ancestor "$ref" origin/main; then
-    # A bundle needs a named ref; a raw commit id alone creates no bundle head.
-    git init --bare -q "$work/bundle.git"
-    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
-    objects="$common/objects"
-    if [ -f "$common/shallow" ]; then cp "$common/shallow" "$work/bundle.git/shallow"; fi
-    export GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
-    git --git-dir="$work/bundle.git" config remote.origin.url https://github.com/cybermonklabs/legion
-    git --git-dir="$work/bundle.git" config remote.origin.promisor true
-    git --git-dir="$work/bundle.git" config remote.origin.partialclonefilter blob:none
-    git --git-dir="$work/bundle.git" update-ref refs/heads/input "$ref"
-    git --git-dir="$work/bundle.git" update-ref refs/heads/base "$(git -C "$root" rev-parse origin/main)"
-    git --git-dir="$work/bundle.git" bundle create "$work/legion.bundle" refs/heads/input --not refs/heads/base
-    unset GIT_ALTERNATE_OBJECT_DIRECTORIES
-    bundle_sha=$(sha256sum "$work/legion.bundle" | cut -d ' ' -f1)
-    gcloud storage cp --if-generation-match=0 "$work/legion.bundle" "$input/legion.bundle"
-    bundle_gen=$(gcloud storage objects describe "$input/legion.bundle" --format='value(generation)')
-  fi
+  # The Job's checkout comes from the bucket, never from GitHub: a snapshot pack of an anchor commit
+  # of main with its whole tree, which every run of that anchor shares, and this run's pack of the
+  # commit objects of REF's and origin/main's history, without their trees, as a clone filtered by
+  # tree:0 holds them, with every object REF's tree adds to the anchor's. The anchor is the newest
+  # first-parent ancestor of REF's merge base with origin/main that was committed before the start of
+  # the base's six-hour UTC window, so one snapshot serves six hours of main.
+  main=$(git -C "$root" rev-parse --verify 'origin/main^{commit}') || refuse 'this checkout has no origin/main'
+  base=$(git -C "$root" merge-base "$ref" "$main") || refuse 'ref shares no history with origin/main'
+  window=$(( $(git -C "$root" log -1 --format=%ct "$base") / 21600 * 21600 ))
+  anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
+  anchor=${anchor:-$base}
+  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.pack"
+  snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
+  read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
+  { git -C "$root" rev-list "$ref" "$main"; git -C "$root" rev-list --objects "$ref" --not "$anchor"; } |
+    git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
+  source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
+  gcloud storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
+  source_gen=$(gcloud storage objects describe "$input/legion.pack" --format='value(generation)')
+  # The Job's Go module cache comes from the bucket too, one copy per set of the tested tree's
+  # go.work and go.mod files and step directories.
+  mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- go.work go.work.sum ':(glob)**/go.mod' ':(glob)**/go.sum')
+  mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
+  modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; } | sha256sum | cut -d ' ' -f1)
+  modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
+  modules_copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" daemon_go_modules) || refuse "no Go module cache at $modules"
+  read -r modules_gen modules_sha <<<"$modules_copy"
   if [ -n "$patch" ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
@@ -198,7 +250,7 @@ if [ "$dry" = false ]; then
 fi
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES="$modules" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
 python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
 cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3

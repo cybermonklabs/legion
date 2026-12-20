@@ -41,15 +41,18 @@ Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
-The Job's checkout (`lib/daemon-go-job-checkout.sh`) fetches the commit from GitHub at depth 1.
-A commit that `origin/main` does not hold arrives in a bundle, and the Job fetches the commits of main that the bundle starts from at depth 1.
-`origin/main` holds main's commits down to the checkout, without their files, so the checkout's merge base with it is the same as in a clone.
-When a test reads an object of another commit, git fetches it from GitHub.
-No other branch and no tag is fetched.
-The history is cut at the checkout's commit and at the bundle's starting commits, and some reads beneath the cut answer otherwise than in a clone.
-A short commit id, `HEAD~<n>`, `HEAD^` or `origin/main~<n>` names no commit beneath the cut, and `git merge-base --is-ancestor <commit> HEAD` answers no for a commit of main beneath it.
-Name such a commit by its full id, as the store test reads the one `LEGION_BASE_SHA` names: git fetches that commit when the test first reads it.
-A test that asks about the history beneath the checkout fetches that history first, as `packages/daemon/internal/daemon/delivery_rank_base_live_test.go` does.
+The Job fetches its inputs from the bucket and nothing from GitHub or the Go module proxy.
+Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts there.
+The snapshot pack holds an anchor commit of main and its whole tree: the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
+The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
+The run's own pack holds the commit objects of the checkout's and `origin/main`'s whole history without their trees, as a clone filtered by `tree:0` holds them, and every object the checkout's tree adds to the anchor's.
+`origin/main` is the client's, so the history, the merge base, a short commit id, `HEAD~<n>` and `git merge-base --is-ancestor` answer as in such a clone.
+No other branch and no tag is there.
+When a test reads the tree or a file of another commit, git fetches it from GitHub, as a filtered clone does.
+The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
+The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
+The client runs on x86_64 Linux, as the build nodes do, and needs `go`.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
