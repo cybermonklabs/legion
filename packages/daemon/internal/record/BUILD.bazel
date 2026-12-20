@@ -325,6 +325,7 @@ go_test(
         "step_stands_test.go",
         "step_starts_test.go",
         "store_test.go",
+        "stored_decision_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
         "tick_slots_notice_test.go",

@@ -264,7 +264,9 @@ func (w *dueWait) heldOn(ctx context.Context, tx pgx.Tx, records record.Store) (
 // expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
 // neither the wait nor its deadline is lost on restart. It reads each due wait it acts on
 // before it changes any: then it clears each dead wait and expires each that still holds, on the
-// scope of the task whose round it is of, so the notice names that task's own reviewer.
+// scope of the task whose round it is of, so the notice names that task's own reviewer. A due row
+// that holds no wait is one the record read with a person's approval stored with no head
+// (DeferredReviewRows), which tellSetAsideRound settles.
 func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	waits, err := dueWaits(ctx, tx, e.store, e.cfg.Project, e.now())
 	if err != nil {
@@ -285,6 +287,12 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	}
 	for i := range acted {
 		wait := &acted[i]
+		if wait.row.Decision == nil || wait.row.Decision.DeferredStuck == nil {
+			if err := e.tellSetAsideRound(ctx, tx, wait); err != nil {
+				return err
+			}
+			continue
+		}
 		if wait.pr == nil {
 			if err := e.clearDeferredReview(ctx, tx, *wait.row); err != nil {
 				return err
@@ -294,6 +302,54 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 		if err := e.finishDeferredReview(ctx, tx, wait.scope, *wait.row, wait.pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// setAsideRoundSummary is the summary of the notice tellSetAsideRound sends.
+const setAsideRoundSummary = "the daemon's upgrade set aside a person's approval stored with no commit"
+
+// tellSetAsideRound settles w, a completed reviewer's row that holds no wait, which the entry
+// sweep reads because it, or a pull request of its issue, holds a person's approval stored with no
+// head (record.HeadlessApprovalRefused). It writes the row and each such pull request as the record
+// reads them, so the sweep reads none of them again, and tells the architect of w's round once
+// where that round is open and stuck: the record's read, not a fact, made it stuck, so no fact's
+// settlement tells it (settleReview).
+func (e *Engine) tellSetAsideRound(ctx context.Context, tx pgx.Tx, w *dueWait) error {
+	if w.row.Decision != nil {
+		if err := e.clearDeferredReview(ctx, tx, *w.row); err != nil {
+			return err
+		}
+	}
+	held, err := e.store.StoredHeadlessApprovalPullRequests(ctx, tx, w.row.Issue)
+	if err != nil {
+		return err
+	}
+	for _, pr := range held {
+		whole, err := e.pullRequest(ctx, tx, pr.Repo, pr.Number)
+		if err != nil {
+			return err
+		}
+		if whole == nil {
+			continue
+		}
+		if err := e.putPullRequest(ctx, tx, *whole); err != nil {
+			return err
+		}
+	}
+	if !w.found || !w.scope.reviewOpen() {
+		return nil
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, w.scope)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsOn(ctx, tx, w.scope, own)
+	if err != nil {
+		return err
+	}
+	if r := e.reviewRound(w.scope.roundAt(), *w.row, pulls); r.outcome == roundStuck {
+		return e.tellStuckReview(ctx, tx, w.scope, r, setAsideRoundSummary)
 	}
 	return nil
 }

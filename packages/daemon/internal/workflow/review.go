@@ -1035,10 +1035,8 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 // judged leaves it a review of code the pull request has left. Every other review - a person's,
 // delivered by its webhook - decides on the commit_id the event carried, save that its approval
 // ends the round only once the reviewer has completed it (reviewRound). A person's approval whose
-// event carried no commit_id names no head, so it approves no code and decides nothing: the
-// round's rules weigh an approval at the head it names (classify.ApprovalStands), and one recorded
-// at no head would hold the round open with no notice. The record reads such an approval that an
-// earlier release stored as this same refusal (record.HeadlessApprovalRefused).
+// event carried no commit_id names no head, so it approves no code and decides nothing.
+// An approval without a head cannot end a round and must not suppress its undecided notice.
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
 		if review.CommitID == "" && strings.EqualFold(review.State, "approved") {

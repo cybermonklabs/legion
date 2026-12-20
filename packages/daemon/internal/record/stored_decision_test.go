@@ -5,11 +5,7 @@ import (
 	"testing"
 )
 
-// The record reads a person's approval stored at no head as the refusal the review handler writes
-// for one today, from the very cell an earlier release wrote, and reads every other decision as it
-// is stored: the review App's approval at no head, which decides on the daemon's record of its
-// submission, a person's approval that names its head, and a person's request for changes at no
-// head, which rejects the round whatever head it names.
+// Keep literal stored JSON independent of the current encoder so the test checks the storage format.
 func TestAStoredPersonsApprovalAtNoHeadReadsAsItsRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

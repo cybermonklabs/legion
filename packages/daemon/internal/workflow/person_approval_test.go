@@ -1,17 +1,20 @@
 package workflow
 
 import (
-	"bytes"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // personApprovalAt is a person's approval of head - an account with write access to the
@@ -172,6 +175,37 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 // carried no commit_id (refusesRound).
 const headlessApprovalLine = "workflow: a review decides nothing: a person's approval names no commit"
 
+// storedReviewerDecision is the reviewer's decision column of LEGION-208 as stored, "" for none,
+// read without the record's decoder.
+func storedReviewerDecision(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	var cell string
+	if err := pool.QueryRow(t.Context(), `select coalesce(decision::text, '') from phases where issue = 'LEGION-208' and role = 'reviewer'`).Scan(&cell); err != nil {
+		t.Fatalf("read the reviewer's stored decision: %v", err)
+	}
+	return cell
+}
+
+// assertStoredHeadlessRefusal fails t unless cell, a decision column as stored, is the refusal of a
+// person's approval that names no commit: an empty state, no body, head or person, and the reason
+// record.HeadlessApprovalRefused. It reads the JSON itself, since the record's decoder reads a
+// stored approval at no head as that same refusal.
+func assertStoredHeadlessRefusal(t *testing.T, cell, of string) {
+	t.Helper()
+	var stored map[string]any
+	if err := json.Unmarshal([]byte(cell), &stored); err != nil {
+		t.Fatalf("%s's stored decision %q is no JSON object: %v", of, cell, err)
+	}
+	if stored["state"] != "" || stored["refused"] != record.HeadlessApprovalRefused {
+		t.Errorf("%s's stored decision = %s, want an empty state and the refusal %q", of, cell, record.HeadlessApprovalRefused)
+	}
+	for _, key := range []string{"body", "head", "person"} {
+		if _, held := stored[key]; held {
+			t.Errorf("%s's stored decision = %s, want no %s", of, cell, key)
+		}
+	}
+}
+
 // A person's approval whose webhook carries no commit_id names no head, so it approves no code. It
 // decides nothing, as a review the review App posted at a head the pull request has left decides
 // nothing, and the workflow logs one line for it. The round keeps no decision, so the reviewer's
@@ -192,7 +226,7 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			var logs bytes.Buffer
+			var logs testlog.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
 			mustTake(t, "a person's approval", apply("a person's approval", personApprovalAt(tc.commit, submitted)))
@@ -213,6 +247,7 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 			if got != nil && (got.State != "" || got.Head != "" || got.Person) {
 				t.Errorf("the round's decision = %+v, want none: an approval that names no commit approves no head", got)
 			}
+			assertStoredHeadlessRefusal(t, storedReviewerDecision(t, pool), "the reviewer's row")
 			if got == nil || !strings.Contains(got.Refused, "a person's approval names no commit") {
 				t.Errorf("the round's decision = %+v, want the approval's refusal kept for the stuck notice", got)
 			}
@@ -258,7 +293,7 @@ func TestAPersonsApprovalThatNamesNoCommitChangesNoDecisionTheRoundHolds(t *test
 	t.Run("after a person's approval of the head", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		var logs bytes.Buffer
+		var logs testlog.Buffer
 		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 		apply := applyFacts(t, pool, engine)
 		apply("a person's approval of the head", personApprovalAt(headOne, submitted))
@@ -280,7 +315,7 @@ func TestAPersonsApprovalThatNamesNoCommitChangesNoDecisionTheRoundHolds(t *test
 	t.Run("after the reviewer's completion", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		var logs bytes.Buffer
+		var logs testlog.Buffer
 		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 		apply := applyFacts(t, pool, engine)
 		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
@@ -311,7 +346,7 @@ func TestAPersonsApprovalThatNamesNoCommitChangesNoDecisionTheRoundHolds(t *test
 	t.Run("a stranger's", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		var logs bytes.Buffer
+		var logs testlog.Buffer
 		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 		apply := applyFacts(t, pool, engine)
 		stranger := headless
@@ -338,7 +373,7 @@ func TestTheReviewersOwnApprovalWithNoCommitIDDecidesOnTheDaemonsRecord(t *testi
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 	apply := applyFacts(t, pool, engine)
 	apply("the reviewer's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", Author: testReviewApp,
@@ -376,9 +411,7 @@ func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *
 		deployLink.Repo, deployLink.Number).Scan(&cell); err != nil {
 		t.Fatalf("read %s's stored decision: %v", linkedPR, err)
 	}
-	if strings.Contains(cell, `"approved"`) || !strings.Contains(cell, "a person's approval names no commit") {
-		t.Errorf("%s's stored decision = %s, want the approval's refusal and no approval", linkedPR, cell)
-	}
+	assertStoredHeadlessRefusal(t, cell, linkedPR)
 	mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
 	stillOpen(t, pool, root.Key, phase.Reviewing, "the reviewer's completion with no decision of "+linkedPR)
 	if told := reviewStuckNotices(t, pool); len(told) != 1 || !strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") ||
@@ -390,17 +423,9 @@ func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *
 	stillOpen(t, pool, root.Key, phase.Accepting, "a person's approval of both heads")
 }
 
-// legacyHeadlessApproval is a person's approval with no commit_id as a release before this one
-// stored it as the round's decision: approved, at no head, a person's, with the review's body. The
-// test stores that very cell, rather than one built from the Go type, so that it reads what
-// earlier releases left in the database.
+// Keep literal stored JSON independent of the current encoder so the test checks the storage format.
 const legacyHeadlessApproval = `{"body": "Approved by an agent on its owner's account.", "state": "approved", "person": true}`
 
-// A person's approval that an earlier release stored at no head decides nothing either: the record
-// reads it as the refusal the review handler writes today, on the reviewer's row and on a linked
-// pull request alike. So the reviewer's completion leaves the round stuck with the notice that
-// names the approval set aside, where the stored approval held it open and told nobody, and a
-// person's approval of the head, its commit_id given, then ends the round.
 func TestAPersonsApprovalAnEarlierReleaseStoredAtNoHeadDecidesNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("on the reviewer's row", func(t *testing.T) {
@@ -422,11 +447,7 @@ func TestAPersonsApprovalAnEarlierReleaseStoredAtNoHeadDecidesNothing(t *testing
 			!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") {
 			t.Errorf("review-stuck notices %+v, want one telling that no review decides the round and naming the approval set aside", told)
 		}
-		var left string
-		if err := pool.QueryRow(t.Context(), `select coalesce(decision::text, '') from phases where issue = 'LEGION-208' and role = 'reviewer'`).Scan(&left); err != nil {
-			t.Fatalf("read the decision the completion left: %v", err)
-		}
-		t.Logf("the reviewer's stored decision after the completion: %s", left)
+		assertStoredHeadlessRefusal(t, storedReviewerDecision(t, pool), "the reviewer's row after the completion")
 		again := personApprovalAt(headOne, time.Date(2026, 9, 23, 0, 2, 0, 0, time.UTC))
 		again.ID = 2
 		mustTake(t, "a person's approval of the head", applyFacts(t, pool, engine)("headed", again))
@@ -456,5 +477,114 @@ func TestAPersonsApprovalAnEarlierReleaseStoredAtNoHeadDecidesNothing(t *testing
 		headed.Repo, headed.Number, headed.ID = deployLink.Repo, deployLink.Number, 2
 		mustTake(t, "a person's approval of "+linkedPR+"'s head", apply("linked-headed", headed))
 		stillOpen(t, pool, root.Key, phase.Accepting, "a person's approval of both heads")
+	})
+}
+
+// dropReviewStuckNotices deletes every review-stuck notice of the outbox: the round as a release
+// that read a stored approval at no head as deciding left it, with no notice told.
+func dropReviewStuckNotices(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'notice' and payload->>'kind' = 'review-stuck'`); err != nil {
+		t.Fatalf("drop the review-stuck notices: %v", err)
+	}
+	if told := reviewStuckNotices(t, pool); len(told) != 0 {
+		t.Fatalf("review-stuck notices %+v after the drop, want none", told)
+	}
+}
+
+// sweepAnHourOn runs the entry sweep twice on engine, its clock an hour on, past the completion's
+// bound (classify.NullMergeableTellAfter), and says whether a sweep was due before each.
+func sweepAnHourOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, check func(sweep int)) (dueBefore [2]bool) {
+	t.Helper()
+	later := engine.now().Add(time.Hour)
+	engine.cfg.Clock = func() time.Time { return later }
+	apply := applyFacts(t, pool, engine)
+	for sweep := range dueBefore {
+		dueBefore[sweep] = deferredReviewDue(t, pool, record.NewStore(), engine.cfg.Project, later)
+		mustTake(t, "the entry sweep", apply("sweep-"+string(rune('1'+sweep)), intake.EntrySweep{}))
+		check(sweep)
+	}
+	return dueBefore
+}
+
+// The entry sweep tells, once, a round whose reviewer completed while a person's approval stored
+// with no head held it, on the reviewer's row or on a linked pull request: the record reads that
+// approval as set aside, so the round is stuck, and no fact tells it, since the read made it stuck
+// before any fact came. The sweep writes the stored approval as the record reads it, so a second
+// sweep reads nothing. The control is a round whose stored approval names its head: the sweep
+// reads no such row and leaves it as stored.
+func TestTheEntrySweepTellsARoundAStoredApprovalAtNoHeadHoldsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stored string
+	}{
+		{name: "on the reviewer's row", stored: legacyHeadlessApproval},
+		{name: "the control: an approval of the head", stored: `{"body": "Approved.", "head": "` + headOne + `", "state": "approved", "person": true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedReviewOf(t, pool, headOne, "green")
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+			dropReviewStuckNotices(t, pool)
+			if tag, err := pool.Exec(t.Context(), `update phases set decision = $1::jsonb where issue = 'LEGION-208' and role = 'reviewer'`, tc.stored); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store the decision: %v, %d rows", err, tag.RowsAffected())
+			}
+			before := storedReviewerDecision(t, pool)
+			control := tc.stored != legacyHeadlessApproval
+			due := sweepAnHourOn(t, pool, engine, func(sweep int) {
+				told := reviewStuckNotices(t, pool)
+				switch {
+				case control && len(told) != 0:
+					t.Errorf("review-stuck notices %+v after sweep %d, want none", told, sweep+1)
+				case !control && (len(told) != 1 || told[0].Summary != setAsideRoundSummary ||
+					!strings.Contains(told[0].Reason, "with no review that decides it") ||
+					!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit")):
+					t.Errorf("review-stuck notices %+v after sweep %d, want one naming the approval set aside", told, sweep+1)
+				}
+			})
+			if want := [2]bool{!control, false}; due != want {
+				t.Errorf("a sweep was due before each = %v, want %v", due, want)
+			}
+			if control {
+				if after := storedReviewerDecision(t, pool); after != before {
+					t.Errorf("the reviewer's stored decision = %s after the sweeps, want it as stored: %s", after, before)
+				}
+			} else {
+				assertStoredHeadlessRefusal(t, storedReviewerDecision(t, pool), "the reviewer's row after the sweeps")
+			}
+			if at := issuePhase(t, pool); at != phase.Reviewing {
+				t.Errorf("after the sweeps the issue is in %s, want reviewing", at)
+			}
+		})
+	}
+	t.Run("on a linked pull request", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, apply, root := reviewingWithLink(t)
+		mustTake(t, "a person's approval of the own head", apply("own", personApprovalAt(headOne, time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC))))
+		mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+		dropReviewStuckNotices(t, pool)
+		if tag, err := pool.Exec(t.Context(), `update pull_requests set review_decision = $1::jsonb where lower(repo) = lower($2) and number = $3`,
+			legacyHeadlessApproval, deployLink.Repo, deployLink.Number); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the decision of %s: %v, %d rows", linkedPR, err, tag.RowsAffected())
+		}
+		due := sweepAnHourOn(t, pool, engine, func(sweep int) {
+			if told := reviewStuckNotices(t, pool); len(told) != 1 || told[0].Summary != setAsideRoundSummary ||
+				!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") || !strings.Contains(told[0].Reason, linkedPR) {
+				t.Errorf("review-stuck notices %+v after sweep %d, want one naming %s and the approval set aside", told, sweep+1, linkedPR)
+			}
+		})
+		if want := [2]bool{true, false}; due != want {
+			t.Errorf("a sweep was due before each = %v, want %v", due, want)
+		}
+		var cell string
+		if err := pool.QueryRow(t.Context(), `select coalesce(review_decision::text, '') from pull_requests where lower(repo) = lower($1) and number = $2`,
+			deployLink.Repo, deployLink.Number).Scan(&cell); err != nil {
+			t.Fatalf("read %s's stored decision: %v", linkedPR, err)
+		}
+		assertStoredHeadlessRefusal(t, cell, linkedPR+" after the sweeps")
+		stillOpen(t, pool, root.Key, phase.Reviewing, "the sweeps")
 	})
 }

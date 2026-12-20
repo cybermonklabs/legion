@@ -359,6 +359,7 @@ go_test(
         "merged_child_close_test.go",
         "merged_gate_settle_test.go",
         "merged_new_work_test.go",
+        "merged_pull_headed_test.go",
         "merger_owed_beside_read_test.go",
         "move_back_targets_test.go",
         "move_reason_test.go",
