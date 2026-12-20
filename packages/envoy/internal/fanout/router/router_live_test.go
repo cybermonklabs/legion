@@ -4,15 +4,20 @@ package router_test
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -208,6 +213,82 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	}
 	w.awaitCheckpoint(t, store.RouterSlot, quiet)
 	w.awaitAckFloor(t, quiet)
+}
+
+// A copy that fits under ENVOY_MAILBOXES' byte limit is stored at once, however full the stream:
+// the owner the router routes it to holds no copy back short of the limit. The server counts a
+// copy against the limit with the Nats-Request-Info header it adds to a write across accounts, as
+// fan-out's storage user's are, and removes before it stores the copy. With the stream's room at
+// least the next copy's counted size and short of it plus the smallest filler message, direct
+// mail of a session, its partition's next write with no refused write of the partition before it,
+// is copied by the time the router's durable has delivered it and two checkpoint intervals have
+// passed, and the router's checkpoint passes it.
+func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{MailboxesMaxBytes: hardLimit})
+	// Each sequence a copy's header names takes as many digits in the copy of the mail that fits
+	// as in the first copy, so both take the same stored size: the sources are past 99 and below
+	// 1000, and the mailbox's messages past 9 and below 100.
+	for w.topic(t, gamma) < 100 {
+	}
+	filler := fillerSubject(t)
+	for range 10 {
+		if _, err := w.writer.Publish(testnats.Context(t), filler, nil); err != nil {
+			t.Fatalf("store filler on %s: %v", filler, err)
+		}
+	}
+	fanout, _ := w.rig.ConnectFanout(t, 0)
+	bound, probe := fanouttest.RequestInfoBound(t, w.ops, native.MailboxStream, fanout, mailboxOf(t, "ses_probe", ctxN(1)), natsgo.Header{"Probe": []string{"1"}})
+	a := w.sessionIn(t, "ses_fits", 0)
+	var logs logtest.Recorder
+	owners := w.config("owners")
+	owners.Logger = slog.New(&logs)
+	w.startOwners(t, 0, owners)
+	w.startRouter(t, 1, w.config("router"))
+	w.register(t, a, ctxN(1))
+	w.awaitMarker(t, a, ctxN(1))
+	first := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first)
+	// The second copy names a copy as its predecessor, as the next one does: the server counts the
+	// next copy as it counted the second.
+	before := fanouttest.MailboxRoom(t, w.ops)
+	second := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first, second)
+	size := before - fanouttest.MailboxRoom(t, w.ops)
+
+	// The mail that fits is the partition's next write: every source before it is settled, below
+	// the partition's checkpoint and the router's, no write of the partition was refused, and the
+	// mailbox holds every copy owed before it.
+	w.awaitCheckpoint(t, 0, second)
+	w.awaitCheckpoint(t, store.RouterSlot, second)
+	room := size + bound
+	slack, smallest := bound-probe, fanouttest.SmallestFiller(filler)
+	t.Logf("the next copy stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the room is %d, %d above the probe's count", size, bound, probe, room, slack)
+	if slack >= smallest {
+		t.Fatalf("the room is %d bytes above the probe's count, not short of the smallest filler message's %d", slack, smallest)
+	}
+	fanouttest.FillMailboxesTo(t, w.ops, w.writer, filler, room)
+	w.requireCopies(t, "with the stream filled to the next copy's size", a, ctxN(1), first, second)
+	if n := fanouttest.RefusedWrites(logs.Records()); n != 0 {
+		t.Fatalf("partition 0 refused %d writes before the mail that fits, want none", n)
+	}
+	fits := w.directMail(t, a)
+	testwait.Until(t, fmt.Sprintf("the router's durable to deliver %d", fits), func() (uint64, bool) {
+		c, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, router.Durable())
+		if err != nil {
+			t.Fatalf("read the router's durable: %v", err)
+		}
+		info, err := c.Info(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("read the router's durable: %v", err)
+		}
+		return info.Delivered.Stream, info.Delivered.Stream >= fits
+	})
+	time.Sleep(2 * store.CheckpointEvery)
+	w.requireCopies(t, "once the router's durable delivered the mail that fits", a, ctxN(1), first, second, fits)
+	w.awaitCheckpoint(t, store.RouterSlot, fits)
+	if got := fanouttest.MailboxRoom(t, w.ops); got != bound {
+		t.Fatalf("%s has room for %d bytes after the copy, want %d: the copy's stored size is not the second copy's %d", native.MailboxStream, got, bound, size)
+	}
 }
 
 // An owner refuses a route whose term is below the router term it last read. The first router

@@ -7,13 +7,13 @@ It must fail TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt:
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -534,7 +534,8 @@
+@@ -833,7 +833,8 @@
  	fence := copyFenceOf(o.cfg.Partition)
  	fence.Seq = o.record.CopyFenceSeq
- 	admitted, seq, err := o.controlAttempt(ctx, fence, subject, body)
+ 	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 -	if errors.Is(err, bus.ErrWrongLastSequence) {
 +	// Control authority-refusal-holds: only a refused retirement request stops the owner.
 +	if errors.Is(err, bus.ErrWrongLastSequence) && subject == native.RetirementRequestSubject(uint64(o.cfg.Partition)) {
  		err = o.stopLocked(ErrFenceRefused, err)
  	}
- 	return fence, admitted, seq, err
+ 	return fence, true, seq, err

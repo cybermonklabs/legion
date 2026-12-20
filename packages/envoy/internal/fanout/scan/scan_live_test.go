@@ -3,8 +3,10 @@
 package scan_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -532,6 +535,122 @@ func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
 	w.requireCopies(t, "once the stream accepts again", a, ctxN(1), s1, s2, s4, s5)
 	w.requireCopies(t, "once the stream accepts again", a, ctxN(2), s1, s4)
 	w.requireCopies(t, "once the stream accepts again", b, ctxN(1), s2, s3, s5)
+}
+
+// A copy that fits under ENVOY_MAILBOXES' byte limit is stored at once, however full the stream:
+// the owner holds no copy back short of the limit. The server counts a copy against the limit with
+// the Nats-Request-Info header it adds to a write across accounts, as fan-out's storage user's
+// are, and removes before it stores the copy. With the stream's room at least the next copy's
+// counted size and short of it plus the smallest filler message, direct mail of a session of the
+// partition, its next write with no refused write of the partition before it, is copied as soon as
+// the owner takes it, and the checkpoint passes it.
+func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
+	var logs logtest.Recorder
+	w, _ := startFull(t, func(_ *world, cfg *scan.Config) { cfg.Logger = slog.New(&logs) })
+	// Each sequence a copy's header names takes as many digits in the copy of the mail that fits
+	// as in the first copy, so both take the same stored size: the sources are past 99 and below
+	// 1000, and the mailbox's messages past 9 and below 100.
+	for w.topic(t, gamma) < 100 {
+	}
+	filler := fillerSubject(t, native.MailboxStream)
+	for range 10 {
+		if _, err := w.writer.Publish(testnats.Context(t), filler, nil); err != nil {
+			t.Fatalf("store filler on %s: %v", filler, err)
+		}
+	}
+	fanout, _ := w.rig.ConnectFanout(t, 0)
+	bound, probe := fanouttest.RequestInfoBound(t, w.ops, native.MailboxStream, fanout, mailboxOf(t, "ses_probe", ctxN(1)), natsgo.Header{"Probe": []string{"1"}})
+	a := w.sessionIn(t, "ses_fits", 0)
+	w.register(t, a, ctxN(1))
+	w.awaitMarker(t, a, ctxN(1))
+	first := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first)
+	// The second copy names a copy as its predecessor, as the next one does: the server counts the
+	// next copy as it counted the second.
+	before := fanouttest.MailboxRoom(t, w.ops)
+	second := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first, second)
+	size := before - fanouttest.MailboxRoom(t, w.ops)
+
+	// The mail that fits is the partition's next write: every source before it is settled, below
+	// the checkpoint, no write of the partition was refused, and the mailbox holds every copy owed
+	// before it.
+	w.awaitCheckpoint(t, 0, second)
+	room := size + bound
+	slack, smallest := bound-probe, fanouttest.SmallestFiller(filler)
+	t.Logf("the next copy stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the room is %d, %d above the probe's count", size, bound, probe, room, slack)
+	if slack >= smallest {
+		t.Fatalf("the room is %d bytes above the probe's count, not short of the smallest filler message's %d", slack, smallest)
+	}
+	fanouttest.FillMailboxesTo(t, w.ops, w.writer, filler, room)
+	w.requireCopies(t, "with the stream filled to the next copy's size", a, ctxN(1), first, second)
+	if n := fanouttest.RefusedWrites(logs.Records()); n != 0 {
+		t.Fatalf("partition 0 refused %d writes before the mail that fits, want none", n)
+	}
+	fits := w.directMail(t, a)
+	w.awaitTaken(t, fits)
+	w.requireCopies(t, "once the owner took the mail that fits", a, ctxN(1), first, second, fits)
+	if got := w.checkpoint(t, 0); got < fits {
+		t.Fatalf("partition 0's checkpoint is at %d once the owner took the mail that fits, want it at %d or past", got, fits)
+	}
+	if got := fanouttest.MailboxRoom(t, w.ops); got != bound {
+		t.Fatalf("%s has room for %d bytes after the copy, want %d: the copy's stored size is not the second copy's %d", native.MailboxStream, got, bound, size)
+	}
+}
+
+// While ENVOY_NOTIFICATIONS refuses partition 0's authority change record, which a pass owes for a
+// repository Cipher now answers, direct mail of a session of the partition, stored after that
+// refusal, is not copied, through several passes the stream refuses. The operator's message size
+// limit, at least the size the server counts of a direct mail and short of it plus the smallest
+// message, below the record's, stands for any refusal of a control write while sources are
+// stored. Once the limit is back, the change record stores, and only then the direct mail's copy.
+func TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	w.startPartition(t, 0, w.config("replica-a"), 0)
+	a := w.sessionIn(t, "ses_control", 0)
+	w.register(t, a, ctxN(1))
+	w.awaitMarker(t, a, ctxN(1))
+	earlier := w.directMail(t, a)
+	w.awaitCopies(t, "the earlier direct mail's copy", a, ctxN(1), earlier)
+	reply, err := w.ops.Conn(bus.Stream).RequestWithContext(testnats.Context(t), fanouttest.MessageGet(bus.Stream), []byte(fanouttest.SeqRead(earlier)))
+	if err != nil {
+		t.Fatalf("read the earlier direct mail: %v", err)
+	}
+	var stored struct {
+		Message struct{ Hdrs, Data []byte } `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &stored); err != nil || stored.Message.Data == nil {
+		t.Fatalf("the earlier direct mail reads %s (%v), want its message", reply.Data, err)
+	}
+
+	probeSubject := contracts.AgentSubject(project, "ses_probe")
+	bound, probe := fanouttest.RequestInfoBound(t, w.ops, bus.Stream, w.writer.Conn(), probeSubject, nil)
+	limit := int64(len(stored.Message.Hdrs)+len(stored.Message.Data)) + bound
+	slack, smallest := bound-probe, fanouttest.SmallestFiller(probeSubject)
+	t.Logf("a direct mail stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the limit is %d, %d above the probe's count", len(stored.Message.Hdrs)+len(stored.Message.Data), bound, probe, limit, slack)
+	if slack >= smallest {
+		t.Fatalf("the limit is %d bytes above the probe's count, not short of the smallest message's %d", slack, smallest)
+	}
+	restore := fanouttest.LimitNotificationsMessageSize(t, w.ops, int32(limit))
+	// The read after the new answer is a pass's that owes the change record; the read after that
+	// comes once that pass's refusal has returned.
+	reads := w.cipher.answer(project, "acme/widgets")
+	w.cipher.awaitReads(t, project, reads+2)
+	direct := w.directMail(t, a)
+	w.awaitTaken(t, direct)
+	w.cipher.awaitReads(t, project, reads+5)
+	w.requireCopies(t, "while the authority change waits unstored", a, ctxN(1), earlier)
+	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) != 0 {
+		t.Fatalf("%d authority change records are stored past the message size limit, want none", len(changes))
+	}
+	w.requireCheckpointBelow(t, "while the authority change waits unstored", direct)
+
+	restore()
+	w.awaitCopies(t, "once the stream takes the change record", a, ctxN(1), earlier, direct)
+	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) == 0 {
+		t.Fatalf("the direct mail was copied with the authority change still unstored")
+	}
+	w.awaitCheckpoint(t, 0, direct)
 }
 
 // With ENVOY_MAILBOXES full and a Batch of 4, twelve direct mails of a session of the partition

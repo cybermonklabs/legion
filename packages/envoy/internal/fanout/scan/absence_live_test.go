@@ -92,8 +92,8 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 
 // A full ENVOY_NOTIFICATIONS refuses the owner's retirement request, and the core owes a request
 // once for each revision of the context's head, so only the request the owner kept can reach the
-// stream. Once the stream accepts again, the owner's next check stores it, once, naming the
-// revision of the head it applied.
+// stream. Once the operator lifts the stream's byte limit, since it refuses every delete of the
+// filler, the owner's next check stores it, once, naming the revision of the head it applied.
 func refusedRetirementRequest(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	logs := &logtest.Buffer{}
@@ -115,7 +115,7 @@ func refusedRetirementRequest(t *testing.T) {
 		t.Fatalf("%d retirement requests are stored in the full stream, want none", len(msgs))
 	}
 
-	w.purgeFiller(t, bus.Stream)
+	fanouttest.LiftNotificationsByteLimit(t, w.ops)
 	testwait.Until(t, "the kept retirement request to be stored once the stream accepts again", func() (int, bool) {
 		fake.Advance(time.Minute)
 		n := len(w.messagesOn(t, bus.Stream, subject))

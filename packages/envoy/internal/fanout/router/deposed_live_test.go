@@ -605,18 +605,41 @@ type routerGapRig struct {
 	bProxy *testnats.Proxy
 }
 
-func startRouterGapRig(t *testing.T) *routerGapRig {
+// gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
+type gapEnd int
+
+const (
+	// fStays: nothing takes f out.
+	fStays gapEnd = iota
+	// fDeleted: the operator deletes f from a stream made without deny_delete
+	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
+	// leaves the messages it lost on the stream's deleted list.
+	fDeleted
+	// fAgesOut: age takes the stream's front past f (fanouttest.AgeOut), with m1 stored once the
+	// stream has stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
+	fAgesOut
+)
+
+func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
 	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
-	w.startOwners(t, 0, w.config("owners"))
+	owners := w.config("owners")
+	if end == fAgesOut {
+		// A pass record each PassEvery would leave the stream no quiet AgeGap after f.
+		owners.Authority.PassEvery = time.Hour
+	}
+	w.startOwners(t, 0, owners)
 	cfg := w.config("router-a")
 	cfg.CheckpointEvery = time.Hour
 	_, routerA := w.startRouter(t, 1, cfg)
 	w.register(t, r.sid, ctxN(1), alpha)
 	w.awaitMarker(t, r.sid, ctxN(1))
 	r.f = w.topic(t, gamma)
+	if end == fAgesOut {
+		fanouttest.AwaitAgeGap(t, w.ops)
+	}
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "router A's route of m1", r.sid, ctxN(1), r.m1)
 	routerA.crash(t)
@@ -624,7 +647,7 @@ func startRouterGapRig(t *testing.T) *routerGapRig {
 }
 
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startRouterGapRig(t)
+	r := startRouterGapRig(t, fStays)
 	m2 := r.directMail(t, r.sid)
 	at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	var logs logtest.Recorder
@@ -651,7 +674,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 }
 
 func TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain(t *testing.T) {
-	r := startRouterGapRig(t)
+	r := startRouterGapRig(t, fStays)
 	arm, _, _ := r.damageB(t)
 	fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
@@ -700,22 +723,21 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
 	for _, row := range []struct {
 		name string
+		gap  gapEnd
 		end  func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers)
 	}{
-		{"the record reads whole", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+		{"the record reads whole", fStays, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
 			if err := r.notifications(t).DeleteMsg(testnats.Context(t), r.f); err != nil {
 				t.Fatalf("delete f at %d: %v", r.f, err)
 			}
 		}},
-		{"the stream's first sequence passes the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
-			if err := r.notifications(t).Purge(testnats.Context(t), jetstream.WithPurgeSequence(r.f+1)); err != nil {
-				t.Fatalf("take the stream's front past f, at %d: %v", r.f, err)
-			}
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+			fanouttest.AgeOut(t, r.ops, r.m1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startRouterGapRig(t)
+			r := startRouterGapRig(t, row.gap)
 			arm, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, func() { row.end(t, r, at) })

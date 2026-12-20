@@ -1037,11 +1037,10 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 
 // When retention passes the checkpoint, a retention gap marker is stored in each registered
 // context's mailbox before later copies. Contexts c1 and c2 follow a topic; owner A copies s1 and
-// checkpoints it; s2 and s3 are stored and not yet decided; the operator purges ENVOY_NOTIFICATIONS
-// below s3's successor, as its age limit removes its oldest messages, so the stream no longer holds
-// the sources after the checkpoint. Owner B recovers: no restore is owed and nothing is rebuilt, and
-// each mailbox holds a retention marker at the first source after the checkpoint, before the copy
-// of a later source.
+// checkpoints it; s2 and s3 are stored and not yet decided; ENVOY_NOTIFICATIONS' age limit then
+// takes every message through s3, so the stream no longer holds the sources after the checkpoint.
+// Owner B recovers: no restore is owed and nothing is rebuilt, and each mailbox holds a retention
+// marker at the first source after the checkpoint, before the copy of a later source.
 func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -1053,19 +1052,13 @@ func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *test
 	r.commit(t, a, aw, s1)
 	r.publish(t, restoreTopic, bus.Stream)
 	s3 := r.publish(t, restoreTopic, bus.Stream)
-	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
-	}
+	fanouttest.AgeOut(t, r.ops, s3+1)
 	notifications := r.streamID(t, bus.Stream)
 
 	_, bw := r.owner(t, 1, holderB)
 	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
 	if len(rec.Restores) != 0 || rec.Through != rec.After.Seq || rec.After.Seq < s3 {
-		t.Fatalf("the recovery is %+v, want no restore and no rebuild, starting past the purged %d", rec, s3)
+		t.Fatalf("the recovery is %+v, want no restore and no rebuild, starting past %d, which age took", rec, s3)
 	}
 	s4 := r.processNew(t, bArm, restoreTopic)
 	for _, ctx := range []string{c1, c2} {
@@ -1112,13 +1105,7 @@ func TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead(t *testing
 	r.requireLog(t, mailbox, native.MarkerRegistration, copyAt(notifications, s1), copyAt(notifications, s2))
 
 	s3 := r.publish(t, restoreTopic, bus.Stream)
-	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
-	}
+	fanouttest.AgeOut(t, r.ops, s3+1)
 	_, cw := r.owner(t, 0, holderC)
 	rec, cArm := r.recoverAndRebuild(t, cw, bArm.State())
 	if want := (protocol.Position{StreamID: notifications, Seq: s2 + 1}); len(rec.Gaps) != 1 || rec.Gaps[0].Kind != native.GapKindRetention || rec.Gaps[0].Gap != want {

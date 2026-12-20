@@ -12,7 +12,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -177,9 +176,24 @@ type gapRig struct {
 	bProxy    *testnats.Proxy
 }
 
-func startGapRig(t *testing.T) *gapRig {
+// gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
+type gapEnd int
+
+const (
+	// fStays: nothing takes f out.
+	fStays gapEnd = iota
+	// fDeleted: the operator deletes f (deleteF) from a stream made without deny_delete
+	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
+	// leaves the messages it lost on the stream's deleted list.
+	fDeleted
+	// fAgesOut: age takes the stream's front past f (ageOutF), with m1 stored once the stream has
+	// stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
+	fAgesOut
+)
+
+func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
 	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
 	cfg := w.config("replica-a")
@@ -192,6 +206,9 @@ func startGapRig(t *testing.T) *gapRig {
 	r.f0, r.f = w.topic(t, gamma), w.topic(t, gamma)
 	if r.f != r.f0+1 {
 		t.Fatalf("the sources f0 and f are at %d and %d, want them one after the other", r.f0, r.f)
+	}
+	if end == fAgesOut {
+		fanouttest.AwaitAgeGap(t, w.ops)
 	}
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "A's copy of m1", r.sid, ctxN(1), r.m1)
@@ -249,7 +266,7 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 }
 
 // deleteF deletes f as the operator: an interior delete, between f0 and m1, which the stream's
-// deleted list names.
+// deleted list names. The rig is made for fDeleted.
 func (r *gapRig) deleteF(t *testing.T) {
 	t.Helper()
 	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
@@ -261,17 +278,11 @@ func (r *gapRig) deleteF(t *testing.T) {
 	}
 }
 
-// purgeThroughF takes the stream's front past f as the operator, as age takes it: the stream's
-// first sequence passes f, and nothing below it is on the deleted list.
-func (r *gapRig) purgeThroughF(t *testing.T) {
+// ageOutF lets age take the stream's front past f: the stream's first sequence is m1's, and
+// nothing below it is on the deleted list. The rig is made for fAgesOut.
+func (r *gapRig) ageOutF(t *testing.T) {
 	t.Helper()
-	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.Stream, err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(r.f+1)); err != nil {
-		t.Fatalf("take the stream's front past f, at %d: %v", r.f, err)
-	}
+	fanouttest.AgeOut(t, r.ops, r.m1)
 }
 
 // requireNoAlert fails the test where logs hold a damage alert (fanouttest.DamageAlert).
@@ -302,7 +313,7 @@ func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, want ...uint64
 // A gap cannot be settled from a prefix that ends below the delivery which exposed it. Keeping
 // all later deliveries behind the gap must not prevent recovery once the reads answer again.
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startGapRig(t)
+	r := startGapRig(t, fStays)
 	recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
 	request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
 	m2 := r.directMail(t, r.sid)
@@ -348,13 +359,13 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("an aged-out sequence", func(t *testing.T) {
 		// B's reads of f0 answer no message, and the stream's front leaves past f, as age takes it:
 		// B stops at f0 once a read finds it below the first sequence.
-		r := startGapRig(t)
+		r := startGapRig(t, fAgesOut)
 		r.directMail(t, r.sid)
 		at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f0), testnats.UntilReleased)
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of f0", at)
-		r.purgeThroughF(t)
+		r.ageOutF(t)
 		testwait.Receive(t, "B's owner to stop at f0, below the stream's first sequence", b.done)
 		if !errors.Is(b.err, store.ErrLeftByAge) {
 			t.Fatalf("B's owner ended its run with %v, want its stop for a sequence that left by age (store.ErrLeftByAge)", b.err)
@@ -363,7 +374,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		r.requireCopies(t, "at B's stop", r.sid, ctxN(1), r.m1)
 	})
 	t.Run("a listed deletion", func(t *testing.T) {
-		r := startGapRig(t)
+		r := startGapRig(t, fDeleted)
 		r.deleteF(t)
 		m2 := r.directMail(t, r.sid)
 		var logs logtest.Recorder
@@ -374,7 +385,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("a sequence one read dropped", func(t *testing.T) {
 		// B's first read of f answers no message, and its next returns f: B takes f and m2 on that
 		// read again, with nothing more stored, rather than at a later delivery.
-		r := startGapRig(t)
+		r := startGapRig(t, fStays)
 		m2 := r.directMail(t, r.sid)
 		at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), 1)
 		var logs logtest.Recorder
@@ -389,7 +400,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("a stale deleted list", func(t *testing.T) {
 		// f is deleted, and B's first read of the deleted list is answered from before the delete:
 		// B passes f at its next read, whose list names it.
-		r := startGapRig(t)
+		r := startGapRig(t, fDeleted)
 		m2 := r.directMail(t, r.sid)
 		recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
 		request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
@@ -408,7 +419,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		// Every read of f answers no message, and no deleted list names it (damageB): B's arm does
 		// not take the partition again while the damage holds, and the mailbox holds no copy past
 		// m1.
-		r := startGapRig(t)
+		r := startGapRig(t, fStays)
 		b, _, _ := r.damageB(t)
 		fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
 		r.requireCopies(t, "after B's stop", r.sid, ctxN(1), r.m1)
@@ -417,12 +428,12 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 
 func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
-		name := "a record the stream cannot load"
+		name, end := "a record the stream cannot load", fStays
 		if deleted {
-			name = "an interior delete the deleted list names"
+			name, end = "an interior delete the deleted list names", fDeleted
 		}
 		t.Run(name, func(t *testing.T) {
-			r := startGapRig(t)
+			r := startGapRig(t, end)
 			if !deleted {
 				b, _, _ := r.damageB(t)
 				fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
@@ -490,14 +501,15 @@ func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration),
 func TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
 	for _, row := range []struct {
 		name string
+		gap  gapEnd
 		end  func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
 	}{
-		{"the record reads whole", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
-		{"the stream's first sequence passes the record", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.purgeThroughF(t) }},
+		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startGapRig(t)
+			r := startGapRig(t, row.gap)
 			b, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
 			fanouttest.RequireDamageRelease(t, r.ops, 0, advance, at, func() { row.end(t, r, at) })

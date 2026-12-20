@@ -131,16 +131,11 @@ func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	w := startWorld(t)
 	notifications := w.streamID(t, bus.Stream)
 	w.publish(t, backfillTopic, bus.Stream)
+	fanouttest.AwaitAgeGap(t, w.ops)
 	first := w.publish(t, backfillTopic, bus.Stream)
 	second := w.publish(t, backfillTopic, bus.Stream)
 	// Retention passed every source before first: the stream's first sequence is first's.
-	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(first)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, first, err)
-	}
+	fanouttest.AgeOut(t, w.ops, first)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	ctx := ctxN(1)
@@ -318,6 +313,12 @@ func (l *authorityLog) widgetSet(t *testing.T, projects ...string) uint64 {
 // succeeded, and returns the pass record's sequence.
 func (l *authorityLog) pass(t *testing.T) uint64 {
 	t.Helper()
+	return l.passWith(t, func() {})
+}
+
+// passWith is pass, running between once the index is stored and before the pass record is.
+func (l *authorityLog) passWith(t *testing.T, between func()) uint64 {
+	t.Helper()
 	index := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
 	for _, key := range slices.Sorted(maps.Keys(l.entries)) {
 		index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: l.entries[key]})
@@ -327,6 +328,7 @@ func (l *authorityLog) pass(t *testing.T) uint64 {
 		t.Fatalf("encode an authority index: %v", err)
 	}
 	indexed := underCopyFence(t, l.owner, l.js, native.AuthorityIndexSubject, data)
+	between()
 	data, err = listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
 		PredecessorSeq: l.tips[native.AuthorityPassSubject], AuthorityIndexSeq: indexed,
 		Projects: []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
@@ -380,20 +382,14 @@ func TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain(t 
 	notifications := w.streamID(t, bus.Stream)
 	log := newAuthorityLog(owner, js)
 	log.widgetSet(t, project)
-	first := log.pass(t)
+	first := log.passWith(t, func() { fanouttest.AwaitAgeGap(t, w.ops) })
 	start := w.publish(t, backfillTopic, bus.Stream)
 	s2 := w.publish(t, backfillTopic, bus.Stream)
 	event := w.widgetEvent(t)
 	log.pass(t)
 	ctx := ctxN(1)
 	registration := w.contextRecord(t, sid(0), ctx, widgetRegistration(start))
-	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(first)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, first, err)
-	}
+	fanouttest.AgeOut(t, w.ops, first)
 	b := heldBackfill(t, owner, coreOf(t), registration)
 	mailbox := mailboxOf(t, sid(0), ctx)
 

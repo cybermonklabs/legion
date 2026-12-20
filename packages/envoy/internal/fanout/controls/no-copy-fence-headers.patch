@@ -1,20 +1,20 @@
 Control no-copy-fence-headers of fanout-v-bench-fence: control records omit the copy-fence
 condition, so a paused holder's real retirement request and authority record can store.
 It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms, including its retirement row:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -513,7 +513,11 @@
- 	if err != nil {
- 		return nil, 0, fmt.Errorf("admit the record on %s: %w", subject, err)
+@@ -832,7 +832,11 @@
  	}
+ 	fence := copyFenceOf(o.cfg.Partition)
+ 	fence.Seq = o.record.CopyFenceSeq
 -	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 +	ack, err := o.h.js.Publish(ctx, subject, body)
 +	var seq uint64
 +	if ack != nil {
 +		seq = ack.Sequence
 +	}
- 	answer(admitted, err)
- 	return admitted, seq, err
- }
+ 	if errors.Is(err, bus.ErrWrongLastSequence) {
+ 		err = o.stopLocked(ErrFenceRefused, err)
+ 	}
