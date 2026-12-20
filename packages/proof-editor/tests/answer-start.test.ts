@@ -62,11 +62,15 @@ function connection() {
   const series = new AnswerSeries(page, PROVIDER);
   const ends: boolean[] = [];
   series.onEnd((kept) => ends.push(kept));
-  /** Hands the page an Update frame of what the writer types, as the provider does. */
+  /**
+   * Hands the page an Update frame of what the writer types, as the connection does: it counts the
+   * frame for the series, the provider reads it, then applies it.
+   */
   const types = (text: string): void => {
     const from = Y.encodeStateVector(page);
     writer.getText("t").insert(writer.getText("t").length, text);
     const update = Y.encodeStateAsUpdate(writer, from);
+    series.arriving(false);
     readAnswerFrame(
       series,
       frameOf(MessageType.Sync, (encoder) => {
@@ -79,6 +83,57 @@ function connection() {
   };
   const clock = (): number => Y.getState(page.store, WRITER);
   return { clock, ends, series, types };
+}
+
+/** A page's connection to a server on this host, and a close of both. */
+interface Served {
+  readonly connection: DocumentConnection;
+  close(): Promise<void>;
+}
+
+/**
+ * Opens a page's connection, each of its callbacks a no-op, to a server on this host whose sockets
+ * `websocket` serves.
+ */
+function connectTo(artifactId: string, websocket: Bun.WebSocketHandler<undefined>): Served {
+  const server = Bun.serve({
+    fetch: (request, at) =>
+      at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
+    hostname: "127.0.0.1",
+    port: 0,
+    websocket,
+  });
+  let connection: DocumentConnection;
+  try {
+    connection = createDocumentConnection({
+      artifactId,
+      callbacks: {
+        deleteCount: undefined,
+        onAdmission: () => {},
+        onDeletedSinceOpened: () => {},
+        onOutsideSchema: () => {},
+        onPending: () => {},
+        onStatus: () => {},
+        onSynced: () => {},
+        onUpdateRefused: () => {},
+        schemaCreatable: 0,
+        schemaVersion: 1,
+        writer: { document: undefined, login: undefined },
+      },
+      reconnectDelayMs: () => 0,
+      url: `ws://127.0.0.1:${server.port}`,
+    });
+  } catch (error) {
+    void server.stop(true);
+    throw error;
+  }
+  return {
+    close: async () => {
+      connection.destroy();
+      await server.stop(true);
+    },
+    connection,
+  };
 }
 
 describe("the answer-start marker", () => {
@@ -172,39 +227,14 @@ describe("the page's connection", () => {
       })
     );
     const firstFrame = Promise.withResolvers<void>();
-    let server: Bun.Server<undefined> | undefined;
-    let connection: DocumentConnection | undefined;
+    let served: Served | undefined;
     try {
-      server = Bun.serve({
-        fetch: (request, at) =>
-          at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
-        hostname: "127.0.0.1",
-        port: 0,
-        websocket: { message: () => firstFrame.resolve() },
-      });
-      connection = createDocumentConnection({
-        artifactId: "the socket's open",
-        callbacks: {
-          deleteCount: undefined,
-          onAdmission: () => {},
-          onDeletedSinceOpened: () => {},
-          onOutsideSchema: () => {},
-          onPending: () => {},
-          onStatus: () => {},
-          onSynced: () => {},
-          onUpdateRefused: () => {},
-          schemaCreatable: 0,
-          schemaVersion: 1,
-          writer: { document: undefined, login: undefined },
-        },
-        reconnectDelayMs: () => 0,
-        url: `ws://127.0.0.1:${server.port}`,
-      });
+      served = connectTo("the socket's open", { message: () => firstFrame.resolve() });
       await firstFrame.promise;
       const opened = told.filter(([name]) => name === "socketOpened");
       expect(opened).toHaveLength(1);
       const [[, series, socket]] = opened;
-      expect(series).toBe(answerSeriesOf(connection.doc));
+      expect(series).toBe(answerSeriesOf(served.connection.doc));
       expect(socket).toBeInstanceOf(WebSocket);
       expect((socket as WebSocket).readyState).toBe(WebSocket.OPEN);
       await until("the page's SyncStep1", () => told.some(([name]) => name === "syncStep1Written"));
@@ -213,8 +243,7 @@ describe("the page's connection", () => {
         ["syncStep1Written", true, true],
       ]);
     } finally {
-      connection?.destroy();
-      await server?.stop(true);
+      await served?.close();
       for (const spy of spies) spy.mockRestore();
     }
   });
@@ -243,44 +272,19 @@ describe("the page's connection", () => {
     });
     const lift = held ? undefined : spyOn(AnswerSeries.prototype, "takes").mockReturnValue(false);
     const seen: [string, string, boolean][] = [];
-    let server: Bun.Server<undefined> | undefined;
-    let connection: DocumentConnection | undefined;
+    let served: Served | undefined;
     try {
-      server = Bun.serve({
-        fetch: (request, at) =>
-          at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
-        hostname: "127.0.0.1",
-        port: 0,
-        websocket: {
-          open: (socket) => {
-            socket.send(update);
-          },
-          message: (socket, data) => {
-            if (typeof data === "string" || syncMessageOf(data) !== messageYjsSyncStep1) return;
-            if (marked) socket.send(marker());
-            socket.send(answer);
-          },
+      served = connectTo(NAME, {
+        open: (socket) => {
+          socket.send(update);
+        },
+        message: (socket, data) => {
+          if (typeof data === "string" || syncMessageOf(data) !== messageYjsSyncStep1) return;
+          if (marked) socket.send(marker());
+          socket.send(answer);
         },
       });
-      connection = createDocumentConnection({
-        artifactId: NAME,
-        callbacks: {
-          deleteCount: undefined,
-          onAdmission: () => {},
-          onDeletedSinceOpened: () => {},
-          onOutsideSchema: () => {},
-          onPending: () => {},
-          onStatus: () => {},
-          onSynced: () => {},
-          onUpdateRefused: () => {},
-          schemaCreatable: 0,
-          schemaVersion: 1,
-          writer: { document: undefined, login: undefined },
-        },
-        reconnectDelayMs: () => 0,
-        url: `ws://127.0.0.1:${server.port}`,
-      });
-      const { doc } = connection;
+      const { doc } = served.connection;
       const series = answerSeriesOf(doc);
       doc.on("afterTransaction", (transaction: Y.Transaction) => {
         if (transaction.local) return;
@@ -289,8 +293,7 @@ describe("the page's connection", () => {
       });
       await until("both texts", () => seen.length === 2);
     } finally {
-      connection?.destroy();
-      await server?.stop(true);
+      await served?.close();
       lift?.mockRestore();
     }
     return seen;

@@ -701,6 +701,7 @@ describe("a socket's join window", () => {
       series.syncStep1Written(SOCKET);
       taken.push(arrive(SOCKET, typing(writer, "b")), arrive(SOCKET, typing(writer, "c"), true));
       taken.push(arrive(SOCKET, typing(writer, "d")));
+      series.destroy();
       return { seen, taken };
     };
     expect(play(true)).toEqual({
@@ -793,30 +794,34 @@ describe("a socket's join window", () => {
     expect(await read(true, false)).toBe("a");
   });
 
-  test("applies each frame it held once where its socket closes while the frames apply, as a frame's apply can close it; a close before the SyncStep2 (a contrast) drops them all", () => {
+  test("ends before the frames it held apply, so each applies once and the next socket's window holds that socket's frames, where its socket closes while they apply and the next socket opens, as a frame's apply can close it; a close before the SyncStep2 (a contrast) drops them all", () => {
     const play = (closesFirst: boolean) => {
       const { message, page, series, writer } = connection();
       const applied: string[] = [];
+      const reconnects = () => {
+        series.socketClosed(SOCKET);
+        series.socketOpened(NEXT_SOCKET);
+      };
       const frame = (text: string, last = false) => {
         const update = typing(writer, text);
         return () => {
           applied.push(text);
           message(update, last);
-          series.socketClosed(SOCKET);
+          reconnects();
         };
       };
       series.socketOpened(SOCKET);
       series.syncStep1Written(SOCKET);
       series.takes(SOCKET, false, frame("a"));
       series.takes(SOCKET, false, frame("b"));
-      if (closesFirst) series.socketClosed(SOCKET);
+      if (closesFirst) reconnects();
       series.takes(SOCKET, true, frame("c", true));
-      series.socketClosed(SOCKET);
-      series.socketOpened(NEXT_SOCKET);
-      return { applied, text: page.getText("t").toString() };
+      const next = series.takes(NEXT_SOCKET, false, () => applied.push("the next socket's"));
+      series.destroy();
+      return { applied, next, text: page.getText("t").toString() };
     };
-    expect(play(false)).toEqual({ applied: ["a", "b", "c"], text: "abc" });
-    expect(play(true)).toEqual({ applied: [], text: "" });
+    expect(play(false)).toEqual({ applied: ["a", "b", "c"], next: true, text: "abc" });
+    expect(play(true)).toEqual({ applied: [], next: true, text: "" });
   });
 
   test(`ends its hold ${ANSWER_BOUND_MS} ms after the page's SyncStep1 where neither a marker nor a SyncStep2 came: it applies what it held in the order it came, suppressed, and applies later frames immediately, still suppressed until the answer begins or ends; with a marker before the bound (a control), nothing applies at that time`, () => {
@@ -850,7 +855,7 @@ describe("a socket's join window", () => {
     expect(play(true).seen).toEqual([["", false]]);
   });
 
-  test("applies each Update its socket brings after the bound at once, read alone, until the marker, the SyncStep2, which it reads alone too, the socket's close, the next socket's open or the page's close; then it takes none of that socket's frames", () => {
+  test("applies each Update its socket brings after the bound at once, read alone, a second one before any end as the first, until the marker, the SyncStep2, which it reads alone too, the socket's close, the next socket's open or the page's close; then it takes none of that socket's frames", () => {
     type End = (series: AnswerSeries, syncStep2: () => boolean) => void;
     const ENDS: readonly (readonly [string, End])[] = [
       ["the marker", (series) => series.marked(SOCKET)],
@@ -867,7 +872,7 @@ describe("a socket's join window", () => {
         series.socketOpened(SOCKET);
         series.syncStep1Written(SOCKET);
         jest.advanceTimersByTime(ANSWER_BOUND_MS);
-        const taken = arrive(SOCKET, typing(writer, "a"));
+        const taken = [arrive(SOCKET, typing(writer, "a")), arrive(SOCKET, typing(writer, "b"))];
         end(series, () => arrive(SOCKET, NOTHING, true));
         let applied = false;
         const afterTheEnd = series.takes(SOCKET, false, () => {
@@ -889,10 +894,14 @@ describe("a socket's join window", () => {
             name === "the SyncStep2"
               ? [
                   ["a", true],
-                  ["a", true],
+                  ["ab", true],
+                  ["ab", true],
                 ]
-              : [["a", true]],
-          taken: true,
+              : [
+                  ["a", true],
+                  ["ab", true],
+                ],
+          taken: [true, true],
         },
       ])
     );

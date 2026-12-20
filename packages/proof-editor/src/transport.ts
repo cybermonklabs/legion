@@ -133,23 +133,17 @@ export interface DocumentConnectionOptions {
 
 /**
  * Reads `frame`, which `socket` brought, for the connection's answer series, as the provider
- * applies it: a sync Update or SyncStep2 is a message of the series that runs, if one does, and a
- * SyncStep2 with none running ends the wait of a kept set; the server's answer-start marker begins
- * a series where it comes while the page's SyncStep1 on `socket` is unanswered
- * (`AnswerSeries.marked`). The server writes the marker and the answer's parts in one write, so
- * nothing comes between them; any other frame is no message of a series.
+ * applies it: the server's answer-start marker begins a series where it comes while the page's
+ * SyncStep1 on `socket` is unanswered (`AnswerSeries.marked`). The server writes the marker and the
+ * answer's parts in one write, so nothing comes between them. Each sync Update and SyncStep2 goes
+ * to the series before the provider reads it, in `createDocumentConnection`'s `DocumentProvider`.
  */
 export function readAnswerFrame(
   series: AnswerSeries | undefined,
   frame: Uint8Array,
   socket: unknown
 ): void {
-  const kind = syncMessageOf(frame);
-  if (kind === messageYjsUpdate || kind === messageYjsSyncStep2) {
-    series?.arriving(kind === messageYjsSyncStep2);
-  } else if (statelessMessageOf(frame) === DOCUMENT_ANSWER_START_MESSAGE) {
-    series?.marked(socket);
-  }
+  if (statelessMessageOf(frame) === DOCUMENT_ANSWER_START_MESSAGE) series?.marked(socket);
 }
 
 /**
@@ -308,20 +302,24 @@ export function createDocumentConnection({
     });
   };
   // The answer series takes each sync message its socket's join window holds, or reads alone after
-  // the bound (`AnswerSeries.takes`), and hands it to the provider's own apply. The provider's
-  // socket bookkeeping, which runs before this, counts each frame as it came.
+  // the bound (`AnswerSeries.takes`). The apply this hands it counts the message for the series
+  // right before the provider's own apply (`AnswerSeries.arriving`), so a frame the window held
+  // counts as it applies, not as it came. The provider's socket bookkeeping, which runs before
+  // this, counts each frame as it came.
   const DocumentProvider = class extends HocuspocusProvider {
     override onMessage(event: Parameters<HocuspocusProvider["onMessage"]>[0]): void {
       const kind =
         event.data instanceof ArrayBuffer ? syncMessageOf(new Uint8Array(event.data)) : undefined;
-      const last = kind === messageYjsSyncStep2;
-      if (
-        (kind === messageYjsUpdate || last) &&
-        series?.takes(event.target, last, () => super.onMessage(event)) === true
-      ) {
+      if (kind !== messageYjsUpdate && kind !== messageYjsSyncStep2) {
+        super.onMessage(event);
         return;
       }
-      super.onMessage(event);
+      const last = kind === messageYjsSyncStep2;
+      const apply = () => {
+        series?.arriving(last);
+        super.onMessage(event);
+      };
+      if (series?.takes(event.target, last, apply) !== true) apply();
     }
   };
   provider = new DocumentProvider({
