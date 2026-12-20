@@ -91,3 +91,50 @@ func TestAReportIsCurrentOnlyForItsOwnRunOfItsTasksStep(t *testing.T) {
 		})
 	}
 }
+
+// Option (iii) of LEGION's decision of 2026-12-19 (#10082 design row 3) on the report of the step a
+// task stands at: its worker's report is current where the task runs that step, with the run of its
+// owed start, or carried with no run and nothing owed, and not where the task waits for its agent.
+// (owe_leaves_place_table_test.go's olTwo: a at its checker step 1, b at its linter step 2.)
+func TestAReportOfItsTasksStepIsCurrentWhereThatTaskRunsIt(t *testing.T) {
+	t.Parallel()
+	withRun := with(olRefused(), func(s *State) {
+		s.Runs = append([]Run{{Task: "a", Place: 1, Role: "checker", Claim: cChecker, Entry: 3, MovedBack: true, Given: true}}, s.Runs...)
+	})
+	carried := with(olTwo(), func(s *State) {
+		s.Tasks[0].Pass = 0
+		s.Runs = s.Runs[2:]
+	})
+	for _, tc := range []struct {
+		name    string
+		start   State
+		report  Report
+		refusal string
+	}{
+		{name: "a runs its step on the run of its owed start", start: withRun,
+			report: olReport("checker-3", cChecker, "checker", "a", 3, VerdictPass, "checked", 0)},
+		{name: "a, carried with no run and nothing owed, runs its step", start: carried,
+			report: olReport("checker-0", cChecker, "checker", "a", 0, VerdictPass, "checked", 0)},
+		{name: "a waits for its agent and runs no step", start: olHeld(),
+			report: olReport("checker-1", cChecker, "checker", "a", 1, VerdictPass, "checked", 0), refusal: "HANDOFF_NOT_CURRENT_PHASE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next, effects := Step(tc.start, NewReport(200, tc.report))
+			refusal := ""
+			for _, e := range effects {
+				if e.Kind == EffectRefuse {
+					refusal = e.Refuse.Code
+				}
+			}
+			if refusal != tc.refusal {
+				t.Fatalf("the report was refused %q, want %q (effects %v)", refusal, tc.refusal, effectKindsOf(effects))
+			}
+			a := next.Tasks[0]
+			if moved := a.At != tc.start.Tasks[0].At; moved != (tc.refusal == "") {
+				t.Errorf("a stands at %d after the report (from %d); want it moved on exactly where its own worker's report is taken",
+					a.At, tc.start.Tasks[0].At)
+			}
+		})
+	}
+}

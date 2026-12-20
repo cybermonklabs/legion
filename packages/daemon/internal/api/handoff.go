@@ -1599,9 +1599,11 @@ func completionPhase(at phase.Phase, role claim.Role) phase.Phase {
 // runLeftLine says the claim's run (RunOfClaim) is of a step a plan version took off its task's
 // line for role: a step place whose plan step is gone or is another role's, or a merge of a task
 // that no longer merges. The workflow core reads such a run at place 0 (corerun/workflowcore's
-// runOf). A run of a task with no plan rows, of a retro, or of a step still role's, has not.
+// runOf). A run of a task with no plan rows, of a retro, or of a step still role's, has not, and
+// neither has the architect's: the core answers every architect completion as the owner's sign-off
+// (ACCEPTANCE_IS_SIGN_OFF) before it reads a run, and the acceptance step it runs names the owner.
 func (p completionPosition) runLeftLine(role claim.Role) bool {
-	if !p.ran || p.task == "" || p.plan == nil {
+	if !p.ran || p.task == "" || p.plan == nil || role == claim.RoleArchitect {
 		return false
 	}
 	switch p.run.Ref.Kind() {

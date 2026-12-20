@@ -174,10 +174,6 @@ func olCases() []olCase {
 		w := with(s, func(w *State) { w.LastEffect++ })
 		return &w
 	}
-	bTaken := func(id core.EffectID) []Effect {
-		return []Effect{finished(id, "b", 2, "linter", StepPhase, "checked again", VerdictPass),
-			stepEnd(id+1, StepRecord{Task: "b", Place: 2, Role: "linter", Claim: olChecker2, Entry: 2, Result: ResultPassed, Commit: "h2"})}
-	}
 	withRun := with(olRefused(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: "checker", Claim: cChecker, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2], s.Runs[3]}
 	})
@@ -288,21 +284,24 @@ func olCases() []olCase {
 			whole:   refusedSpent(olHeld()),
 		},
 		{
-			// a's owed start ran: it runs its step, so the checker is current at step, as today.
-			name:    "(iii) control: a task with its run makes its role current",
+			// INFRA-6532 D1 (2026-12-20): checker-2's late report of b's checker step 1 is not current for
+			// b's linter step 2, which b stands at, though a runs the checker at step with its run: a
+			// report is current only as the report of the step its task stands at. (Before it, runsAt's
+			// issue-wide read made it current and it passed b's linter step.) The positive controls of
+			// option (iii) are TestAReportOfItsTasksStepIsCurrentWhereThatTaskRunsIt's.
+			name:    "(iii) a late report of b's earlier step is not current for b's step though a runs the checker with its run",
 			start:   withRun,
 			report:  lateChecker2,
-			effects: bTaken(2),
-			owed:    []Owed{olOwed(1, cChecker, "checker", 1, 3)},
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
+			whole:   refusedSpent(withRun),
 		},
 		{
-			// a, carried with no run and nothing owed, still runs its step.
-			name:    "(iii) control: a carried task with no run and nothing owed makes its role current",
+			// The same where a, carried with no run and nothing owed, runs its step.
+			name:    "(iii) a late report of b's earlier step is not current for b's step though a carried task runs the checker",
 			start:   carried,
 			report:  lateChecker2,
-			effects: bTaken(1),
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
+			whole:   refusedSpent(carried),
 		},
 		{
 			// Rule 8a: the report's entry is above the run's, and the only task at the checker's step

@@ -359,10 +359,16 @@ theorem refutes_b : ¬ ValidReportAdvances countsRefused := by
 def running : State :=
   pair [runOf "a" 1 "checker" "c" 2, runOf "b" 1 "checker" "c2" 1, runOf "b" 2 "x" "xc" 1] [owedA]
 
-/-- Control: where `a` runs its step, `b`'s report is current as before the decision, and `countsRefused` is the copy. -/
+/-- `a`'s checker claim reports `a`'s step, of its run of entry 2. -/
+def aReport : Report := { bReport with key := "checker-a-2", claim := "c", task := "a", entry := 2 }
+
+/-- Control: where `a` runs its step, the report of `a`'s step is current as before the decision, and `countsRefused` is
+the copy. (`b`'s report is current for no step of `b` since INFRA-6532 D1, 2026-12-20: a report is current only as the
+report of the step its task stands at, and `b` stands at `x`; `reportWith` keeps the currency rule as the decision of
+2026-12-19 left it, so the plants still count `b`'s report as `x`'s where a refused start runs the checker.) -/
 theorem control_current_b :
-    (Workflow.step running (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
-    countsRefused running (NewReport 200 bReport) = Workflow.step running (NewReport 200 bReport) := by
+    (Workflow.step running (NewReport 200 aReport)).2.any (·.kind == EffectEndStep) = true ∧
+    countsRefused running (NewReport 200 aReport) = Workflow.step running (NewReport 200 aReport) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.OweLeavesPlace.fires_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
