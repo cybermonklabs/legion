@@ -1,8 +1,9 @@
 kind: Fixed
 body: >-
-    When a returned implementation waits for an agent held by a running attester of that input,
-    the daemon ends the attester's stale run and queues its join for after the input passes again.
-    Attesters that do not hold the needed agent continue their runs.
+    An issue no longer stalls when its reviewer sends an input back to implementation while a tester
+    or reviewer of that input holds the agent the input's repair needs: the settle ends that stale run
+    and queues its join, which waits until the input passes again, so the input starts at once.
+    A tester or reviewer on another agent, or of another input, keeps its run.
 time: 2026-12-20T18:57:15Z
 custom:
     Issue: INFRA-6532
