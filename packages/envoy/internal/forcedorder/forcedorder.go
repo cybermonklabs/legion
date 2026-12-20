@@ -53,13 +53,20 @@ type Servers struct {
 	Hooks *testnats.Hooks
 }
 
-// Start starts topo's servers, with the hooks armed.
+// Start starts topo's servers, with the hooks armed. On a server whose new cluster's first meta
+// leader needs every member's vote (electsOnEveryVote), a cluster's members keep their stores in
+// memory (testnats.StartClusterOnMemoryFilesystem), so a node's slow disk cannot split that
+// election past the rows' deadline. A lone server, and a cluster of any other version, keeps its
+// stores on disk.
 func Start(t *testing.T, topo Topology) *Servers {
 	t.Helper()
 	s := &Servers{Topology: topo}
 	if topo.Members == 1 {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
+	} else if electsOnEveryVote[natsserver.VERSION] {
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
+		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	} else {
 		s.Cluster = testnats.StartCluster(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
@@ -67,6 +74,12 @@ func Start(t *testing.T, topo Topology) *Servers {
 	s.Hooks = testnats.Hook(t)
 	return s
 }
+
+// electsOnEveryVote are the hooked nats-server versions whose new cluster's JetStream meta group
+// elects its first leader only on every member's vote in one term: v2.15.4, which starts that group
+// as a recovering one (testnats.StartClusterOnMemoryFilesystem says why that waits on the disk).
+// v2.10.29 elects on a quorum's votes (server/raft.go:3038-3045).
+var electsOnEveryVote = map[string]bool{"2.15.4": true}
 
 // clampsStartToReplicaLast are the hooked nats-server versions whose replicas clamp a consumer's
 // start sequence past their own last stream sequence to that sequence plus one: v2.10.29's
