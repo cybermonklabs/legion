@@ -179,8 +179,8 @@ theorem mootAgentWaits_withdraws (q : Stepping) (of : AgentWaiter → Bool) (by_
   · exact ⟨ws, L, m, hs, he, hw⟩
   · split
     · refine ⟨_, L, m, ?_, he, hsub⟩
-      simp only [ForInStep.run, removeAgentWait]
-      rw [hs]
+      simp only [ForInStep.run, removeAgentWait, hs]
+      try rfl
     · refine ⟨_, _, _, ?_, ?_, hsub⟩
       · simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit]
         rw [hs]
@@ -219,6 +219,32 @@ theorem waitMember_reloads (kept : List Effect) (st : Stepping) (t : Task) (plac
     rw [hg]
     simp
 
+/-- `invalidAgentWait` reads of the state its generation, its tasks and its own architect alone, so a state that agrees
+on those, whatever its queue, answers it the same. -/
+theorem invalidAgentWait_fields {s s' : State} (h1 : s.generation = s'.generation) (h2 : s.tasks = s'.tasks)
+    (h3 : s.ownArchitect = s'.ownArchitect) (w : AgentWaiter) : invalidAgentWait s w = invalidAgentWait s' w := by
+  unfold invalidAgentWait claimOf
+  rw [h1, h2, h3]
+
+/-- A wait of a member is valid where its task, found by the wait's task, stands at a group with the wait's place an
+active member (`memberStanding`), runs, and works that place with the wait's role and claim, and the wait names its
+agents and its start as that step does. -/
+theorem memberWait_valid (s : State) (w : AgentWaiter) (step : LineStep) {j : Nat}
+    (hgen : w.generation = s.generation) (hti : taskIndex s.tasks w.task = (j, true))
+    (hstand : memberStanding (s.tasks.getD j default) w.place = true)
+    (hrun : (s.tasks.getD j default).state = TaskRunning)
+    (hstep : stepAt (s.tasks.getD j default) w.place = (step, true)) (hrole : step.role = w.role)
+    (hclaim : claimOf s (s.tasks.getD j default) w.place = w.claim)
+    (hagent : w.agent = (agentOfStep step w.claim).planned) (hca : w.claimAgent = (agentOfStep step w.claim).claim)
+    (hst : w.start.task = w.task) (hsp : w.start.place = w.place) (hsr : w.start.role = w.role)
+    (hsc : w.start.claim = w.claim) (hsph : w.start.phase = step.phase) :
+    invalidAgentWait s w = "" := by
+  unfold invalidAgentWait
+  simp only [hgen, hti, hstand, hrun, hstep, hrole, hclaim, hagent, hca, hst, hsp, hsr, hsc, hsph, bne_self_eq_false,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, Bool.or_self,
+    Bool.false_eq_true, ↓reduceIte, ite_self, Id.run_pure, Id.run_bind]
+  try rfl
+
 /-- Rule 1, the wait's validity: where `t` is found running at a group of more than one step, waiting for nothing, with
 `place` an active member of that group whose step and claim the start names, the wait `waitMember` opens is valid in
 the state it leaves with any queue, so in the one the loader rebuilds. -/
@@ -237,14 +263,14 @@ theorem waitMember_valid (st : Stepping) (t : Task) (place : Int64) (step : Line
   have hq1 : (mootAgentMember st t.id place Core.EntrySuperseded).s.tasks = st.s.tasks := by rw [hs]
   have hq2 : (mootAgentMember st t.id place Core.EntrySuperseded).s.generation = st.s.generation := by rw [hs]
   have hq3 : (mootAgentMember st t.id place Core.EntrySuperseded).s.ownArchitect = st.s.ownArchitect := by rw [hs]
-  have hc : claimOf (waitMember st t place step start since).s (st.s.tasks.getD j default) place = start.claim := by
-    rw [← hclaim]
-    unfold claimOf
-    rw [ho, hq3]
   have hstand : memberStanding (st.s.tasks.getD j default) place = true := by
-    simp [memberStanding, hrun, hwait, hgrp, hmem]
-  unfold invalidAgentWait
-  simp [waiterOfAwait, memberAwait, ht, hg, hq1, hq2, hti, hstand, hrun, hstep, hc]
+    simp only [memberStanding, hrun, hwait, hgrp, hmem, beq_self_eq_true, Bool.true_or, Bool.true_and, Bool.and_true,
+      Bool.and_self]
+  rw [invalidAgentWait_fields (s := { (waitMember st t place step start since).s with agentWaiters := ws })
+    (s' := st.s) (hg.trans hq2) (ht.trans hq1) (ho.trans hq3)]
+  exact memberWait_valid st.s _ step (hgen := hq2) (hti := hti) (hstand := hstand) (hrun := hrun) (hstep := hstep)
+    (hrole := rfl) (hclaim := hclaim) (hagent := rfl) (hca := rfl) (hst := rfl) (hsp := rfl) (hsr := rfl)
+    (hsc := rfl) (hsph := rfl)
 
 /-! ## 2. One return, to the earliest step the reports name -/
 
@@ -264,7 +290,7 @@ active member's report the group took, and no report is on its way. -/
 structure Decided (st : Stepping) (ti : Nat) : Prop where
   running : (st.s.tasks.getD ti default).state = TaskRunning
   free : (st.s.tasks.getD ti default).wait = ""
-  grouped : grouped (st.s.tasks.getD ti default) = true
+  inGroup : Workflow.grouped (st.s.tasks.getD ti default) = true
   taken : ∀ p ∈ groupOf (st.s.tasks.getD ti default), tookReport (st.s.tasks.getD ti default) p = true
   arrived : ∀ m ∈ reportsAt st ti, m.onItsWay = false
 
@@ -274,13 +300,15 @@ theorem Decided.bools {st : Stepping} {ti : Nat} (h : Decided st ti) :
     (groupOf (st.s.tasks.getD ti default)).any (fun p => !tookReport (st.s.tasks.getD ti default) p) = false ∧
     ((groupOf (st.s.tasks.getD ti default)).map (readMember st (st.s.tasks.getD ti default))).any (·.onItsWay) =
       false := by
-  refine ⟨by simp [h.running, h.free, h.grouped], ?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [h.running, h.free, h.inGroup, bne_self_eq_false, Bool.not_true, Bool.or_self, Bool.or_false,
+      Bool.false_or]
   · rw [List.any_eq_false]
     intro p hp
-    simp [h.taken p hp]
+    simp only [h.taken p hp, Bool.not_true, Bool.false_eq_true, not_false_eq_true]
   · rw [List.any_eq_false]
     intro m hm
-    simp [h.arrived m hm]
+    simp only [h.arrived m hm, Bool.false_eq_true, not_false_eq_true]
 
 /-- Rule 2, a stale report: the decided group's settle is the rerun of its stale members (`rerunMembers`). -/
 theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti ≠ []) :
@@ -292,17 +320,16 @@ theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : s
     | cons _ _ => rfl
   simp only [staleAt, reportsAt, headAt] at c4 ⊢
   unfold settleGroup
-  simp only [Id.run, c1, c2, c3, c4, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true,
-    eq_self_iff_true, if_true, if_false]
+  simp only [Id.run, c1, c2, c3, c4, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true]
   try rfl
 
 /-- The rerun is each rerun member's entry again on the group's head, from the task the group writes for them
 (`rerunTask`). -/
 theorem rerunMembers_eq (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) :
     ∃ reason again, rerunMembers st ti reports stale head =
-      rerunEach { st with s.tasks := putTask st.s.tasks ti
-          (rerunTask (st.s.tasks.getD ti default) (rerunsOf reports stale reason again) (stale.any namesReturn)) }
-        ti (rerunsOf reports stale reason again) :=
+      let reruns := rerunsOf reports stale reason again
+      let t := rerunTask (st.s.tasks.getD ti default) reruns (stale.any namesReturn)
+      rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti reruns :=
   ⟨_, _, rfl⟩
 
 /-- Rule 2, the members that run again: where a stale member failed as no reviewer, every member that failed as no
@@ -343,11 +370,11 @@ theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : 
   obtain ⟨c1, c2, c3⟩ := h.bools
   have c4 : (staleAt st ti).isEmpty = true := by rw [hs]; rfl
   have c5 : (unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) != 0) = false := by
-    simp [he]
+    rw [he]
+    decide
   simp only [staleAt, reportsAt, headAt] at c4 c5 hf ⊢
   unfold settleGroup
-  simp only [Id.run, c1, c2, c3, c4, c5, hf, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true,
-    eq_self_iff_true, if_true, if_false]
+  simp only [Id.run, c1, c2, c3, c4, c5, hf, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true]
   try rfl
 
 /-- Rule 2, the return: where the attestation gate holds nothing, the group's return is one return of the task, to
@@ -364,7 +391,7 @@ theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport
           ti target (carriedReport (carriedOf reports true)) (rejectionOf reports) ended.2.1 ended.2.2 with
         carry := [] } := by
   unfold returnGroup
-  simp only [h, Bool.false_eq_true, ↓reduceIte, if_false]
+  simp only [h, Bool.false_eq_true, ↓reduceIte]
   try rfl
 
 /-- The step a failed member `m` names for the group's return: the step the group keeps for a member that is no
@@ -440,7 +467,7 @@ theorem targetStep_bounds (t : Task) {fallback : Int64} (hfb : 0 < fallback) (ac
         have hne : acc.toInt ≠ 0 := fun h => ha (Int64.toInt_inj.mp (by rw [h, Int64.toInt_zero]))
         exact ⟨h0, fun _ => Int.le_refl _, fun _ => ⟨by omega, hle⟩, Or.inl rfl⟩
   · rw [targetStep_passed hp]
-    exact ⟨h0, fun _ => Int.le_refl _, fun h => absurd h Bool.true_ne_false, Or.inl rfl⟩
+    exact ⟨h0, fun _ => Int.le_refl _, fun h => absurd h (by decide), Or.inl rfl⟩
 
 /-- `groupReturnTarget`'s fold from a start at or above 0: it ends at or above 0, at no step after a start that is not 0
 nor after any step a failed member names; it ends at its start or at a step a failed member names; and above 0 where
@@ -488,9 +515,9 @@ theorem targetFold (t : Task) {fallback : Int64} (hfb : 0 < fallback) :
         · left
           rcases s3 with s3 | ⟨hf', _⟩
           · rw [s3]; exact hc
-          · rw [hp] at hf'; exact absurd hf' Bool.true_ne_false
+          · rw [hp] at hf'; exact absurd hf' (by decide)
         · rcases List.mem_cons.mp hm' with he | hm'
-          · rw [he, hp] at hf'; exact absurd hf' Bool.true_ne_false
+          · rw [he, hp] at hf'; exact absurd hf' (by decide)
           · exact Or.inr ⟨m', hm', hf'⟩
 
 theorem zero_toInt_le : 0 ≤ (0 : Int64).toInt := by
