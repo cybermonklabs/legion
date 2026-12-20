@@ -3122,6 +3122,28 @@ func TestLean_Witnesses_UnstoodSamePhase_samePhase_stalls(t *testing.T) {
 	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls")
 }
 
+var witnessesUnstoodPullRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.UnstoodPullRow",
+	"Workflow.Witnesses.UnstoodPullRow.atCommit_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.closed_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.mergedElsewhere_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.ownRow_control")
+
+func TestLean_Witnesses_UnstoodPullRow_atCommit_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.atCommit_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_closed_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.closed_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_mergedElsewhere_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.mergedElsewhere_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_ownRow_control(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.ownRow_control")
+}
+
 var faultsUnstoodWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.UnstoodWaits",
 	"Workflow.Faults.UnstoodWaits.rule",
 	"Workflow.Faults.UnstoodWaits.controls",

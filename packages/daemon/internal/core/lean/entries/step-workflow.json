@@ -8411,6 +8411,26 @@
       "test": "TestLean_Witnesses_UnstoodSamePhase_samePhase_stalls"
     },
     {
+      "name": "Workflow.Witnesses.UnstoodPullRow.atCommit_reaches",
+      "module": "Cores.Workflow.Witnesses.UnstoodPullRow",
+      "test": "TestLean_Witnesses_UnstoodPullRow_atCommit_reaches"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodPullRow.closed_reaches",
+      "module": "Cores.Workflow.Witnesses.UnstoodPullRow",
+      "test": "TestLean_Witnesses_UnstoodPullRow_closed_reaches"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodPullRow.mergedElsewhere_reaches",
+      "module": "Cores.Workflow.Witnesses.UnstoodPullRow",
+      "test": "TestLean_Witnesses_UnstoodPullRow_mergedElsewhere_reaches"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodPullRow.ownRow_control",
+      "module": "Cores.Workflow.Witnesses.UnstoodPullRow",
+      "test": "TestLean_Witnesses_UnstoodPullRow_ownRow_control"
+    },
+    {
       "name": "Workflow.Faults.UnstoodWaits.rule",
       "module": "Cores.Workflow.Faults.UnstoodWaits",
       "test": "TestLean_Faults_UnstoodWaits_rule"
