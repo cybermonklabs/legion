@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestSavingAPathologicalBodyIsBounded holds the two defects that made saving a pathological body
-// quadratic to the work each one does, which a busy machine cannot move.
+// TestSavingAPathologicalBodyDoesNoQuadraticWork holds the two defects that made saving a
+// pathological body quadratic to the work each one does, which a busy machine cannot move.
 //
 // Postgres's text-search parser rescans a whitespace-free run from every point where letters or
 // digits meet an underscore, so a run of `a_` cost time quadratic in its length. search_text
@@ -89,16 +89,6 @@ import (
 // the `)_` document, a save that costs more CPU inside Postgres without making another call or
 // handing the parser another text, more characters or a longer run.
 //
-// Beside those counts, "counted saves" holds every save of main's ladders to main's growth bound on
-// the instructions it executes, which a loaded machine does not move (countedSaves), and each save
-// of a document there to at least one call the child-edit recorder reads. On the documents of `a_`
-// and `a_b*` and the comment, whose work main's wall clock read inside Postgres too, a save's
-// instructions are this process's and those of the server's client backends over the same window
-// (serverInstructions), and on every ladder a save whose server work passes its stop is cancelled
-// and fails by name, inside the counted part's deadline. Only a server under the counter keeps
-// those counts, on aarch64; on x86_64, where qemu-x86_64 7.2 kills Postgres's backends at commit,
-// every counted leaf fails, naming the server's instructions not known on this machine.
-//
 // Settlement is held off, so no settlement writes a document while a save is read; the test
 // server's shutdown settles each document still loaded, after every count is read. The first
 // save's related-item check starts a refresh of the project's term statistics on the recorded pool
@@ -106,14 +96,14 @@ import (
 // which hands the parser nothing; a refresh that called a recorded function during a save would
 // change that save's count and fail it. The database, its recorder and the server are this test's
 // own, and it holds no bound on time.
-func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
+func TestSavingAPathologicalBodyDoesNoQuadraticWork(t *testing.T) {
 	// Not parallel: it writes through another package's test hook (pmdoc.RecordChildEditsForTest),
 	// which docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md
 	// keeps out of the parallel tests, though its recorder takes only this test's own documents.
 	database := storetest.Open(t)
 	assertParserReachedByBareName(t, database)
 	recorded, parsed := recordPathologicalParserInput(t, database)
-	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
 	issue := createArtifactIssue(t, handler)
 	// save runs one save and holds what it handed the parser (parserInput) against the text it
 	// saved, read back from the row the save's 201 answer names (savedRow).
@@ -244,43 +234,53 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			}
 		}
 	})
-	// The growth bound on the instructions of every save of main's ladders (countedSaves). The
-	// counter's variables come from the counted part's tool, so where they are set this subtest must
-	// run: a -test.run that no longer names it would pass the part with nothing counted.
-	counted := false
-	t.Run("counted saves", func(t *testing.T) {
-		counted = true
-		switch {
-		case raceEnabled:
-			t.Logf("a race build's instrumentation would be counted, so this run saves main's ladders natively and checks each answer alone: " +
-				"their growth bound is checked under the counter by the race-off part api_pathological_counted_test")
-			countedSaves(t, handler, issue, nil, nil)
-		case !insncounttest.Child():
-			stop := stopServerWork(t, database.Pool)
-			insncounttest.Run(t, anchoredTestName(t))
-			stop()
-		default:
-			// A window counts every thread, so no background work may run in one: the mention
-			// sender's claim refreshes run on the held clock the server was given, the compaction
-			// queue's worker waits under a pause it has acknowledged, and the project's
-			// term-statistics refresh, which the related-item check starts on a goroutine of its own
-			// when it finds the project without them, runs to its end before the first window.
-			resume, err := deps.Docs.(*docs.Service).PauseCompactionForTest(testwait.Context(t))
-			if err != nil {
-				t.Fatalf("pause the compaction queue until its worker waits: %v", err)
-			}
-			defer resume()
-			if refreshed := testwait.Receive(t, "the refresh of the project's term statistics to end", served.ensureSearchTermStats(issue.Project)); refreshed.Err != nil {
-				t.Fatalf("refresh the project's term statistics: %v", refreshed.Err)
-			}
-			countedSaves(t, handler, issue, func(save func()) uint64 { return insncounttest.Count(t, save).All },
-				func(t *testing.T, count func(save func()) uint64) func(save func(), stop uint64) (process, server uint64) {
-					return serverInstructions(t, database.Pool, count)
-				})
+}
+
+// TestSavingAPathologicalBodyIsBounded holds every save of main's ladders to main's growth bound on
+// the instructions it executes, which a loaded machine does not move (countedSaves), and each save
+// of a document there to at least one call the child-edit recorder reads. On the documents of `a_`
+// and `a_b*` and the comment, whose work main's wall clock read inside Postgres too, a save's
+// instructions are this process's and those of the server's client backends over the same window
+// (serverInstructions), and on every ladder a save whose server work passes its stop is cancelled
+// and fails by name, inside the counted part's deadline. Only a server under the counter keeps
+// those counts, on aarch64; on x86_64, where qemu-x86_64 7.2 kills Postgres's backends at commit,
+// every counted leaf fails, naming the server's instructions not known on this machine.
+func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
+	// Not parallel: it writes through another package's test hook (pmdoc.RecordChildEditsForTest).
+	// The setup is TestSavingAPathologicalBodyDoesNoQuadraticWork's, the parser's recorder in the
+	// search_path among it, so each save does the server work that test's saves do.
+	database := storetest.Open(t)
+	assertParserReachedByBareName(t, database)
+	recorded, _ := recordPathologicalParserInput(t, database)
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
+	issue := createArtifactIssue(t, handler)
+	switch {
+	case raceEnabled:
+		t.Logf("a race build's instrumentation would be counted, so this run saves main's ladders natively and checks each answer alone: " +
+			"their growth bound is checked under the counter by the race-off part api_pathological_counted_test")
+		countedSaves(t, handler, issue, nil, nil)
+	case !insncounttest.Child():
+		stop := stopServerWork(t, database.Pool)
+		insncounttest.Run(t, anchoredTestName(t))
+		stop()
+	default:
+		// A window counts every thread, so no background work may run in one: the mention
+		// sender's claim refreshes run on the held clock the server was given, the compaction
+		// queue's worker waits under a pause it has acknowledged, and the project's
+		// term-statistics refresh, which the related-item check starts on a goroutine of its own
+		// when it finds the project without them, runs to its end before the first window.
+		resume, err := deps.Docs.(*docs.Service).PauseCompactionForTest(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("pause the compaction queue until its worker waits: %v", err)
 		}
-	})
-	if !counted && !raceEnabled && os.Getenv(insncounttest.QEMUVariable) != "" {
-		t.Fatalf("%s names the counter and no counted save ran: the test run names a subtest this test does not have", insncounttest.QEMUVariable)
+		defer resume()
+		if refreshed := testwait.Receive(t, "the refresh of the project's term statistics to end", served.ensureSearchTermStats(issue.Project)); refreshed.Err != nil {
+			t.Fatalf("refresh the project's term statistics: %v", refreshed.Err)
+		}
+		countedSaves(t, handler, issue, func(save func()) uint64 { return insncounttest.Count(t, save).All },
+			func(t *testing.T, count func(save func()) uint64) func(save func(), stop uint64) (process, server uint64) {
+				return serverInstructions(t, database.Pool, count)
+			})
 	}
 }
 

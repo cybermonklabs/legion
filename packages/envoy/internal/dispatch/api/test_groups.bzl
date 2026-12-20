@@ -954,6 +954,7 @@ GROUPS = [
         "TestRepositoryScopedAfterMergeRequiresItsSourceMerge",
         "TestRepositoryScopedOwnBranchPreservesReadFailures",
         "TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck",
+        "TestSavingAPathologicalBodyDoesNoQuadraticWork",
         "TestSavingAPathologicalBodyIsBounded",
         "TestSearchAnswersMainsRowsOrderTotalAndReachable",
         "TestSearchFindsWhatAQuerysOperatorsAdmit",

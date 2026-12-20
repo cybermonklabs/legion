@@ -2476,23 +2476,23 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The growth bound of TestSavingAPathologicalBodyIsBounded's counted saves, on the instructions
-# each save executes under the counter (internal/insncounttest), which the test fails without. It
-# is race-off on every CPU: a race build's instrumentation would be counted, and on arm64 its
-# ThreadSanitizer refuses qemu-aarch64's 39-bit address space at start. api_test's race-on parts
-# run the same saves natively and check their answers alone. The test fails where the tool's
-# variables are set and the -test.run below selects no counted save, so a renamed subtest cannot
-# pass this part with nothing counted. Its server is postgres_counted's, which on aarch64 runs under
-# the counter and keeps each server process's instructions: the document leaves of `a_` and `a_b*`
-# and the comment leaf add them to each save's, and every leaf stops a save whose server work passes
-# its bound. On x86_64 it keeps none, and every counted leaf fails.
+# The growth bound of TestSavingAPathologicalBodyIsBounded, on the instructions each save executes
+# under the counter (internal/insncounttest), which the test fails without. It is race-off on every
+# CPU: a race build's instrumentation would be counted, and on arm64 its ThreadSanitizer refuses
+# qemu-aarch64's 39-bit address space at start. api_test's race-on parts run the same saves
+# natively and check their answers alone. The list names a top-level test, so the Go name lists
+# (.github/scripts/go_name_lists.py) fail a rename that would leave this part counting nothing.
+# Its server is postgres_counted's, which on aarch64 runs under the counter and keeps each server
+# process's instructions: the document leaves of `a_` and `a_b*` and the comment leaf add them to
+# each save's, and every leaf stops a save whose server work passes its bound. On x86_64 it keeps
+# none, and every counted leaf fails.
 # keep
 go_test_part(
     name = "api_pathological_counted_test",
     of = "api_test",
     args = [
         "-test.run",
-        "^TestSavingAPathologicalBodyIsBounded$$/^counted_saves$$",
+        anchored(["TestSavingAPathologicalBodyIsBounded"]),
     ],
     deadline = 900,
     race = "off",
