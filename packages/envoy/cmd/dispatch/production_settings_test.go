@@ -123,13 +123,7 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 		}
 	}
 
-	_, pem := githubtest.Key(t)
-	supplied := map[string]string{
-		"DISPATCH_APP_PEM_B64":             pem,
-		"DISPATCH_CANCEL_APP_PEM_B64":      pem,
-		"DISPATCH_GITHUB_API_BASE":         "http://127.0.0.1:9",
-		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
-	}
+	supplied := suppliedValues(t)
 	for _, row := range []struct {
 		name  string
 		files []settingsFile
@@ -163,6 +157,58 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 				t.Errorf("the approval check read from %s is %q, want %q", row.name, got, want)
 			}
 		})
+	}
+}
+
+// suppliedValues is each setting a test that boots with productionGitHubLoopsFile supplies
+// (testSuppliedSettings): a throwaway App key for both Apps, a GitHub API base nothing listens on,
+// and a merge window worker URL.
+func suppliedValues(t *testing.T) map[string]string {
+	t.Helper()
+	_, pem := githubtest.Key(t)
+	return map[string]string{
+		"DISPATCH_APP_PEM_B64":             pem,
+		"DISPATCH_CANCEL_APP_PEM_B64":      pem,
+		"DISPATCH_GITHUB_API_BASE":         "http://127.0.0.1:9",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+	}
+}
+
+// The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
+// production's settings with INFRA-4843's approval check build them: a `Legion verification` run of
+// App 5341240, the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID names, is left out, and one of App
+// 5341305, Dispatch's own App (DISPATCH_APP_ID, which posts the merge window's runs), is not;
+// legion-verdict is left out by DISPATCH_VERDICT_APP_ID's App. Mutant: the verification entry keyed
+// on DISPATCH_APP_ID (the 5341240 run counts; fails).
+func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testing.T) {
+	t.Parallel()
+	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))
+	for name, value := range suppliedValues(t) {
+		values[name] = value
+	}
+	boot, err := resolveBootConfig(bootEnvironment(values))
+	if err != nil {
+		t.Fatalf("the server refuses production with the approval check: %v", err)
+	}
+	checks := dispatchChecks(boot)
+	verdictApp, err := strconv.ParseInt(values["DISPATCH_VERDICT_APP_ID"], 10, 64)
+	if err != nil {
+		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q: %v", values["DISPATCH_VERDICT_APP_ID"], err)
+	}
+	for _, row := range []struct {
+		name  string
+		app   int64
+		holds bool
+	}{
+		{"Legion verification", 5341240, true},
+		{"Legion verification", 5341305, false},
+		{"legion-verdict", verdictApp, true},
+		{"merge-window", 5341305, true},
+		{"ci-ok", 15368, false},
+	} {
+		if got := checks.Holds(row.name, row.app); got != row.holds {
+			t.Errorf("Dispatch's own checks %+v hold a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
+		}
 	}
 }
 

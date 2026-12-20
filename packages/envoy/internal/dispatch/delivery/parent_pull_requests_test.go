@@ -260,11 +260,12 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 }
 
 // The fork's CI record of a commit that heads a parent's pull request is keyed by the fork, the
-// commit's repository, and the pull request's number, as GitHub's runs of the fork's commit name
-// it, while Dispatch keeps the pull request under the parent (read_via the fork). So a write of the
-// record (the CI record watch's) and the listener's settlement of it mark the issue that holds the
-// parent's pull request read through the record's repository, as they marked it while the row was
-// keyed under the fork; a record of another number marks nothing.
+// commit's repository, as GitHub's runs of the fork's commit name it, while Dispatch keeps the pull
+// request under the parent (read_via the fork). So a change of the record at the commit
+// (check_states_owe_commit, which the CI-lane intake calls) and the listener's settlement of the
+// pull request mark the issue that holds the parent's pull request read through the record's
+// repository; a record of another repository or commit, and a settlement of another number, mark
+// nothing.
 //
 // Mutant: either statement marks by the record's repository alone (no mark).
 func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
@@ -294,8 +295,9 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 		}
 		return count
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true); got != 1 {
-		t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
+	const oweCommit = `select check_states_owe_commit($1, $2)`
+	if got := marks(oweCommit, forkRepo, sha); got != 1 {
+		t.Errorf("a change of the fork's record at %s marked %s %d times, want once", sha, issue, got)
 	}
 	if got := marks(settledPullRequestOwed, forkRepo, 70); got != 1 {
 		t.Errorf("the settlement of the fork's #70 marked %s %d times, want once", issue, got)
@@ -306,8 +308,11 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
 		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false); got != 0 {
-		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+	if got := marks(oweCommit, "other/fork", sha); got != 0 {
+		t.Errorf("a change of other/fork's record at %s marked %s %d times, want none: the row is read through %s", sha, issue, got, forkRepo)
+	}
+	if got := marks(oweCommit, forkRepo, "7171717171717171717171717171717171717171"); got != 0 {
+		t.Errorf("a change of the fork's record at another commit marked %s %d times, want none", issue, got)
 	}
 }
 
