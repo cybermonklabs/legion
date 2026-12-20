@@ -65,9 +65,9 @@ func TestACIPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 			if row.wantBytes != 0 && len(raw) != row.wantBytes {
 				t.Fatalf("CIBody is %d bytes, want %d", len(raw), row.wantBytes)
 			}
-			var decoded map[string]any
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatalf("CIBody is no JSON object: %v", err)
+			decoded, err := contracts.DecodeGithubEvent(row.event, raw)
+			if err != nil {
+				t.Fatalf("the receiver refuses CIBody: %v", err)
 			}
 			messages, err := row.publish.Messages()
 			if err != nil {
