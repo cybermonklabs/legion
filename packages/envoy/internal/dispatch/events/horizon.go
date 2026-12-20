@@ -580,6 +580,16 @@ func (h *Horizon) ProvenEvent() (int64, time.Time) {
 	return h.safe, h.safeAt
 }
 
+// Newest returns the highest event id this generation's observations have seen committed, 0 before
+// the first observation and after a Reset. It is the head the live readers chase: a reader standing
+// at or below Proven lags the head by Newest minus its cursor, of which Newest minus the safe
+// horizon is the part the horizon itself holds back.
+func (h *Horizon) Newest() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.newest
+}
+
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
@@ -845,8 +855,8 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var safe, toPersist int64
 	var toPersistAt time.Time
 	var generation uint64
-	// lagMs and newestLag are set when this observation logs the lag (see below); -1 means it does
-	// not, so the log call runs outside the lock only when a line is due.
+	// lagMs and the three ids below are set when this observation logs the lag (see below); a lagMs
+	// of -1 means it does not, so the log call runs outside the lock only when a line is due.
 	lagMs, lagIDs, lagNewest, lagSafe := int64(-1), int64(0), int64(0), int64(0)
 	if err == nil && current {
 		observation.number, observation.at = flight.number, h.clock.Now()
