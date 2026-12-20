@@ -1090,6 +1090,7 @@ go_test(
         "ask_turn_test.go",
         "ask_wording_test.go",
         "asks_test.go",
+        "attestations_test.go",
         "attribute_text_trees_test.go",
         "audited_reads_test.go",
         "author_only_kinds_test.go",

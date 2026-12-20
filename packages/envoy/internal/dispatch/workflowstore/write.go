@@ -154,6 +154,12 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	return stepFrom(id, written)
 }
 
+// PutOwnAcceptance writes one run of role acceptance for a writer that may touch only a run it made
+// itself: the issue's assignee recording that it accepted a pull request.
+func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
+	return Step{}, fmt.Errorf("an acceptance of %s by %s is not written yet", write.Issue, actor.ID)
+}
+
 // nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,
 // the attributes it states, whether it names the node's whole identity and so may make it, and who
 // writes it when.
