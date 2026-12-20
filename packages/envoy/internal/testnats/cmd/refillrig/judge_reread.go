@@ -57,7 +57,7 @@ func judgeReread(args []string) (verdict, error) {
 		v.invalid = "the read timed out before the read that completed: not the one uninterrupted read this scenario observes"
 		return v, nil
 	}
-	judgeList(&v, *registry, obs, e, begin.at, end.at, end.at, *settle)
+	afterSweep := judgeList(&v, *registry, obs, e, begin.at, end.at, end.at, *settle)
 	inside, partial := 0, 0
 	for _, o := range obs {
 		if o.Status == http.StatusOK && o.Start >= begin.at+int64(time.Millisecond) && o.End <= end.at {
@@ -76,11 +76,20 @@ func judgeReread(args []string) (verdict, error) {
 		if err != nil {
 			return v, err
 		}
-		judgeList(&v, "the other list", steadyObs, sets, begin.at, end.at, end.at, 0)
+		steadyAfter := judgeList(&v, "the other list", steadyObs, sets, begin.at, end.at, end.at, 0)
+		if len(v.problems) == 0 && steadyAfter == 0 {
+			v.invalid = "no poll of the other list began after the read completed"
+		}
 		v.notes = append(v.notes, fmt.Sprintf("the other list held its %d records in all %d polls", sets.total(sets.after), len(steadyObs)))
 	}
 	if len(v.problems) == 0 && inside == 0 {
 		v.invalid = fmt.Sprintf("no poll fell inside the %s read (%d polls in all)", ms(end.at-begin.at), len(obs))
+	}
+	if len(v.problems) == 0 && afterSweep == 0 {
+		v.invalid = "no poll began after the completed read's settle window"
+	}
+	if line, ok := selfHealthInterference(lines); ok {
+		v.invalid = fmt.Sprintf("self-health took part in the observation: %q", line.msg)
 	}
 	found := "no line says the watcher found the recreate itself"
 	if line, ok := firstLine(lines, 0, foundLine(*registry)); ok && line.at <= begin.at {
