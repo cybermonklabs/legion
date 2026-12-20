@@ -50,6 +50,9 @@ TOOL_TREE = Path(__file__).resolve().parents[2]
 PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
+# The degraded mark a search of the present carries while it reads around search indexes still
+# being built (Dispatch's contracts.SearchDegradedIndexesBuilding).
+INDEXES_BUILDING = "indexes_building"
 SET_PART = "DISPATCH_EVAL_SET_PART_"
 FILE_PART = "DISPATCH_EVAL_FILE_"
 SCRIPT_FILE_LIMIT = 262_144
@@ -134,6 +137,25 @@ def installed_versions(plan):
     return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
             "pg_textsearch": textsearch, "python": platform.python_version(),
             "go": subprocess.check_output(["go", "version"], text=True).strip()}
+
+
+def read_search_degraded(url, bearer, timeout):
+    """Answer a probe keyword search of the present's status and its degraded mark, or (None, None)."""
+    target = urlsplit(url)
+    path = "/api/v1/search/results?" + urlencode({"q": "dispatch", "keywords_only": "true", "limit": "1"})
+    try:
+        with closing(HTTPConnection(target.hostname, target.port, timeout=timeout)) as connection:
+            connection.request("GET", path, headers={"Authorization": "Bearer " + bearer})
+            with connection.getresponse() as answer:
+                status, body = answer.status, answer.read()
+    except (OSError, HTTPException):
+        return None, None
+    if status != 200:
+        return status, None
+    try:
+        return status, json.loads(body).get("degraded") or ""
+    except (ValueError, AttributeError):
+        return status, None
 
 
 def bun_pin(tool_tree):
@@ -902,6 +924,24 @@ class CopyJob:
             self.check()
             return answer
 
+    def wait_for_search_indexes(self, build, url, *, read=None, interval=30):
+        # On a copy of production's size the server builds search_items' search indexes in the
+        # background after boot, which can take over an hour, and meanwhile answers each search of
+        # the present marked degraded=indexes_building, reading around the indexes not built yet:
+        # its keywords may miss items and its ranking across kinds differs. A gate scored on such
+        # answers measures that path, not the build. So the Job answers the set only once a probe
+        # keyword search answers 200 and unmarked, which is the server's own test of its own index
+        # list (searchIndexesMissing), so it holds for any build's indexes.
+        read = read or (lambda: read_search_degraded(url, self.bearer, timeout=60))
+        with self.stage("search-indexes", build=build["name"]):
+            while True:
+                status, degraded = read()
+                self.emit("search_indexes", build=build["name"], status=status, degraded=degraded, at=time.time())
+                if status == 200 and degraded != INDEXES_BUILDING:
+                    return
+                self.check()
+                time.sleep(interval)
+
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
@@ -1006,6 +1046,8 @@ class CopyJob:
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
             if not prepare_only:
+                if not self.seeded:
+                    self.wait_for_search_indexes(build, url)
                 self.answer(build, directory, tree, binary, url, set_path, runs, last)
         except BaseException:
             if self.server is not None:
@@ -1076,6 +1118,7 @@ class CopyJob:
             previous = build["identity"]
         if not self.seeded:
             if set_path is not None:
+                self.answers_read_built_indexes(runs)
                 self.keyword_hits_present(runs)
             self.inventory("end")
         self.check()
@@ -1092,6 +1135,19 @@ class CopyJob:
             if keyword and hits == 0:
                 raise JobError("the keyword arm returned no hits on the restored copy: "
                                "search_items is empty or unfilled")
+
+    def answers_read_built_indexes(self, runs):
+        # The wait before answering (wait_for_search_indexes) can pass, then an index be dropped and
+        # rebuilt, or the change build's server need an index the first did not build. So the run
+        # is held to every answer it kept: one answered while the server read around an unbuilt
+        # index (degraded=indexes_building) measured that path, and the gate would score it.
+        with self.stage("answers-indexed"):
+            marked = sum(1 for run in runs for line in run.lines for request in line["requests"]
+                         if request.get("degraded") == INDEXES_BUILDING)
+            self.emit("answers_indexed", runs=len(runs), indexes_building_answers=marked)
+            if marked:
+                raise JobError(f"{marked} answers were read around search indexes still being built "
+                               f"(degraded={INDEXES_BUILDING})")
 
     def close(self):
         if self.gateway is not None:

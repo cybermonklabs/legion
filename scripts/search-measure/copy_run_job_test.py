@@ -793,6 +793,44 @@ class KeywordHitsTest(JobFixture):
             run.keyword_hits_present([self.keyword_run(0, 0)])
 
 
+class SearchIndexesTest(JobFixture):
+    def answered(self, *degraded):
+        return SavedRun(header={"mode": "full", "set_version": 2}, lines=[
+            {"id": f"q{i}", "results": [], "requests": [{"status": 200, "degraded": d}]}
+            for i, d in enumerate(degraded)])
+
+    def test_answers_on_built_indexes_pass_and_frame_the_count(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.answers_read_built_indexes([self.answered(None, "", "meaning_timeout")])
+        [frame] = [r for r in self.records() if r["kind"] == "answers_indexed"]
+        self.assertEqual(frame["indexes_building_answers"], 0)
+
+    def test_an_answer_read_around_an_unbuilt_index_fails_the_run(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with self.assertRaisesRegex(job.JobError, "1 answers were read around search indexes"):
+            run.answers_read_built_indexes([self.answered("", job.INDEXES_BUILDING)])
+
+    def test_the_wait_answers_only_once_the_probe_is_unmarked(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        reads = iter([(503, None), (200, job.INDEXES_BUILDING), (200, "")])
+        with patch.object(run, "check"):
+            run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
+                                        read=lambda: next(reads), interval=0)
+        frames = [(r["status"], r["degraded"]) for r in self.records() if r["kind"] == "search_indexes"]
+        self.assertEqual(frames, [(503, None), (200, job.INDEXES_BUILDING), (200, "")])
+
+    def test_the_wait_stops_at_the_run_deadline(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with patch.object(run, "check", side_effect=job.JobError("Run deadline spent")):
+            with self.assertRaisesRegex(job.JobError, "deadline"):
+                run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
+                                            read=lambda: (200, job.INDEXES_BUILDING), interval=0)
+
+
 class ScriptRedactionTest(JobFixture):
     def run_script(self, *, seeded, snippet_safe):
         if not seeded:
