@@ -958,10 +958,10 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // requests on the completing task's branch (position.branch: the issue's own for an issue with no
 // plan rows or a task that holds that branch) are read as the implement App, minted for the owner
 // of the issue's repository in GitHub's spelling (record.Issue.GitHubRepo, which the webhook's
-// facts name it by). A branch can hold several, each onto a base of its own
-// (dispatch://INFRA-5910 D1), so the completion is taken on the task's own pull request among them
-// (taskPullRequest, on the task's base: position.base where it has one, else the issue's default
-// branch), whether or not the issue links it, and that one says whether the completion goes on.
+// facts name it by). A branch can hold several, each onto a base of its own, so the completion is
+// taken on the task's own pull request among them (taskPullRequest, on the task's base:
+// position.base where it has one, else the issue's default branch), whether or not the issue links
+// it, and that one says whether the completion goes on.
 // commit is the head the completion's report names, which the next step's task names.
 //
 // Where the completion goes on at an open pull request at commit, each other open pull request on
@@ -1253,10 +1253,10 @@ const handoffPullRequestCaller = "handoff_pull_request"
 // The id is compared in constant time (namesCurrentLook), so the time an answer takes says nothing
 // of how much of an id matched. The open check's other answer and the id's two answers name the
 // current look's number and the rule (intake.LookIDRule), and no answer holds a look id, neither
-// the one the report gave nor the current one (R3 of dispatch://INFRA-3518). Nothing of the claim
-// is read: the task it holds, whether a turn confirmed that task and what the claim was left
-// serving decide nothing, since a turn names no prompt (Oh My Pi's agent_start carries no delivery
-// id) and the turn match is a guess. So a report that gives the current look's id is recorded
+// the one the report gave nor the current one. Nothing of the claim is read: the task it holds,
+// whether a turn confirmed that task and what the claim was left serving decide nothing, since a
+// turn names no prompt (Oh My Pi's agent_start carries no delivery id) and the turn match is a
+// guess. So a report that gives the current look's id is recorded
 // whatever the turn, a turn of a phase task of a run the issue runs again included, and a report
 // that does not is recorded from no turn. A look that ended with no report (its bound, a hold its
 // start met, a failed claim) is the current look until the next one starts, so its report is
