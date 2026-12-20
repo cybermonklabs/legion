@@ -9,6 +9,8 @@ on:
         type: number
       leg:
         type: number
+      marker:
+        type: string
       multi:
         type: boolean
       wide:
@@ -34,6 +36,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: echo leg
+  marker:
+    if: inputs.marker != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo marker
   multi:
     if: inputs.multi
     runs-on: ubuntu-24.04

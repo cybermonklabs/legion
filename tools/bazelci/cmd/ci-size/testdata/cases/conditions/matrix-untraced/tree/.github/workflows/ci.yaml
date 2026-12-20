@@ -11,6 +11,7 @@ jobs:
             contains(github.event.pull_request.labels.*.name, 'held')
             && '[1]' || '[2]'
           ) }}
+        marker: ${{ fromJSON('["${{"]') }}
         multi:
           - held: |-
               ${{ contains(
@@ -26,5 +27,6 @@ jobs:
       extra: ${{ matrix.extra }}
       copy: ${{ matrix.copy }}
       leg: ${{ matrix.leg }}
+      marker: ${{ matrix.marker }}
       multi: ${{ matrix.multi.held }}
       wide: ${{ matrix.wide }}

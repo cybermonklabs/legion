@@ -421,10 +421,10 @@ func matrixScope(job map[string]any) map[string]string {
 // does not give whole: one nested in an axis's list or objects, one in an include entry, and a
 // string that traceable refuses. "*" stands for every key where include, or the whole matrix, is
 // such an expression, since it can set any key.
-func untracedKeys(job map[string]any) map[string]bool {
+func untracedKeys(job map[string]any, sc scope, ats []evalAt) map[string]bool {
 	out := map[string]bool{}
 	m := ciruns.Map(job["strategy"])["matrix"]
-	if s, isStr := m.(string); isStr && !traceable(s) {
+	if s, isStr := m.(string); isStr && !traceable(s, sc, ats) {
 		out["*"] = true
 	}
 	for k, v := range ciruns.Map(m) {
@@ -447,7 +447,7 @@ func untracedKeys(job map[string]any) map[string]bool {
 				}
 			}
 		default:
-			if s, isStr := v.(string); isStr && !traceable(s) || !isStr && holdsExpr(v) {
+			if s, isStr := v.(string); isStr && !traceable(s, sc, ats) || !isStr && holdsExpr(v) {
 				out[k] = true
 			}
 		}
@@ -456,14 +456,45 @@ func untracedKeys(job map[string]any) map[string]bool {
 }
 
 // traceable says whether bare's expression for a string stands for all of it: the patterns take
-// each ${{ in it, and what bare makes of them parses. Checking what is left, not what matched,
-// keeps a form the patterns miss from passing as traced.
-func traceable(s string) bool {
+// each ${{ in it, what bare makes of them parses, and no value that the count's normalise step
+// (literal) gives it at any of ats holds ${{. Checking what is left, not what matched, keeps a
+// form the patterns miss from passing as traced; checking the value keeps the trace and the count
+// to one rule.
+func traceable(s string, sc scope, ats []evalAt) bool {
 	if strings.Contains(someExpr.ReplaceAllString(s, ""), "${{") {
 		return false
 	}
-	_, err := parseExpr(bare(s))
-	return err == nil
+	if _, err := parseExpr(bare(s)); err != nil {
+		return false
+	}
+	for _, at := range ats {
+		if v, ok := literal(s, sc, at.event, at.combo); ok && holdsExpr(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// evalAt is one event, with one combination of the inputs a dispatch can carry, at which the
+// count reads a value.
+type evalAt struct {
+	event string
+	combo map[string]any
+}
+
+// evalAts gives each event of ci.yaml with each of its input combinations, as countJobs reads them.
+func evalAts(g *ciruns.Graph) []evalAt {
+	var out []evalAt
+	for _, event := range eventsOf(g) {
+		combos := []map[string]any{{}}
+		if event == "workflow_dispatch" {
+			combos = dispatchCombos(g)
+		}
+		for _, c := range combos {
+			out = append(out, evalAt{event: event, combo: c})
+		}
+	}
+	return out
 }
 
 // holdsExpr says whether a YAML value holds ${{ }} anywhere in it.
@@ -490,6 +521,7 @@ func holdsExpr(v any) bool {
 // conditions traces every `if:` of ci.yaml and of the workflows it calls, through each call.
 func conditions(g *ciruns.Graph) []traced {
 	var out []traced
+	ats := evalAts(g)
 	var walk func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool)
 	walk = func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool) {
 		if seen[file] || !g.Tracked[file] {
@@ -516,8 +548,8 @@ func conditions(g *ciruns.Graph) []traced {
 				continue
 			}
 			jenv := ciruns.Map(job["env"])
-			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job),
-				untracedKeys: untracedKeys(job), untracedInputs: untraced}
+			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job), untracedInputs: untraced}
+			sc.untracedKeys = untracedKeys(job, sc, ats)
 			where := place + path.Base(file) + ":" + id
 			if v, ok := job["if"]; ok {
 				out = append(out, judgeOne(sc, condition(v), where, id))
