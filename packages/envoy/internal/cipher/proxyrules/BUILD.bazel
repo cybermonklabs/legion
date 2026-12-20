@@ -117,6 +117,8 @@ with_tools_test(
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
         "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
