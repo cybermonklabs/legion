@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -1952,7 +1953,7 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
 // processes kept about a tenth of a core busy (41 CPU-s over 376 s, 4 CPUs, build pod). go test's
 // default, GOMAXPROCS, is four on CI's runner; eight lets the tests that start no process run
-// beside the ones that hold the four process slots (dispatchSlots).
+// beside the ones that hold the process slots (dispatchSlots).
 //
 // The memory build sets it to zero, which keeps go test's default (parallelism_memory_test.go):
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
@@ -1967,19 +1968,23 @@ var twoBuildCLIDir string
 // still wins. It starts selected builds, and, before running the tests, makes Open's template and
 // the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
-// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
-// write and fill of the short specs would be in the test's own time. So making it here moves them
-// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
-// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
-// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
-// run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
-// time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose origin each
-// merge-window harness copies. A
-// copy run as the server makes neither template: it runs main and exits before MainEager. Only
-// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
-// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
-// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
-// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
+// storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
+// restoreTemplate's write and fill of the short specs would be in the test's own time. So making
+// it here moves them out of that test, and saves no work. Every run of the binary that runs the
+// tests pays for it, 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in
+// the test's first leaf: the rest is the template's copy of Open's and storetest's checks of it.
+// That is paid by a run of other tests by name too, such as dispatch_alone_test's run of the rows
+// whose bound is on time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose
+// origin each merge-window harness copies. Before the templates, RunProcesses takes the binary's
+// slots of the test connection budget for its tests and for up to
+// testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
+// testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
+// before any test reads it. A copy run as the server makes neither template and takes no slot: it
+// runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
+// without it, such a copy runs the tests, each of which starts copies that run them again.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
+// such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
@@ -1998,7 +2003,12 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := mergewindowtest.Run(func() int { return storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate) })
+		code := mergewindowtest.Run(func() int {
+			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
+				dispatchSlots = newProcessSlots(processes)
+				return m.Run()
+			}, issueSessionsBootTemplate, restoreTemplate)
+		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

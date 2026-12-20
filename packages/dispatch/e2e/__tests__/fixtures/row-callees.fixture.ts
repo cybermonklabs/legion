@@ -30,7 +30,7 @@
  * leave that one.
  *
  * Its name ends `.fixture.ts` and not `.e2e.ts` because e2e/playwright.config.ts says
- * `testDir: "."` and `testMatch: /.*\.e2e\.ts/`: Playwright walks the `e2e` directory
+ * `testDir: "."` and `testMatch: /\.e2e\.ts$/`: Playwright walks the `e2e` directory
  * recursively, so a `.e2e.ts` file here, under `__tests__/fixtures/`, would join the real suite
  * and run - and the whole run would be the `test.fail.only` row and the row inside the
  * `test.describe.only` block, both of them focused. `bun test` collects only `*.test.ts` and
