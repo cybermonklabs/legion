@@ -68,6 +68,13 @@ func processesOf(dir string) ([]prepushProcess, error) {
 // two scans in a row find none, the second begun after the first ended.
 func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 	t.Helper()
+	return leftWhere(t, dir, deadline, func(prepushProcess) bool { return true })
+}
+
+// leftWhere is leftOf of the processes keep holds. A deadline that has passed reads them at once:
+// the first scan that finds one answers it, and two scans in a row that find none answer none.
+func leftWhere(t *testing.T, dir string, deadline time.Time, keep func(prepushProcess) bool) []string {
+	t.Helper()
 	empty := 0
 	for ; ; time.Sleep(100 * time.Millisecond) {
 		processes, err := processesOf(dir)
@@ -76,7 +83,9 @@ func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 		}
 		var left []string
 		for _, process := range processes {
-			left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			if keep(process) {
+				left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			}
 		}
 		switch {
 		case len(left) == 0:
