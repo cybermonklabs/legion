@@ -61,6 +61,18 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 	return rig
 }
 
+// newRelayRigPatient is newRelayRig with a receipt wait no run reaches, for a row that reads exact
+// frames and does not measure that wait. The receipt wait (relayReceiptWait, 3 s) covers a frame's
+// whole round trip, and a loaded runner can take longer: the relay then pauses and sends the
+// unanswered frames again from the ack floor, the at-least-once resend a session dedupes, and the
+// row reads that resend as a repeat. #10053's merge-group run 50038701036 failed this way.
+// TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff checks the pause and the
+// resend.
+func newRelayRigPatient(t *testing.T) *relayRig {
+	t.Helper()
+	return newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
+}
+
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
 // for the wall clock. Only the test advances the clock.
 //
@@ -440,7 +452,7 @@ func requireEventuallyDelivered(t *testing.T, s *sessionStandIn, want contracts.
 // comes from a subscription of its own.
 func TestSessionConsumerAwaySessionReceivesEachMessageOnceOnReturn(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_away"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	first := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -778,7 +790,7 @@ func awaitRelayWake(t *testing.T, run *relayRun, mark uint64) {
 // it reaches the session.
 func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_restart_stale"
 	const followed = "notifications.dispatch.issue.RESTARTSTALE.>"
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -1163,7 +1175,7 @@ func requireOnePause(t *testing.T, rig *relayRig, sessionID string) {
 // A topic the session follows from a registration on reaches it through its consumer.
 func TestSessionConsumerEventPublishedJustAfterAFollowIsRelayed(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_follow"
 	const topic = "notifications.dispatch.issue.FOLLOW.>"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -1180,7 +1192,7 @@ func TestSessionConsumerEventPublishedJustAfterAFollowIsRelayed(t *testing.T) {
 // the relay subject.
 func TestSessionConsumerRelaySubjectIsNotStored(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_not_stored"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
