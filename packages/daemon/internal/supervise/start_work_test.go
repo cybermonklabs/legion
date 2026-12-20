@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // startOfPhase is the work of a workflow start of testing on run 1, which the outbox's start row
@@ -1646,6 +1647,42 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 		t.Fatal("the refused boot launch is still owed after the final look read failed")
 	}
 	h.wantStarts(testToken, 0)
+}
+
+// A fresh session asked in the window after a refused claim write stops nothing: its launch would
+// wait for the window's end, where no one makes it, so the asker is answered the window's wait
+// (writesHeldUntil) and the agent keeps running in its session, the process it runs and the claim
+// as they were. The asker asks again once the window is over, and the fresh session is made then.
+//
+// The negative control is the fresh session stopping the agent before its revive meets the window
+// (freshSessionOf reading no window): the process is stopped, and the claim is left with no process
+// and nothing to launch it.
+func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateReady)
+	running := h.locator()
+	s.refuseCalls("PutClaim")
+	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
+		t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	stops, starts := len(h.calls("Stop")), h.starts(testToken)
+
+	err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator})
+	if !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the fresh session inside the window answered %v, want the window's wait", err)
+	}
+	if got := h.claim(); got.State != StateReady || got.Locator == nil || *got.Locator != running || len(h.calls("Stop")) != stops {
+		t.Fatalf("after the fresh session inside the window the claim is %s with process %+v, %d stops; want it ready over %+v, nothing stopped",
+			got.State, got.Locator, len(h.calls("Stop"))-stops, running)
+	}
+	h.advance(testProbe)
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
+	if n := h.starts(testToken) - starts; n != 1 {
+		t.Fatalf("the fresh session asked again after the window started %d processes, want its one launch", n)
+	}
 }
 
 // A retirement repair before admission must not persist a launch for the previous session's agent.

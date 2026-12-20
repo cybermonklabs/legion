@@ -134,8 +134,11 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // claim write it saw answered (rowState): a write whose commit's answer was lost leaves that guess
 // wrong.
 //
-// A revive in the window after a refused claim write's read makes no write and is made again at the
-// window's end (reviveAfterWindow).
+// A revive in the window after a refused claim write's read makes no write and answers the
+// window's wait (writesHeldUntil), so its requester makes it again at the window's end: the outbox
+// runs a start's row again then, the end of a decision of the boot's relaunch arms that relaunch
+// at the window's end (endBootRelaunch), and a launch the machine makes for itself waits for it
+// (admitForOpenRun). A person's request answers the wait.
 func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
@@ -145,8 +148,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
-		return nil
+		return writesHeldUntil(until)
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
 	// (carryPending, writeCarried).
@@ -600,13 +602,15 @@ func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
 // (startLeftWhileParked) own what follows. The admission's write ends the row's message mark, and
 // memory takes the row's (revive). An admission that did not land leaves the claim as before,
 // launching with its mark, which is what its row holds. One that waits — a store that did not
-// answer, or the clear of the session a forget asks, which waits for the Envoy listener to free the
-// claim's role (mayForget, ErrForgetWaitsForRole) — waits for the same relaunch at the probe
-// interval, which meets the stale epoch again and admits the claim once nothing waits. One an
-// answer refused ends the claim's session as a stale epoch otherwise does, the mark with it
-// (ended): a closed or absent lifecycle, and a cleanup the tree reserved between the stale check
-// and the admission, which is a wait to an ordinary start (wait.ErrWaiting) but here the tree's own
-// refusal, whose close retires the claim. A claim write the store refused is left to its rebuild.
+// answer, the clear of the session a forget asks, which waits for the Envoy listener to free the
+// claim's role (mayForget, ErrForgetWaitsForRole), or the window after a refused claim write, which
+// holds the admission back to its end (writesHeldUntil) — waits for the same relaunch at the probe
+// interval, which meets the stale epoch again and admits the claim once nothing waits: no requester
+// makes this admission again, since the machine raised it itself. One an answer refused ends the
+// claim's session as a stale epoch otherwise does, the mark with it (ended): a closed or absent
+// lifecycle, and a cleanup the tree reserved between the stale check and the admission, which is a
+// wait to an ordinary start (wait.ErrWaiting) but here the tree's own refusal, whose close retires
+// the claim. A claim write the store refused is left to its rebuild.
 func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
 	m.log.Info("supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim holds a task of the open run; admitting it at the open epoch for that task",
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
@@ -620,12 +624,20 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 	if err == nil || admitted || m.relaunch != nil || m.refusal != nil {
 		return err
 	}
-	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, ErrForgetWaitsForRole) {
+	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, ErrForgetWaitsForRole) || m.windowWaits(err) {
 		m.log.Warn("supervise: the admission at the open epoch waits; trying the relaunch again at the probe interval", "error", err)
 		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
 	}
 	m.claim.State = StateLaunching
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
+}
+
+// windowWaits is whether err is the wait of the window after a refused claim write (writesHeldUntil)
+// while that window is open: a wait the tree's lifecycle did not answer (treeRefusal), met while
+// the claim's writes are held.
+func (m *Machine) windowWaits(err error) bool {
+	_, waits := m.writesWait()
+	return waits && errors.Is(err, wait.ErrWaiting) && !treeRefusal(err)
 }
 
 // retryLaunchAtProbe is the end of a launch a check before its start could not make — the

@@ -361,7 +361,10 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 // as it was. A claim in a turn is refused, which nothing here cuts off, but for one whose process
 // the daemon found gone (deadTurn), which is ended over its dead process first
 // (endOverADeadProcess); the table refuses a failed claim, which the asked retry in a new session
-// starts again (RequestAskedRetry.FreshSession).
+// starts again (RequestAskedRetry.FreshSession). In the window after a refused claim write the
+// fresh session is not made, and nothing is stopped for it: its launch would wait for the window's
+// end (revive), and no one makes it then, so the asker is answered the window's wait
+// (writesHeldUntil) with the agent still running, and asks again.
 func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestFreshSession)
 	if err := askedBy(m, "fresh session", request.By); err != nil {
@@ -377,6 +380,9 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.State == StateWorking && !m.deadTurn() {
 		return &RefusedError{State: m.claim.State, Request: "fresh session",
 			Reason: "the agent is in a turn, which a fresh session does not cut off; ask again once the turn has ended"}
+	}
+	if until, waits := m.writesWait(); waits {
+		return writesHeldUntil(until)
 	}
 	m.log.Info("supervise: a fresh session of the agent: its session is left behind and a new agent launched",
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))
