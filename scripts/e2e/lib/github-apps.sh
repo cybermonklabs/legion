@@ -428,9 +428,9 @@ app_token_route_id() {
 # and owner, up to 2N+1 every twelve hours for N owners (docs/deployment.md). The `${…}`
 # expansions are the command's own, expanded by the sh the daemon runs it with:
 # LEGION_GITHUB_READ_ONLY, when set, picks the read profile, and LEGION_GITHUB_OWNER, when set,
-# narrows the profile to that owner's
-# installation (--target). A release reaches every repository the installation holds: the daemon
-# asks for no narrowing by repository. It depends on nothing but NAME.
+# narrows the profile to that owner's installation (--target). This command reads no
+# LEGION_GITHUB_REPOSITORY, the repositories the daemon asks the token to name, so a release
+# reaches every repository the installation holds. It depends on nothing but NAME.
 app_token_command() {
   # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
   printf 'P=%s${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"\n' "$1"
@@ -747,6 +747,9 @@ app_token_mint_key() {
 # resolves nothing, --proxy is refused, and a call must write the implement role, whose one App
 # the review role is too.
 # The block names commands, never a token and never a key.
+# github_apps_client_preamble, when the caller sets it, is shell text each token_command runs before
+# its agent-secrets: a caller whose daemon trades at a fake broker (lib/dispatch-broker.sh's
+# dispatch_broker_client_preamble) gives that agent-secrets the caller's own broker back with it.
 write_github_apps() {
   local LC_ALL=C
   local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
@@ -811,6 +814,7 @@ write_github_apps() {
       field=token_command
       command=$(app_token_command "$implement_app_secret")
     fi
+    [ "$field" != token_command ] || command=${github_apps_client_preamble:-}$command
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'

@@ -1,4 +1,5 @@
 -- 20261219115016_merge_window_code_owners.up.sql
+-- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:d0ce0397595f156ff154f9ffc8510bc129f40ef494df7dfe1612f87bba839f84
 --
 -- What the merge window reads of the reviews a pull request's base requires.
 --
@@ -50,7 +51,7 @@
 -- existing is locked past the catalog change. The release before this one neither reads nor
 -- writes any of them, and its writes of merge_window_repositories and pull_request_window_facts
 -- name their columns and leave the new ones as they are, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations").
+-- (internal/dispatch/store/README.md, "Rolling releases").
 alter table merge_window_repositories
     add column required_approving_review_count bigint not null default 0,
     add column require_code_owner_review boolean not null default false,

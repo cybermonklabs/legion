@@ -12,6 +12,10 @@
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
+# - for watchman, which prints a stamp of the commit it was built from (YYYYMMDD.HHMMSS.N) and not
+#   its release, whose date need not be the release's (v2026.11.30.00 was built from a commit of
+#   2026-11-29): the program is the bytes its row file's digest names, and it prints a stamp of
+#   that shape;
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
@@ -155,7 +159,7 @@ case $tool in
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
-    declared tmux >/dev/null
+    names LEGION_TEST_TMUX tmux
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
     [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
     echo "tools.test.sh $tool: tmux -V printed: $out"
@@ -176,6 +180,16 @@ case $tool in
   uv)
     names LEGION_TEST_UV uv
     prints "$release" uv --version
+    ;;
+  watchman)
+    found=$(declared watchman) || exit 1
+    read -r _ _ pinned <"$runfiles/$2" || fail "cannot read the row file $2"
+    got=$(sha256sum "$found") || fail "cannot read $found"
+    got=${got%% *}
+    [ "$got" = "$pinned" ] || fail "$found has sha256 $got, and its row pins $pinned"
+    out=$(watchman --version 2>&1) || fail "watchman --version exited $?: $out"
+    [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
+    echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
     ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do

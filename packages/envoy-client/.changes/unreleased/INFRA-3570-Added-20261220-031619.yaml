@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch steps` prints the pull request a run worked on, `pr <owner/name>#<number>`, after the
+  run's profile, where its record names one. A record that names none, and one an older Dispatch
+  answers without the two fields, prints nothing of it.
+time: 2026-12-20T03:16:19Z
+custom:
+  Issue: INFRA-3570

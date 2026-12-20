@@ -32,8 +32,7 @@
 -- made_by: a search of this table is to read those live, so a status change, and a change of who
 -- may see an item, write nothing here.
 --
--- No foreign key, to any table. A `references` makes the pre-deploy census size the table it
--- points at (internal/pgmigrate/touched.go), and a row here is derived from the live tables,
+-- No foreign key, to any table. A row here is derived from the live tables,
 -- which stay the source of truth: an item's delete must not wait for, or be refused by, the row
 -- the worker deletes after it. No index but the primary key, which the worker's upsert and the
 -- fill's keyset need; a later release builds its indexes on the filled table.
@@ -57,8 +56,8 @@
 -- good.
 --
 -- This migration creates two tables and inserts one row. It locks no existing table above ACCESS
--- SHARE, reads at most one row of each item table, and commits in milliseconds; its census
--- answers 0.
+-- SHARE, reads at most one row of each item table, and commits in milliseconds.
+-- replaces: 20261201082431_search_items.up.sql sha256:1ad0132f19e8c478866e35670f02d49bff1ab5d281a7a49aa23db2f22b52a14a
 create table search_items (
   kind text not null check (kind in ('issue', 'document', 'comment', 'ask', 'message')),
   id text not null,
