@@ -808,6 +808,10 @@
       "properties": {
         "nats_server_version": { "type": "string", "minLength": 1 },
         "native_jobs": { "$ref": "#/$defs/native_jobs" },
+        "fanout_max_unsettled": {
+          "$comment": "A native run's: for each partition, by its number, the largest count of unsettled sources any replica's counts line reported for it (fanoutproto's max_unsettled); null where fan-out reported none.",
+          "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }]
+        },
         "chart_archive": {
           "type": "object",
           "required": ["path", "sha256"],
@@ -1851,6 +1855,25 @@
         "held_other_role": {
           "$comment": "A native run's: whether the target held the other role of the read-once arm too, so that this kill took both; false on the scanning arm.",
           "type": "boolean"
+        },
+        "partition_takeovers": {
+          "$comment": "A native run's: for each partition the kill affected, its liveness key's last renewal before the kill as the liveness stream's leader stored it and the replica that made it, its first copy after the kill as the mailbox stream's leader stored it, on a mailbox of any of its sessions, that the killed owner did not write under its own mailbox fence, and the time between them (null where the partition has no renewal or no such copy).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["partition", "renewed_at", "renewed_by", "first_copy_at", "ms"],
+            "properties": {
+              "partition": { "type": "integer", "minimum": 0 },
+              "renewed_at": { "$ref": "#/$defs/nullable_time" },
+              "renewed_by": { "type": "string" },
+              "first_copy_at": { "$ref": "#/$defs/nullable_time" },
+              "ms": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "partition_takeover_max_ms": {
+          "$comment": "A native run's: the longest of partition_takeovers' times, null where none has one.",
+          "type": ["number", "null"]
         },
         "takeover_requests": {
           "$comment": "A native run's: for each replica that survived the kill, every request fan-out sent through its delay proxies from just before the kill to the end of the wait for the affected sessions' frames, in the order the proxy read them: the NATS server, the subject of each PUB or HPUB, when the proxy read it, and when it read the server's first message to its reply subject (null for none).",

@@ -285,7 +285,7 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 	var changes []reconcile.Change
 	var err error
 	s := w.native.run.Settings
-	limits := NativeStreamLimits{Mailboxes: s.MailboxesHardLimit, Notifications: s.NotificationsHardLimit}
+	limits := NativeStreamLimits{Mailboxes: s.MailboxesMaxBytes, Notifications: s.NotificationsMaxBytes}
 	for {
 		attemptCtx, attemptCancel := context.WithTimeout(ctx, 30*time.Second)
 		changes, err = ApplyNativeSetup(attemptCtx, w.native.storeConnection, w.native.run.Setup, limits)
@@ -298,7 +298,7 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 		}
 	}
 	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
-		"hard_limits": limits, "clock_rate_error": s.ClockRateError, "changes": changes}
+		"stream_limits": limits, "changes": changes}
 	return nil
 }
 
@@ -493,6 +493,55 @@ func (w *loadWorkload) replicaControlDir(id string) string {
 
 func (w *loadWorkload) replicaLog(id string) string {
 	return filepath.Join(w.oc.WorkDir, "out", id+".log")
+}
+
+// fanoutCountsLine is the message of the line fanoutproto logs its arm's counts on.
+const fanoutCountsLine = "fan-out prototype counts"
+
+// fanoutMaxUnsettled is, for each partition a counts line of logs names in its max_unsettled, the
+// largest count of unsettled sources any line reported for it; nil where no line names one.
+func fanoutMaxUnsettled(logs ...[]byte) map[string]uint64 {
+	var largest map[string]uint64
+	for _, log := range logs {
+		for line := range bytes.Lines(log) {
+			var counts struct {
+				Msg          string            `json:"msg"`
+				MaxUnsettled map[string]uint64 `json:"max_unsettled"`
+			}
+			if json.Unmarshal(line, &counts) != nil || counts.Msg != fanoutCountsLine {
+				continue
+			}
+			for p, n := range counts.MaxUnsettled {
+				if largest == nil {
+					largest = map[string]uint64{}
+				}
+				largest[p] = max(largest[p], n)
+			}
+		}
+	}
+	return largest
+}
+
+// recordMaxUnsettled puts into the record's cluster section each partition's largest count of
+// unsettled sources any replica's log reported (fanoutMaxUnsettled), null where none did.
+func (w *loadWorkload) recordMaxUnsettled() []FailureRecord {
+	var logs [][]byte
+	for _, id := range w.startedReplicas() {
+		data, err := os.ReadFile(w.replicaLog(id))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return []FailureRecord{{Kind: "workload", Detail: fmt.Sprintf("load workload: %s's log: %v", id, err), At: new(time.Now().UTC())}}
+		}
+		logs = append(logs, data)
+	}
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	if w.cluster != nil {
+		w.cluster["fanout_max_unsettled"] = fanoutMaxUnsettled(logs...)
+	}
+	return nil
 }
 
 // replicaRequest asks replica id's supervisor for command and answers its answer.
@@ -1141,11 +1190,15 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	if err != nil {
 		return err
 	}
-	byPartition := map[uint32][]string{}
+	byPartition, mailboxesOf := map[uint32][]string{}, map[uint32][]string{}
 	n.sessions.mu.Lock()
 	for id := range n.sessions.specs {
 		p := native.FanoutPartition(id, w.native.run.Setup.Partitions)
-		if slices.Contains(partitions, p) && !strings.HasPrefix(id, nativeAbsentPrefix) {
+		if !slices.Contains(partitions, p) {
+			continue
+		}
+		mailboxesOf[p] = append(mailboxesOf[p], id)
+		if !strings.HasPrefix(id, nativeAbsentPrefix) {
 			byPartition[p] = append(byPartition[p], id)
 		}
 	}
@@ -1179,6 +1232,16 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 		return err
 	}
 	e.retire(target.InstanceID)
+	// The target's last renewal can still sit in its delay proxy, which holds each chunk half the
+	// round trip; the keys are read once that has passed, seconds before a survivor can renew one.
+	if err := e.sleep(ctx, killed.Add(nativeFanoutNATSRoundTrip).Sub(e.now())); err != nil {
+		return err
+	}
+	liveness, mailboxes := &bus.Client{Conn: w.native.storeConnection(fanoutLivenessStream)}, &bus.Client{Conn: w.native.storeConnection(native.MailboxStream)}
+	renewals, err := readPartitionRenewals(ctx, liveness, mailboxes, partitions)
+	if err != nil {
+		return err
+	}
 	fence := w.tracker.LastObservedSeq()
 	for i := range count {
 		if len(reached) == 0 {
@@ -1236,6 +1299,11 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	record.Observations = timings
 	missing, samples := timingSamples(timings)
 	record.Fields["no_delivery"], record.Fields["next_delivery"], record.Fields["partitions_resumed_ms"] = missing, latencySummary(samples), resumed
+	takeovers, longest, err := partitionTakeovers(ctx, mailboxes, partitions, renewals, mailboxesOf, target.InstanceID, killed)
+	if err != nil {
+		return err
+	}
+	record.Fields["partition_takeovers"], record.Fields["partition_takeover_max_ms"] = takeovers, longest
 	takeover, err := w.takeTakeover(ctx, survivors)
 	if err != nil {
 		return err
@@ -1281,6 +1349,120 @@ func (w *loadWorkload) takeTakeover(ctx context.Context, survivors []string) ([]
 		takeover = append(takeover, takeoverRequests{Replica: id, Requests: nonNilSlice(answer.Requests)})
 	}
 	return takeover, nil
+}
+
+// fanoutLivenessStream is topology.FanoutLivenessBucket's stream.
+const fanoutLivenessStream = "KV_" + topology.FanoutLivenessBucket
+
+// partitionRenewal is a partition's liveness key's newest revision, as the liveness stream's leader
+// stored it, with the replica that wrote it, and the sequence of the partition's newest mailbox
+// fence, 0 where it has none.
+type partitionRenewal struct {
+	at     time.Time
+	holder string
+	fence  uint64
+}
+
+// readPartitionRenewals reads each of partitions' liveness key and mailbox fence at the leaders of
+// their streams. A partition whose key is gone, or holds a delete, has no renewal.
+func readPartitionRenewals(ctx context.Context, liveness, mailboxes *bus.Client, partitions []uint32) (map[uint32]partitionRenewal, error) {
+	renewals := map[uint32]partitionRenewal{}
+	for _, p := range partitions {
+		key, err := liveness.LastBySubject(ctx, fanoutLivenessStream, "$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(p))
+		if errors.Is(err, bus.ErrNoMessage) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("partition %d's liveness key: %w", p, err)
+		}
+		if len(key.Data) == 0 {
+			continue
+		}
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](key.Data)
+		if err != nil {
+			return nil, fmt.Errorf("partition %d's liveness key: %w", p, err)
+		}
+		renewal := partitionRenewal{at: key.Time.UTC(), holder: value.Holder}
+		fence, err := mailboxes.LastBySubject(ctx, native.MailboxStream, native.MailboxFenceSubject(uint64(p)))
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+		case err != nil:
+			return nil, fmt.Errorf("partition %d's mailbox fence: %w", p, err)
+		default:
+			renewal.fence = fence.Sequence
+		}
+		renewals[p] = renewal
+	}
+	return renewals, nil
+}
+
+// PartitionTakeover is one partition a native kill affected: its liveness key's last renewal before
+// the kill and the replica that made it, its first copy after the kill, and the time between them,
+// each null where the partition has none.
+type PartitionTakeover struct {
+	Partition   uint32     `json:"partition"`
+	RenewedAt   *time.Time `json:"renewed_at"`
+	RenewedBy   string     `json:"renewed_by"`
+	FirstCopyAt *time.Time `json:"first_copy_at"`
+	MS          *float64   `json:"ms"`
+}
+
+// partitionTakeovers measures each of partitions from its renewal to its first copy after killed,
+// on the mailbox of any of its sessions, and answers the rows in the order of partitions and the
+// longest time, nil where no partition has one.
+func partitionTakeovers(ctx context.Context, mailboxes *bus.Client, partitions []uint32, renewals map[uint32]partitionRenewal, sessions map[uint32][]string, target string, killed time.Time) ([]PartitionTakeover, *float64, error) {
+	rows := make([]PartitionTakeover, 0, len(partitions))
+	var longest *float64
+	for _, p := range partitions {
+		row := PartitionTakeover{Partition: p}
+		renewal, renewed := renewals[p]
+		var dead uint64
+		if renewed {
+			row.RenewedAt, row.RenewedBy = &renewal.at, renewal.holder
+			if renewal.holder == target {
+				dead = renewal.fence
+			}
+		}
+		first, err := firstCopyAfter(ctx, mailboxes, sessions[p], killed, dead)
+		if err != nil {
+			return nil, nil, fmt.Errorf("partition %d's first copy: %w", p, err)
+		}
+		if first != nil {
+			at := first.Time.UTC()
+			row.FirstCopyAt = &at
+			if renewed {
+				row.MS = new(float64(at.Sub(renewal.at)) / float64(time.Millisecond))
+				if longest == nil || *row.MS > *longest {
+					longest = row.MS
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, longest, nil
+}
+
+// firstCopyAfter is the first copy the mailbox stream stored after killed on a mailbox of any of
+// sessions, nil for none. A marker names no source, so it is no copy; and a copy under the mailbox
+// fence dead, the killed owner's, was sent before the kill and stored after it, so it is not the
+// takeover's.
+func firstCopyAfter(ctx context.Context, mailboxes *bus.Client, sessions []string, killed time.Time, dead uint64) (*bus.SubjectMessage, error) {
+	var first *bus.SubjectMessage
+	for _, sid := range sessions {
+		filter := native.SessionMailboxPrefix + sid + ".>"
+		msg, err := mailboxes.NextBySubjectSince(ctx, native.MailboxStream, filter, killed)
+		for ; err == nil && (first == nil || msg.Sequence < first.Sequence); msg, err = mailboxes.NextBySubject(ctx, native.MailboxStream, filter, msg.Sequence+1) {
+			header := nats.Header(msg.Header)
+			if header.Get(native.HeaderSourceSeq) != "" && (dead == 0 || header.Get(native.HeaderNatsExpectedLastSubjectSequence) != native.FormatSequence(dead)) {
+				first = &msg
+				break
+			}
+		}
+		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+			return nil, err
+		}
+	}
+	return first, nil
 }
 
 // reconnectAll is reconnect_all on a native run: every session's live subjects close at once, then

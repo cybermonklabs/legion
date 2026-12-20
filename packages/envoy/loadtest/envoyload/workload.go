@@ -3458,13 +3458,15 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 // shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
 // since the recorder refuses ordinary event parts once finalization has claimed the end. On a
 // native run it first ends each replica still running, which no child sweep of the recorder
-// reaches, since each runs in a container of its own, and last, once the observers' hooks have
-// run, each NATS pod's supervisor, whose log and the launcher's admission record go into the
-// cluster section (stopNATSPods).
+// reaches, since each runs in a container of its own, and reads each partition's largest count of
+// unsettled sources from the replicas' logs (recordMaxUnsettled), and last, once the observers'
+// hooks have run, each NATS pod's supervisor, whose log and the launcher's admission record go
+// into the cluster section (stopNATSPods).
 func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	if w.native != nil {
 		failures = append(failures, w.stopNativeReplicas(ctx)...)
+		failures = append(failures, w.recordMaxUnsettled()...)
 	}
 	if err := w.stopObservers(ctx); err != nil {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})

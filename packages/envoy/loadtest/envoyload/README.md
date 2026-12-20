@@ -493,7 +493,7 @@ settle:
 ```
 
 `native.layout` is `scan`, the partition-scanning arm, or `router`, the read-once arm; `native.partitions` is at least 1; `native.stopped_replicas` is how many of fan-out's replicas the driver stops once all are ready, before the first phase, and must leave one serving.
-The number of replicas, the context cap, the reading age, its clock-rate error and the reserved-capacity terms are `native_inputs` of the measured version, not fields of the run file ("The profiles file").
+The number of replicas, the context cap and the byte limit of each stream fan-out writes are `native_inputs` of the measured version, not fields of the run file ("The profiles file").
 `commit: benchmark` and the `nats-server` build's digest and version are the render's inputs ("Running a run").
 
 A native run starts no listener, role service or Dispatch, so it refuses `session_assignment`, `dispatch: on`, every observer but `core`, a phase multiplier on an axis it does not offer, a build or program of the listener, Dispatch or the probe, and a `fanoutproto` setting the driver sets (`fanoutDriverSettings` in `run_native.go`), naming each.
@@ -686,7 +686,9 @@ The absent contexts are sessions of their own that read nothing, so each copy to
 `nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.
 
 On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records just before the kill and SIGKILLs one replica, which its `owner` names the role of: on the scanning arm, the replica that owns the partitions of the recipients of the messages in flight; on the read-once arm, the replica that holds the larger partition share, the most `owner.<p>` keys, a replica that holds no `owner.router` on a tie, or with `owner: router` the holder of `owner.router`, each in a run of its own.
-Its record gives the owners before and after, the role it took its target for (`target_role`) and whether that replica held the other role too (`held_other_role`), as where one replica holds both and the partition run's kill takes both, and, for every partition the kill affected, the time until it copies again.
+Its record gives the owners before and after, the role it took its target for (`target_role`) and whether that replica held the other role too (`held_other_role`), as where one replica holds both and the partition run's kill takes both, and, for every partition the kill affected, the time from the kill until one of its sessions receives a frame again (`partitions_resumed_ms`).
+It also measures each affected partition's takeover as the fan-out prototypes' replica-loss tests do (`partition_takeovers`, with the longest in `partition_takeover_max_ms`): from the last renewal of that partition's own liveness key, its newest revision at the liveness stream's leader, read once the kill and one delay-proxy round trip have passed, with the replica that made it, to that partition's first copy after the kill on a mailbox of any of its sessions, as the mailbox stream's leader stored it; a marker is no copy, and a copy the killed owner wrote under its own mailbox fence that the stream stored after the kill is not the takeover's.
+At the run's end the record holds each partition's largest count of unsettled sources that any replica's counts line reported (`cluster.fanout_max_unsettled`, fanoutproto's `max_unsettled`), null where fan-out reported none.
 Just before the kill, the driver has each other running replica's proxies keep every request fan-out sends: each PUB or HPUB's subject and the time the proxy read it, with the time the server's first message to its reply subject came; once the affected sessions' frames came or the bound passed, the record holds them by replica (`takeover_requests`), so the run shows which requests precede each `$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES` and each state read of the takeover.
 `reconnect_all` closes every session's live subjects at once; each reconnects and reads its mailbox from its position.
 `paused_former_holder` pauses (SIGSTOP) a replica that owns partitions until another replica takes them, publishes to its recipients while it is paused, and then resumes it, so the copy and mailbox fences must refuse its writes.
@@ -1048,55 +1050,21 @@ versions:
     native_inputs:
       context_cap: {value: "<n>", source: <section>, capture: <capture>}
       replicas: {value: "<n>", source: <section>, capture: <capture>}
-      reading_age: {value: "<duration>", source: <section>, capture: <capture>}
-      clock_rate_error: {value: "<fraction 0 <= rho < 1>", source: <section>, capture: <capture>}
-      reserved_streams:
-        ENVOY_MAILBOXES:
-          inventory_source: <document declaring this stream's writer inventory>
-          hard_limit: {value: "<M bytes>", source: <section>, capture: <capture>}
-          writers:
-            - class: fanout
-              writer_bytes: {value: "<fan-out B_w bytes>", source: <section>, capture: <capture>}
-              cells: {value: "<declared fan-out writers on this stream>", source: <section>, capture: <capture>}
-            - class: <another declared writer class>
-              writer_bytes: {value: "<B_w bytes>", source: <section>, capture: <capture>}
-              cells: {value: "<K_max, free cells included>", source: <section>, capture: <capture>}
-          c:
-            - {owner: <owner>, value: "<C bytes>", source: <section>, capture: <capture>}
-          d:
-            - {owner: <owner>, value: "<D bytes>", source: <section>, capture: <capture>}
-          soft_limit: {value: "<S bytes>", source: <section>, capture: <capture>}
-        ENVOY_NOTIFICATIONS:
-          # The same fields, with this stream's own inventory and terms.
+      stream_limits:
+        ENVOY_MAILBOXES: {value: "<bytes>", source: <section>, capture: <capture>}
+        ENVOY_NOTIFICATIONS: {value: "<bytes>", source: <section>, capture: <capture>}
 ```
 
 Each axis holds `value` and exactly one of `source` and `assumed`, and may name its `capture`, the file or command its source was read from; a `capture` beside `assumed` is refused.
 A `null` value is a missing value, never a measured zero: `absent_contexts: {value: 0, …}` is a measured empty population.
 
 The last three axes and `native_inputs` are the native path's.
-A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value fan-out's settings table takes.
+A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value the run can apply.
 No value stands in for a missing one.
-The profile explicitly declares τ as `reading_age` and ρ as `clock_rate_error`, with source and capture for each.
-The recorded default of τ is 2 seconds ([INFRA-7055 v67, reserved settling capacity](dispatch://INFRA-7055/artifact/spec@v67)); the driver never fills it in.
-The render requires a finite ρ with 0 ≤ ρ < 1. It records ρ but passes no clock-rate error to fan-out's admitter.
 
-For each reserved stream, `reserved_streams` declares S and every term of S = M − (O + C + D).
-M is the stream's `hard_limit`, which the setup applies as its `MaxBytes`.
-O is the sum of `cells × writer_bytes` over the declared and provisioned ordinary writers, using the inventory named by `inventory_source`.
-For role-service cells, `cells` is K_max, including free cells.
-C and D each list the terms their owners declare, with the owner, value, source and capture.
-Not starting a writer or offering no traffic does not remove its contribution: standing metadata, reservations and replacement allowances remain.
-A zero term requires an `evidence` field stating why the declared topology and reservation state give it no contribution.
-
-The render refuses each missing term by name, an inventory with no source, a stream with no `fanout` writer, arithmetic overflow, a nonpositive S, or a recorded S that differs from M − (O + C + D).
-Each stream has its own fan-out B_w; no other issue supplies it.
-Fan-out's B_w is the ordinary stored bytes one declared writer may have unreflected, and one declared writer is one partition owner on one stream, plus on the read-once arm the router's writer on ENVOY_NOTIFICATIONS (INFRA-8633 plan v29, decision 26).
-So fan-out's `cells` on ENVOY_MAILBOXES must be at least `native.partitions`, and on ENVOY_NOTIFICATIONS at least `native.partitions`, plus 1 on the read-once arm; the render refuses a lower count at that stream's `writers[fanout].cells`.
-A Deployment replica's count never stands for these writers.
-The most one replica can hold unreflected, B_w times the writers it owns, is information for a reader of the record only: no setting carries it.
-Fan-out's two B_w values are passed separately as `ENVOY_FANOUT_MAILBOXES_WRITER_BYTES` and `ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES`, and each computed S goes to that stream's `ENVOY_FANOUT_*_SOFT_LIMIT`.
-The profile's terms and their sources stay in the staged measured file and in the resolved profiles.
-Production's S comes from INFRA-7052's sizing, not from a benchmark run's value.
+`stream_limits` holds the byte limit of each stream fan-out writes, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, which the setup applies as that stream's `MaxBytes`, with discard new: a full stream refuses a write, and fan-out's copy waits unsettled until room frees.
+The render refuses a missing limit, one that is not a whole number of bytes above 0, and a limit of a stream the run does not write.
+The run gives fan-out no soft limit, no reserve, no reading age and no sender rate, and makes no sender-budget reservation: the driver passes each replica the context cap alone of the native inputs, and a profiles file that still writes `reading_age`, `clock_rate_error` or `reserved_streams` is refused.
 `testdata/profiles-native-synthetic.yaml` holds synthetic values for tests alone; no run file reads it.
 
 `rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay; each stress profile is the ten-times profile with its one `axis` multiplied again by its `multiplier`.

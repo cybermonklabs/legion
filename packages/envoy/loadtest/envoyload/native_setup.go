@@ -44,8 +44,8 @@ func (s NativeSetup) Validate() error {
 	return nil
 }
 
-// NativeStreamLimits are M, the hard byte limits the run's hub sets on the two reserved streams,
-// from which each soft limit S is computed.
+// NativeStreamLimits are the byte limits the run's hub sets, with discard new, on the two streams
+// fan-out writes.
 type NativeStreamLimits struct {
 	Mailboxes, Notifications int64
 }
@@ -60,7 +60,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return nil, err
 	}
 	if limits.Mailboxes <= 0 || limits.Notifications <= 0 {
-		return nil, fmt.Errorf("native setup: the reserved streams' hard byte limits %+v must each be above 0", limits)
+		return nil, fmt.Errorf("native setup: the streams' byte limits %+v must each be above 0", limits)
 	}
 	if connection == nil {
 		return nil, errors.New("native setup: no store-account connections")
