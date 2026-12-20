@@ -17,11 +17,12 @@
 # Where RUNNER_TEMP reaches it (dispatch-browser.yaml's visual job passes it with --test_env), the
 # stack's run directory is made under $RUNNER_TEMP, whose worker logs that job uploads. A target
 # RUNNER_TEMP does not reach makes it under a short directory of its own under /tmp (the shard
-# suite says why) and copies the stack's logs into
-# $TEST_UNDECLARED_OUTPUTS_DIR/logs at its end, which the leg keeps with the target's log. Either
-# way Playwright writes under e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes
-# on): a run empties its output directory when it starts, so a shared one would lose another
-# target's artifacts.
+# suite says why) and copies the stack's logs into $TEST_UNDECLARED_OUTPUTS_DIR/logs, and
+# Playwright's results into $TEST_UNDECLARED_OUTPUTS_DIR/test-results, at its end, which the leg
+# keeps with the target's log: a failed row's -actual.png there is what a machine with no
+# container takes a baseline from (e2e/visual-run.sh). Either way Playwright writes under
+# e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes on): a run empties its
+# output directory when it starts, so a shared one would lose another target's artifacts.
 #
 # Run from packages/dispatch with the built-input variables set:
 #   ../../.github/scripts/dispatch-browser-visual-suite.sh
@@ -70,5 +71,9 @@ if [ -z "${RUNNER_TEMP:-}" ] && [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
     mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker"
     cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker/" || true
   done
+  if [ -d e2e/test-results/e2e_visual ]; then
+    mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
+    cp -R e2e/test-results/e2e_visual/. "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/" || true
+  fi
 fi
 exit "$status"

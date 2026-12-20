@@ -10,15 +10,21 @@
 # run of the same binaries in the same image, which is the whole point of the layer.
 #
 # A baseline comes from this command alone. A machine with no container, an issue pod among
-# them, takes one from the full lane's run in CI instead:
+# them, takes one from a CI run of //packages/dispatch:e2e_visual instead: ci.yaml's test-x86_64
+# leg whose part (parts/test-x86_64-<leg>.txt in the run's ci-targets artifact) names that target,
+# or, on main alone, the nightly full lane's visual job:
 #
-#   1. gh run download <failed full-lane run id> --repo <owner>/<repo> \
-#        --name dispatch-browser-visual-<attempt>
-#   2. A failed row's -actual.png is under the results directory this script names on a failed
-#      run, at the same path inside the download.
+#   1. gh run download <run id> --repo <owner>/<repo> --name bazel-bep-test-x86_64-<leg>
+#      (the nightly's: --name dispatch-browser-visual-<attempt>)
+#   2. A failed row's -actual.png is under
+#      ordinary/testlogs/packages/dispatch/e2e_visual/test.outputs/test-results/ in a ci.yaml
+#      download, at the path this script names on a failed run below e2e/test-results/e2e_visual;
+#      in the nightly's, at that same path from packages/dispatch.
 #   3. Copy it over e2e/__screenshots__/<project>/<route>-<scheme>.png only if every pixel that
-#      moved was meant to and a second run gave the same bytes (else the page is not settled),
-#      and say why in the commit message.
+#      moved was meant to and a second attempt gave the same bytes (else the page is not settled),
+#      and say why in the commit message. A ci.yaml leg's second attempt is that one job (gh run
+#      rerun <run id> --job <job id>), whose upload replaces the first attempt's artifact of the
+#      same name, so download the first before it.
 #
 # ONE SEED, NO WRITES. One seed serves the whole run, so a page that writes state as it draws
 # would change what every row after it compares. The review seed writes each read mark a page of
