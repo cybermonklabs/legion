@@ -247,6 +247,7 @@ type served struct {
 	appID, suiteID                                         int64
 	startedAt, completedAt                                 int64
 	unresolved, bodyOmitted, gone                          bool
+	listed                                                 int16 // the listed attempt, 0 for none (Head.Placed)
 }
 
 func (r *runRow) served() served {
@@ -254,8 +255,16 @@ func (r *runRow) served() served {
 		name: r.Name, appSlug: r.AppSlug, status: r.Status, conclusion: r.Conclusion, url: r.HTMLURL,
 		title: r.OutputTitle, summary: r.OutputSummary,
 		appID: r.AppID, suiteID: r.CheckSuiteID, startedAt: instant(r.StartedAt), completedAt: instant(r.CompletedAt),
-		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone,
+		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone, listed: listedOf(r.ListedAttempt),
 	}
+}
+
+// listedOf is a listed attempt as a value, 0 for none.
+func listedOf(listed *int16) int16 {
+	if listed == nil {
+		return 0
+	}
+	return *listed
 }
 
 // incoming is one check_run message as the handler applies it: its lane facts and the run it

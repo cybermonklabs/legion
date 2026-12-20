@@ -256,13 +256,13 @@ func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (atte
 type attemptServed struct {
 	suite                               int64
 	path, event, branch, status, result string
-	onDefault                           bool
+	onDefault, gone                     bool
 	started, updated                    int64
 }
 
 func (r *attemptRow) served() attemptServed {
 	return attemptServed{suite: r.CheckSuiteID, path: r.Path, event: r.Event, branch: r.HeadBranch, status: r.Status,
-		result: r.Conclusion, onDefault: r.OnDefaultBranch, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
+		result: r.Conclusion, onDefault: r.OnDefaultBranch, gone: r.Gone, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
 }
 
 // attemptRowsEqual reports whether two rows hold the same values, times compared as instants.
