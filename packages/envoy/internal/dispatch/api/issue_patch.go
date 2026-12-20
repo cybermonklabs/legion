@@ -579,11 +579,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		steps := hold.steps
-		if call.outageEnd != nil {
-			// The outage's project owner, which its close locks (outageEndWrite.prepare), is held
-			// first, as a create takes the project's lock before an issue's.
-			steps = append([]store.HoldStep{store.HoldOwners(store.ProjectOwner(call.outageEnd.project))}, steps...)
-		}
 		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, steps...)
 		if err == nil {
 			break
