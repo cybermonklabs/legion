@@ -73,17 +73,22 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 }
 
 // claimRepositoriesOf is the daemon's one read of the repositories it records for a claim
-// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for,
-// in a read-only transaction of its own on st: the repositories of the claim's issues
-// (claimIssues) and of each of their recorded pull requests (record.Store.PullRequestSetsOf),
-// which can be of another repository than the issue's own where the issue links one. project is
-// the Dispatch project whose live records an architect's tree is read from. No store gives the nil
-// reader, which records none.
+// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for:
+// claimRepositoriesOnPool on st's pool. No store gives the nil reader, which records none.
 func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositories {
 	if st == nil {
 		return nil
 	}
-	pool, records := st.Pool(), record.NewStore()
+	return claimRepositoriesOnPool(st.Pool(), project)
+}
+
+// claimRepositoriesOnPool is claimRepositoriesOf's read, in a read-only transaction of its own on
+// pool: the repositories of the claim's issues (claimIssues) and of each of their recorded pull
+// requests (record.Store.PullRequestSetsOf), which can be of another repository than the issue's
+// own where the issue links one. project is the Dispatch project whose live records an
+// architect's tree is read from.
+func claimRepositoriesOnPool(pool *store.Pool, project string) appauth.ClaimRepositories {
+	records := record.NewStore()
 	return func(ctx context.Context, issue string, role claim.Role) (named []ghrepo.Repository, err error) {
 		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			issues, err := claimIssues(ctx, tx, records, project, issue, role)
