@@ -480,8 +480,7 @@ func TestAPersonsApprovalAnEarlierReleaseStoredAtNoHeadDecidesNothing(t *testing
 	})
 }
 
-// dropReviewStuckNotices deletes every review-stuck notice of the outbox: the round as a release
-// that read a stored approval at no head as deciding left it, with no notice told.
+// Remove notices emitted while arranging the completed-round fixture.
 func dropReviewStuckNotices(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'notice' and payload->>'kind' = 'review-stuck'`); err != nil {
