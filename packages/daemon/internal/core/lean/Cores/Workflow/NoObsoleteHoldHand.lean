@@ -6,15 +6,14 @@ import Cores.Workflow.SettleRules
 /-!
 # No obsolete hold: the hand-on and the engine's close acts
 
-The last pass of a fact is the `AgentAvailable` of the issue's generation (`agentAvailable … none`): it withdraws each
-stale held start, then walks the queue in order and starts each held start that is ready (`agentWaitReady`). Before
-it, inside the close, the engine ends and starts runs, reads the running steps again, moves each task the `Settle`
-made ready to its first step, and hands the core the start of each such task whose agent is busy (`Progress.CloseAct`).
-This module proves what both leave (`hand_on_leaves`, `close_act_keeps`).
+The fact's hand-on is the `AgentAvailable` of the issue's generation (`agentAvailable … none`): it withdraws each
+stale held start, then starts each held start that is ready (`agentWaitReady`). Before it, the close applies the
+engine's acts (`Progress.CloseAct`); afterward, the apply's own end applies the run-start and run-end acts
+(`Progress.AvailAct`). The three theorems state what these stages leave.
 
-Each changes what the reasons of a task it does not move read (`NoObsoleteHoldHandReads.lean`) in no way: it writes
-only the moved task, the rows and runs of that task's id, the owed starts, the held starts and the running agents. A
-task it moves is idle (running, waiting for nothing) or waits for its agent.
+For an unchanged task, the close keeps what its reasons read (`NoObsoleteHoldHandReads.lean`). A ready task is idle or
+waits for its join; the engine's lost-role stop has that stop as its reason. A hand-off can also leave its task waiting
+for its agent. The apply's end writes only open runs, owed starts and the effect counter.
 
 The heart of the hand-on is `Release.skip_stays` (`NoObsoleteHoldHandLoop.lean`): a release only adds blockers. A
 held start the loop found not ready, because another task runs its agent or an earlier held start of that agent
@@ -200,7 +199,8 @@ theorem close_act_keeps : CloseActKeeps := by
     have hf := settleStart_frame p at_ start
     refine keepsReasons_of (by rw [hf]) (by rw [hf]) fun t ht _ => ?_
     refine Or.inr ⟨?_, ?_⟩
-    · simpa only [hf] using ht
+    · rw [hf] at ht
+      exact ht
     · apply readsKept_same <;> rw [hf]
   | snapshot ra => exact keepsReasons_of rfl rfl fun t ht _ => Or.inr ⟨ht, readsKept_same rfl rfl rfl rfl rfl⟩
   | readyMove i hi hu hneeds =>
@@ -278,7 +278,7 @@ theorem avail_act_keeps : AvailActKeeps := by
 
 /-- info: 'Workflow.NoObsoleteHold.Hand.endOverRuns_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endOverRuns_frame
-/-- info: 'Workflow.NoObsoleteHold.Hand.runFields_except' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.NoObsoleteHold.Hand.runFields_except' does not depend on any axioms -/
 #guard_msgs in #print axioms runFields_except
 /-- info: 'Workflow.NoObsoleteHold.Hand.settleStart_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleStart_frame

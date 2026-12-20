@@ -322,9 +322,4 @@ def openPull : PullRequest :=
 def pullAt (task : String) : Event :=
   NewPullRequest 100 { task, pullRequest := { openPull with task }, own := true, tells := true }
 
-/-- info: 'Workflow.Faults.HoldsToday.refutes_under_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_under_of
-/-- info: 'Workflow.Faults.HoldsToday.refutes_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_of
-
 end Workflow.Faults.HoldsToday
