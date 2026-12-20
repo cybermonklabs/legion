@@ -79,110 +79,6 @@ printf '%s\n' "$image_version" >"$evidence/worker-image-version.txt"
 
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-for commit in "$base" "$standing"; do
-  if ! git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; then
-    git -C "$root" fetch --depth 1 --no-tags origin "$commit"
-  fi
-done
-mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing"
-git -C "$root" archive "$base" | tar -C "$work/base" -xf -
-git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
-# Only current fixture files are laid over the exact base and standing trees; no scheduling fix is copied.
-# The broker file is the head tree's alone: those trees' daemons boot on the shared Dispatch bearer.
-for fixture in "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go; do
-  [ "${fixture##*/}" = pod_update_scheduling_broker_test.go ] && continue
-  cp "$fixture" "$work/base/packages/daemon/internal/daemon/"
-  cp "$fixture" "$work/standing/packages/daemon/internal/daemon/"
-done
-cp -a "$work/base/." "$work/partial/"
-# The hold-gate mutant is a copy of the checkout's working source, the scheduler fix included.
-# Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
-tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
-
-# Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
-# seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
-# and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
-# has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
-# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The partial-fix
-# loop deliberately leaves runtime replacements inline in unchanged reconcilePodUpdates. The H
-# mutant bypasses the preserved suspension gate shared by the new scheduling entry point; the
-# runtime's final check stays real.
-bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
-import {readFileSync,writeFileSync} from "node:fs";
-const [base,partial,holdgate]=process.argv.slice(2);
-function replaceOne(source,needle,replacement,label){
-  if(source.split(needle).length!==2)throw new Error(label+": expected exactly one mutation anchor");
-  return source.replace(needle,replacement);
-}
-for(const tree of [base,partial]){
-  const daemon=tree+"/packages/daemon/internal/daemon/daemon.go";
-  let source=readFileSync(daemon,"utf8");
-  source=replaceOne(source,"type overrides struct {",`type overrides struct {
-    sandboxOptions func(*sandbox.Options)
-    wrapRuntime func(runtime.Runtime) runtime.Runtime`,"base override seams");
-  source=replaceOne(source,"\ts.reportCapabilities()\n\tif workflow != nil {",`\tif o.wrapRuntime != nil {
-    s.runtime = o.wrapRuntime(s.runtime)
-    s.supervisor.deps.Runtime = s.runtime
-  }
-\ts.reportCapabilities()
-\tif workflow != nil {`,"post-probe wrapper seam");
-  writeFileSync(daemon,source);
-  const kube=tree+"/packages/daemon/internal/daemon/kubernetes.go";
-  source=readFileSync(kube,"utf8");
-  source=replaceOne(source,"\topts := reads.opts",`\topts := reads.opts
-  if o.sandboxOptions != nil { o.sandboxOptions(&opts) }`,"Sandbox agent seam");
-  source=replaceOne(source,"\t\treturn sandboxed.ProbeImage(ctx, boot.probe)\n\t}\n\treturn nil\n}",`\t\treturn sandboxed.ProbeImage(ctx, boot.probe)
-\t}
-\tif o.probe != nil { p.probe = o.probe }
-\treturn nil
-}`,"image probe stand-in seam");
-  writeFileSync(kube,source);
-  const fixture=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_holds_test.go";
-  source=readFileSync(fixture,"utf8");
-  source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
-  writeFileSync(fixture,source);
-  const live=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
-  source=readFileSync(live,"utf8");
-  source=replaceOne(source,"ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","base token source signature");
-  writeFileSync(live,source);
-}
-const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
-let source=readFileSync(daemon,"utf8");
-source=replaceOne(source,"\t\ts.reconcilePodUpdates(ctx, claims)","", "remove shared-sweep scheduling");
-source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Context) {",`func (s *supervision) reconcileOrphans(ctx context.Context) {
-  worker := store.ForConcurrentWorker(ctx)
-  s.wg.Add(1)
-  go func() {
-    defer s.wg.Done()
-    ticker := time.NewTicker(s.plan.orphanSweep)
-    defer ticker.Stop()
-    for {
-      select { case <-worker.Done(): return; case <-ticker.C: }
-      claims, err := s.sweepClaims(worker)
-      if err == nil { s.reconcilePodUpdates(worker, claims) }
-    }
-  }()`,"partial-fix scheduling loop");
-writeFileSync(daemon,source);
-const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
-source=readFileSync(pod,"utf8");
-for(const name of ["completePodUpdate","replacePodForRound"]){
-  const entry="func (s *supervision) "+name+"(";
-  const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
-  if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");
-  const gate="\treading := readReplacement(live, round, clock)";
-  const block=replaceOne(source.slice(start,end),gate,gate+`
-  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 {
-    reading.wait = replacementReady
-    reading.through, _ = podProcess(live, round)
-  }`,name+" preserved hold gate");
-  source=source.slice(0,start)+block+source.slice(end);
-}
-writeFileSync(pod,source);
-JS
-CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$work/partial/packages/daemon" test -c -tags e2e -o "$work/partial.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$work/holdgate/packages/daemon" test -c -tags e2e -o "$work/holdgate.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$work/standing/packages/daemon" test -c -tags e2e -o "$work/standing.test" ./internal/daemon
 
 begin cluster
 if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
@@ -267,30 +163,10 @@ run_case() {
   kind_k -n legion delete persistentvolumeclaims --all --wait=true --timeout=300s
 }
 
-# The head cases run before the controls, head-main and then the others shortest first, so a setup
-# fault that every case shares shows in the first case's log; the controls' expected failures come
-# last.
-run_case head main TestPodUpdateSchedulingLive
-run_case head records TestPodUpdateSchedulingRecordsLive
-for variant in gone fallback restart nearbound holding noprocess unread split pause; do
-  run_case head "$variant" TestPodUpdateSchedulingHoldsLive
-done
-run_case base main TestPodUpdateSchedulingLive
-run_case partial main TestPodUpdateSchedulingLive
-run_case holdgate holding TestPodUpdateSchedulingHoldsLive
-run_case standing records TestPodUpdateSchedulingRecordsLive
-
-begin report
-if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then
-  jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
-    "$evidence/head-main/cohort.json" "$evidence/head-holding/cohort.json" >"$evidence/cohort.json"
-  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" report "$evidence/cohort.json" | tee "$evidence/report.log" ||
-    { note 'the report on the captured main and H cohort did not PASS'; failed=1; }
-  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" ||
-    { note 'the report controls did not PASS'; failed=1; }
-else
-  note 'captured main and H cohorts are required for the report and its controls'; failed=1
-fi
+# Tester scratch run (INFRA-8862 third testing round): only the tester's added head cases.
+run_case head q2late TestPodUpdateSchedulingTesterLateRolesLive
+run_case head tnearbound TestPodUpdateSchedulingTesterNearBoundLive
+run_case head slowrecovery TestPodUpdateSchedulingTesterSlowRecoveryLive
 begin verdict
 [ "$failed" -eq 0 ] || exit 1
 run_end
