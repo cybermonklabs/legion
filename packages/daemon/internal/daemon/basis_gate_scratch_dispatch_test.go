@@ -218,6 +218,18 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 	return count
 }
 
+// waitPendingBasisSeeds waits until no pending-basis seed of key remains in the outbox.
+func (r *personHandoverRig) waitPendingBasisSeeds(key, after string) {
+	r.t.Helper()
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		r.t.Fatalf("the outbox still holds %d pending-basis seeds of %s after %s", seeds, key, after)
+	}
+}
+
 // openOnBasisRow fails unless root's spec row stands open at root's own version rootVersion, on
 // root's own document, on version basisVersion of parent's primary document, the latest version of
 // it the person's approval stands for (record.GateBasis.Version, which names no version a person
@@ -1942,13 +1954,7 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
 	})
 
-	var seeds int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
-		return seeds == 0
-	}) {
-		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after registration", seeds, root.Key)
-	}
+	r.waitPendingBasisSeeds(root.Key, "registration")
 
 	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
 	// events, which the daemon dropped; no tick has run, and the step still waits.
@@ -1956,12 +1962,7 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
 	r.quiet(root.Key)
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
-		return seeds == 0
-	}) {
-		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after the approval", seeds, root.Key)
-	}
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)

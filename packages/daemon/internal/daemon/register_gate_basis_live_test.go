@@ -57,7 +57,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // registerGateToolRootEnv names the checkout whose packages/pi-legion tool the run drives, its
@@ -439,24 +438,13 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 	}
 	r.note("GET /legion/v1/state: %s in %s, its spec step %s on %s's request %s", root.Key, waiting.Issues[root.Key].Phase, stepOf(waiting, root.Key).Status, ancestor.Key, ask)
 
-	var seeds int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
-		return seeds == 0
-	}) {
-		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after registration", seeds, root.Key)
-	}
+	r.waitPendingBasisSeeds(root.Key, "registration")
 
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Tidal gauge calibration, phase one"})
 	r.quiet(root.Key)
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
-		return seeds == 0
-	}) {
-		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after the approval", seeds, root.Key)
-	}
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)
