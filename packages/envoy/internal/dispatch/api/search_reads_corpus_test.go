@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -83,8 +85,12 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	if response := searchRequest(t, handler, url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
 		t.Fatalf("the search that drains the queue: status=%d", response.Code)
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the corpus database: %v", err)
+	// The script runs one analyze before both builds and sets DISPATCH_READS_ANALYZED, so the two
+	// builds plan the queries on the same statistics; run directly, the test analyzes itself.
+	if os.Getenv("DISPATCH_READS_ANALYZED") == "" {
+		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+			t.Fatalf("analyze the corpus database: %v", err)
+		}
 	}
 
 	for _, query := range corpusReadsQueries(t, database) {
@@ -240,9 +246,17 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	if err := requireScanSettings(ctx, tx, scan); err != nil {
 		return readBlocks{}, err
 	}
+	if err := requireBM25PlanReset(ctx, tx); err != nil {
+		return readBlocks{}, err
+	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-		return readBlocks{}, fmt.Errorf("explain: %w", err)
+		// SQLSTATE only, never the message: a parse error quotes the query, which is a corpus word.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", pgErr.Code)
+		}
+		return readBlocks{}, errors.New("explain failed")
 	}
 	var plans []struct {
 		Plan struct {
@@ -285,26 +299,56 @@ func replayedSettings(recorded []string) []string {
 	return replayed
 }
 
-// requireScanSettings answers an error unless tx holds every `set local <name> = <value>` of scan,
-// read back with current_setting, so a statement is never measured without the settings the server
-// runs it with. It only reads, so its caller rolls the transaction back after it either way.
+// requireScanSettings answers an error unless tx holds every setting of scan, read back with
+// current_setting, so a statement is never measured without the settings the server runs it with.
+// A scan element it cannot read is an error, not a skip, so a setting is never passed unproven. It
+// only reads, so its caller rolls the transaction back after it either way.
 func requireScanSettings(ctx context.Context, tx pgx.Tx, scan []string) error {
 	for _, setting := range scan {
-		assignment, ok := strings.CutPrefix(strings.TrimSpace(setting), "set local ")
-		if !ok {
-			continue
+		key, want, err := settingKeyValue(setting)
+		if err != nil {
+			return err
 		}
-		key, want, ok := strings.Cut(assignment, "=")
-		if !ok {
-			continue
-		}
-		key, want = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(want), "'")
 		var got string
 		if err := tx.QueryRow(ctx, "select current_setting($1)", key).Scan(&got); err != nil {
 			return fmt.Errorf("read %s: %w", key, err)
 		}
 		if got != want {
 			return fmt.Errorf("runs with %s = %s, not the %s its scan sets, so it would not measure what the server runs", key, got, want)
+		}
+	}
+	return nil
+}
+
+// settingKeyValue reads the name and value of a `set local <name> = <value>` or
+// `set local <name> to <value>` statement, and errors on any other form, so a scan element the
+// check cannot read fails the check rather than passing unproven.
+func settingKeyValue(setting string) (string, string, error) {
+	assignment, ok := strings.CutPrefix(strings.TrimSpace(setting), "set local ")
+	if !ok {
+		return "", "", fmt.Errorf("a scan setting is not `set local`, so its value cannot be proven: %q", setting)
+	}
+	key, value, ok := strings.Cut(assignment, "=")
+	if !ok {
+		if key, value, ok = strings.Cut(assignment, " to "); !ok {
+			return "", "", fmt.Errorf("a scan setting names no value: %q", setting)
+		}
+	}
+	return strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), "'"), nil
+}
+
+// requireBM25PlanReset answers an error unless each setting the BM25 read makes
+// (searchBM25PlanSettings) reads back its reset value in tx: the read sets them for its own
+// statements and resets them before the page statement, so a replay that did not reset them would
+// plan the page statement with the wrong scans and measure reads the server does not make.
+func requireBM25PlanReset(ctx context.Context, tx pgx.Tx) error {
+	for _, setting := range searchBM25PlanSettings {
+		var got, reset string
+		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", setting.name).Scan(&got, &reset); err != nil {
+			return fmt.Errorf("read %s: %w", setting.name, err)
+		}
+		if got != reset {
+			return fmt.Errorf("the page statement runs with %s = %s, not reset to %s, so the BM25 read's plan settings were not cleared before it", setting.name, got, reset)
 		}
 	}
 	return nil
@@ -391,7 +435,7 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select word, ndoc from ts_stat($$
-		  select to_tsvector('english', left(text, 2000)) from search_items tablesample system (1) repeatable (42)
+		  select to_tsvector('simple', left(text, 2000)) from search_items tablesample system (1) repeatable (42)
 		$$)
 		 where length(word) between 4 and 20 and word ~ '^[a-z]+$'
 		   and numnode(plainto_tsquery('english', word)) > 0

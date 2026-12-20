@@ -48,9 +48,14 @@ cp "${head_envoy}/${probe}" "$base_probe"
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT
 
+# One analyze of the copy, before both builds, so the two plan the queries on the same statistics
+# (analyze samples at random); each build's test then skips its own.
+psql "$DISPATCH_BENCH_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c analyze
+export DISPATCH_READS_ANALYZED=1
+
 measure() {
   local name="$1" envoy="$2"
-  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.v) \
+  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.timeout=30m -test.v) \
     >"${workdir}/${name}.log" 2>&1; then
     printf '%s did not finish its measurement; its last lines:\n' "$name" >&2
     grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|search_reads_corpus_test.go:|panic' | head -20 >&2
