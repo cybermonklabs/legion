@@ -55,8 +55,6 @@ const CONTENT_STARTS_BY = 56;
 const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
-/** The Inbox's own read: the one Inbox read in its list form. */
-const INBOX_READ = inboxRead;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
@@ -441,7 +439,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
+    await page.route(inboxRead, async (route) => {
       await failing.promise;
       await route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),

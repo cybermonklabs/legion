@@ -424,7 +424,7 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
  *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
  *  message cites, among them the Conversation's first page of comment threads
  *  (`?order=activity`) beside the review margin's list of the comments, and the Inbox number's
- *  one count read (`GET /api/v2/me/inbox?shape=counts`), where `main` sent two. */
+ *  one count read (`GET /api/v2/me/inbox?shape=counts`). */
 const FIRST_LOAD_GETS = 69;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the

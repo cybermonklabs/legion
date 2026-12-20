@@ -3,8 +3,8 @@
  * two kinds: an ask entry carries the ask as `GET /api/v1/inbox` lists it, its thread included,
  * and a thread entry carries the Reply or Agent row `GET /api/v1/me/replies` lists. The Inbox
  * keeps its two halves - the asks (`inboxQuery`) and the threads (`inboxThreadsQuery`) - in the
- * shapes those reads answered, so the card's call sites, the writes' optimistic edits and the
- * refresh rules' row tests read them unchanged; only where they come from changed.
+ * shapes those reads answered, which the card's call sites, the writes' optimistic edits and the
+ * refresh rules' row tests read.
  *
  * Nothing here is a hook or reads a query, so `api/queries.ts` reads it.
  */
@@ -41,13 +41,7 @@ export function withoutAsks(read: MyInboxRead): MyInboxRead {
 
 /** The Reply and Agent rows an answer lists, newest write first, as one unpaged page of the
  *  threads read (`GET /api/v1/me/replies?state=inbox`) would answer them. */
-export function inboxThreadsOf({
-  answer,
-  asOf,
-}: {
-  readonly answer: MeInbox;
-  readonly asOf: string | undefined;
-}): MyRepliesResponse {
+export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse {
   const rows: MyReplyRow[] = [];
   for (const entry of answer.items ?? []) {
     // The thread entry's row is the threads read's row (`TestMeInboxThreadEntriesEqualTheThreadsRead`).

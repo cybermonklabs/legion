@@ -1918,9 +1918,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. No page reads it any
-   *  more: the Inbox reads `getMyInbox`. The unit suite answers the one read from it
-   *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. No page reads it: the
+   *  Inbox reads `getMyInbox`. The unit suite answers the one read from it (`__tests__/network.ts`)
+   *  until the route is deleted (INFRA-1152's task E). */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }
@@ -1947,8 +1947,8 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
-   *  `waitingOnYou` applies to the Inbox's rows, and no ask row. No page reads it any more: the
-   *  Inbox number reads `getMyInbox`'s counts. The unit suite answers those counts from it
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row. No page reads it: the Inbox number
+   *  reads `getMyInbox`'s counts. The unit suite answers those counts from it
    *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
   getAsksWaitingCount() {
     return this.read("/api/v1/me/asks/waiting-count", {});

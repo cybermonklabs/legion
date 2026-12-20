@@ -355,11 +355,11 @@ api.getReferenceReads = sendReads;
  * stands for as a test answers them: its asks from `api.getInbox`, its threads from
  * `api.listMyReplies` with `state: "inbox"`, and its counts from `api.getAsksWaitingCount` and the
  * unread total `api.listMyReplies` answers for one row. So a test written against those reads -
- * a spy on any of them, or the shell's answers below - answers the page that now reads the one
- * read, field for field, which is the read's own contract (`TestMeInboxAskEntriesEqualTheInboxRead`,
+ * a spy on any of them, or the shell's answers below - answers the page's one read, field for
+ * field, which is the read's own contract (`TestMeInboxAskEntriesEqualTheInboxRead`,
  * `TestMeInboxThreadEntriesEqualTheThreadsRead`). Every member is asked for before the first
  * `await`, by the mocks that stand as the page reads. `waiting_on` narrows nothing here: the asks
- * are every ask the test answers, which the page narrows by its Assignee choice as it did. A test
+ * are every ask the test answers, which the page narrows by its Assignee choice. A test
  * about the one read itself spies `api.getMyInbox`, which goes over this.
  */
 async function answerMyInbox(

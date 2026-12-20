@@ -102,7 +102,7 @@ const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
  * One read of the one Inbox read for each `waitingOn` the reads asked for in this turn of the
  * event loop, sent once the turn ends: so the list's two halves, which fetch together, send one
  * request, and a half fetched alone - a write's refresh of its own key - sends one of its own,
- * read after that write, as before. A threads half names no `waitingOn` (the threads and the
+ * read after that write. A threads half names no `waitingOn` (the threads and the
  * counts are always the reader's own) and takes whichever read the turn sends, the reader's own
  * where none other is asked for. A person nobody has signed in with (400
  * `ASSIGNEE_NOT_ALLOWED`: an address naming somebody the people list does not hold) waits on
@@ -437,7 +437,7 @@ export const sessionAskCountsQuery = () =>
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, from the one read (`readMyInbox`): the Reply and Agent
- *  rows of the list, read or not, less what they have dismissed with Dispatch or by their own
+ *  rows of the list, read or not, less what they have dismissed with Dismiss or by their own
  *  answer, review or decline of an ask. Reading a thread, or replying in it, does not take it
  *  away. The Inbox page and its drawer read this and nothing else does - a surface that wants one
  *  owner's unread set reads `myRepliesOwnerQuery` below. */

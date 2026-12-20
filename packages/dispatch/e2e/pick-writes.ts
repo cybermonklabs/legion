@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
-import type { InboxRow, MyReplyRow } from "../web/src/api/types";
+import type { InboxRow } from "../web/src/api/types";
 import type { IssueField } from "../web/src/features/issue/issue-field-writes";
 import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";
@@ -239,14 +239,6 @@ export function withInboxAnswerAsks(answer: unknown, edit: (ask: InboxRow) => In
         : entry
     ),
   };
-}
-
-/** The threads a list answer of the one Inbox read holds, as `GET /api/v1/me/replies` listed
- *  them. */
-export function inboxAnswerThreads(answer: unknown): MyReplyRow[] {
-  return ((answer as MeInbox).items ?? []).flatMap((entry) =>
-    entry.kind === "thread" && entry.thread != null ? [entry.thread as unknown as MyReplyRow] : []
-  );
 }
 
 /** Whether one of `reads` was sent at or after `since` and has been answered. */

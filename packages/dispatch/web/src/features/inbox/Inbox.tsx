@@ -1163,10 +1163,9 @@ interface SnoozeName {
  * How many reads of the Inbox's asks (`inboxQuery`, for any `waiting_on`) Dispatch has answered
  * since the list mounted: each fetch of one that succeeded, and none of the changes a write makes
  * to its data itself - an optimistic update, a rollback - which no answer of Dispatch's is. A
- * read answered with what the
- * data already held counts as well, though it leaves that data as it was, the same array: the
- * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
- * moment the optimistic update already drew.
+ * read answered with what the data already held counts as well, though it leaves that data as it
+ * was, the same array: the read the Snooze names wait for (`snoozedHere`) is often that one,
+ * Dispatch confirming the moment the optimistic update already drew.
  */
 function useInboxReads(): number {
   const queryClient = useQueryClient();

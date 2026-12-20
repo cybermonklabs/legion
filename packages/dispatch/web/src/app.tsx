@@ -545,8 +545,8 @@ function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount"
 /** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
  *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
  *  each element that shows one of them reads it itself (`CompactInboxBadge`, `ShellIconRail`,
- *  the sidebar), because a read in `AppShell` draws the
- *  shell again at each answer, and with it the whole page. */
+ *  the sidebar), because a read in `AppShell` draws the shell again at each answer, and with it
+ *  the whole page. */
 function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
