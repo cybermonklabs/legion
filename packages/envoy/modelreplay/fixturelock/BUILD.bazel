@@ -1,6 +1,6 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 
 go_library(
     name = "fixturelock",
@@ -58,9 +58,11 @@ ci_tools_excerpt(
 # package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
 # data are fixturelock_test, the manifest and models under tests/models, the models command, and
 # the model tools' install with the helper it sources and the excerpt of the rows it reads
-# (:model_tools_rows); exclusive, so it runs alone, with a 25-minute deadline.
+# (:model_tools_rows); exclusive, so it runs alone, with a 25-minute deadline. The models command
+# installs Quint with .github/actions/install-model-tools/install.sh, which reads the checkout's
+# .github/ci-tools.yaml through .github/scripts/ci-tools.sh with the declared PyYAML.
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_fixture",
     command = [
         "bash",
@@ -85,14 +87,16 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )
 
 # Job test-arm64: the fixture simulation as in a pod, run from the root:
 # `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
-# directory of the test's own (MODELS_TOOLS_DIR), installed from the rows :model_tools_rows holds an
-# excerpt of. `env` runs the command by its runfiles path, which checkout.sh expands.
+# directory of the test's own (MODELS_TOOLS_DIR), installed as formal_model_fixture's are, from the
+# rows :model_tools_rows holds an excerpt of, with the declared PyYAML. `env` runs the command by
+# its runfiles path, which checkout.sh expands.
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_fixture_sim",
     timeout = "long",
     command = [
@@ -123,6 +127,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
