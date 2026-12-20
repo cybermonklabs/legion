@@ -226,6 +226,20 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 			}
 		}
 	}
+	// Work a create leaves running after its response can write the issue's updated_at after the
+	// loop dated it, so the dates are written again once that work is done.
+	awaitQuietDatabase(t, database, true)
+	createdAt := make([]time.Time, len(keys))
+	updatedAt := make([]time.Time, len(keys))
+	for index, key := range keys {
+		createdAt[index], updatedAt[index] = corpus.issues[key].CreatedAt, corpus.issues[key].UpdatedAt
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update issues i set created_at = d.created_at, updated_at = d.updated_at
+		  from unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) d(key, created_at, updated_at)
+		 where i.key = d.key`, keys, createdAt, updatedAt); err != nil {
+		t.Fatalf("date the issues again: %v", err)
+	}
 	t.Logf("loaded %d issues, %d of them with a spec the create refused, written as markdown", len(keys), rawSpecs)
 	return srv, database
 }
