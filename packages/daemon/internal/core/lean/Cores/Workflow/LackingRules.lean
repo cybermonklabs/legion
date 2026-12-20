@@ -468,7 +468,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             · subst hjn'; exact absurd hrj hr
             · exact (hall j hj).1 (by omega) hrj
           · by_cases hjn' : j = n
-            · subst hjn'; exact ⟨fun h => Bool.noConfusion h, fun _ => hxn⟩
+            · subst hjn'; exact ⟨fun h => absurd (hV.symm.trans h) (by decide), fun _ => hxn⟩
             · exact (hall j hj).2.1 (by omega) huj
           · by_cases hjn' : j = n
             · subst hjn'; exact hxn
@@ -512,7 +512,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact ⟨r1, Nat.lt_of_lt_of_le r2 (hge _), r3⟩
         · by_cases hjn' : j = n
           · subst hjn'
-            exact ⟨fun _ => hrej, fun h => Bool.noConfusion h⟩
+            exact ⟨fun _ => hrej, fun h => absurd (hV.symm.trans h) (by decide)⟩
           · rw [hothers j hjn']
             exact (hall j hj).2.1 (by omega) huj
         · by_cases hjn' : j = n

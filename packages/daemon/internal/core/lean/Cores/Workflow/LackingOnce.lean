@@ -831,7 +831,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
         (returnLacking st).s.tasks.getD j default ≠ st.s.tasks.getD j default ∧
         ∀ s : State, returnsLacking s ((returnLacking st).s.tasks.getD j default) = false ∧
           rejoinsUnread s ((returnLacking st).s.tasks.getD j default) = false) := by
-  obtain ⟨hlen, hall, -⟩ := returnLacking_spec st hc
+  obtain ⟨hlen, hall, -, -⟩ := returnLacking_spec st hc
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   generalize hX : st.s.tasks.getD j default = X
   generalize hY : (returnLacking st).s.tasks.getD j default = Y
@@ -854,15 +854,18 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · intro hrun
         rcases hwt with h | h <;> rw [h] <;> decide
     · by_cases hq : rejoinsUnread st.s X = true
-      · by_cases hok : (stepAt X (firstAttesting X)).2 = true
-        · have hYr := hJ hq |>.1 hok
+      · cases hv : (st.s.tasks.any fun t => t.state == TaskVerifying)
+        case true => exact Or.inl ((hJ hq).2 hv)
+        case false =>
+        by_cases hok : (stepAt X (firstAttesting X)).2 = true
+        · have hYr := ((hJ hq).1 hv).1 hok
           subst hYr
           refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
           · have := congrArg Task.pass he
             exact int64_succ_ne' _ this
           · show TaskRunning ≠ TaskPassed; decide
           · intro _; show WaitJoin ≠ WaitAttestation; decide
-        · exact Or.inl ((hJ hq).2 (by simpa using hok))
+        · exact Or.inl (((hJ hq).1 hv).2 (by simpa using hok))
       · exact Or.inl (hU (by simpa using hr) (by simpa using hq))
   · left
     rw [← hX, ← hY]
@@ -897,11 +900,12 @@ theorem returnLacking_no_new_case (st : Stepping) (hc : Contract st.s) (j : Nat)
     · rw [(hno _).1] at h; exact absurd h (by decide)
     · rw [(hno _).2] at h; exact absurd h (by decide)
 
-/-- A last pass with no task to return, and none to rejoin but where its first attesting place is off its line, is
-nothing. -/
+/-- A last pass with no task to return, and none to rejoin but where its first attesting place is off its line or a
+task verifies (`rejoinAttester` rejoins nothing then), is nothing. -/
 theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     (h : ∀ t ∈ x.s.tasks, returnsLacking x.s t = false ∧
-      (rejoinsUnread x.s t = true → (stepAt t (firstAttesting t)).2 = false)) :
+      (rejoinsUnread x.s t = true → (stepAt t (firstAttesting t)).2 = false ∨
+        (x.s.tasks.any fun u => u.state == TaskVerifying) = true)) :
     returnLacking x = x := by
   rw [returnLacking_eq]
   split
@@ -920,7 +924,7 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     split
     · rename_i hq'
       rw [hti]
-      exact rejoin_noop p i (by rw [hget]; exact hq hq')
+      exact rejoin_skip p i (by rw [hget]; exact hq hq')
     · rfl
 
 /-- **One more last pass, with nothing between, changes nothing**: the single pass is enough (LEGION's rule of
@@ -936,7 +940,7 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
   have hget : (returnLacking st).s.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
   obtain ⟨hR, hJ⟩ := returnLacking_no_new_case st hc j
   rw [hget] at hR hJ
-  obtain ⟨hlen, hall, -⟩ := returnLacking_spec st hc
+  obtain ⟨hlen, hall, -, hver⟩ := returnLacking_spec st hc
   have hj' : j < st.s.tasks.length := by rw [← hlen]; exact hj
   obtain ⟨hRet, hRej, -⟩ := hall j hj'
   refine ⟨?_, fun hq => ?_⟩
@@ -951,9 +955,12 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
   · obtain ⟨he, hq0⟩ := hJ hq
     have hJb := hRej hq0
     rw [hget, ← he] at hJb
+    cases hv : (st.s.tasks.any fun u => u.state == TaskVerifying)
+    case true => exact Or.inr (hver.trans hv)
+    case false =>
     cases hok : (stepAt t (firstAttesting t)).2
-    · rfl
-    · have hrj := hJb.1 hok
+    · exact Or.inl rfl
+    · have hrj := (hJb.1 hv).1 hok
       have := congrArg Task.pass hrj
       exact absurd this.symm (int64_succ_ne' _)
 
