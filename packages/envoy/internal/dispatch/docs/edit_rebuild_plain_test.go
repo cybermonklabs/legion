@@ -186,22 +186,42 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	service.roomQueries.wait = roomQueryWait
 	appendEditHistory(t, service, artifactID)
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	// The wait is timed from the edit's read of the document: the write's flush of other processes'
-	// rooms as it joins the document (flushOtherRooms) waits for the silent member as well, before
-	// the read and before the rebuild asks anything.
-	var started time.Time
-	service.afterForkRead = onFirst(artifactID, func() { started = time.Now() })
+	// The wait is timed from the moment the rebuild's own query arms its timer: the first room
+	// query after the edit's read of the document is the rebuild's (holdRoomForRebuild). The
+	// write's flush of other processes' rooms as it joins the document waits for the silent member
+	// too, but before the read, and the edit's work on its million-item fork runs between the read
+	// and the rebuild's query.
+	var mu sync.Mutex
+	var read bool
+	var armed time.Time
+	service.afterForkRead = onFirst(artifactID, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		read = true
+	})
+	service.roomQueries.waitEach = func() time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		if read && armed.IsZero() {
+			armed = time.Now()
+		}
+		return roomQueryWait
+	}
 	_, err := applyEditPastDecodeCap(service, artifactID, nil)
-	waited := time.Since(started)
+	answered := time.Now()
 	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
-	if waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after the edit read the document, want it to wait %v for the silent member's answer", waited, roomQueryWait)
+	mu.Lock()
+	defer mu.Unlock()
+	if armed.IsZero() {
+		t.Fatal("no room query was asked after the edit read the document, want the rebuild's query of the silent member")
+	}
+	if waited := answered.Sub(armed); waited < roomQueryWait {
+		t.Fatalf("the rebuild answered %v after its query of the other processes started, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}
 }
 
