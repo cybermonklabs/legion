@@ -288,6 +288,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
         inherited = list(kwargs.pop("env_inherit", None) or [])
         kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
+
         # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
         tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
     deadline_test(
