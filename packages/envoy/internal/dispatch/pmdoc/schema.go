@@ -517,11 +517,13 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // written as a base-10 integer followed by one `m` as that many minutes, any count a document holds
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
-// version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
-// any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute
-// this build cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute),
-// and writes it back in this form (encodeTypedAttribute).
+// version-16 build that stored the form, and every build since that cannot create the attribute
+// yet, wrote a size as its total minutes followed by one `m`, any whole count from 0, and the
+// documents they stored still exist: the read of `<n>m`, and of a count outside
+// 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute this build
+// cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute), and
+// writes it back in this form (encodeTypedAttribute); a write of one this build creates reads the
+// plain count alone (parseTypedAttributeValue).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {
 		raw = strings.TrimSuffix(text, "m")
