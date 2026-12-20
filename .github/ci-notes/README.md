@@ -11,6 +11,13 @@ A server's text reaches a job's log only through `.github/scripts/ci-log-guard.s
 A line that prints a value captured from such a command, from a server's headers or from a file a download wrote runs under `ci_log_guard`, quotes the value through `ci_log_first_line` in the step's own workflow command, or prints a value that a check admitting no line break, no `[` and no leading `::` after white space held first; Python and TypeScript write the same two forms themselves, one line in their own command or their own stop-commands markers.
 In a step with a block, the step's own workflow commands go to standard error, since the runner gives no order between the two streams and a command on standard output beside a block can be lost.
 A step with no checkout, with a checkout of a commit that may predate the library, or of a credentialed job that check-release-credentials.sh reads, defines the two functions inline, and `.github/scripts/ci-log-guard.test.sh` drives each inline copy it finds in a workflow or an action.
+Writes to `$GITHUB_ENV` and `$GITHUB_PATH` use the sourced POSIX shell library `.github/scripts/ci-file-command.sh`.
+`ci_file_env NAME VALUE` writes a random-delimiter record; `ci_file_path PATH` refuses LF or CR because GitHub's path file has no delimited form.
+For programs that print `NAME=value` lines, `ci_file_env_lines NAME...` validates the entire expected set before writing: unknown, repeated or missing names fail without writing.
+`ci_file_command_read NAME...` performs the same validation without writing, so a caller can select one validated variable without exporting the others.
+These line-based interfaces admit no multiline value; a program with such a value must pass it directly to `ci_file_env`.
+The two files of `go-install-archive.sh` are not runner file commands: its model-build and browser-timing callers read them as shell text and a plain path, including from older checkouts.
+`.github/scripts/ci-file-command.test.sh` executes the real workflow and action step text with planted values and helper-removed controls, and can also run merge-base controls with `--base <revision>`.
 A derivation or a history goes in `.github/ci-notes/<the workflow file's name without its suffix>.md`, and the step it belongs to keeps one comment line, `# why: .github/ci-notes/<file>.md#<the section's anchor>`, that names it; a value's own arithmetic stays on its line in the workflow file.
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.
 The graph jobs use ci-job-targets.md, ci-job-test-arm64.md, ci-job-test-x86_64.md and ci-job-test-browser.md.

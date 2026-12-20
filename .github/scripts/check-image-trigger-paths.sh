@@ -1734,12 +1734,13 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ".github/workflows/worker-image.yaml", "build", "image",
         (
             'image=$(.github/scripts/repo-paths.sh worker_image)',
-            'echo "IMAGE=$image" >> "$GITHUB_ENV"',
+            '. .github/scripts/ci-file-command.sh',
+            'ci_file_env IMAGE "$image"',
         ),
         "derives the repository this build pushes to and hands it to the build and push steps "
-        "through $GITHUB_ENV; .github/scripts/repo-paths.sh is the one file of the tree it "
-        "reads, which the image's build does not read and the image target's data do not hold, "
-        "so the step justifies no breadth of the trigger",
+        "through $GITHUB_ENV; repo-paths.sh derives the name and ci-file-command.sh encodes it. "
+        "The image's build reads neither file and the image target's data hold neither, "
+        "so this step justifies no breadth of the trigger",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "meta",

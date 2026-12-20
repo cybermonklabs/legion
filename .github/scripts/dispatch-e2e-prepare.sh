@@ -45,6 +45,7 @@ read -r playwright dispatch_host docs_chromium <<<"$facts"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$root/.github/scripts/ci-log-guard.sh"
+. "$root/.github/scripts/ci-file-command.sh"
 readonly root
 readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
@@ -74,7 +75,7 @@ if [[ $dispatch_host == true ]]; then
   export DISPATCH_E2E_PG_IMAGE=$pg_image
   echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
   if [[ -n "${GITHUB_ENV:-}" ]]; then
-    printf 'DISPATCH_E2E_PG_IMAGE=%s\n' "$DISPATCH_E2E_PG_IMAGE" >>"$GITHUB_ENV"
+    ci_file_env DISPATCH_E2E_PG_IMAGE "$DISPATCH_E2E_PG_IMAGE"
   fi
 fi
 

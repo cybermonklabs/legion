@@ -120,12 +120,10 @@ jobs:
         # build's own plumbing.
         id: image
         run: |
-          # Assigned first, never `echo "IMAGE=$(…)"`: a command substitution inside echo's
-          # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so
-          # a refusal from the script would write an empty IMAGE and the job would go on until
-          # some later step failed on an empty image name, far from the cause.
+          # Assign separately so a repo-paths refusal fails the step before its value is exported.
           image=$(.github/scripts/repo-paths.sh worker_image)
-          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          . .github/scripts/ci-file-command.sh
+          ci_file_env IMAGE "$image"
 
       # The sha- tag alone: release.yaml's worker_image_release adds the legion version tag to this
       # image's digest once publish has released that version, so a version tag still means

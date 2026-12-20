@@ -17,7 +17,8 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field pulumi-cli primary)")"
         ci_tools_fetch pulumi-cli "$tarball"
         tar -xzf "$tarball" -C "$RUNNER_TEMP"
-        echo "$RUNNER_TEMP/pulumi" >> "$GITHUB_PATH"
+        ci_file_path "$RUNNER_TEMP/pulumi"

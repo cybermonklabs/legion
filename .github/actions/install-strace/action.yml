@@ -21,13 +21,15 @@ runs:
         CACHE_HIT: ${{ steps.strace-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         args=()
         if [[ $CACHE_HIT == true ]]; then args+=(--check); fi
         installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$RUNNER_TEMP/prepush-strace")
         printf '%s\n' "$installed"
+        installed=$(printf '%s\n' "$installed" | ci_file_command_read LEGION_PREPUSH_STRACE LEGION_PREPUSH_STRACE_SHA256)
         while IFS='=' read -r name value; do
           if [[ $name == LEGION_PREPUSH_STRACE ]]; then
-            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
-            printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
+            ci_file_env "$name" "$value"
+            ci_file_path "${value%/*}"
           fi
         done <<< "$installed"

@@ -16,6 +16,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         machine=$(uname -m)
         case "$machine" in
           x86_64) row=crane ;;
@@ -29,4 +30,4 @@ runs:
         ci_tools_fetch "$row" "$tarball"
         mkdir -p "$RUNNER_TEMP/crane"
         tar -xzf "$tarball" -C "$RUNNER_TEMP/crane" crane
-        echo "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"
+        ci_file_path "$RUNNER_TEMP/crane"

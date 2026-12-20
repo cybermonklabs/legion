@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
+var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/scripts/ci-file-command.sh",
 	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
 
 // Git runs git at the repository root and returns its stdout.

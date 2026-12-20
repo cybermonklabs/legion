@@ -254,6 +254,7 @@ def images_targets():
         name = "ci_tools_proof_test",
         src = "ci-tools-proof.test.sh",
         data = [
+            "ci-file-command.sh",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "ci-tools-proof.sh",

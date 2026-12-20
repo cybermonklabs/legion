@@ -358,6 +358,7 @@ INSTALL_BOUND=600
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$root/.github/scripts/ci-tools.sh"
+. "$root/.github/scripts/ci-file-command.sh"
 
 die() {
   echo "::error::ci-tools-proof: $*" >&2
@@ -995,7 +996,7 @@ shorten_ladder() {
   write_stand_in "$real_curl"
   # Off a runner there is no $GITHUB_PATH, and the line is printed and written nowhere, which
   # is what fault_env does with the proxy variables.
-  [ -z "${GITHUB_PATH:-}" ] || printf '%s\n' "$stand_in_bin" >> "$GITHUB_PATH"
+  [ -z "${GITHUB_PATH:-}" ] || ci_file_path "$stand_in_bin"
   version=$("$real_curl" --version)
   note "the stand-in curl every step after this one runs, which shortens only a fetch this job arranged to fail"
   printf '  %s\n' "$stand_in"
@@ -1021,7 +1022,7 @@ fault_env() {
   )
   [ -z "$proxy" ] || lines+=("no_proxy=" "NO_PROXY=")
   for line in "${lines[@]}"; do
-    [ -z "${GITHUB_ENV:-}" ] || printf '%s\n' "$line" >> "$GITHUB_ENV"
+    [ -z "${GITHUB_ENV:-}" ] || ci_file_env "${line%%=*}" "${line#*=}"
     printf '  %s\n' "$line"
   done
 }
