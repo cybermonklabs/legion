@@ -337,13 +337,16 @@ The start reads nothing before the daemon's GitHub consumer has applied every ev
 held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on
 the stream, and a read before they apply would log what they bring as recovered. It reads the
 stream's last sequence once, then the consumer once a second, and starts its reads once the
-consumer's acknowledged position reaches that sequence or nothing on the consumer's subjects waits;
-a message delivered and still being applied keeps it waiting. After 30 minutes it reads anyway and
-logs the warning `start read: the GitHub backlog was not caught up; reading anyway`, with the
-sequence (`through`) and the messages still waiting (`pending`). Each `recovered_by_boot_read`
+consumer has acknowledged every message on its subjects up to that sequence: its acknowledged
+position reaches the sequence, nothing on its subjects waits, or the first message waiting is past
+the sequence. A message at or before the sequence that is delivered and still being applied keeps
+it waiting. After 30 minutes it reads anyway and logs the warning
+`start read: the GitHub backlog was not caught up; reading anyway`, with the sequence (`through`),
+the messages still waiting (`pending`) and any error of the read. Each `recovered_by_boot_read`
 line and the `boot_read_summary` line carry `backlog_caught_up`, `true` where the start read after
-the backlog, so a recovery with `true` is an event that never came, and one with `false` may be
-one that was still waiting.
+the backlog. A recovery with `true` is no event still waiting at the start: an event GitHub never
+delivered or that its redelivery gave up on, or an event that arrived while the start's read of
+that pull request ran. One with `false` may be an event that was still waiting.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
