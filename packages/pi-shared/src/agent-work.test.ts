@@ -6,15 +6,14 @@ import type {
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
 
+import { fitSubagents } from "./agent-stream";
 import {
   AgentWork,
   type AgentWorkEnd,
   type AgentWorkResult,
   type AgentWorkState,
-  cardCallStatus,
-  fitSubagents,
-  settledCallStatus,
 } from "./agent-work";
+import { cardCallStatus, settledCallStatus } from "./call-status";
 
 interface Facts {
   readonly title: string;

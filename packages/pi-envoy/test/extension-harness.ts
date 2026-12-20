@@ -41,6 +41,7 @@ import {
   rowCheck,
   stillOn,
 } from "./listener-stand-in";
+import { fileSessionStorage } from "./session-storage";
 import {
   createStandInHost,
   type EventHandler,
@@ -537,13 +538,15 @@ export const contextTimers: Promise<void>[] = [];
  *  runs as often as this allows, not without end. */
 export const TIMER_HORIZON_MS = 1_000;
 
-// The session-manager surface `isSubagentSession` reads. No transcript path reads as a
-// top-level session, so every fixture here registers unless a test supplies a transcript that
-// sits inside a parent's directory.
+// The session-manager surface `isSubagentSession` reads, and the storage a session's subagents'
+// transcripts are read through, files here. No transcript path reads as a top-level session, so
+// every fixture here registers unless a test supplies a transcript that sits inside a parent's
+// directory.
 export const topLevelSession = {
   getSessionFile: (): string | undefined => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
   getEntries: (): readonly unknown[] => [],
+  getStorage: () => fileSessionStorage,
 };
 
 export function sessionContext(

@@ -8,12 +8,8 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
-import {
-  AgentWork,
-  type AgentWorkEnd,
-  type AgentWorkResult,
-  cardCallStatus,
-} from "@legion/pi-shared/agent-work"
+import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
+import { cardCallStatus } from "@legion/pi-shared/call-status"
 import { type FileLine, PictureRows } from "../file-lines"
 import { dated, when } from "../record-times"
 import type { CodexToolItem } from "./codex-tool-items"

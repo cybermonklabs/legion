@@ -1,7 +1,8 @@
-// An Oh My Pi session file's active branch, read whole, or read on from where the last read ended.
-import { open } from "node:fs/promises";
+// An Oh My Pi session's active branch: read off the live session of its binding in this process,
+// or through the release's session storage, whole or on from where the last read ended.
 import path from "node:path";
 import type { AgentWork } from "@legion/pi-shared/agent-work";
+import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import {
   type BranchCall,
   BranchCalls,
@@ -12,9 +13,9 @@ import {
 } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
-/** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
- *  apart from the file's header; and when its first record that has a time was written, the
- *  header, else its first entry. */
+/** The entries of an Oh My Pi session transcript a branch is made of, in order: each with an id,
+ *  apart from the header; and when its first record that has a time was written, the header,
+ *  else its first entry. */
 function journalEntries(jsonl: string): {
   readonly entries: Record<string, unknown>[];
   readonly firstAt: number | undefined;
@@ -46,63 +47,99 @@ function branchOf(entries: readonly Record<string, unknown>[]): unknown[] {
     branch.push(entry);
     const parent = text(entry.parentId);
     entry = parent === undefined ? undefined : byId.get(parent);
-    // A cycle in a damaged file ends the walk.
+    // A cycle in a damaged transcript ends the walk.
     if (branch.length > byId.size) break;
   }
   return branch.reverse();
 }
 
-/** The entries of an Oh My Pi session file's active branch, root first. */
+/** The entries of an Oh My Pi session transcript's active branch, root first. */
 export function sessionBranch(jsonl: string): unknown[] {
   return branchOf(journalEntries(jsonl).entries);
 }
 
-/** The file Oh My Pi keeps a subagent's own session in: beside the parent's file, in the directory
- *  named after it (`<session dir>/<child id>.jsonl`). Undefined for an id that is no plain name. */
-export function childSessionFile(sessionFile: string, id: string): string | undefined {
-  if (!sessionFile.endsWith(".jsonl") || path.basename(id) !== id || id.startsWith(".")) {
+/** The key the release keeps a subagent's own session at, in the storage of the session that
+ *  spawned it: that session's key without `.jsonl`, then `/<id>.jsonl` (`task/executor.ts:
+ *  4416-4426`, `task/structured-subagent.ts:795-804`), as `artifactKey` joins them
+ *  (`session/session-storage.ts:2843-2845`), the same under file and SQL storage for a key the
+ *  release spells as a normalized path; a subagent's own subagent sits one level down, under the
+ *  subagent's key (`task/structured-subagent.ts:814-821`). Undefined for an id that is no plain
+ *  name. */
+export function childSessionKey(sessionKey: string, id: string): string | undefined {
+  if (!sessionKey.endsWith(".jsonl") || path.basename(id) !== id || id.startsWith(".")) {
     return undefined;
   }
-  return path.join(sessionFile.slice(0, -".jsonl".length), `${id}.jsonl`);
+  return `${sessionKey.slice(0, -".jsonl".length)}/${id}.jsonl`;
+}
+
+/** Where a child's own session is read: the active branch its own binding in this process holds
+ *  (`live`), while one reports it, else the session's storage at the child's key. */
+export interface SessionSource {
+  readonly live: () => readonly unknown[] | undefined;
+  readonly storage: () => HostSessionStorage | undefined;
+}
+
+/** The active branch of the session `source` gives at `key`: its binding's own, else the
+ *  transcript its storage holds. */
+export async function readSessionBranch(
+  key: string,
+  source: SessionSource
+): Promise<readonly unknown[] | undefined> {
+  const live = source.live();
+  if (live !== undefined) return live;
+  const storage = source.storage();
+  return storage === undefined ? undefined : sessionBranch(await storage.readText(key));
 }
 
 /**
- * The calls of a session file's active branch (`BranchCalls`), each read reading only
- * what the file gained since the last: an entry that follows the branch's newest goes on the
- * branch. An entry that starts another branch, or a file that shrank, has the whole file read
- * again, and the work the old branch recorded is forgotten first (`AgentWork.clear` of the file's
- * child). The file's records are events on `work` under `scope`, the file's own scope, root first
- * and the file's child last; each child they start is kept as `keeper` keeps it, and its first
- * record, the child's start, is an event too (`noteWork`'s `opened`). Reads run one at a time, in
- * the order asked.
+ * The calls of a session's active branch (`BranchCalls`), each read reading only what the branch
+ * gained since the last: off the live session of its binding while one reports it, else through
+ * the storage at its key, where an entry that follows the branch's newest goes on the branch. An
+ * entry that starts another branch, a transcript that shrank, or a move between the two sources
+ * has the whole branch read again, and the work the old reading recorded is forgotten first
+ * (`AgentWork.clear` of the session's child). The records are events on `work` under `scope`, the
+ * session's own scope, root first and its child last; each child they start is kept as `keeper`
+ * keeps it, and its first record, the child's start, is an event too (`noteWork`'s `opened`).
+ * Reads run one at a time, in the order asked.
  */
 export class SessionFileCalls<T extends ChildTimes> {
-  readonly #file: string;
+  readonly #key: string;
+  readonly #source: SessionSource;
   readonly #keeper: ChildKeeper<T>;
   readonly #work: AgentWork<T>;
   readonly #scope: readonly string[];
+  /** What the last read read: the live branch, or the storage. */
+  #from: "live" | "stored" | undefined;
+  /** The bytes of whole lines read through the storage. */
   #offset = 0;
-  /** The bytes after the last line break read: a line still being written. */
-  #rest = Buffer.alloc(0);
+  /** How many entries of the live branch were read. */
+  #liveCount = 0;
   readonly #ids = new Set<string>();
   #leaf: string | undefined;
   #walk: BranchCalls<T>;
-  /** Whether the next read reads the whole file again: one doing so was cut off before it was
-   *  done. */
+  /** Whether the next read through the storage reads the whole transcript again: one doing so was
+   *  cut off before it was done. */
   #readWhole = false;
-  /** Whether the file's first record that has a time was read. */
+  /** Whether the session's first record that has a time was read. */
   #opened = false;
   #reads: Promise<unknown> = Promise.resolve();
 
-  constructor(file: string, work: AgentWork<T>, keeper: ChildKeeper<T>, scope: readonly string[]) {
-    this.#file = file;
+  constructor(
+    key: string,
+    source: SessionSource,
+    work: AgentWork<T>,
+    keeper: ChildKeeper<T>,
+    scope: readonly string[]
+  ) {
+    this.#key = key;
+    this.#source = source;
     this.#work = work;
     this.#keeper = keeper;
     this.#scope = scope;
     this.#walk = new BranchCalls(work, keeper, scope);
   }
 
-  /** The newest `count` calls, else all of them, once what the file gained is read; undefined,
+  /** The newest `count` calls, else all of them, once what the branch gained is read; undefined,
    *  with no event given to the work, where `current` says the read no longer matters, and the
    *  next read reads what this one would have. */
   read(count: number | undefined, current: () => boolean): Promise<BranchCall[] | undefined> {
@@ -115,13 +152,17 @@ export class SessionFileCalls<T extends ChildTimes> {
     count: number | undefined,
     current: () => boolean
   ): Promise<BranchCall[] | undefined> {
-    const child = this.#scope.at(-1);
+    const live = this.#source.live();
+    if (live !== undefined) {
+      if (!current()) return undefined;
+      this.#readLive(live);
+      return this.#walk.calls(count);
+    }
     const offset = this.#offset;
-    const rest = this.#rest;
-    const gained = this.#readWhole ? undefined : await this.#gained();
+    const gained =
+      this.#readWhole || this.#from !== "stored" ? undefined : await this.#gained(offset);
     if (!current()) {
       this.#offset = offset;
-      this.#rest = rest;
       return undefined;
     }
     const read = gained === undefined ? undefined : journalEntries(gained);
@@ -129,14 +170,11 @@ export class SessionFileCalls<T extends ChildTimes> {
     if (read === undefined || !this.#extend(read.entries)) {
       this.#readWhole = true;
       this.#offset = 0;
-      this.#rest = Buffer.alloc(0);
-      const whole = journalEntries((await this.#gained()) ?? "");
+      const whole = journalEntries((await this.#gained(0)) ?? "");
       if (!current()) return undefined;
       this.#readWhole = false;
+      this.#restart("stored");
       this.#open(whole.firstAt);
-      this.#ids.clear();
-      if (child !== undefined) this.#work.clear(child);
-      this.#walk = new BranchCalls(this.#work, this.#keeper, this.#scope);
       for (const entry of branchOf(whole.entries)) this.#walk.add(entry);
       for (const entry of whole.entries) this.#ids.add(text(entry.id) ?? "");
       this.#leaf = text(whole.entries.at(-1)?.id);
@@ -144,29 +182,54 @@ export class SessionFileCalls<T extends ChildTimes> {
     return this.#walk.calls(count);
   }
 
-  /** Gives the work the file's first record, written at `at`, once. */
+  /** Reads the live branch `entries` on from the last read of it, or whole where it no longer
+   *  follows that read. */
+  #readLive(entries: readonly unknown[]): void {
+    const follows =
+      this.#from === "live" &&
+      entries.length >= this.#liveCount &&
+      (this.#liveCount === 0 || text(fields(entries[this.#liveCount - 1])?.id) === this.#leaf);
+    if (!follows) {
+      this.#restart("live");
+      this.#liveCount = 0;
+    }
+    this.#open(entryTime(entries[0]));
+    for (let index = this.#liveCount; index < entries.length; index += 1) {
+      this.#walk.add(entries[index]);
+    }
+    this.#liveCount = entries.length;
+    this.#leaf = text(fields(entries.at(-1))?.id);
+  }
+
+  /** Starts reading the branch anew from `from`, forgetting what the last reading recorded. */
+  #restart(from: "live" | "stored"): void {
+    this.#from = from;
+    this.#ids.clear();
+    const child = this.#scope.at(-1);
+    if (child !== undefined) this.#work.clear(child);
+    this.#walk = new BranchCalls(this.#work, this.#keeper, this.#scope);
+  }
+
+  /** Gives the work the session's first record, written at `at`, once. */
   #open(at: number | undefined): void {
     if (this.#opened || at === undefined) return;
     this.#opened = true;
     noteWork(this.#work, { at, kind: "opened" }, this.#keeper, this.#scope);
   }
 
-  /** The whole lines the file gained since the last read, or undefined for a file that shrank. */
-  async #gained(): Promise<string | undefined> {
-    const handle = await open(this.#file, "r");
-    try {
-      const { size } = await handle.stat();
-      if (size < this.#offset) return undefined;
-      const bytes = Buffer.alloc(size - this.#offset);
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, this.#offset);
-      this.#offset += bytesRead;
-      const read = Buffer.concat([this.#rest, bytes.subarray(0, bytesRead)]);
-      const end = read.lastIndexOf(0x0a) + 1;
-      this.#rest = read.subarray(end);
-      return read.subarray(0, end).toString("utf8");
-    } finally {
-      await handle.close();
-    }
+  /** The whole lines the storage holds at the key past the byte `from`, or undefined for a
+   *  transcript that shrank; a line still being written is read with the next. */
+  async #gained(from: number): Promise<string | undefined> {
+    const storage = this.#source.storage();
+    if (storage === undefined) return "";
+    const { size, text: gained } =
+      storage.readTextFrom === undefined
+        ? textFrom(await storage.readText(this.#key), from)
+        : await storage.readTextFrom(this.#key, from);
+    if (size < from) return undefined;
+    const whole = gained.slice(0, gained.lastIndexOf("\n") + 1);
+    this.#offset = from + Buffer.byteLength(whole);
+    return whole;
   }
 
   /** Puts `entries` on the branch; false at the first that does not follow the branch's newest. */
@@ -180,4 +243,10 @@ export class SessionFileCalls<T extends ChildTimes> {
     }
     return true;
   }
+}
+
+/** `whole` past the byte `from`, with its size, for a storage that reads only whole texts. */
+function textFrom(whole: string, from: number): { readonly text: string; readonly size: number } {
+  const bytes = Buffer.from(whole);
+  return { size: bytes.length, text: bytes.subarray(from).toString("utf8") };
 }

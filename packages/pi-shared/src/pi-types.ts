@@ -33,6 +33,25 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
+/**
+ * The release's session storage, as far as these plugins read it (`SessionStorage`,
+ * `session/session-storage.ts:474-960` at v18.18.6-sami.20261216-034156): a key is a path, a file
+ * under file storage and a row under SQL storage. Each read here is asynchronous, so none needs
+ * the key loaded first; under SQL each reads the database, other processes' appends included
+ * (`session/indexed-session-storage.ts:1529-1542`, `:1898-1945`).
+ */
+export interface HostSessionStorage {
+  /** The whole text at `path` (`:655-665`). */
+  readonly readText: (path: string) => Promise<string>;
+  /** The text at `path` from the byte `offset` on, with the size the read saw (`:719-725`). */
+  readonly readTextFrom?: (
+    path: string,
+    offset: number
+  ) => Promise<{ readonly text: string; readonly size: number }>;
+  /** The size the storage holds at `path`, read afresh (`:528-533`). */
+  readonly readStoredSize?: (path: string) => Promise<number>;
+}
+
 export interface SessionContext {
   readonly cwd: string;
   /**
@@ -91,6 +110,13 @@ export interface SessionContext {
      * is in it at once, before the transcript reaches disk.
      */
     readonly getEntries: () => readonly unknown[];
+    /**
+     * The session's own storage (`SessionManager.getStorage`, `session/session-manager.ts:
+     * 9997-10000` at v18.18.6-sami.20261216-034156), which holds its subagents' transcripts under
+     * keys beside its own, file and SQL storage alike. The declared `ReadonlySessionManager` omits
+     * it (`:1085-1113`); the live manager the release hands an extension has it.
+     */
+    readonly getStorage?: () => HostSessionStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   /** The host's managed one-shot timer: a throw or rejection is contained, cleared on shutdown. */

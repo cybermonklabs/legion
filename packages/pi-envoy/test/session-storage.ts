@@ -1,0 +1,52 @@
+// Stand-ins for the release's session storage (`HostSessionStorage`): one over files on disk, as
+// file storage keeps a session, and one over rows held in memory, as SQL storage keeps it, with no
+// file anywhere.
+import { open, readFile, stat } from "node:fs/promises";
+import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
+
+/** Sessions kept as files at their keys. */
+export const fileSessionStorage: HostSessionStorage = {
+  readStoredSize: async (key) => (await stat(key)).size,
+  readText: (key) => readFile(key, "utf8"),
+  readTextFrom: async (key, offset) => {
+    const handle = await open(key, "r");
+    try {
+      const { size } = await handle.stat();
+      const bytes = Buffer.alloc(Math.max(size - offset, 0));
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset);
+      return { size, text: bytes.subarray(0, bytesRead).toString("utf8") };
+    } finally {
+      await handle.close();
+    }
+  },
+};
+
+/** Sessions kept as rows in memory under their keys, as SQL storage keeps them: nothing is
+ *  written to disk, so only a read through the storage finds a session. */
+export class RowSessionStorage implements HostSessionStorage {
+  readonly rows = new Map<string, string>();
+  /** The keys read, each once. */
+  readonly read = new Set<string>();
+
+  append(key: string, text: string): void {
+    this.rows.set(key, (this.rows.get(key) ?? "") + text);
+  }
+
+  readonly readText = async (key: string): Promise<string> => {
+    this.read.add(key);
+    const row = this.rows.get(key);
+    if (row === undefined) throw new Error(`no session row at ${key}`);
+    return row;
+  };
+
+  readonly readTextFrom = async (
+    key: string,
+    offset: number
+  ): Promise<{ readonly text: string; readonly size: number }> => {
+    const bytes = Buffer.from(await this.readText(key));
+    return { size: bytes.length, text: bytes.subarray(offset).toString("utf8") };
+  };
+
+  readonly readStoredSize = async (key: string): Promise<number> =>
+    Buffer.byteLength(await this.readText(key));
+}

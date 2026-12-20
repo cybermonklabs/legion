@@ -17,8 +17,9 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { type AgentWork, type AgentWorkEnd, cardCallStatus } from "@legion/pi-shared/agent-work"
+import type { AgentWork, AgentWorkEnd } from "@legion/pi-shared/agent-work"
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
+import { cardCallStatus } from "@legion/pi-shared/call-status"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,

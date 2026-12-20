@@ -1,20 +1,39 @@
 // What this Oh My Pi process's own events say of the sessions it serves and of their subagents'
 // runs, kept once for the module: the release binds the extension's factory once for each session
 // it runs, a subagent's included (`sdk.ts:2350-2380` at 18.18.6-sami.20261216-034156, the release
-// `.omp-pin` names), and a subagent's hooks reach its own binding, never the session's, so these
-// facts are shared between the bindings here, keyed by session and agent id.
+// `.omp-pin` names), and a subagent's hooks reach its own binding, never the session's. Each
+// binding reports its hooks through a handle of its own (`OmpLiveRuns.bind`), which owns the
+// servings it begins and lets go of them as the binding stops. A subagent's facts are kept with
+// the serving of the session it belongs to, so they go with that serving: the release gives each
+// subagent of a process an id of its own (`sdk.ts:3202`, `task/output-manager.ts:135-146`), file
+// and SQL storage alike, so the session only says where the facts go.
 import type { AgentWorkEnd } from "@legion/pi-shared/agent-work";
 import { rememberBounded } from "@legion/pi-shared/bounded-set";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The channel of the session's bus the release sends each subagent run's start and end on
- *  (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`, `packages/tui/src/overlays/session-observer-registry.ts:7`;
- *  sent at `task/executor.ts:3233-3244` and `:3615-3626`, and as `failed` for a run lost with its
- *  worker, `thread/executor-routing.ts:76-86`). */
+ *  (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`, `packages/tui/src/overlays/session-observer-registry.ts:7`).
+ *  A run a `task` call begins sends its start as the launch makes the subagent's session, before
+ *  the subagent's own extensions bind (`task/executor.ts:5122-5135`,
+ *  `task/subagent-session-options.ts:479-526`); a follow-up turn and a wake turn send theirs as
+ *  they begin (`task/executor.ts:4152-4167`, `:3615-3626`); each run sends its end once the run is
+ *  finalized, after its `agent_end`, with the release's own judgment of how it went
+ *  (`:3225-3244`), and `failed` for a run lost with its worker (`thread/executor-routing.ts:76-86`).
+ *  A subagent's frames go on its spawner's bus, the session's for its own subagents and a
+ *  subagent's own for those it spawns (`sdk.ts:3009`). */
 export const TASK_SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
 
-/** Why the release starts a run (`before_agent_start`'s `reason`, `types.ts:1274-1290`). */
-export type OmpRunReason = "prompt" | "wake" | "revive";
+/** The registry id the release gives a top-level session's agent (`sdk.ts:4115-4121`), where the
+ *  context names none. */
+export const MAIN_AGENT = "Main";
+
+/** What a binding's context names of its agent (`ctx.agent`, `extensibility/extensions/types.ts:
+ *  635-658`). */
+export interface OmpLiveAgent {
+  readonly kind?: "main" | "sub";
+  readonly id?: string;
+  readonly parentId?: string;
+}
 
 /** How a lifecycle frame's end reads: an abort cut the run, which neither completed nor failed on
  *  its own. */
@@ -24,12 +43,18 @@ const FRAME_ENDS: Readonly<Record<string, AgentWorkEnd>> = {
   failed: "failed",
 };
 
-/** How many calls of one serving, and forgotten subagents of one session, are remembered by id. */
+/** How many calls of one binding, and subagents of one session, are remembered by id. */
 const REMEMBERED = 4_096;
+
+/** How many of a subagent's newest runs are kept: one per wake turn would grow for good. */
+const RUNS_KEPT = 8;
 
 /** One run of a subagent as this process's events gave it. */
 export interface OmpLiveRun {
-  /** When it started, by its `agent_start` or its start frame; none where only its end was heard. */
+  /** Its place among all the subagent's runs, the oldest kept ones let go of. */
+  readonly index: number;
+  /** When it started, by its start frame or its `agent_start`; none where only its end was
+   *  heard. */
   readonly start?: number;
   /** When it ended, by its `agent_end` or its end frame; none while it runs or waits on work. */
   readonly end?: number;
@@ -38,13 +63,14 @@ export interface OmpLiveRun {
    *  and reaps every job the subagent owns (`task/executor.ts:5417`, `:5456`, `:5461`); a later
    *  run, a wake turn, reaps none. */
   readonly first: boolean;
+  /** What reported its start: the subagent's own binding (`hook`), or only a lifecycle frame. */
+  readonly source: "hook" | "frame";
   /** Whether it started while the process serves its session now, since its latest
    *  `session_start` or `session_switch`. */
   readonly current: boolean;
 }
 
-/** The newest live progress of one of a session's `task` calls, which its journal keeps no entry
- *  of. */
+/** The newest live progress of one `task` call, which no journal keeps an entry of. */
 export interface OmpLiveProgress {
   readonly toolCallId: string;
   readonly toolName: string;
@@ -57,28 +83,96 @@ interface Run {
   start?: number;
   end?: number;
   state?: AgentWorkEnd;
-  readonly first: boolean;
+  first: boolean;
+  source: "hook" | "frame";
+  /** Whether its end frame came, whose end state is the release's own judgment of the run. */
+  framedEnd: boolean;
   /** The serving of its session it started in. */
   readonly serving: number;
 }
 
 interface Agent {
-  readonly session: string;
   readonly runs: Run[];
+  /** How many of its oldest runs were let go of. */
+  dropped: number;
   /** The reason the latest `before_agent_start` gave, for the run the next `agent_start` begins. */
-  reason?: OmpRunReason;
+  reason?: string;
+  /** The subagent that spawned it; none for one of the session's own calls. */
+  readonly spawner: string | undefined;
+  /** The calls its own binding started, which the first start frame of each subagent it spawns
+   *  names. */
+  readonly calls: Set<string>;
+  /** The newest progress of each of its own `task` calls that has not returned yet. */
+  readonly progress: Map<string, OmpLiveProgress>;
+  /** Its own session's active branch, read off its binding's session manager. */
+  entries?: () => readonly unknown[] | undefined;
 }
 
 /** One serving of a session by this process: from its `session_start` or `session_switch` on. */
 interface Serving {
   readonly number: number;
-  /** The session's own calls whose start this serving saw. */
+  /** The binding whose stop lets go of it. */
+  readonly owner: object;
+  /** The calls the session's own binding saw start in this serving. */
   readonly calls: Set<string>;
+  /** The newest progress of each of the session's own `task` calls that has not returned yet. */
   readonly progress: Map<string, OmpLiveProgress>;
+  readonly agents: Map<string, Agent>;
   /** The subagents the session's work forgot past its limit, whose facts are let go of. */
   readonly forgotten: Set<string>;
-  /** Whether a turn of the session runs. */
-  turn: boolean;
+}
+
+/** The events of one binding of the extension, each hook's own entry: the agent its context
+ *  names, the session id the hook reads, and the hook's event. */
+export interface OmpLiveBinding {
+  /** Its `session_start`; a subagent's binding passes the active branch of its own session. */
+  sessionStarted(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    subagent: boolean,
+    entries?: () => readonly unknown[] | undefined
+  ): void;
+  /** Its `session_before_switch` from `session`, which comes before the release's awaits of the
+   *  switch (`session/agent-session.ts:20136-20255`). */
+  beforeSwitch(agent: OmpLiveAgent | undefined, session: string): void;
+  /** Its `session_switch` to `session` for `reason`: a new serving begins. The session left,
+   *  where the release cancelled every job it owns first (`/new`, `/resume`). */
+  switched(agent: OmpLiveAgent | undefined, session: string, reason: unknown): string | undefined;
+  /** Its pass found the host serving `session`, with no event: a heal of the id. */
+  served(agent: OmpLiveAgent | undefined, session: string): void;
+  toolStarted(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    event: { readonly toolCallId: string }
+  ): void;
+  toolUpdated(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    event: {
+      readonly toolCallId: string;
+      readonly toolName: unknown;
+      readonly partialResult: unknown;
+    }
+  ): void;
+  toolEnded(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    event: { readonly toolCallId: string }
+  ): void;
+  beforeAgentStart(agent: OmpLiveAgent | undefined, event: { readonly reason?: unknown }): void;
+  agentStarted(agent: OmpLiveAgent | undefined, session: string): void;
+  agentEnded(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    event: {
+      readonly willContinue?: unknown;
+      readonly messages?: readonly { readonly role?: unknown; readonly stopReason?: unknown }[];
+    }
+  ): void;
+  /** A frame on the binding's own bus (`TASK_SUBAGENT_LIFECYCLE`), at `at`. */
+  frame(data: unknown, at: number): void;
+  /** The binding stopped: every serving it began goes, with its subagents' facts. */
+  stop(): void;
 }
 
 /** A lifecycle frame's own fields, where it has them; any other value is no frame. The release's
@@ -98,176 +192,163 @@ function lifecycleFrame(
   return { id, status, ...(parentToolCallId && { parentToolCallId }) };
 }
 
-/** How a run's `agent_end` says it ended, by its last reply's stop. */
+/** How a run's `agent_end` says it ended, by its last reply's stop, where no end frame judges
+ *  it. */
 function settledEnd(stopReason: unknown): AgentWorkEnd {
   if (stopReason === "error") return "failed";
   return stopReason === "aborted" ? "incomplete" : "completed";
 }
 
+/** The top-level agent a context names, undefined for a subagent's. */
+function mainOf(agent: OmpLiveAgent | undefined): string | undefined {
+  return agent?.kind === "sub" ? undefined : (agent?.id ?? MAIN_AGENT);
+}
+
 /**
- * The facts this process's events gave of the sessions it serves: each serving's start, the
- * session's own calls it saw start and its `task` calls' newest progress, whether a turn runs,
- * and each subagent's runs, from its own binding's `before_agent_start`, `agent_start` and
- * `agent_end` and from the lifecycle frames on its parent's bus. A session's facts go when its
- * view is let go of (`drop`), a subagent's when the session's work forgets it (`forget`).
+ * The facts this process's events gave of the sessions it serves: each serving's start, the calls
+ * each binding saw start and the newest progress of its `task` calls, and each subagent's runs,
+ * from its own binding's `before_agent_start`, `agent_start` and `agent_end` and from the
+ * lifecycle frames on its spawner's bus. A session's facts go when its view is let go of
+ * (`drop`) or the binding that began its serving stops, a subagent's with its spawner's, when the
+ * session's work forgets it (`forget`), or past the record's bound.
  */
 export class OmpLiveRuns {
   #servings = 0;
   readonly #sessions = new Map<string, Serving>();
-  readonly #agents = new Map<string, Agent>();
   /** The session each top-level agent serves, by its registry id. */
   readonly #mains = new Map<string, string>();
   readonly #listeners = new Set<(session: string, agent: string) => void>();
 
-  /** The top-level agent `main` begins serving `session`: its `session_start`, or a
-   *  `session_switch` to it. What an earlier serving saw starts no work of this one. */
-  begin(session: string, main: string): void {
-    if (session === "") return;
-    this.#servings += 1;
-    this.#sessions.set(session, {
-      calls: new Set(),
-      forgotten: new Set(),
-      number: this.#servings,
-      progress: new Map(),
-      turn: false,
-    });
-    this.#mains.set(main, session);
+  /** A handle for one binding's hooks; `changed` hears of each new fact of a subagent's run or
+   *  calls until the binding stops. */
+  bind(changed: (session: string, agent: string) => void): OmpLiveBinding {
+    const owner = {};
+    /** The subagent this binding runs, with the session it belongs to. */
+    let sub: { readonly id: string; readonly session: string } | undefined;
+    /** The session a switch is leaving, from its `session_before_switch` to its `session_switch`:
+     *  a pass in between that finds the host's new id moves nothing. */
+    let leaving: string | undefined;
+    /** Whose binding this is, once its `session_start` came: frames before it are of no run this
+     *  binding can place. */
+    let role: "main" | "sub" | undefined;
+    this.#listeners.add(changed);
+    const subFacts = (): Agent | undefined =>
+      sub === undefined ? undefined : this.#sessions.get(sub.session)?.agents.get(sub.id);
+    return {
+      agentEnded: (agent, _session, event) => {
+        if (sub === undefined || mainOf(agent) !== undefined) return;
+        const stopReason = event.messages?.findLast((message) => message.role === "assistant");
+        this.#settled(sub.session, sub.id, Date.now(), event.willContinue, stopReason?.stopReason);
+      },
+      agentStarted: (agent, session) => {
+        const main = mainOf(agent);
+        if (main !== undefined) {
+          leaving = undefined;
+          this.#serving(session, main, owner);
+        } else if (sub !== undefined) {
+          this.#started(sub.session, sub.id, Date.now());
+        }
+      },
+      beforeAgentStart: (agent, event) => {
+        const facts = mainOf(agent) === undefined ? subFacts() : undefined;
+        if (facts !== undefined) facts.reason = text(event.reason);
+      },
+      beforeSwitch: (agent, session) => {
+        if (mainOf(agent) !== undefined) leaving = session;
+      },
+      frame: (data, at) => {
+        if (role === "main" || (role === "sub" && sub !== undefined)) this.#frame(sub, data, at);
+      },
+      served: (agent, session) => {
+        const main = mainOf(agent);
+        if (main !== undefined && leaving === undefined) this.#serving(session, main, owner);
+      },
+      sessionStarted: (agent, session, subagent, entries) => {
+        role = subagent ? "sub" : "main";
+        if (!subagent) {
+          const main = mainOf(agent);
+          if (main !== undefined) this.#begin(session, main, owner);
+          return;
+        }
+        if (agent?.kind !== "sub" || agent.id === undefined) return;
+        sub = this.#bound(agent.id, agent.parentId, entries);
+      },
+      stop: () => {
+        this.#listeners.delete(changed);
+        for (const [session, serving] of this.#sessions) {
+          if (serving.owner === owner) this.drop(session);
+        }
+      },
+      switched: (agent, session, reason) => {
+        const main = mainOf(agent);
+        if (main === undefined || reason === undefined) return undefined;
+        const left = leaving || this.#mains.get(main);
+        leaving = undefined;
+        this.#begin(session, main, owner);
+        const cancels = reason === "new" || reason === "resume";
+        return left !== undefined && left !== session && cancels ? left : undefined;
+      },
+      toolEnded: (agent, session, { toolCallId }) => {
+        const main = mainOf(agent);
+        if (main !== undefined) {
+          this.#sessions.get(session)?.progress.delete(toolCallId);
+          return;
+        }
+        const facts = subFacts();
+        if (sub === undefined || facts === undefined) return;
+        facts.progress.delete(toolCallId);
+        this.#notify(sub.session, sub.id);
+      },
+      toolStarted: (agent, session, { toolCallId }) => {
+        const main = mainOf(agent);
+        if (main !== undefined) {
+          const serving = this.#serving(session, main, owner);
+          if (serving !== undefined) rememberBounded(serving.calls, toolCallId, REMEMBERED);
+          return;
+        }
+        const facts = subFacts();
+        if (sub === undefined || facts === undefined) return;
+        rememberBounded(facts.calls, toolCallId, REMEMBERED);
+        this.#notify(sub.session, sub.id);
+      },
+      toolUpdated: (agent, session, { partialResult, toolCallId, toolName }) => {
+        if (toolName !== "task") return;
+        const progress = { at: Date.now(), partialResult, toolCallId, toolName };
+        const main = mainOf(agent);
+        if (main !== undefined) {
+          this.#serving(session, main, owner)?.progress.set(toolCallId, progress);
+          return;
+        }
+        const facts = subFacts();
+        if (sub === undefined || facts === undefined) return;
+        facts.progress.set(toolCallId, progress);
+        this.#notify(sub.session, sub.id);
+      },
+    };
   }
 
-  /** The top-level agent `main` serves `session` now, whose serving already began, or begins with
-   *  its first fact: a fresh terminal's session has no id at its `session_start`. */
-  serving(session: string, main: string): void {
-    this.#serving(session, main);
-  }
-
-  /** The session's own call `toolCallId` started. */
-  called(session: string, main: string, toolCallId: string): void {
-    const serving = this.#serving(session, main);
-    if (serving !== undefined) rememberBounded(serving.calls, toolCallId, REMEMBERED);
-  }
-
-  /** The newest progress of the session's call `toolCallId`. */
-  progressed(session: string, main: string, progress: OmpLiveProgress): void {
-    this.#serving(session, main)?.progress.set(progress.toolCallId, progress);
-  }
-
-  /** The session's call `toolCallId` returned; its journal holds its result from here on. */
-  returned(session: string, toolCallId: string): void {
-    this.#sessions.get(session)?.progress.delete(toolCallId);
-  }
-
-  /** A turn of the session started, or ended. */
-  turn(session: string, main: string, running: boolean): void {
-    const serving = this.#serving(session, main);
-    if (serving !== undefined) serving.turn = running;
-  }
-
-  /** Whether a turn of the session runs. */
-  turnRuns(session: string): boolean {
-    return this.#sessions.get(session)?.turn === true;
-  }
-
-  /** The subagent `agent`'s own binding took its session (`session_start`): its runs are this
-   *  process's to report from here on, and no file starts or ends one. */
-  bound(agent: { readonly id: string; readonly parentId?: string }): void {
-    const facts = this.#agent(agent.id, agent.parentId);
-    if (facts !== undefined) this.#notify(facts.session, agent.id);
-  }
-
-  /** The subagent `id`'s `before_agent_start`, with the reason of the run it prepares. */
-  preparing(id: string, reason: unknown): void {
-    const facts = this.#agents.get(id);
-    if (facts === undefined) return;
-    facts.reason =
-      reason === "prompt" || reason === "wake" || reason === "revive" ? reason : undefined;
-  }
-
-  /** The subagent `agent`'s `agent_start` at `at`: a run starts, unless one of this serving is
-   *  open, which a stop that waited on its work left open. */
-  started(agent: { readonly id: string; readonly parentId?: string }, at: number): void {
-    const facts = this.#agent(agent.id, agent.parentId);
-    const serving = facts === undefined ? undefined : this.#sessions.get(facts.session);
-    if (facts === undefined || serving === undefined || this.#open(facts, serving) !== undefined) {
-      return;
-    }
-    facts.runs.push({
-      first: facts.reason === undefined ? facts.runs.length === 0 : facts.reason === "prompt",
-      serving: serving.number,
-      start: at,
-    });
-    facts.reason = undefined;
-    this.#notify(facts.session, agent.id);
-  }
-
-  /** The subagent `id`'s `agent_end` at `at`: its run ends, unless the release goes on with it
-   *  (`willContinue`, which a stop waiting on its background work also sets,
-   *  `agent-session.ts:8811-8817`). */
-  settled(
-    id: string,
-    at: number,
-    end: { readonly willContinue?: unknown; readonly stopReason?: unknown }
-  ): void {
-    const facts = this.#agents.get(id);
-    const serving = facts === undefined ? undefined : this.#sessions.get(facts.session);
-    if (facts === undefined || serving === undefined || end.willContinue === true) return;
-    const open = this.#open(facts, serving);
-    if (open === undefined) return;
-    open.end = at;
-    open.state = settledEnd(end.stopReason);
-    this.#notify(facts.session, id);
-  }
-
-  /** The subagent `id`'s own binding started or ended a call: its own file holds new records. */
-  touched(id: string): void {
-    const facts = this.#agents.get(id);
-    if (facts !== undefined) this.#notify(facts.session, id);
-  }
-
-  /**
-   * A lifecycle frame on the bus of the agent `parentId`, at `at`: the start or end of a run of
-   * the subagent it names, the one report of a subagent the release runs in a worker thread, whose
-   * hooks reach no binding here (`thread/services/integrations.ts:17-21`). A frame of no known
-   * shape changes nothing. A run of a subagent whose `task` call this serving saw start, heard
-   * first, is the run that call began; an end that comes after the run's `agent_end` is that end.
-   */
-  frame(parentId: string | undefined, data: unknown, at: number): void {
-    const frame = lifecycleFrame(data);
-    const facts = frame === undefined ? undefined : this.#agent(frame.id, parentId);
-    const serving = facts === undefined ? undefined : this.#sessions.get(facts.session);
-    if (frame === undefined || facts === undefined || serving === undefined) return;
-    const open = this.#open(facts, serving);
-    const first =
-      facts.runs.length === 0 &&
-      frame.parentToolCallId !== undefined &&
-      serving.calls.has(frame.parentToolCallId);
-    if (frame.status === "started") {
-      if (open !== undefined) return;
-      facts.runs.push({ first, serving: serving.number, start: at });
-    } else if (open !== undefined) {
-      open.end = at;
-      open.state = FRAME_ENDS[frame.status];
-    } else if (facts.runs.at(-1)?.serving !== serving.number) {
-      facts.runs.push({ end: at, first, serving: serving.number, state: FRAME_ENDS[frame.status] });
-    } else {
-      return;
-    }
-    this.#notify(facts.session, frame.id);
-  }
-
-  /** The runs of the subagent `id` of `session`, oldest first: empty for one whose own binding
-   *  took its session but started no run yet, undefined for one no event of this process
+  /** The runs of the subagent `id` of `session`, oldest kept first: empty for one whose own
+   *  binding took its session but started no run yet, undefined for one no event of this process
    *  reported. */
   runs(session: string, id: string): OmpLiveRun[] | undefined {
-    const facts = this.#agents.get(id);
-    if (facts?.session !== session) return undefined;
-    const now = this.#sessions.get(session)?.number;
-    return facts.runs.map(({ end, first, serving, start, state }) => ({
-      current: serving === now,
+    const serving = this.#sessions.get(session);
+    const facts = serving?.agents.get(id);
+    if (serving === undefined || facts === undefined) return undefined;
+    return facts.runs.map(({ end, first, serving: number, source, start, state }, place) => ({
+      current: number === serving.number,
       first,
+      index: facts.dropped + place,
+      source,
       ...(start !== undefined && { start }),
       ...(end !== undefined && { end }),
       ...(state !== undefined && { state }),
     }));
+  }
+
+  /** The active branch of the subagent `id`'s own session, read off its binding in this process;
+   *  undefined where no binding here reported it. */
+  entries(session: string, id: string): readonly unknown[] | undefined {
+    return this.#sessions.get(session)?.agents.get(id)?.entries?.();
   }
 
   /** Whether the work of `session` under the session's call `rootCall`, and under the subagents
@@ -276,68 +357,265 @@ export class OmpLiveRuns {
     const serving = this.#sessions.get(session);
     if (serving === undefined) return false;
     if (rootCall !== undefined && serving.calls.has(rootCall)) return true;
-    return ids.some((id) => {
-      const facts = this.#agents.get(id);
-      return facts?.session === session && facts.runs.some((run) => run.serving === serving.number);
-    });
+    return ids.some(
+      (id) => serving.agents.get(id)?.runs.some((run) => run.serving === serving.number) === true
+    );
   }
 
-  /** The newest progress of each of the session's `task` calls this serving saw that has not
-   *  returned yet. */
-  progress(session: string): Iterable<OmpLiveProgress> {
-    return this.#sessions.get(session)?.progress.values() ?? [];
+  /** The newest progress of each `task` call of the session's own (`agent` undefined), or of its
+   *  subagent `agent`, that this serving saw and that has not returned yet. */
+  progress(session: string, agent?: string): Iterable<OmpLiveProgress> {
+    const serving = this.#sessions.get(session);
+    const progress = agent === undefined ? serving?.progress : serving?.agents.get(agent)?.progress;
+    return progress?.values() ?? [];
   }
 
   /** Lets go of `session`'s facts and its subagents'. */
   drop(session: string): void {
     if (!this.#sessions.delete(session)) return;
-    for (const [id, facts] of this.#agents) if (facts.session === session) this.#agents.delete(id);
     for (const [main, served] of this.#mains) if (served === session) this.#mains.delete(main);
   }
 
-  /** The session's work forgot the subagent `id` past its limit: its facts go, and no later fact
-   *  of it is kept, one that comes before any other included. */
+  /** The session's work forgot the subagent `id` past its limit: its facts go with those of every
+   *  subagent below it, and no later fact of it is kept, one that comes before any other
+   *  included. */
   forget(session: string, id: string): void {
     const serving = this.#sessions.get(session);
     if (serving === undefined) return;
-    if (this.#agents.get(id)?.session === session) this.#agents.delete(id);
+    this.#release(serving, id);
     rememberBounded(serving.forgotten, id, REMEMBERED);
   }
 
-  /** Calls `listener` with the session and the subagent of each new fact of a subagent's run,
-   *  until the function it answers is called. */
-  subscribe(listener: (session: string, agent: string) => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  }
-
-  /** The sessions and the subagents the record holds facts of, each sorted. */
+  /** The sessions and the subagents (`session:id`) the record holds facts of, each sorted. */
   record(): { readonly sessions: readonly string[]; readonly agents: readonly string[] } {
-    return { agents: [...this.#agents.keys()].sort(), sessions: [...this.#sessions.keys()].sort() };
+    const agents = [...this.#sessions].flatMap(([session, serving]) =>
+      [...serving.agents.keys()].map((id) => `${session}:${id}`)
+    );
+    return { agents: agents.sort(), sessions: [...this.#sessions.keys()].sort() };
   }
 
-  #serving(session: string, main: string): Serving | undefined {
+  /** The top-level agent `main` begins serving `session` for the binding `owner`: what an
+   *  earlier serving saw starts no work of this one. */
+  #begin(session: string, main: string, owner: object): Serving | undefined {
     if (session === "") return undefined;
-    if (!this.#sessions.has(session)) this.begin(session, main);
-    else this.#mains.set(main, session);
-    return this.#sessions.get(session);
+    this.#servings += 1;
+    const serving: Serving = {
+      agents: new Map(),
+      calls: new Set(),
+      forgotten: new Set(),
+      number: this.#servings,
+      owner,
+      progress: new Map(),
+    };
+    this.#sessions.set(session, serving);
+    this.#mains.set(main, session);
+    return serving;
   }
 
-  /** The facts of the subagent `id`, spawned by `parentId`: made with the session its spawner
-   *  serves, or belongs to; none for one whose session this process serves no longer, or whose
-   *  session's work forgot it. */
-  #agent(id: string, parentId: string | undefined): Agent | undefined {
-    const known = this.#agents.get(id);
-    if (known !== undefined) return known;
-    if (parentId === undefined) return undefined;
-    const session = this.#mains.get(parentId) ?? this.#agents.get(parentId)?.session;
-    const serving = session === undefined ? undefined : this.#sessions.get(session);
-    if (session === undefined || serving === undefined || serving.forgotten.has(id)) {
-      return undefined;
+  /** The serving of `session` by `main`. With none, the serving `main` had goes on under this id,
+   *  its calls and subagents with it: the release moves a running session to a new id when
+   *  another process takes its file (`session/session-manager.ts:3088`, `:3879-3925`;
+   *  `session/agent-session.ts:4654-4659`) and no event reports it. A session no serving went
+   *  before, a fresh terminal's whose id comes after its `session_start`, begins one. */
+  #serving(session: string, main: string, owner: object): Serving | undefined {
+    if (session === "") return undefined;
+    const previous = this.#mains.get(main);
+    const moved = previous === undefined ? undefined : this.#sessions.get(previous);
+    if (!this.#sessions.has(session) && previous !== session && moved !== undefined) {
+      this.#sessions.delete(previous ?? "");
+      this.#sessions.set(session, moved);
     }
-    const made: Agent = { runs: [], session };
-    this.#agents.set(id, made);
+    const serving = this.#sessions.get(session) ?? this.#begin(session, main, owner);
+    this.#mains.set(main, session);
+    return serving;
+  }
+
+  /** The subagent `id`, spawned by `parentId`, bound its own session: the session it belongs to,
+   *  the one its spawner serves or belongs to; none where this process serves neither. */
+  #bound(
+    id: string,
+    parentId: string | undefined,
+    entries: (() => readonly unknown[] | undefined) | undefined
+  ): { readonly id: string; readonly session: string } | undefined {
+    if (parentId === undefined) return undefined;
+    let session = this.#mains.get(parentId);
+    let spawner: string | undefined;
+    if (session === undefined) {
+      for (const [served, serving] of this.#sessions) {
+        if (!serving.agents.has(parentId)) continue;
+        session = served;
+        spawner = parentId;
+        break;
+      }
+    }
+    if (session === undefined) return undefined;
+    const facts = this.#agent(session, id, spawner);
+    if (facts === undefined) return undefined;
+    if (entries !== undefined) facts.entries = entries;
+    this.#notify(session, id);
+    return { id, session };
+  }
+
+  /** The subagent `id`'s `agent_start` at `at`: a run starts, unless one of this serving is open,
+   *  which its start frame or a stop that waited on its work left open. */
+  #started(session: string, id: string, at: number): void {
+    const serving = this.#sessions.get(session);
+    const facts = serving?.agents.get(id);
+    if (serving === undefined || facts === undefined) return;
+    const open = this.#open(facts, serving);
+    if (open !== undefined) {
+      open.source = "hook";
+    } else {
+      this.#push(facts, {
+        first:
+          facts.runs.length === 0 &&
+          facts.dropped === 0 &&
+          (facts.reason === undefined || facts.reason === "prompt"),
+        framedEnd: false,
+        serving: serving.number,
+        source: "hook",
+        start: at,
+      });
+    }
+    facts.reason = undefined;
+    this.#notify(session, id);
+  }
+
+  /** The subagent `id`'s `agent_end` at `at`: its run ends, as its last reply's stop says until
+   *  its end frame judges it, unless the release goes on with it (`willContinue`, which a stop
+   *  waiting on its background work also sets, `agent-session.ts:8811-8817`). */
+  #settled(
+    session: string,
+    id: string,
+    at: number,
+    willContinue: unknown,
+    stopReason: unknown
+  ): void {
+    const serving = this.#sessions.get(session);
+    const facts = serving?.agents.get(id);
+    if (serving === undefined || facts === undefined || willContinue === true) return;
+    const open = this.#open(facts, serving);
+    if (open === undefined) return;
+    open.end = at;
+    open.state = settledEnd(stopReason);
+    this.#notify(session, id);
+  }
+
+  /**
+   * A lifecycle frame at `at` on the bus of the binding of `sub`, or of the session's own: the
+   * start or end of a run of the subagent it names, the one report of a subagent the release runs
+   * in a worker thread, whose hooks reach no binding here (`thread/services/integrations.ts:
+   * 17-21`). An end frame after the run's `agent_end` gives the release's judgment of that run,
+   * its end keeping the hook's time. A frame of a subagent the record does not know makes its
+   * facts only where its `task` call is one the frame's binding started in this serving, so a late
+   * frame of an earlier serving's subagent lands nowhere; one of no known shape changes nothing.
+   * The run a `task` call of the spawner began is the first.
+   */
+  #frame(
+    sub: { readonly id: string; readonly session: string } | undefined,
+    data: unknown,
+    at: number
+  ): void {
+    const frame = lifecycleFrame(data);
+    if (frame === undefined) return;
+    const session = sub?.session ?? this.#framedSession(frame);
+    const serving = session === undefined ? undefined : this.#sessions.get(session);
+    if (session === undefined || serving === undefined) return;
+    const calls = sub === undefined ? serving.calls : serving.agents.get(sub.id)?.calls;
+    const named = frame.parentToolCallId !== undefined && calls?.has(frame.parentToolCallId);
+    const known = serving.agents.get(frame.id);
+    const facts = known ?? (named === true ? this.#agent(session, frame.id, sub?.id) : undefined);
+    if (facts === undefined) return;
+    const open = this.#open(facts, serving);
+    const last = facts.runs.at(-1);
+    if (frame.status === "started") {
+      if (open !== undefined) return;
+      this.#push(facts, {
+        first: facts.runs.length === 0 && facts.dropped === 0 && named === true,
+        framedEnd: false,
+        serving: serving.number,
+        source: "frame",
+        start: at,
+      });
+    } else if (open !== undefined) {
+      open.end = at;
+      open.state = FRAME_ENDS[frame.status];
+      open.framedEnd = true;
+    } else if (last?.serving === serving.number && !last.framedEnd) {
+      last.state = FRAME_ENDS[frame.status];
+      last.framedEnd = true;
+    } else if (last?.serving !== serving.number) {
+      this.#push(facts, {
+        end: at,
+        first: facts.runs.length === 0 && facts.dropped === 0 && named === true,
+        framedEnd: true,
+        serving: serving.number,
+        source: "frame",
+        state: FRAME_ENDS[frame.status],
+      });
+    } else {
+      return;
+    }
+    this.#notify(session, frame.id);
+  }
+
+  /** The session a frame on a session's own bus is of: the one whose serving saw its `task` call
+   *  start, else the one that knows its subagent. */
+  #framedSession(frame: {
+    readonly id: string;
+    readonly parentToolCallId?: string;
+  }): string | undefined {
+    const call = frame.parentToolCallId;
+    for (const [session, serving] of this.#sessions) {
+      if (call !== undefined && serving.calls.has(call)) return session;
+    }
+    for (const [session, serving] of this.#sessions) {
+      if (serving.agents.has(frame.id)) return session;
+    }
+    return undefined;
+  }
+
+  /** The facts of the subagent `id` of `session`, spawned by `spawner`, made where none are kept;
+   *  none for one the session's work forgot. Past the bound, the oldest subagent with no open run
+   *  is let go of. */
+  #agent(session: string, id: string, spawner: string | undefined): Agent | undefined {
+    const serving = this.#sessions.get(session);
+    if (serving === undefined || serving.forgotten.has(id)) return undefined;
+    const known = serving.agents.get(id);
+    if (known !== undefined) return known;
+    const made: Agent = {
+      calls: new Set(),
+      dropped: 0,
+      progress: new Map(),
+      runs: [],
+      spawner,
+    };
+    serving.agents.set(id, made);
+    if (serving.agents.size > REMEMBERED) {
+      for (const [old, facts] of serving.agents) {
+        if (old === id || this.#open(facts, serving) !== undefined) continue;
+        this.#release(serving, old);
+        break;
+      }
+    }
     return made;
+  }
+
+  /** Lets go of the facts of the subagent `id` of `serving` and of every subagent below it. */
+  #release(serving: Serving, id: string): void {
+    serving.agents.delete(id);
+    for (const [below, facts] of serving.agents) {
+      if (facts.spawner === id) this.#release(serving, below);
+    }
+  }
+
+  /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`. */
+  #push(facts: Agent, run: Run): void {
+    facts.runs.push(run);
+    while (facts.runs.length > RUNS_KEPT) {
+      facts.runs.shift();
+      facts.dropped += 1;
+    }
   }
 
   /** The run of `facts` this serving started and nothing ended yet. */

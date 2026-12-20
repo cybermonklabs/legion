@@ -837,7 +837,7 @@ describe("envoy OMP extension", () => {
       sessionManager: { ...base.sessionManager, getSessionFile: () => file },
     };
     const watched = new Set<string>();
-    const watch = spyOn(agentStreamTools, "watchChildFile").mockImplementation((child) => {
+    const watch = spyOn(agentStreamTools, "watchChildSession").mockImplementation((_, child) => {
       watched.add(child);
       return () => watched.delete(child);
     });

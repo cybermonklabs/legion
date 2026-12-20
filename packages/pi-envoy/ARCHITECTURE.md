@@ -34,19 +34,25 @@ claude-envoy is the same design for Claude Code.
 
 - The live view's adapter only maps Oh My Pi's facts to lifecycle events of work, the start, progress and end of a child or a background job, the start of a child's own file, the end of a process and the host's list of the jobs it runs at a take-up, with one mapping (`noteWork`) for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
   So a call, a `task` call included, reads alike in the session's rows, on a child's page and on its card.
-  A child's own file maps onto the session's one work under that child's scope, since a subagent can call `task` too and only its own file records the children it starts: so its children are listed, ordered and counted with the session's, and its file's process end reaches only the work below it.
-  That file's first record is the child's start where no event of this process gave one, since once the parent's `task` call has returned no record of the parent's says when a background child began.
-  That file is read as it grows while its child runs or while work its records started has no end, since Oh My Pi writes the end of that work there whether or not the session records more progress.
+  A child's own session maps onto the session's one work under that child's scope, since a subagent can call `task` too and only its own session records the children it starts: so its children are listed, ordered and counted with the session's, and its process end reaches only the work below it.
+  Its records are read off its own binding in this process while one reports it, else through the session's own storage at the child's key, so a session kept as rows of a database reads as one kept in files, and only another process's run is polled for growth.
+  That session's first record is the child's start where no event of this process gave one, since once the parent's `task` call has returned no record of the parent's says when a background child began.
+  A message handed to a child after its end, a prompt or a delivery its own session records, starts a later run of it, which a later record of its end ends.
   The end of the run a child's `task` call began ends all the work the child's own records started too, since Oh My Pi reaps every job a subagent owns as that run ends; a later run of a subagent it keeps alive reaps none, so the end of such a run ends only the subagent.
-  No record of a child written before its end undoes that end, and no start or end is worked out from a run time a record gives.
+  No start or end is worked out from a run time a record gives.
 
 - What this Oh My Pi process sees happen is recorded as it happens, once for the module (`src/omp-live-runs.ts`), since the release binds the extension anew for each session it runs, a subagent's included, and a subagent's hooks reach only its own binding.
-  A subagent's runs start at its `agent_start` and end at its `agent_end`, its first run being the one its `before_agent_start` gives the reason `prompt`, and a stop that waits on its background work ends no run.
-  A subagent the release runs in a worker thread reports only through the lifecycle frames on its parent's bus, which carry no time, so each frame is dated as it arrives; a frame of no known shape changes nothing, and a dropped one leaves the files to decide.
-  A child whose runs this process's events give takes no start from a record, and an end only where its events have none yet, so one run has one source.
-  A session's facts are kept from its `session_start` or `session_switch`, the start of that serving, outside its view's ring, so a heal of its id or a prune of its ring keeps them; they go when the host no longer serves the session and its ring goes, or when its binding stops, and a child's when the session's work forgets it.
-  At a take-up, the work no event of the serving saw start, neither its call nor a run of it or of a child above it, and that the host's list leaves out, ended with the earlier process; nothing the serving saw start is ended by it.
-  A move away with `/new` or `/resume` ends the work of the session left, since the release cancels every job the session owns first.
+  Each binding reports through a handle of its own, which lets go of every serving it began when the binding stops.
+  A subagent's run opens at its start frame, which its spawner's bus carries before the subagent's own binding exists, or at its `agent_start`, and ends at its `agent_end`; a stop that waits on its background work ends no run.
+  The run a `task` call began is the one whose start frame names a call of its spawner's own binding, at every depth.
+  How a run ended is the release's own judgment where its end frame gives one, which comes after the `agent_end` whose time the run keeps; else its last reply's stop says.
+  A subagent's own calls, the `task` calls that start its own subagents among them, come from its own binding's events and session.
+  A subagent the release runs in a worker thread reports only through the lifecycle frames on its spawner's bus, which carry no time, so each frame is dated as it arrives; a frame of no known shape, or of a subagent of no call this serving saw start, changes nothing, and a dropped one leaves the records to decide.
+  A child whose runs this process's events give takes its start and end from them alone, but the end of a run only a frame reported, and a record of the release's judgment that a run they ended completed failed.
+  A session's facts are kept from its `session_start` or `session_switch`, the start of that serving, outside its view's ring, so a heal that moves the session to a new id, or a prune of its ring, keeps them; they go when the host no longer serves the session and its ring goes, or when the binding that began the serving stops, and a child's, with those of the subagents below it, when the session's work forgets it.
+  At a take-up, the work no event of the serving saw start, neither its call nor a run of it or of a child above it, and that the host's list leaves out, ended with the earlier process, at its newest record; nothing the serving saw start is ended by it.
+  A move away with `/new` or `/resume`, as its own event names it, ends the jobs of the session left, since the release cancels every job the session owns first; a subagent's run ends by its own events.
+  A viewer sees one limit: two ends of a child that no event of this process covers, with no record between them that runs the child again, read as one end, so work a later run of it started may read running after the release reaped it.
 
 - The adapter reports a turn boundary only where Oh My Pi itself ends a turn, never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.
   Oh My Pi's journal keeps no entry of a turn's end, and each call gets its result before its turn ends, so a call with none is one whose run or process stopped first.

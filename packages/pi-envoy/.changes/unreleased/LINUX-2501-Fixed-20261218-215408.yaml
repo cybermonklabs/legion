@@ -35,25 +35,28 @@ body: |-
   runs, and its status as it ends. A result that left the live replay, one an earlier page drew
   or one a watching viewer was sent, goes out again when the work its call started ends, so a
   viewer holding it draws the new status and end. A subagent's own subagents, those its own
-  `task` calls start, are listed under that call with the session's subagents, read from the
-  subagent's own file as it grows, so they count in the pinned bar while they run and show as
-  cards on their parent's page, each with its own transcript from its file in its parent's
-  directory. They end with the run of their parent that started them, as Oh My Pi ends them:
-  when a subagent's run ends, the subagents it started that still run read incomplete, also
-  after a restart or a kill, where before they stayed pinned as running; a later run of a
-  subagent Oh My Pi keeps alive shows it running again, and what that run starts runs on until
-  its own end or the subagent's process ends it. A background subagent its parent's records name
-  only as waiting reads running from its own start: the subagent's own `agent_start`, else its
-  session file's first record. A subagent's runs are recorded as Oh My Pi runs them, at every
-  depth: it runs from its `agent_start` and ends at its `agent_end`, so a subagent woken or
-  revived by a message after its end shows running again, its card and the bar with it, its new
-  calls on its page as it runs, and ends with its new end; a subagent Oh My Pi runs in a worker
-  thread starts and ends by the lifecycle frames on its parent's bus, and no start or end is
-  worked out from a run time any longer. Taking a session up, after a restart, a crash in another
-  process, a heal of a fresh terminal's id or a return with `/resume` past the job list's
-  retention, ends only the work the process now serving the session never saw start: a call
-  whose job does not exist yet and a subagent that is no job keep running, and a background job
-  or a subagent's run that a move away with `/new` or `/resume` cancelled reads incomplete.
+  `task` calls start, are listed under that call with the session's subagents, so they count in
+  the pinned bar while they run and show as cards on their parent's page, each with its own
+  transcript. A subagent's page, calls and own subagents are read off its own extension binding
+  while it runs in this process, and otherwise through the session's own storage, so sessions Oh
+  My Pi keeps as database rows show them as sessions kept in files do, where before every
+  subagent page read "Could not load its transcript." and a subagent's own subagents never
+  showed. They end with the run of their parent that started them, as Oh My Pi ends them:
+  when a subagent's run ends, the subagents and jobs it started that still run read incomplete,
+  at every depth, also after a restart or a kill, where before they stayed pinned as running; a
+  later run of a subagent Oh My Pi keeps alive, a wake or a revive, shows it running again, and
+  what that run starts runs on until its own end or the subagent's process ends it. A subagent's
+  runs are recorded as Oh My Pi runs them: from its start, which the launch reports before the
+  subagent's own binding exists, to its `agent_end`, and a run Oh My Pi judges failed after its
+  last reply reads failed, its call too. A subagent Oh My Pi runs in a worker thread starts and
+  ends by the lifecycle frames on its parent's bus, and no start or end is worked out from a run
+  time any longer. Taking a session up, after a restart, a crash in another process, a heal of
+  its id or a return with `/resume` past the job list's retention, ends only the work the process
+  now serving the session never saw start, at that work's last record, and a subagent revived
+  before a restart shows its latest run; a call whose job does not exist yet, a subagent that is
+  no job, and a bash call backgrounded after the take-up keep running. A background job a move
+  away with `/new` or `/resume` cancelled reads incomplete, also where the session's id moved
+  during the switch.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

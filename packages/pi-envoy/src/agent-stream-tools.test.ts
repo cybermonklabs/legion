@@ -15,7 +15,8 @@ import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-st
 import { AgentWork, type AgentWorkOwned } from "@legion/pi-shared/agent-work";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { OmpAgentStreamTools, type OmpCursorSource, watchChildFile } from "./agent-stream-tools";
+import { fileSessionStorage } from "../test/session-storage";
+import { OmpAgentStreamTools, type OmpCursorSource, watchChildSession } from "./agent-stream-tools";
 import type { ChildTimes, OmpJob } from "./omp-jobs";
 import { SessionFileCalls } from "./omp-session-file";
 import { transcriptMessages } from "./transcript-messages";
@@ -100,11 +101,18 @@ function session(
   const watched = new Set<string>();
   const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
     changed,
-    live: { forgotten: () => undefined, owned, progress: () => [], runs: () => undefined },
+    live: {
+      entries: () => undefined,
+      forgotten: () => undefined,
+      owned,
+      progress: () => [],
+      runs: () => undefined,
+    },
     mint: (body) => publisher.mintCursor(body),
     sessionFile: () => sessionFile,
+    storage: () => fileSessionStorage,
     watch: (file, fileChanged) => {
-      const stop = watchChildFile(file, fileChanged);
+      const stop = watchChildSession(() => fileSessionStorage, file, fileChanged);
       watched.add(file);
       return () => {
         watched.delete(file);
@@ -401,9 +409,10 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore(beforeEnds, 0, [
       { agentId: "ChronicPerch", endTime: ended, id: "ChronicPerch", status: "completed" },
     ]);
+    // The take-up ends the child it lists nowhere at its newest record, the task call's progress.
     expect(tools.subagents().map(({ endedAt, id, state }) => [id, state, endedAt])).toEqual([
       ["ChronicPerch", "completed", ended],
-      ["DefiniteSparrow", "incomplete", undefined],
+      ["DefiniteSparrow", "incomplete", 1797583626812],
     ]);
     tools.restore(beforeEnds, 0, [{ id: "DefiniteSparrow", status: "running" }]);
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([
@@ -1366,7 +1375,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
   });
 
   test("a child its parent's records name only as pending runs in the subagents frame from its own file's first record, at that record's time", async () => {
-    const { fileOf, run, tools } = delegating(["C"]);
+    const { fileOf, run, tools, watched } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
     const header = { id: "h", timestamp: new Date(1_500).toISOString(), type: "session" };
     writeFileSync(
@@ -1379,11 +1388,21 @@ describe("Oh My Pi's tool calls in the live view", () => {
       "the grandchild's own file read",
       () => tools.subagents().find(({ id }) => id === "G")?.recentCalls?.length === 1
     );
-    expect(tools.subagents().find(({ id }) => id === "G")).toMatchObject({
-      startedAt: 1_500,
-      state: "running",
-      toolCallId: "n1",
-    });
+    // It runs from that record, its card lists its own call and names its page, and its file is
+    // watched while it runs.
+    expect([
+      tools.subagents().find(({ id }) => id === "G"),
+      watched.has(fileOf("C", "G")),
+    ]).toMatchObject([
+      {
+        recentCalls: [{ title: "Sleeping", toolName: "bash" }],
+        startedAt: 1_500,
+        state: "running",
+        toolCallId: "n1",
+        transcript: expect.any(String),
+      },
+      true,
+    ]);
   });
 
   test("a child whose end is dated before its own file's first record keeps that end, the record's own time, when the file is read", async () => {
@@ -1655,6 +1674,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     const reader = new SessionFileCalls(
       file,
+      { live: () => undefined, storage: () => fileSessionStorage },
       new AgentWork<ChildTimes>(),
       { make: (_id, _record, since) => ({ since }) },
       ["Kid"]

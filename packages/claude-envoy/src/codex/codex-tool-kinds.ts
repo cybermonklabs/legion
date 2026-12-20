@@ -25,7 +25,8 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
-import { type AgentWorkResult, settledCallStatus } from "@legion/pi-shared/agent-work"
+import type { AgentWorkResult } from "@legion/pi-shared/agent-work"
+import { settledCallStatus } from "@legion/pi-shared/call-status"
 import { dated } from "../record-times"
 import { type Json, record } from "./codex-json"
 import type { CodexImage } from "./codex-pictures"

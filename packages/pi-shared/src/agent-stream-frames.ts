@@ -29,7 +29,7 @@ import {
   jsonBytes,
   type OrderedHistoryEntry,
 } from "./agent-stream-history";
-import { settledCallStatus } from "./agent-work";
+import { settledCallStatus } from "./call-status";
 
 /**
  * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field

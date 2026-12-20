@@ -26,7 +26,10 @@ import {
   type AgentStreamPlan,
   type AgentStreamStateFrameName,
   type AgentStreamSubagent,
+  agentStreamSubagentEnded,
+  agentStreamSubagentToEvict,
   capAgentStreamList,
+  capAgentStreamSubagents,
 } from "@legion/contracts/agent-stream-tools";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import { type AgentStreamToolDescriber, frameDescriber } from "./agent-stream-describer";
@@ -67,7 +70,6 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import { answerHistoryRequest, buildAdapterPage, type HistoryAnswerer } from "./agent-stream-pages";
-import { fitSubagents } from "./agent-work";
 import { rememberBounded } from "./bounded-set";
 
 export type {
@@ -240,6 +242,49 @@ const encoder = new TextEncoder();
 type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
 
 type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
+
+/**
+ * The subagents whose frame fits `subagents` and `stateFrameBytes`, as `capAgentStreamSubagents`
+ * and `agentStreamSubagentToEvict` leave children out, since the bar pins only a child that still
+ * runs; and the count of all left out, with `omitted` the adapter's own count, and of those that
+ * have no end, with `runningOmitted` the adapter's own. A child the fit drops keeps its state
+ * where the adapter holds it, so its call's status stays as it was.
+ */
+export function fitSubagents(
+  subagents: readonly AgentStreamSubagent[],
+  omitted: number,
+  runningOmitted: number,
+  frame: (
+    subagents: readonly AgentStreamSubagent[],
+    omitted: number,
+    runningOmitted: number
+  ) => unknown
+): {
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted: number;
+  readonly runningOmitted: number;
+} {
+  const running = (children: readonly AgentStreamSubagent[]) =>
+    children.filter((child) => !agentStreamSubagentEnded(child.state)).length;
+  const listed = running(subagents);
+  const capped = capAgentStreamSubagents(subagents);
+  let kept = capped.items;
+  let left = omitted + (capped.omitted ?? 0);
+  const runningLeft = () => runningOmitted + listed - running(kept);
+  while (
+    kept.length > 0 &&
+    jsonBytes(frame(kept, left, runningLeft())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+  ) {
+    const evicted = agentStreamSubagentToEvict(kept);
+    kept = kept.filter((child) => child !== evicted);
+    left += 1;
+  }
+  return {
+    omitted: left,
+    runningOmitted: runningLeft(),
+    subagents: kept,
+  };
+}
 
 /** The plan's first entries whose frame fits `stateFrameBytes`, the rest counted as left out. */
 function fitPlan(
