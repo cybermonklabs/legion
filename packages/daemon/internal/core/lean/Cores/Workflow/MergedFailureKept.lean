@@ -457,7 +457,8 @@ theorem recordMergedDefects_evidence (st : Stepping) (T : Task) (row : Row) (r :
   have hx := hf st.s.tasks ids st (if b = true then r.key else "") b
   cases b
   · first | exact hx | (split <;> exact hx)
-  · rw [tellFailStands_evidence]
+  · simp only [↓reduceIte]
+    rw [tellFailStands_evidence]
     first | exact hx | (split <;> exact hx)
 
 theorem stepTaken_evidence (s : State) (t : Core.Time) (r : Report) :
@@ -648,24 +649,28 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
   rw [RoundRules.ite_f (show ¬¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) from
     fun h => h h0)] at hcode
   rcases heq : attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
-    (r.verdict == VerdictFail ||
-      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested))
+    (reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision)
     with ⟨failed, code, words⟩
   try dsimp only
-  obtain ⟨hcode', hfailed⟩ := AttestRules.report_rule heq (AttestRules.fails_iff row r)
-  by_cases hn : AttestRules.namedCode (attestedInputs s t t.«at») row r ≠ ""
+  obtain ⟨hcode', hfailed⟩ := AttestRules.report_rule heq (AttestRules.fails_iff s t (attestedInputs s t t.«at») row r)
+  by_cases hn : AttestRules.namedCode s t (attestedInputs s t t.«at») row r ≠ ""
   · rw [RoundRules.ite_t hn] at hcode
     exact absurd hcode hn
   have hc0 : code = "" := by rw [hcode']; exact Classical.not_not.mp hn
   rw [RoundRules.ite_f (show ¬ ((code != "") = true) by rw [hc0]; decide)]
   rw [RoundRules.ite_f hn] at hcode
-  have hrej : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved) = true ↔
-      (r.role = Reviewer ∧ AttestRules.FailedHolds (attestedInputs s t t.«at») row r ∧
-        row.decision.state = DecisionApproved) := by
-    rw [← hfailed hc0]
+  have hnames : failed = AttestRules.Names s t (attestedInputs s t t.«at») row r :=
+    AttestRules.report_names heq (AttestRules.fails_iff s t (attestedInputs s t t.«at») row r) hc0
+  have hrej : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved &&
+        githubDecides s t failed) = true ↔
+      (r.role = Reviewer ∧ AttestRules.FailedHolds s t (attestedInputs s t t.«at») row r ∧
+        row.decision.state = DecisionApproved ∧
+        AttestRules.GitHubDecides s t (AttestRules.Names s t (attestedInputs s t t.«at») row r)) := by
+    rw [← hfailed hc0, ← hnames, ← AttestRules.githubDecides_iff]
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff, and_assoc]
-  by_cases hR : r.role = Reviewer ∧ AttestRules.FailedHolds (attestedInputs s t t.«at») row r ∧
-      row.decision.state = DecisionApproved
+  by_cases hR : r.role = Reviewer ∧ AttestRules.FailedHolds s t (attestedInputs s t t.«at») row r ∧
+      row.decision.state = DecisionApproved ∧
+      AttestRules.GitHubDecides s t (AttestRules.Names s t (attestedInputs s t t.«at») row r)
   · rw [RoundRules.ite_t hR] at hcode
     exact absurd hcode (by decide)
   rw [RoundRules.ite_f (fun h => hR (hrej.mp h))]
@@ -712,15 +717,15 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
   · rfl
 
 /-- The attestation `attestationsKept` keeps of the input `id`: of `t`'s place, run `entry` and join attempt, read at
-the report's commit, `fail` where the report fails `id`. -/
+the report's commit, `fail` where the report fails `id`, `read` for a reviewer's approval of a task whose own work is not
+on main. -/
 def keptFor (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (id : String) : Attestation :=
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let fails := reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision
   let failed := (attestationReport t.id (attestedInputs s t t.«at») r.failedTasks fails).1
   { task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
     sourceHead := headOf (completionInputs s t t.«at»).1 id, readHead := r.commit,
     verdict := if failed.contains id then VerdictFail
-      else if r.role == Reviewer && !fails then VerdictRead else VerdictPass,
+      else if r.role == Reviewer && !fails && !onMain t then VerdictRead else VerdictPass,
     report := r.record }
 
 theorem run_forIn_snoc {f : String → Attestation} :
