@@ -13,6 +13,12 @@ import { DELIBERATE_DELETE_MARK } from "./timing-contract";
 type Report = Parameters<DeliberateDeleteReporter["report"]>;
 const DELETES: readonly Report[] = [["fresh-character"], ["paste"]];
 const FALLBACK: Report = ["alignment-fallback", [1_000, 1_000]];
+/** The editor's readings with no carry, which it reports by case alone. */
+const NO_CARRY: readonly Report[] = [
+  ["answer-bound"],
+  ["no-marker-reconnect"],
+  ["relay-race-withheld"],
+];
 type ContextBuilder = NonNullable<Parameters<typeof createDeliberateDeleteReporter>[0]>;
 
 /** The fallback row's item and the q's the other page appends to it (`cases.ts`): with a K typed
@@ -85,6 +91,14 @@ test("a tracked alignment fallback sends one contract mark with the case and the
   ]);
 });
 
+test("each tracked reading with no carry sends the contract mark with the case as its only field", () => {
+  expect(trackedMarks(NO_CARRY)).toStrictEqual([
+    ["dispatch.editor.deliberate-delete", { case: "answer-bound" }],
+    ["dispatch.editor.deliberate-delete", { case: "no-marker-reconnect" }],
+    ["dispatch.editor.deliberate-delete", { case: "relay-race-withheld" }],
+  ]);
+});
+
 test("enabled reads the current tracking state rather than the state at construction", () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(false);
   try {
@@ -99,7 +113,7 @@ test("enabled reads the current tracking state rather than the state at construc
   }
 });
 
-for (const report of [...DELETES, FALLBACK]) {
+for (const report of [...DELETES, FALLBACK, ...NO_CARRY]) {
   test(`with tracking off, the reporter of ${report[0]} checks tracking first, builds no context and sends nothing`, () => {
     assertOffPath([report]);
   });

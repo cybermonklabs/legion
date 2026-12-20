@@ -192,6 +192,15 @@ function addedIn(
     );
 }
 
+/**
+ * A join window's end that reads its frames with no carry for an element they delete, as at
+ * `main`, which the page reports by case: `answer-bound` where the bound ends it (`overdue`), and
+ * `no-marker-reconnect` where the SyncStep2 of an answer that came with no marker ends it while it
+ * holds (`takes`). A host builds the editor once its connection's first answer has applied, so the
+ * editor's carry hears only a reconnect's window end (`onFallback`).
+ */
+export type AnswerFallback = "answer-bound" | "no-marker-reconnect";
+
 /** What the carry reads of the connection's answer series; the connection alone marks it. */
 export interface AnswerSeriesReader {
   /** Whether `transaction` applies a message of the series. */
@@ -235,6 +244,11 @@ export interface AnswerSeriesReader {
    * recorded. Answers what removes it.
    */
   onEnd(listener: (kept: boolean) => void): () => void;
+  /**
+   * Calls `listener` each time a join window ends in a fallback (`AnswerFallback`), before the
+   * frames it held apply. Answers what removes it.
+   */
+  onFallback(listener: (fallback: AnswerFallback) => void): () => void;
 }
 
 const seriesOfDoc = new WeakMap<Y.Doc, AnswerSeries>();
@@ -292,6 +306,7 @@ export class AnswerSeries implements AnswerSeriesReader {
   /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
   private cleanup: Y.Transaction | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
+  private readonly fallbackListeners = new Set<(fallback: AnswerFallback) => void>();
   /** The join window of the page's latest socket, while it holds or reads past the bound. */
   private window: JoinWindow | undefined;
   /** Whether the series is applying a frame read alone (`suppresses`). */
@@ -403,6 +418,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (last) {
       this.window = undefined;
       this.stopBound();
+      for (const listener of this.fallbackListeners) listener("no-marker-reconnect");
       this.apply(held, true);
     }
     return true;
@@ -448,6 +464,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (window === undefined || window.socket !== socket || window.held === undefined) return;
     const { held } = window;
     window.held = undefined;
+    for (const listener of this.fallbackListeners) listener("answer-bound");
     this.apply(held, true);
   }
 
@@ -506,6 +523,11 @@ export class AnswerSeries implements AnswerSeriesReader {
     return () => this.endListeners.delete(listener);
   }
 
+  onFallback(listener: (fallback: AnswerFallback) => void): () => void {
+    this.fallbackListeners.add(listener);
+    return () => this.fallbackListeners.delete(listener);
+  }
+
   /** The page closed: the series drops what it holds, the frames of a join window included. */
   destroy(): void {
     this.destroyed = true;
@@ -516,6 +538,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.unmarked = undefined;
     this.unmarkedEnding = false;
     this.endListeners.clear();
+    this.fallbackListeners.clear();
     this.doc.off("beforeTransaction", this.began);
     this.doc.off("afterTransaction", this.record);
     this.doc.off("afterTransactionCleanup", this.cleaned);

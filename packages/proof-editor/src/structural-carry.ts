@@ -91,15 +91,16 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * the fast path: the plan reads their items as deleted before `transaction`, as the page will
  * leave them, so a second replacement that arrives before they are written finds the copy
  * without them. Answers undefined when the transaction took nothing from the page, touched none
- * of its books and sent no element to the fallback above the alignment's size bound; a plan whose
- * `pending` or `taken` is not empty changes the pending records (`PendingMoveStore.settle`) even
- * when it carries nothing. `parksMore` is the relay-race guard: it answers whether the page's Yjs
- * store parks a struct or a delete it did not park before `transaction`, which a frame built on
- * an update the page has not received leaves it; where it does, the plan places no logged
- * character and reads no inline node absent from a copy, as at `main`, and carries the rest. A
- * cut of a move in two transactions keeps the reading in its pending record, since its paste's
- * frame parks nothing more, and the paste withholds the same placements. It is asked only where
- * the plan would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
+ * of its books, sent no element to the fallback above the alignment's size bound and had no
+ * placement withheld by the relay-race guard; a plan whose `pending` or `taken` is not empty
+ * changes the pending records (`PendingMoveStore.settle`) even when it carries nothing. `parksMore`
+ * is the relay-race guard: it answers whether the page's Yjs store parks a struct or a delete it
+ * did not park before `transaction`, which a frame built on an update the page has not received
+ * leaves it; where it does, the plan places no logged character and reads no inline node absent
+ * from a copy, as at `main`, carries the rest, and says so (`CarryPlan.withheld`). A cut of a move
+ * in two transactions keeps the reading in its pending record, since its paste's frame parks
+ * nothing more, and the paste withholds the same placements. It is asked only where the plan
+ * would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
  * where given, whether an earlier message of an answer the page cannot read in one frame added an
  * item: the plan carries nothing for an element whose copy one did and `transaction`, which may be
  * a view of a reconnect's answer so far, did not (`ReplacedUnits.replaced`). Where `suppressed`,
@@ -196,6 +197,8 @@ class Carry {
   private readonly units: ReplacedUnits;
   private collectedArrival: boolean | undefined;
   private parkedArrival: boolean | undefined;
+  /** Whether the relay-race guard withheld a placement of any unit (`CarryPlan.withheld`). */
+  private withheld = false;
   private readonly evidence = new Map<number, Evidence[]>();
   /**
    * The same evidence of every other writer's items, which only the pairing by order reads
@@ -261,10 +264,11 @@ class Carry {
         const { target, targetBlockId } = unit;
         return runs.length > 0 ? [{ runs, target, targetBlockId }] : [];
       }),
+      withheld: this.withheld,
     };
     const { attributes, blocks: added, deletes, fallbacks, taken, units: carried } = plan;
     const lists = [carried, attributes, added, deletes, fallbacks, pending, taken];
-    return lists.some((list) => list.length > 0) ? plan : undefined;
+    return plan.withheld || lists.some((list) => list.length > 0) ? plan : undefined;
   }
 
   /**
@@ -388,6 +392,7 @@ class Carry {
       if (place !== undefined) absent.set(at, place);
     }
     if (absent.size > 0 && this.withholds(input)) {
+      this.withheld = true;
       for (const at of absent.keys()) {
         const { client, clock } = tokens[at];
         carryWork.withheld?.push({ client, clock, kind: "node" });
@@ -442,6 +447,7 @@ class Carry {
             carryWork.refused
           );
     if (explained.length > 0 && this.withholds(input)) {
+      this.withheld = true;
       carryWork.withheld?.push(
         ...explained.map(({ logged: { id } }) => ({ ...id, kind: "letter" as const }))
       );

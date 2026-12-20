@@ -348,7 +348,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 94. The structural carry.
     `src/lib.ts` installs `installStructuralCarry` from `./structural-carry-plugin`, legion's own, right after `collabService.bindDoc`, with a comment naming the module, and hands it the new `deliberateDeleteReporter` option of `CreateProofEditorOptions`, whose doc comment says what it reports.
-    The reporter names compensating deletes and replaced elements the alignment's size bound sends to the fallback; the option's comment names the two lengths a fallback reports.
+    The reporter names compensating deletes, replaced elements the alignment's size bound sends to the fallback, and the readings with no carry: a reconnect's join window that the answer bound or an answer with no marker ends, and a transaction whose placements the relay-race guard withholds; the option's comment names the two lengths an alignment fallback reports.
     It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.
     It re-exports the `DeliberateDeleteCase` and `DeliberateDeleteReporter` types from that module.
 

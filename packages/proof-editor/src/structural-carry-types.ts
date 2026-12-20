@@ -161,6 +161,11 @@ export interface CarryPlan {
    */
   readonly fallbacks: readonly (readonly [number, number])[];
   /**
+   * Whether the relay-race guard withheld a placement of the page's (`Withheld`): a logged
+   * character it did not place, or an inline node it did not read absent. The page reports it.
+   */
+  readonly withheld: boolean;
+  /**
    * The logged characters whose copies `deletes` deletes, each to follow its copy: the page hands
    * them to its log as it settles the plan (`DeliberateDeleteLog.follow`).
    */

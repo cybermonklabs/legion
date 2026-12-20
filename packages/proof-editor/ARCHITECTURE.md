@@ -134,7 +134,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   The previous release: on one of its processes an API write keeps no commit order, so a page can bring a deleted character or inline node back after the copy, as in the relay race, until no process of the previous release serves; the guard above reads the wrong delete and the doubled break there as at `main` wherever the frame adds to what is parked, but not where a room of that release is behind or loading, which parks the delete of an update it lacks and sends the copy without it.
   On such a process a copy of a peer's marker that a client sends on purpose can bring back a character the replacing writer saw and deleted, or read a character or a line break twice or more (the marker's item above).
 
-- A host counts the page's compensating deletes of another writer's character or pasted item, and its alignment fallbacks, through the reporter it passes the editor (`deliberateDeleteReporter`): the editor asks `enabled()` first and builds nothing when it is false, and a report carries only its kind and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
+- A host counts the page's compensating deletes of another writer's character or pasted item, its alignment fallbacks, and each reading it makes with no carry, as at `main`, through the reporter it passes the editor (`deliberateDeleteReporter`).
+  A reading with no carry is a reconnect's join window that the answer bound or an answer with no answer-start marker ends, or a transaction whose placements the relay-race guard withholds, and each is reported each time it runs.
+  The editor asks `enabled()` first and builds nothing when it is false, and a report carries only its case and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
 
 ## Decisions
 

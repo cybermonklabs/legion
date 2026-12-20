@@ -29,7 +29,7 @@ import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-import { type AnswerSeriesReader, answerSeriesOf } from "./answer-series";
+import { type AnswerFallback, type AnswerSeriesReader, answerSeriesOf } from "./answer-series";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
@@ -66,22 +66,32 @@ export const PROMOTION_TR_META = "proof-editor:promotion";
 
 /**
  * The case a report names: a fresh character of another writer or a paste that the page's log of
- * deliberate deletes deleted, or a replaced element that took the fallback: no band within the
- * alignment's size bound aligned it, or the page could not allocate its table.
+ * deliberate deletes deleted; a replaced element that took the fallback: no band within the
+ * alignment's size bound aligned it, or the page could not allocate its table; or a reading with
+ * no carry for what a frame deletes, as at `main`: a join window's end in a fallback
+ * (`AnswerFallback`), or a transaction whose placements the relay-race guard withheld
+ * (`CarryPlan.withheld`).
  */
-export type DeliberateDeleteCase = CarryDeleteKind | "alignment-fallback";
+export type DeliberateDeleteCase =
+  | CarryDeleteKind
+  | "alignment-fallback"
+  | AnswerFallback
+  | "relay-race-withheld";
 
 /**
  * The host's report of each compensating delete the page makes through its log of deliberate
- * deletes, and of each replaced element that takes the fallback above the alignment's size bound.
- * `enabled` is asked first, and when it answers false nothing more is built or called. `report`
- * is told the case and, for a fallback, the characters of the whole element and of its target's:
- * no document text, no block id and no item id.
+ * deletes, of each replaced element that takes the fallback above the alignment's size bound, and
+ * of each join window's end in a fallback and each transaction whose placements the relay-race
+ * guard withheld. `enabled` is asked first, and when it answers false nothing more is built or
+ * called. `report` is told the case and, for an alignment fallback, the characters of the whole
+ * element and of its target's: no document text, no block id and no item id.
  */
 export interface DeliberateDeleteReporter {
   enabled(): boolean;
   report(
-    ...report: [kind: CarryDeleteKind] | [kind: "alignment-fallback", lengths: [number, number]]
+    ...report:
+      | [kind: Exclude<DeliberateDeleteCase, "alignment-fallback">]
+      | [kind: "alignment-fallback", lengths: [number, number]]
   ): void;
 }
 
@@ -197,6 +207,7 @@ export class StructuralCarry {
   private held: Y.Transaction | undefined;
   private seriesRecorded = false;
   private readonly endsListening: (() => void) | undefined;
+  private readonly fallbacksListening: (() => void) | undefined;
 
   constructor(
     readonly view: EditorView,
@@ -221,6 +232,8 @@ export class StructuralCarry {
     doc.on("afterTransaction", this.afterTransaction);
     this.series = answerSeriesOf(doc);
     this.endsListening = this.series?.onEnd(this.seriesEnded);
+    this.fallbacksListening =
+      reporter === undefined ? undefined : this.series?.onFallback(this.seriesFellBack);
   }
 
   /**
@@ -282,6 +295,7 @@ export class StructuralCarry {
     }
     this.promotions.destroy();
     this.endsListening?.();
+    this.fallbacksListening?.();
     this.held = undefined;
     this.queue = [];
     this.waitingDeletes = [];
@@ -386,6 +400,16 @@ export class StructuralCarry {
   };
 
   /**
+   * Reports a join window's end in a fallback. The series calls it from the connection's own apply
+   * of a frame or from its timer, which a host's error in it would stop.
+   */
+  private readonly seriesFellBack = (fallback: AnswerFallback): void => {
+    dropOnFailure("the report of a fallback", () => {
+      if (this.reporter?.enabled() === true) this.reporter.report(fallback);
+    });
+  };
+
+  /**
    * Plans the carry of `transaction` as `reading` reads it. It plans nothing for an element whose
    * copy an earlier message of an answer the page cannot read in one frame brought, outside what
    * the reading holds (`AnswerSeriesReader.earlierCopies`), whole or not: a whole reading of the
@@ -410,6 +434,9 @@ export class StructuralCarry {
       this.series?.suppresses(transaction)
     );
     if (plan === undefined) return;
+    if (plan.withheld && this.reporter?.enabled() === true) {
+      this.reporter.report("relay-race-withheld");
+    }
     for (const [element, target] of plan.fallbacks) {
       console.warn(
         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`

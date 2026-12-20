@@ -12,6 +12,9 @@ function contextOf(...[kind, lengths]: DeliberateDeleteReport): DeliberateDelete
   switch (kind) {
     case "fresh-character":
     case "paste":
+    case "answer-bound":
+    case "no-marker-reconnect":
+    case "relay-race-withheld":
       return { case: kind };
     case "alignment-fallback":
       return { case: kind, element_length: lengths[0], target_length: lengths[1] };
@@ -20,9 +23,10 @@ function contextOf(...[kind, lengths]: DeliberateDeleteReport): DeliberateDelete
 
 type ContextBuilder = (...report: DeliberateDeleteReport) => DeliberateDeleteContext;
 
-/** The log checks `enabled()` before reporting each delete of another writer's content, and each
- *  replaced element that takes the fallback above the alignment's size bound. The context builder
- *  is a test seam for proving that disabled monitoring builds nothing. */
+/** The editor checks `enabled()` before reporting each delete of another writer's content, each
+ *  replaced element that takes the fallback above the alignment's size bound, and each reading it
+ *  makes with no carry. The context builder is a test seam for proving that disabled monitoring
+ *  builds nothing. */
 export function createDeliberateDeleteReporter(
   buildContext: ContextBuilder = contextOf
 ): DeliberateDeleteReporter {
