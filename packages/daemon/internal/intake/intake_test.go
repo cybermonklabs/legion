@@ -2082,11 +2082,16 @@ type lockedBuffer = testlog.Buffer
 
 // Facts apply one at a time: the handlers read and rewrite whole records (an issue, the admission
 // slots that span trees), so a second fact running beside the first would act on what the first is
-// about to change and overwrite it. The second fact waits for the first to commit.
+// about to change and overwrite it. The second fact waits for the first to commit. The two facts
+// run on two daemons' pools of one project, each with its own fact gate, so they meet only at the
+// project barrier in PostgreSQL (testpg.ForProject answers one pool for each raw pool, as one
+// daemon runs one).
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	firstPool, secondPool := testpg.ForProject(pool), testpg.ForProject(pool)
+	firstPool, secondPool := store.NewPool(pool), store.NewPool(pool)
+	firstPool.UseProject(testpg.Project)
+	secondPool.UseProject(testpg.Project)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `create table intake_test_counter (n integer not null); insert into intake_test_counter values (0)`); err != nil {
 		t.Fatalf("create counter: %v", err)
