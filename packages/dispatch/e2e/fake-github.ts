@@ -100,9 +100,11 @@ interface FakePull {
  *  `completed_at`, `html_url` and `output`, so the fake does too: a run that leaves
  *  `completed_at` unset answers null, as a run not yet completed does, one that leaves
  *  `html_url` unset answers the run's page on github.com, and one that leaves `output` unset
- *  answers a null title and summary, as a GitHub Actions job does. */
+ *  answers a null title and summary, as a GitHub Actions job does. A run that leaves `app_id`
+ *  unset answers GitHub Actions' App (15368), and one whose `app_id` is null answers a null
+ *  `app`, a run GitHub names no App for. */
 interface FakeCheckRun {
-  readonly app_id?: number;
+  readonly app_id?: number | null;
   readonly check_suite_id: number;
   readonly completed_at?: string | null;
   readonly conclusion: string | null;
@@ -1259,7 +1261,7 @@ const fake = {
         check_runs: pageOf(runs, url).map(
           ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
             ...run,
-            app: { id: app_id ?? 15368, slug: "github-actions" },
+            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
             check_suite: { id: check_suite_id },
             completed_at: completed_at ?? null,
             html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
@@ -42,7 +43,7 @@ func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind)
 
 func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 }
 
@@ -207,7 +208,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}

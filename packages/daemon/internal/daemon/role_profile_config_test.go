@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -54,6 +56,7 @@ type roleProfileKubernetes struct {
 	RouteConfigMap             string
 	LeakCheckRepository        string
 	LeakCheckDigest            string
+	Broker                     kindBroker
 }
 
 // roleProfileNamespace is the namespace the kind proof's cluster holds Legion's pods in
@@ -88,6 +91,58 @@ func kindRoutePod(volume, configMap string) map[string]any {
 	}
 }
 
+// kindBroker is the secrets broker of a kind proof: scripts/e2e/lib/kind-broker.sh's
+// packages/dispatch/e2e/fake-broker.ts, served over https in the run's cluster under a CA of the
+// run's own. The daemon trades its own Dispatch token at the package's broker, as every proof's
+// daemon on dispatch_token_broker does (bootEnviron); this one is runtime.kubernetes.agent_secrets,
+// where the daemon registers each role's session for its pod and every role trades its pod's
+// exchange identity. URL is the broker's address, which the daemon and the pods both reach; TokenFile
+// holds the daemon's own ServiceAccount token, which the cluster issued for the broker's audience.
+type kindBroker struct {
+	URL, TokenFile string
+}
+
+// The broker's pod exchange as kind-broker.sh configures it: the audience of the token each pod
+// trades, which the daemon projects into every pod it builds, the ConfigMap the script makes in the
+// legion namespace holding the run's CA as ca.pem, which every pod mounts at kindBrokerCADir, and
+// the ServiceAccount every pod runs as. A namespace's default account will not do: the broker
+// refuses it in every setting, since every pod of the namespace that names no account runs as it.
+const (
+	kindBrokerExchangeAudience = "legion-broker-exchange"
+	kindBrokerCAConfigMap      = "legion-broker-ca"
+	kindBrokerCADir            = "/etc/legion-broker-ca"
+	kindBrokerPodAccount       = "legion-worker"
+)
+
+// agentSecrets is the runtime.kubernetes.agent_secrets block naming b, its audience the default.
+func (b kindBroker) agentSecrets() map[string]any {
+	return map[string]any{"url": b.URL, "token_file": b.TokenFile, "exchange_audience": kindBrokerExchangeAudience}
+}
+
+// trustedBy adds the run's CA to pod, a pod block of the file, and runs it as
+// kindBrokerPodAccount: the ConfigMap mounted at kindBrokerCADir, SSL_CERT_DIR naming that
+// directory, which Go's TLS reads beside the system bundle (the shim, the launcher and
+// agent-secrets), and NODE_EXTRA_CA_CERTS naming the file, which Bun and Node read beside their
+// own roots (each role's Dispatch client and Claude Code).
+func (b kindBroker) trustedBy(pod map[string]any) map[string]any {
+	env, _ := pod["env"].(map[string]string)
+	env = maps.Clone(env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	env["SSL_CERT_DIR"], env["NODE_EXTRA_CA_CERTS"] = kindBrokerCADir, kindBrokerCADir+"/ca.pem"
+	volumes, _ := pod["volumes"].([]any)
+	mounts, _ := pod["volume_mounts"].([]any)
+	trusted := maps.Clone(pod)
+	trusted["env"] = env
+	trusted["service_account"] = kindBrokerPodAccount
+	trusted["volumes"] = append(slices.Clone(volumes), map[string]any{
+		"name": kindBrokerCAConfigMap, "config_map": map[string]any{"name": kindBrokerCAConfigMap, "items": []any{map[string]string{"key": "ca.pem", "path": "ca.pem"}}},
+	})
+	trusted["volume_mounts"] = append(slices.Clone(mounts), map[string]string{"volume": kindBrokerCAConfigMap, "mount_path": kindBrokerCADir})
+	return trusted
+}
+
 // kindSmallResources are a kind proof's pod reservations: small, so every pod of a run fits one
 // kind node on a hosted runner, since the proof's agents answer a stand-in and run no build.
 var kindSmallResources = map[string]string{"cpu": "2", "cpu_request": "100m", "memory": "3Gi", "memory_request": "512Mi"}
@@ -96,17 +151,21 @@ var kindSmallResources = map[string]string{"cpu": "2", "cpu_request": "100m", "m
 func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	t.Helper()
 	file := map[string]any{
-		"project":                     f.Project,
-		"port":                        f.Port,
-		"bind":                        f.Bind,
-		"postgres_dsn":                f.DSN,
-		"state_dir":                   f.StateDir,
-		"daemon_url":                  f.DaemonURL,
-		"operator_token_file":         f.OperatorTokenFile,
-		"envoy_url":                   f.EnvoyURL,
-		"envoy_token_file":            f.EnvoyTokenFile,
-		"dispatch_url":                f.DispatchURL,
-		"dispatch_token_file":         f.DispatchFile,
+		"project":             f.Project,
+		"port":                f.Port,
+		"bind":                f.Bind,
+		"postgres_dsn":        f.DSN,
+		"state_dir":           f.StateDir,
+		"daemon_url":          f.DaemonURL,
+		"operator_token_file": f.OperatorTokenFile,
+		"envoy_url":           f.EnvoyURL,
+		"envoy_token_file":    f.EnvoyTokenFile,
+		"dispatch_url":        f.DispatchURL,
+		// Dispatch takes a step's handoff only from the project's own daemon, proven by the token
+		// it trades at the broker, so every proof's daemon is on the broker (bootreads.go's
+		// sharedBearerRefusal): under tmux beside the panes' bearer, under kubernetes beside
+		// kindBroker's exchange.
+		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
 		"controller":                  "daemon",
 		"instructions":                f.Instructions,
@@ -132,6 +191,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	}
 	switch {
 	case f.Tmux != nil:
+		file["dispatch_token_file"] = f.DispatchFile
 		file["runtime"] = map[string]any{"tmux": map[string]any{"pane_env": f.Tmux.PaneEnv}}
 		if len(f.Tmux.Claude) > 0 {
 			backends := map[string]string{}
@@ -142,7 +202,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		}
 	case f.Kubernetes != nil:
 		k := f.Kubernetes
-		pod := kindRoutePod("role-profile-route", k.RouteConfigMap)
+		pod := k.Broker.trustedBy(kindRoutePod("role-profile-route", k.RouteConfigMap))
 		file["runtime"] = map[string]any{"kubernetes": map[string]any{
 			"namespace":          roleProfileNamespace,
 			"image":              k.Image,
@@ -153,6 +213,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			"session_dsn_secret": "SESSION_DSN",
 			"resources":          map[string]any{"issue": kindSmallResources, "controller": kindSmallResources},
 			"pod":                pod,
+			"agent_secrets":      k.Broker.agentSecrets(),
 		}}
 		file["leak_check"] = map[string]string{"repository": k.LeakCheckRepository, "manifest_sha256": k.LeakCheckDigest}
 	default:
@@ -185,7 +246,7 @@ func loadRoleProfileConfig(t testing.TB, path string) config.Config {
 func TestTheRoleProfileProofsFilesLoad(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	for _, name := range []string{"envoy-token", "operator-token", "dispatch-token", "kubeconfig"} {
+	for _, name := range []string{"envoy-token", "operator-token", "dispatch-token", "broker-token", "kubeconfig"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("placeholder-"+name+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -218,9 +279,16 @@ func TestTheRoleProfileProofsFilesLoad(t *testing.T) {
 					Image:      "ghcr.io/cybermonklabs/legion-worker@sha256:" + digest.ManifestSHA256,
 					Kubeconfig: filepath.Join(dir, "kubeconfig"), Context: "kind-role-profile", RouteConfigMap: "role-profile-route",
 					LeakCheckRepository: digest.Repository.String(), LeakCheckDigest: digest.ManifestSHA256,
+					Broker: kindBroker{URL: "https://172.18.0.2:30443", TokenFile: filepath.Join(dir, "broker-token")},
 				}
 			}
 			cfg := loadRoleProfileConfig(t, writeRoleProfileConfig(t, f))
+			if !cfg.DispatchTokenBroker {
+				t.Errorf("the %s file leaves dispatch_token_broker off, which boot refuses beside dispatch_url", kind)
+			}
+			if k := cfg.Runtime.Kubernetes; kind == "kubernetes" && (k == nil || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience != kindBrokerExchangeAudience) {
+				t.Errorf("the kubernetes file names no broker exchange: %+v", k)
+			}
 			if cfg.Runtime.Name != kind {
 				t.Errorf("the file loads the %q runtime, want %q", cfg.Runtime.Name, kind)
 			}

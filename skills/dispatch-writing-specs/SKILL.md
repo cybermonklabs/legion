@@ -10,7 +10,7 @@ description: "Use when writing or changing a spec or its implementation plan in 
 Reach shared understanding at the least cost of the person's time.
 Use this skill for the Dispatch document.
 It complements brainstorming, which develops the design.
-A role's own guidance supplies its approval gate and planning responsibilities.
+A role's own guidance supplies its approval and planning responsibilities.
 
 1. Read the issue, the code and what the person wrote.
 

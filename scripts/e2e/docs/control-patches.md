@@ -4,7 +4,7 @@ A live proof's negative control is a patch that mutates one rule of the product 
 The driver applies it, builds the copy, runs the mutant and requires the proof's named assertion to fail.
 When a patch no longer applies, or its mutant no longer compiles, the driver stops at that control, after every step before it ran.
 The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` and `issue-create-receiver.sh` with their controls.
-`controller-exchange.sh` runs only when a person dispatches it, and `composed-workflows.sh` runs a control only when a person gives it `--control`.
+`composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
 Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
@@ -39,9 +39,6 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | [`issue-create-receiver.sh`](issue-create-receiver.md) | `no-person`, `owner`, `v1-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_receiver_*` |
 | | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
-| [`controller-exchange.sh`](controller-exchange.md) | `all-pods`, `controller-shared` | `//packages/daemon/internal/runtime/sandbox:control_controller_exchange_*` |
-| | `daemon-broker` | `//packages/daemon/internal/daemon:control_controller_exchange_daemon_broker` |
-| | `no-account-accepted` | `//packages/daemon/internal/config:control_controller_exchange_no_account_accepted` |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |

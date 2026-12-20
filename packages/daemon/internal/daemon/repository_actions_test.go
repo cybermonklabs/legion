@@ -102,6 +102,8 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 				return nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 
 	for _, issue := range []record.Issue{widgets, tools} {
@@ -166,7 +168,7 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 
 	github := newTwoOwnersGitHub(t)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records.Store, tokens: roleTokens{}, project: "legion",
-		githubAPI: github.url, now: time.Now}
+		githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the queued rows: %v", err)
 	}
