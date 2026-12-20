@@ -475,7 +475,7 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
 `--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
-recorded result stores the role its session holds on the issue and not a role the request names,
+recorded result stores the role its session holds on the issue,
 and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
 requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
@@ -1535,13 +1535,29 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
-name is the caller's own session, else `AGENT_SECRETS_SESSION`. In a pod, where
-`AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes` and `AGENT_SECRETS_KEY_DIR` names the role's own
-directory, the DPoP key is the role's own agent-secrets key, the `key.pem` that
-`agent-secrets keygen` wrote there, which the broker holds the pod session's trade to; when that
-file cannot be read, the call fails naming the path. Everywhere else the DPoP key is one this
-process makes. Where a person ran `agent-secrets login` on the machine, the client trades that
-person, as the Go client does:
+name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
+names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
+agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
+key fails the call naming the variable. A directory with no `key.pem` proves a key this process
+makes, but in a pod, where the call fails the same way.
+
+- In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
+  `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
+- In an agent box, where it is `metadata`, it is its session's key, which the person's launcher
+  enrolled under the session's name. The broker holds that name for the person, and admits the
+  machine's trade under it only when the trade proves the key of the person's own live enrollment
+  of the name, so the box presents its session's token and every process that cannot read the key
+  is refused the name. The token names the machine's fleet and no person: the Envoy hub and
+  listener take it as the session, and Dispatch reads as the session and refuses every write it
+  makes. The launcher starts the box before it copies the key in and enrols it, and marks that
+  window with `enrollment.pending` in the directory: while that marker is fresh and `key.pem` or
+  `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
+  (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
+  not come, so the next call asks again rather than trade before the enrollment holds the name.
+
+Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
+host session names no key directory. Where a person ran `agent-secrets login`
+on the machine, the client trades that person, as the Go client does:
 
 - The subject is the person's Google identity token. The client renews it at every trade, from
   the refresh token the sign-in keeps, at the sign-in issuer (`person-identity.ts`).

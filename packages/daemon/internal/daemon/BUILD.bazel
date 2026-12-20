@@ -415,6 +415,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
@@ -713,10 +714,11 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # the pinned Oh My Pi, whose only Linux build is linux-x64), and the inner's data
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
 # changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
-# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner. Its tests run the pinned Claude Code (testbin.Claude), the declared
-# claude tool (bazel/tools/defs.bzl): with-tools.sh sets LEGION_TEST_CLAUDE to the binary
-# .claude-code-pin names before the runner starts, inside the deadline.
+# timeout from the TEST_TIMEOUT deadline.sh exports, its budget, the deadline less 5 s, as
+# bazel/go/defs.bzl leaves a wrapper's inner. Its tests run the pinned Claude Code
+# (testbin.Claude), the declared claude tool (bazel/tools/defs.bzl): with-tools.sh sets
+# LEGION_TEST_CLAUDE to the binary .claude-code-pin names before the runner starts, inside the
+# deadline.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
