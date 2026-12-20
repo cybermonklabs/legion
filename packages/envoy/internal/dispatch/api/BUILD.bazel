@@ -2111,12 +2111,12 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
+    # The race legs' last group, and every test no group names (test_groups.bzl) but the tests
     # that need no database, the dispatch command's test and the access-plan check, each a part of
     # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2402,13 +2402,13 @@ go_test(
 # gives these in place of the tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# The race legs' named groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
 # test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# matches. Tools belong to each target. Each is tagged slow: .github/ci/test-times.json measured
+# the first two above 600 s uncached, and the third takes their tags.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2438,6 +2438,29 @@ go_test_part(
     args = [
         "-test.run",
         anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = [
+        "resources:memory:7500",
+        "slow",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_group3_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([name for name in GROUPS[2] if name not in DISPATCH_CLI + ACCESS_PLAN]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,

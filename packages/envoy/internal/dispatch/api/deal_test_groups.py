@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Deal test_groups.bzl's GROUPS from the race legs' test logs, as its header says.
+"""Deal test_groups.bzl's GROUPS from the race targets' test logs, as its header says.
 
   packages/envoy/internal/dispatch/api/deal_test_groups.py \
-    --list <file> --run <run id>=<dir> [--run <run id>=<dir> ...] --targets <seconds>,<seconds>
+    --list <file> --run <label>=<dir> [--run <label>=<dir> ...] --targets <seconds>[,<seconds>...]
 
 --list is the output of the package's race test binary run with `-test.list .`: every top-level
-test the race legs can run. Each --run names one CI run and a directory holding that run's test
-logs of api_test, api_group1_test and api_group2_test: from each of its bazel-bep-<job>-<leg>
-artifacts, ordinary/testlogs/packages/envoy/internal/dispatch/api/<target>/
+test the race targets can run. Each --run names one run, in the words the header's Times line
+gives it (such as "CI run 49304614230"), and a directory holding that run's test logs of api_test
+and each group's target: a CI run's from each of its bazel-bep-<job>-<leg> artifacts,
+ordinary/testlogs/packages/envoy/internal/dispatch/api/<target>/
 (.github/scripts/leg-evidence.sh). Each .../test.log under it is read for the time each top-level
-test took. --targets are the modelled seconds the first two groups take;
-the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
+test took. --targets are the modelled seconds each named group takes, one value a group, so their
+count is the named groups' count; the last group holds the rest. PLACED puts the heaviest tests in
+their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
 GROUPS. A test in NO_DATABASE, or in the BUILD file's CORPUS_MEASUREMENTS, is in no group. It
@@ -34,19 +36,25 @@ PINNED = {
     ]),
 }
 
+# PLACED's group of the last group, the one api_test runs, whatever the named groups' count.
+LAST = "last"
+
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the
-# search-at-a-cut oracle and the merge-base priority lists each hold their leg for minutes, and
-# the search oracle, whose five kinds run beside each other for about a minute each, adds four to
-# five minutes of the leg's slots; two in one leg end it last.
+# search-at-a-cut oracle and the merge-base priority lists each hold their leg for minutes, the
+# search oracle, whose five kinds run beside each other for about a minute each, adds four to
+# five minutes of the leg's slots, and the /api/v2 issue list's forms-total and gathering-text
+# tests each wait minutes on the Production corpus their target seeds; two in one leg end it last.
 PLACED = {
     "TestASearchAtACutKeepsMainsWindowsAndAnswers": 1,
     "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill": 1,
     "TestSearchAnswersMainsRowsOrderTotalAndReachable": 2,
     "TestAPriorityListAnswersAsTheMergeBaseAnswers": 2,
     "TestV2RouteTour": 2,
-    "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill": 3,
-    "TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold": 3,
-    "TestMeaningMessageArmUsesItsKindIndexForALargeProject": 3,
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues": 3,
+    "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill": LAST,
+    "TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold": LAST,
+    "TestMeaningMessageArmUsesItsKindIndexForALargeProject": LAST,
+    "TestTheV2PageAnswersWhatTheGatheringTextAnswered": LAST,
 }
 
 HEADER = '''"""The groups of //packages/envoy/internal/dispatch/api's top-level tests that run apart.
@@ -64,14 +72,14 @@ go_test_part of the package with a -test.run of its names; the package's own go_
 and NO_DATABASE, so it runs the last group, and a test added later lands there with no edit.
 That skip is one argument of the test binary, and Linux refuses to start a process with an
 argument over 128 KiB, so the last group holds most of the names. deal_test_groups.py, beside this
-file, deals them from race times on the legs' runner, each test's mean over more than one run,
-since one run's times swing with what runs beside them. A test's modelled time is a serial test's
-time, or a parallel test's over the package's -parallel of 8, where a test with parallel subtests
-weighs the sum of its outermost parallel subtests' own times. The heaviest tests are placed by
-name (PLACED there), so no leg holds two of the long chains; the rest go heaviest first to the
-first two groups while each fits under its group's target, and every other test to the last.
-Each target is the modelled time that ends the three jobs together, at each leg's measured ratio
-of time to modelled time and its job's own time outside the tests.
+file, deals them from race times, each test's mean over more than one run (the runs the Times line
+below names), since one run's times swing with what runs beside them. A test's modelled time is a
+serial test's time, or a parallel test's over the package's -parallel of 8, where a test with
+parallel subtests weighs the sum of its outermost parallel subtests' own times. The heaviest tests
+are placed by name (PLACED there), so no leg holds two of the long chains; the rest go heaviest
+first to the named groups while each fits under its group's target, and every other test to the
+last. Each target is the modelled time that ends the jobs together, at each job's measured ratio
+of time to modelled time and its own time outside the tests.
 
 {source}
 """
@@ -154,25 +162,34 @@ def main():
             return median / SLOTS
         return mean[name] / SLOTS if name in parallel else mean[name]
 
-    targets = dict(zip((1, 2), (float(value) for value in args.targets.split(","))))
+    targets = [float(value) for value in args.targets.split(",")]
+    named = range(1, len(targets) + 1)
+    last = len(targets) + 1
     placed = {name: group for name, (group, _) in PINNED.items()} | PLACED
-    load, dealt = {1: 0.0, 2: 0.0, 3: 0.0}, {1: [], 2: [], 3: []}
+    load, dealt = {g: 0.0 for g in range(1, last + 1)}, {g: [] for g in range(1, last + 1)}
     for name, group in placed.items():
         if name not in names:
             raise SystemExit(f"{name} is placed in a group but is in no group's list")
+        group = last if group == LAST else group
+        if group != last and group not in named:
+            raise SystemExit(f"{name} is placed in group {group}, which --targets does not name")
         dealt[group].append(name)
         load[group] += weight(name)
     for name in sorted((n for n in names if n not in placed), key=lambda n: (-weight(n), n)):
-        group = min((1, 2), key=lambda g: (load[g] / targets[g], g))
-        if load[group] + weight(name) > targets[group]:
-            group = 3
+        group = min(named, key=lambda g: (load[g] / targets[g - 1], g))
+        if load[group] + weight(name) > targets[group - 1]:
+            group = last
         dealt[group].append(name)
         load[group] += weight(name)
 
-    runs_text = " and ".join(runs) if len(runs) < 3 else ", ".join(runs[:-1]) + " and " + runs[-1]
-    source = (f"Times: each test's mean over the race legs of CI runs {runs_text}. The targets "
-              f"are {targets[1]:.0f} and {targets[2]:.0f} s, and the last group holds the rest, "
-              f"{load[3]:.0f} s.")
+    def joined(words):
+        if len(words) < 3:
+            return " and ".join(words)
+        return ", ".join(words[:-1]) + " and " + words[-1]
+
+    seconds = joined([f"{value:.0f}" for value in targets])
+    source = (f"Times: each test's mean over {joined(runs)}. The targets are {seconds} s, and the "
+              f"last group holds the rest, {load[last]:.0f} s.")
     wrapped, line = [], ""
     for word in source.split():
         if line and len(line) + 1 + len(word) > 100:
