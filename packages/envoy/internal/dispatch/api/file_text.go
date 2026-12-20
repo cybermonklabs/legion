@@ -153,8 +153,8 @@ func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, 
 // item in the worker's batch. TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds
 // the writes to 2 s at p95 while the extractors read 1 MiB logs: with a worker and an extractor in
 // each of two processes, as production's two app pods run them, the backfill's writes reached the
-// table at p95 1.13 s at 30 s a MiB and 1.70 and 1.73 s at 10 s a MiB; with one worker and two
-// extractors, 10 s a MiB missed the bound (2.26 and 2.55 s). 30 s keeps the margin. The pause is
+// table at p95 1.17 and 1.04 s at 30 s a MiB and 1.69 and 1.63 s at 10 s a MiB; with one worker and
+// two extractors, 10 s a MiB missed the bound (2.26 and 2.55 s). 30 s keeps the margin. The pause is
 // set on the turn every process's backlog lane shares (store.EndFileTextBacklogTurn): with a pause
 // of each process's own, production's two app pods doubled the share. Moving the trigger's parse
 // out of the lock would need a per-row skip in search_items_add_words, which today parses every
