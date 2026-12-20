@@ -2119,9 +2119,9 @@ function InboxBody({
    *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
    *  write's removal of that row is no act of the reader's. It is the one cause the hand-offs below
-   *  accept for a removal (`focusEmptyList`). The landings are recorded after those hand-offs have
-   *  read each commit (below them), so the commit that lets a landed write's row go still reads
-   *  that landing. */
+   *  accept for a removal (`focusEmptyList`). Each landing's mark ends only after those hand-offs
+   *  have read each commit (below them), so the commit that lets a landed write's row go still
+   *  reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -2838,13 +2838,14 @@ function InboxBody({
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
   /** Records the reader's writes that landed - an Assign to me or a hand-on (`takenHere`), a
-   *  question back (`askedBackHere`), a Priority pick (`prioritizedHere`) - each kind against its
-   *  own writes, after the column's and the row's hand-offs above have read the commit: the commit
-   *  that lets a landed write's row go reads that landing there before its mark ends here. A mark
-   *  stays while this list draws its row, whatever a write of another kind does, and a Priority
-   *  pick's also while the column shows a row of its issue: the pick's own read takes the row out
-   *  of a priority filter at its press, before the column lets it go. A current read that lists
-   *  the row ends its mark; an older read kept by `adoptedInbox` does not. */
+   *  question back (`askedBackHere`) - each kind against its own writes, after the column's and
+   *  the row's hand-offs above have read the commit: the commit that lets a landed write's row go
+   *  reads that landing there before its mark ends here. It also ends a landed Priority pick's
+   *  mark (`prioritizedHere`), which the `onOutcome` listener above records. A mark stays while
+   *  this list draws its row, whatever a write of another kind does, and a Priority pick's also
+   *  while the column shows a row of its issue: the pick's own read takes the row out of a
+   *  priority filter at its press, before the column lets it go. A current read that lists the row
+   *  ends its mark; an older read kept by `adoptedInbox` does not. */
   useLayoutEffect(() => {
     for (const id of assignsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);

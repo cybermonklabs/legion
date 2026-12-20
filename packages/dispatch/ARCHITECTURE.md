@@ -43,7 +43,6 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
-  The Inbox counts an item's removal as the reader's only when it records a write of the reader's that takes the item; a live press is needed beside that record, never enough alone, and a Priority pick is recorded from this tab's write store, kept after its request ends only once it lands.
 
 ## What not to do
 

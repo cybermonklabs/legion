@@ -553,7 +553,7 @@ test("Shift+L moves the focused card to the top of the next status and focus fol
   }
 });
 
-test("Shift+L hands the focus on once its write lands", async () => {
+test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockImplementation(() => refused.promise);
