@@ -226,7 +226,12 @@ if [ "$dry" = false ]; then
   snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.pack"
   snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
   read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
-  { git -C "$root" rev-list "$ref" "$main"; git -C "$root" rev-list --objects "$ref" --not "$anchor"; } |
+  # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
+  # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
+  # the snapshot does not.
+  git -C "$root" rev-list --objects --no-walk "$anchor" | cut -d ' ' -f1 | LC_ALL=C sort > "$work/anchor.objects"
+  { git -C "$root" rev-list "$ref" "$main"
+    git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
   source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
