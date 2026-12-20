@@ -61,10 +61,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:check_azure_cli_lock_test": {
-      "uncached_seconds": 2.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:check_biome_tree": {
       "uncached_seconds": 42.1,
       "uncached_runs": ["49384048764"]
@@ -83,10 +79,6 @@
     },
     "//.github/scripts:check_bun_workspace_manifests": {
       "uncached_seconds": 0.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:check_bun_workspace_manifests_test": {
-      "uncached_seconds": 0.8,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_ci_images_package": {
@@ -121,10 +113,6 @@
       "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:check_gh_version_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:check_gitleaks_version": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
@@ -139,10 +127,6 @@
     },
     "//.github/scripts:check_image_build_inputs": {
       "uncached_seconds": 7.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:check_image_build_inputs_test": {
-      "uncached_seconds": 2.8,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_kept_for_one_release": {
@@ -207,10 +191,6 @@
     },
     "//.github/scripts:check_zod_version": {
       "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:check_zod_version_test": {
-      "uncached_seconds": 2.7,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:ci_ok_browser_rows_test": {

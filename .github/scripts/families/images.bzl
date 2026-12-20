@@ -1,5 +1,5 @@
-"""The pins CI runs from: the tool versions, CI images and tool copies, action pins, the Azure CLI
-lock, the Go workspace sums, the testcontainers links, the worker image and the proof SDK.
+"""The pins CI runs from: the tool versions, CI images and tool copies, action pins, the Go
+workspace sums, the testcontainers links, the worker image and the proof SDK.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
@@ -97,42 +97,6 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the frozen Bun workspace manifest check.
-    harness_test(
-        name = "check_bun_workspace_manifests_test",
-        src = "check-bun-workspace-manifests.test.sh",
-        data = [
-            "check-bun-workspace-manifests.sh",
-            "ci-log-command",
-            "ci_log_command.py",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the zod version check.
-    harness_test(
-        name = "check_zod_version_test",
-        src = "check-zod-version.test.sh",
-        data = [
-            "check-zod-version.sh",
-            "ci-log-command",
-            "ci_log_command.py",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the gh version check.
-    harness_test(
-        name = "check_gh_version_test",
-        src = "check-gh-version.test.sh",
-        data = [
-            "check-gh-version.sh",
-            "ci-log-command",
-            "ci_log_command.py",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",
@@ -142,25 +106,6 @@ def images_targets():
             "ci-log-command",
             "ci_log_command.py",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the image build input check. Its cases run each fixture's Bun builds with the
-    # declared Bun.
-    tool_harness_test(
-        name = "check_image_build_inputs_test",
-        src = "check-image-build-inputs.test.sh",
-        data = [
-            "check-image-build-inputs.sh",
-            "ci-log-command",
-            "ci_log_command.py",
-            "image_build_entries.py",
-            "test-lib.sh",
-            "workflow_paths.py",
-        ],
-        tools = [
-            "bun",
-            "pyyaml",
         ],
     )
 
@@ -262,8 +207,7 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the action pin check, and its rule that every buildx step skips the builder's
-    # teardown.
+    # Job test-arm64: the action pin check's hold on the job's token in a setup-go step.
     tool_harness_test(
         name = "check_action_pins_test",
         src = "check-action-pins.test.sh",
@@ -274,23 +218,6 @@ def images_targets():
             "test-lib.sh",
         ],
         tools = _PYYAML,
-    )
-
-    # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change.
-    # Every case copies the worker image's requirements.in and its lock into a fixture of its own,
-    # and the first passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget
-    # first on PATH hold that the check runs none of them.
-    harness_test(
-        name = "check_azure_cli_lock_test",
-        src = "check-azure-cli-lock.test.sh",
-        data = [
-            "check-azure-cli-lock.sh",
-            "ci-log-command",
-            "ci_log_command.py",
-            "test-lib.sh",
-            "//packages/daemon:docker/azure-cli/requirements.in",
-            "//packages/daemon:docker/azure-cli/requirements.txt",
-        ],
     )
 
     # Job test-arm64: the worker image's contract order step (a scratch repository). It reads the

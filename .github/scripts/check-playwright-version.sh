@@ -37,7 +37,6 @@
 # //.github/scripts:check_playwright_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
@@ -46,7 +45,7 @@ cd "$(dirname "$0")/../.."
 # that check reads a row's repository with. PYTHONDONTWRITEBYTECODE keeps the import from
 # leaving a __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's
 # declared PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 from pathlib import Path
 

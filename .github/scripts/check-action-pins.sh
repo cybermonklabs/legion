@@ -46,10 +46,9 @@
 # //.github/scripts:check_action_pins_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path

@@ -301,7 +301,6 @@
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The mode is required, and names what it runs. A call with no mode, or with more than one word,
@@ -318,7 +317,7 @@ export CI_IMAGES_MODE="$1"
 # The reference grammar is ci_images.py's, beside this script in the repository it checks,
 # which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import ast
 import http.client
 import json

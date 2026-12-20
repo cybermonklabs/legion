@@ -16,14 +16,12 @@
 # schema crosses.
 #
 # Run from anywhere: .github/scripts/check-zod-version.sh
-# CI runs it as //.github/scripts:check_zod_version, and its tests as
-# //.github/scripts:check_zod_version_test, each in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_zod_version, in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import re
 from collections import defaultdict

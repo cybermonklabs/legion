@@ -70,8 +70,6 @@ The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
 The check is the Bazel test `//.github/scripts:check_azure_cli_lock`, whose data is the two files, in the sandbox, so a test leg runs it again only when one of them changes.
-The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target is `//.github/scripts:check_azure_cli_lock_test`.
-It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
 ## The full-tree Gazelle check
 

@@ -95,7 +95,6 @@
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 scratch=$(mktemp -d)
@@ -155,7 +154,7 @@ image_noops=()
 # other status when it could not run. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree.
 read_status=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 - "$dockerfile" "$image_stage" \
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - "$dockerfile" "$image_stage" \
   > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
 import json
 import posixpath

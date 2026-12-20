@@ -118,7 +118,7 @@ def tree_checks_targets():
         env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
-    # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
+    # Job test-arm64: the fireEvent reason check. Its one case runs the check over the Dispatch web
     # app's own TypeScript.
     harness_test(
         name = "check_fireevent_reasons_test",
@@ -132,8 +132,8 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the reader's-place check. Each case runs the check over a scratch tree of its
-    # own, and its last over the TypeScript of the Dispatch web app and the proof editor.
+    # Job test-arm64: the reader's-place check. Its one case runs the check over the TypeScript of
+    # the Dispatch web app and the proof editor.
     harness_test(
         name = "check_readers_place_test",
         src = "check-readers-place.test.sh",

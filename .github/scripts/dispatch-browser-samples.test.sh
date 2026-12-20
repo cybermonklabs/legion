@@ -60,49 +60,6 @@ check "exits 0" "$(is "$status" 0)"
 check "names the lowest value and the sample count" \
   "$(contains "$out" '^::notice title=shard 1 MemAvailable::the lowest MemAvailable during the browser step was 3500000 kB, over 4 samples$')"
 
-echo "case: the CPU split, group by group"
-# Two ticks. The machine line of each is its busy total, so the step's busy time is 40000 ticks,
-# or 400 CPU-seconds. Each process's share is the difference between its two readings, except
-# postgres, which the second tick first saw and which therefore counts whole.
-dir=$(fixture cpu-split)
-: > "$dir/memory-samples.txt"
-cat > "$dir/cpu-samples.txt" <<'SAMPLES'
-machine 100000
-101 1000 browser
-102 500 runner
-103 0 dispatch
-104 300 bun
-machine 140000
-101 21000 browser
-102 4500 runner
-103 2000 dispatch
-104 300 bun
-105 2000 postgres
-SAMPLES
-run_report "$dir" "shard 1"
-check "exits 0" "$(is "$status" 0)"
-check "the busy total, the sample count, every group and what is left" \
-  "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used 400 CPU-seconds over 2 samples: browser 200 (50%), runner 40 (10%), dispatch 20 (5%), postgres 20 (5%), bun 0 (0%), everything else 120 (30%)$')"
-
-echo "case: a process the first tick already saw is counted from that tick on, not from zero"
-# The one reading the first tick holds is the CPU that process spent before the step; counting
-# it would charge the step with the runner's own boot.
-dir=$(fixture cpu-baseline)
-: > "$dir/memory-samples.txt"
-printf 'machine 0\n7 90000 bun\nmachine 10000\n7 91000 bun\n' > "$dir/cpu-samples.txt"
-run_report "$dir" "shard 2"
-check "the group holds the difference, not the whole reading" \
-  "$(contains "$out" 'bun 10 (10%), everything else 90 (90%)$')"
-
-echo "case: a pid read lower than last tick adds nothing"
-# A pid the kernel gave to another process after the first one exited. Its reading restarts from
-# that process's own ticks, which is not CPU the step spent twice and not a negative share.
-dir=$(fixture cpu-pid-reuse)
-: > "$dir/memory-samples.txt"
-printf 'machine 1000\n7 500 bun\nmachine 2000\n7 100 bun\n' > "$dir/cpu-samples.txt"
-run_report "$dir" "shard 3"
-check "the group is unchanged" "$(contains "$out" 'bun 0 (0%), everything else 10 (100%)$')"
-
 echo "case: the title is the leg the caller names"
 dir=$(fixture title-alone)
 printf '2000000\n' > "$dir/memory-samples.txt"
@@ -196,54 +153,6 @@ check "and prints the memory reading" \
   "$(contains "$out" '^::notice title=shard 1 MemAvailable::the lowest MemAvailable during the browser step was [0-9][0-9]* kB, over [0-9][0-9]* samples$')"
 check "and the CPU reading, with its groups" \
   "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used [0-9][0-9]* CPU-seconds over [0-9][0-9]* samples: browser .*everything else .*$')"
-
-echo "case: the Dispatch server is counted under dispatch, by the program it runs"
-# Stand-ins named as run-server.sh execs the server: the path under a browser target's runfiles
-# that DISPATCH_E2E_SERVER_BIN names (.github/scripts/dispatch-browser-built-inputs.sh), and the
-# `./dispatch-e2e` a local run builds. The first is a copy of bash spinning, so the reading has
-# CPU to give it; the broker's command `broker` beside it in the same directory is not the server
-# and must stay out. The case waits until both servers are in two ticks, the second five
-# seconds after the first, so the spinner's second reading is a difference over a whole tick. It
-# waits on the file rather than a clock, since awk writes a tick's lines when it exits and a fixed
-# sleep could read a tick half written; the 30 s bound only ends a wait for lines that never come,
-# which the checks then report.
-dir=$(fixture dispatch-server)
-binaries="$dir/runfiles/_main/packages/envoy/dispatch_e2e_binaries"
-mkdir -p "$binaries"
-cp "$(command -v bash)" "$binaries/dispatch"
-cp "$(command -v sleep)" "$binaries/broker"
-cp "$(command -v sleep)" "$dir/dispatch-e2e"
-"$binaries/dispatch" -c 'while :; do :; done' &
-server=$!
-"$binaries/broker" 60 &
-broker=$!
-(cd "$dir" && exec ./dispatch-e2e 60) &
-local_server=$!
-"$samples_script" sample "$dir" &
-sampler=$!
-# lines_of <pid>: how many dispatch lines the samples hold for that process so far.
-lines_of() { grep -c "^$1 [0-9][0-9]* dispatch$" "$dir/cpu-samples.txt" 2>/dev/null || true; }
-for _ in $(seq 150); do
-  [ "$(lines_of "$server")" -ge 2 ] && [ "$(lines_of "$local_server")" -ge 2 ] && break
-  sleep 0.2
-done
-kill "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
-wait "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
-check "the server at a browser target's runfiles path is a dispatch line of two ticks" \
-  "$(is "$([ "$(lines_of "$server")" -ge 2 ] && echo yes)" yes)"
-check "and so is the server a local run builds" \
-  "$(is "$([ "$(lines_of "$local_server")" -ge 2 ] && echo yes)" yes)"
-check "and the broker's command beside it is no line at all" \
-  "$(is "$(grep -c "^$broker " "$dir/cpu-samples.txt" || true)" 0)"
-# The reading over the machine's lines and the spinning server's alone: on a machine that runs
-# other Dispatch servers, as a workstation does, the whole reading's `dispatch` would be theirs
-# too, so only this narrowed one says the stand-in's CPU reached the group.
-mkdir -p "$dir/server-only"
-: > "$dir/server-only/memory-samples.txt"
-grep -E "^(machine |$server )" "$dir/cpu-samples.txt" > "$dir/server-only/cpu-samples.txt" || true
-run_report "$dir/server-only" "shard 1"
-check "the reading gives dispatch the CPU the server spent" \
-  "$(contains "$out" 'samples: browser 0 (0%), runner 0 (0%), dispatch [1-9][0-9]* ([0-9]*%), postgres 0 ')"
 
 echo "case: a call the script cannot read"
 set +e

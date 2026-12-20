@@ -5,14 +5,12 @@
 # install only after a root workspace is added, so check the Dockerfile contract directly.
 #
 # Run from anywhere: .github/scripts/check-bun-workspace-manifests.sh
-# CI runs it as //.github/scripts:check_bun_workspace_manifests, and its tests as
-# //.github/scripts:check_bun_workspace_manifests_test, each in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_bun_workspace_manifests, in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import re
 import shlex

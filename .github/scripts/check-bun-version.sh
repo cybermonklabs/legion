@@ -74,7 +74,6 @@
 # //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
@@ -82,7 +81,7 @@ cd "$(dirname "$0")/../.."
 # reads, so a row one of them counts as an oven/bun row is a row the other counts as one too.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
 # PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path

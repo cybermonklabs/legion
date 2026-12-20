@@ -42,7 +42,6 @@
 #     name (`window["scrollTo"](`), each of them made plainly, optionally (`scrollIntoView?.(`)
 #     or through `.call(` or `.apply(`, which are the ways a scroll is moved. The five names are
 #     written once (`NAMES`, below), and both forms are built from that one list.
-# `check-readers-place.test.sh` holds the cases for these spellings, and is the list of them.
 # Reads of `element.scrollTop` other than the document element's are left alone, a comparison
 # (`box.scrollTop >= n`) among them: that is a box's own geometry, which `whereTheReaderIs` is
 # itself written in terms of and which a scroller may legitimately measure (`use-live-follow.ts`
@@ -118,10 +117,9 @@
 # //.github/scripts:check_readers_place_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
-ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path
