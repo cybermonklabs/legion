@@ -266,12 +266,12 @@
         },
         {
           "name": "libssl3t64",
-          "version": "3.0.13-0ubuntu3.19",
+          "version": "3.0.13-0ubuntu3.18",
           "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.19_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.19_amd64.deb"
+            "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb"
           ],
-          "sha256": "4aa3c43913309ae9e8d99ceef3a78eafcfa2a22e53ff8d133865b795d27089b7"
+          "sha256": "c2c941886904b537c1ce781eb0f6a4ff212c57daa699a1c721863693422049b9"
         }
       ],
       "arm64": [
@@ -322,12 +322,12 @@
         },
         {
           "name": "libssl3t64",
-          "version": "3.0.13-0ubuntu3.19",
+          "version": "3.0.13-0ubuntu3.18",
           "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.19_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.19_arm64.deb"
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb"
           ],
-          "sha256": "f66fc13b67cb04bcd053244bf8eaab908db5bb8e8b29ac7a32556780bb8cc9b3"
+          "sha256": "c32cf1b23fd72bce119ddd73f742cbc988fab9cb72d183b6838f53e022eb0e61"
         }
       ]
     }
