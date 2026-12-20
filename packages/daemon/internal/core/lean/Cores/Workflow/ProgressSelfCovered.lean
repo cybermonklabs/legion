@@ -271,7 +271,7 @@ inductive ModelledWrite : State → State → Prop
       HandoffCleared s id rows linked → ModelledWrite s { s with rows, linked }
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
-                                                                   stopCause := StopLostRole })
+                                                                    stopCause := StopLostRole })
   | keepLostStop (s : State) (i : Nat) : i < s.tasks.length → (s.tasks.getD i default).state = TaskHeld →
       (s.tasks.getD i default).wait = "" →
       ModelledWrite s (withTask s i { (s.tasks.getD i default) with stopCause := StopLostRole })
