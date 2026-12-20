@@ -2,12 +2,14 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
+import { beginRead, endRead } from "../../lib/read-observation";
 import {
   borderStrong,
   dismissButtonText,
@@ -69,15 +71,24 @@ declare global {
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
 async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
-  const response = await fetch(DASHBOARD_BUILDS_PATH, {
-    cache: "no-store",
-    ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
-    signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
-  });
-  if (response.status !== 200) {
-    return false;
+  // The check keeps its own fetch, out of the client's retries and its record of whether Dispatch
+  // can be reached; it is a read of the page all the same (`lib/read-observation.ts`).
+  const read = beginRead(DASHBOARD_BUILDS_PATH);
+  let body = "";
+  try {
+    const response = await fetch(DASHBOARD_BUILDS_PATH, {
+      cache: "no-store",
+      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+    });
+    if (response.status !== 200) {
+      return false;
+    }
+    body = await response.text();
+  } finally {
+    endRead(read, utf8Bytes(body));
   }
-  const { live } = (await response.json()) as { live?: unknown };
+  const { live } = JSON.parse(body) as { live?: unknown };
   if (!Array.isArray(live) || live.length !== 1) {
     return false;
   }

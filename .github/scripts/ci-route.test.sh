@@ -521,13 +521,15 @@ class Routes(unittest.TestCase):
 
     def test_a_pull_requests_targets_selects_the_impacted_tests(self):
         # On a pull request that is no draft, whatever its gate decides, targets checks the route,
-        # warns about changelog fragments, sets up Go and Bazel with bazel-diff, lists the targets
-        # the change impacts against the base with impacted.sh, selects from that list (the reached
-        # fast tests and the targets build builds) and keeps the selection. A merge group's sets up
-        # Bazel without bazel-diff and selects with no impacted list.
+        # warns about changelog fragments, sets up Bazel with its Go SDK as the host go and with
+        # bazel-diff, lists the targets the change impacts against the base with impacted.sh,
+        # selects from that list (the reached fast tests and the targets build builds) and keeps the
+        # selection. A merge group's sets up Bazel without bazel-diff and selects with no impacted
+        # list.
         document = load(CI_TEXT)
-        selection = ["actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", "Set up Bazel",
-                     "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
+        selection = ["Set up Bazel", "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
+        bazel = next(step for step in document["jobs"]["targets"]["steps"] if step.get("name") == "Set up Bazel")
+        self.assertEqual(bazel["with"].get("host-go"), "true")
         base, out = "b" * 40, "$RUNNER_TEMP/ci-targets"
         impacted = [f"impacted.sh {base} {out}/impacted.txt",
                     "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE",
@@ -830,13 +832,13 @@ class Routes(unittest.TestCase):
 
     def test_build_leg_1_sets_up_what_the_graph_checks_read(self):
         # The graph checks read HEAD's and main's history, the selection's ci-executed.json, the
-        # host Go (go list) and Bazel with its Go environment, so build's leg 1 fetches the history,
-        # and every leg downloads the selection and sets up Go and Bazel before its build; only leg 1
-        # fetches history and runs the checks.
+        # host go (go list), which setup-bazel's host-go makes Bazel's Go SDK, and Bazel with its Go
+        # environment, so build's leg 1 fetches the history, and every leg downloads the selection
+        # and sets up Bazel before its build; only leg 1 fetches history and runs the checks.
         document = load(CI_TEXT)
         graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
         history = "Fetch HEAD's and main's history, without their files"
-        setup = ["Download this run's selection", "actions/setup-go", "Set up Bazel"]
+        setup = ["Download this run's selection", "Set up Bazel"]
         leg1, leg2 = self.build_steps(document, 1), self.build_steps(document, 2)
         self.assertEqual([name for name in [history, *setup, graph] if name in leg1], [history, *setup, graph])
         self.assertLess(max(leg1.index(name) for name in [history, *setup]), leg1.index(graph))
@@ -844,6 +846,7 @@ class Routes(unittest.TestCase):
         self.assertEqual([name for name in setup if name in leg2], setup)
         bazel = next(step for step in document["jobs"]["build"]["steps"] if step.get("name") == "Set up Bazel")
         self.assertEqual(bazel["with"].get("export-go-env"), "true")
+        self.assertEqual(bazel["with"].get("host-go"), "true")
         # The control: the history fetched on leg 2 leaves leg 1's checks with no history.
         broken = mutate(("      - name: " + history + "\n        if: matrix.leg == 1\n",
                          "      - name: " + history + "\n        if: matrix.leg == 2\n"))
@@ -1666,8 +1669,8 @@ def leg_own(step):
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1,
-    which run off a pull request alone (a pull request's run them in build's leg 1)."""
+    """The graph checks and the step that sets up their Bazel and host go on an empty test-arm64
+    leg 1, which run off a pull request alone (a pull request runs them in build's leg 1)."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1715,7 +1718,7 @@ class EmptyLegs(unittest.TestCase):
                                     if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
                                     and "inputs.daily-comparison" not in str(step.get("if", ""))]
                             self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                            self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                            self.assertEqual(sum(1 for step in ran if graph_step(step)), 2 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
@@ -1738,6 +1741,51 @@ class EmptyLegs(unittest.TestCase):
                         # set up already.
                         self.assertEqual([step["name"] for step in ran
                                           if str(step.get("name", "")).endswith("for the graph checks")], [])
+
+    def graph_runs(self, document, job, variables):
+        steps = document["jobs"][job]["steps"]
+        reader = next(step for step in steps
+                      if step.get("name") == "Read whether this leg runs a test that reads the build graph")
+        writer = next(step for step in steps
+                      if step.get("name") == "Write the build graph for this leg's tests that read it")
+        case = next(case for case in CASES if case.name == "pull request")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            selection = root / "ci-targets"
+            selection.mkdir()
+            (selection / "selection.json").write_text(json.dumps({
+                "legs": {job: {"2": {"labels": ["//fixture:graph_test"], "env_inherit": variables}}}}))
+            output = root / "output"
+            output.touch()
+            text = interpolate(str(reader["run"]), Evaluator({"matrix": {"leg": 2}}))
+            result = subprocess.run(["bash", "-e", "-c", text], cwd=work, capture_output=True, text=True,
+                                    env={**os.environ, "GITHUB_JOB": job, "RUNNER_TEMP": work,
+                                         "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        context = {**case.context(document), "matrix": {"leg": 2},
+                   "steps": {"restores": {"outcome": "success", "outputs": {"empty": "false"}},
+                             reader["id"]: {"outcome": "success", "outputs": outputs}}}
+        self.assertTrue(runs(reader, Evaluator(context), f"{job} graph read"))
+        self.assertLess(steps.index(reader), steps.index(writer))
+        return runs(writer, Evaluator(context), f"{job} graph write")
+
+    def test_a_leg_writes_a_graph_only_when_its_selection_names_the_graph_variable(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for variables, wanted in ((["CI_SIZE_GRAPH", "GITHUB_EVENT_NAME"], True),
+                                      (["CI_SIZE_GRAPH_X"], False), ([], False)):
+                with self.subTest(job=job, variables=variables):
+                    self.assertEqual(self.graph_runs(document, job, variables), wanted)
+
+    def test_graph_writing_gated_on_empty_alone_is_caught(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            writer = next(step for step in document["jobs"][job]["steps"]
+                          if step.get("name") == "Write the build graph for this leg's tests that read it")
+            writer["if"] = "steps.restores.outputs.empty != 'true'"
+            with self.subTest(job=job):
+                self.assertTrue(self.graph_runs(document, job, []))
 
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)

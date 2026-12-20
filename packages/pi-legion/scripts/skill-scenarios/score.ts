@@ -65,8 +65,8 @@
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
 //     counts name, or, with no counts, every one. That head's record is the one
-//     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
-//     must be, else the scored rows' own (sourceFeaturesNamed).
+//     SKILL_SCENARIOS_SOURCE_FEATURES names (rig.sh source-features writes it), which every scored
+//     row's copy must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
 //     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
@@ -3521,9 +3521,9 @@ type ScoredScorer<S extends CellScenario> = {
   : { readonly caseCell: CaseCell });
 
 /** The original source head's feature record SKILL_SCENARIOS_SOURCE_FEATURES names, the file rig.sh
- * source-features writes and scored-job.sh names, from which owner-cases' cells and arm lines
- * decide the sets even where no run was scored; undefined where the variable names none, as
- * outside a Job (rig.sh check-stored), whose cells take the scored rows' own record. */
+ * source-features writes, from which owner-cases' cells and arm lines decide the sets even where no
+ * run was scored; undefined where the variable names none, as outside a Job (rig.sh check-stored),
+ * whose cells take the scored rows' own record. */
 function sourceFeaturesNamed(): LabelFeatures | undefined {
   const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
   return file ? json(file, LabelFeatures) : undefined;
