@@ -95,7 +95,7 @@
 # PRIVATE_NAME_RULES selects the rules: `all`, the default, reads the four; `terms` reads the
 # fourth alone, to every line and path. .github/workflows/private-names.yaml runs check-pr-text.sh
 # with `terms` over a pull request's text on an edit of its title or body, which pr-title.yaml's
-# public-only run checks with the first three (private-names.yaml's text-rules step says when each
+# public-only run checks with the first three (private-names-text-rules.sh's header says when each
 # runs). `terms` needs the list on every event, a pull request's and none included, and fails with
 # exit 2 before it scans when the list is unset or empty, so it never passes over a list it did
 # not read. It fails with exit 2 beside PRIVATE_NAME_PUBLIC_ONLY=yes, since the two together would

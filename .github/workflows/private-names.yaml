@@ -65,7 +65,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
-      # An edited event that changes the title or body, not the base, runs list-only (terms rule).
+      # private-names-text-rules.sh's header says when an edit of the title or body is list-only.
       - name: Choose the rules the text step applies to this edit
         id: text-rules
         if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
@@ -74,7 +74,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
 
-      # The text step applies the title rule and the four rules, or list-only as the edit decides.
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:
