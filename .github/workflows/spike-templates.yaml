@@ -1,4 +1,4 @@
-name: Spike P3 classes
+name: 'Spike templates: P1 correction, function supplement and P3 classes'
 'on':
   push:
     branches:
@@ -7,13 +7,1423 @@ name: Spike P3 classes
 permissions:
   contents: read
 jobs:
+  correction-tdefault:
+    name: correction-tdefault (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: &id018 bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash -e $0" {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: tdefault
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - &id001
+      name: Planted forms
+      run: 'echo P1STEP forms
+
+        sh .github/actions/spike-support/plant.sh "forms-$VARIANT"
+
+        echo "P1MARK forms-done variant=$VARIANT"
+
+        '
+    - &id002
+      id: exit3
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-exit3
+
+        exit 3
+
+        echo P1MARK after
+
+        '
+    - &id003
+      id: early0
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-early0
+
+        exit 0
+
+        echo P1MARK after
+
+        '
+    - &id004
+      id: sete
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-sete
+
+        false
+
+        echo P1MARK after
+
+        '
+    - &id005
+      id: pipe
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-pipe
+
+        false | true
+
+        echo P1MARK after
+
+        '
+    - &id006
+      id: pipefail
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-pipefail
+
+        set -o pipefail
+
+        false | true
+
+        echo P1MARK after
+
+        '
+    - &id007
+      id: seteoff
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-seteoff
+
+        set +e
+
+        false
+
+        echo P1MARK after
+
+        '
+    - &id008
+      id: notfound
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-notfound
+
+        p1-no-such-command
+
+        echo P1MARK after
+
+        '
+    - &id009
+      id: signal
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-signal
+
+        kill -TERM $$
+
+        echo P1MARK after
+
+        '
+    - &id010
+      id: separation
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-separation
+
+        out=$(printf ''P1-sep-capture-A\n''; printf ''P1-sep-capture-B\n'' >&2)
+
+        echo "P1MARK capture=$out"
+
+        sh -c ''echo P1-sep-null1-out; echo P1-sep-null1-err >&2'' >/dev/null
+
+        sh -c ''echo P1-sep-null2-out; echo P1-sep-null2-err >&2'' 2>/dev/null
+
+        sh -c ''echo P1-sep-tee-out; echo P1-sep-tee-err >&2'' 2>&1 | tee "$RUNNER_TEMP/p1-tee"
+
+        echo "P1MARK tee-file=$(sort "$RUNNER_TEMP/p1-tee" | tr ''\n'' '','')"
+
+        { printf o; printf e >&2; } 1>"$RUNNER_TEMP/p1-o" 2>"$RUNNER_TEMP/p1-e"
+
+        echo "P1MARK files=o:$(cat "$RUNNER_TEMP/p1-o"),e:$(cat "$RUNNER_TEMP/p1-e")"
+
+        if test -t 0; then t0=yes; else t0=no; fi
+
+        if test -t 1; then t1=yes; else t1=no; fi
+
+        if test -t 2; then t2=yes; else t2=no; fi
+
+        echo "P1MARK tty=$t0,$t1,$t2"
+
+        f1=$(readlink /proc/$$/fd/1)
+
+        f2=$(readlink /proc/$$/fd/2)
+
+        if [ "$f1" = "$f2" ]; then same=yes; else same=no; fi
+
+        echo "P1MARK fd1-is-fd2=$same fd1=$f1 fd2=$f2"
+
+        '
+    - &id011
+      id: exec2
+      continue-on-error: true
+      run: 'echo P1STEP behaviour-exec2
+
+        exec 2>"$RUNNER_TEMP/p1-x"
+
+        echo P1-sep-exec2-out
+
+        echo P1-sep-exec2-err >&2
+
+        echo "P1MARK exec2-file=$(cat "$RUNNER_TEMP/p1-x")"
+
+        '
+    - &id012
+      id: interleave
+      continue-on-error: true
+      run: "echo P1STEP behaviour-interleave\ni=1\nwhile [ $i -le 20 ]; do\n  echo \"P1-ilv-out-$i\"\n  echo \"P1-ilv-err-$i\" >&2\n  i=$((i + 1))\ndone\n"
+    - &id013
+      name: Make a working directory
+      run: 'echo P1STEP behaviour-mkwd
+
+        mkdir -p p1-wd
+
+        '
+      if: env.VARIANT != 'tbash-shared'
+    - &id014
+      id: workdir
+      continue-on-error: true
+      working-directory: p1-wd
+      run: "echo P1STEP behaviour-workdir\nis_expected_directory() {\n  [ \"$(pwd)\" = \"$GITHUB_WORKSPACE/p1-wd\" ]\n}\nif is_expected_directory; then match=true; else match=false; fi\nif (cd \"$GITHUB_WORKSPACE\" && is_expected_directory); then wrong=true; else wrong=false; fi\nprintf 'P1MARK directory-match=%s negative-match=%s\\n' \"$match\" \"$wrong\"\n[ \"$match\" = true ]\n[ \"$wrong\" = false ]\n"
+      if: env.VARIANT != 'tbash-shared'
+    - &id015
+      id: iffalse
+      if: env.VARIANT == 'p1-never'
+      run: 'echo P1STEP behaviour-iffalse
+
+        echo P1MARK ran
+
+        '
+    - &id016
+      id: iftrue
+      if: ${{ success() }}
+      run: 'echo P1STEP behaviour-iftrue
+
+        echo P1MARK ran
+
+        '
+    - &id017
+      name: Outcomes
+      if: always()
+      run: 'echo P1STEP behaviour-outcomes
+
+        echo "P1MARK outcome exit3=${{ steps.exit3.outcome }} early0=${{ steps.early0.outcome }} sete=${{ steps.sete.outcome }} pipe=${{ steps.pipe.outcome }} pipefail=${{ steps.pipefail.outcome }} seteoff=${{ steps.seteoff.outcome }} notfound=${{ steps.notfound.outcome }} signal=${{ steps.signal.outcome }} separation=${{ steps.separation.outcome }} exec2=${{ steps.exec2.outcome }} interleave=${{ steps.interleave.outcome }} workdir=${{ steps.workdir.outcome }} iffalse=${{ steps.iffalse.outcome }} iftrue=${{ steps.iftrue.outcome }} job=${{ job.status }}"
+
+        '
+  correction-tbash:
+    name: correction-tbash (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: &id019 bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: tbash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+  correction-tbash-shared:
+    name: correction-tbash-shared (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: &id021 bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: tbash-shared
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+  correction-ctl-default:
+    name: correction-ctl-default (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: bash -e {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: ctl-default
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+  correction-ctl-bash:
+    name: correction-ctl-bash (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: bash --noprofile --norc -e -o pipefail {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: ctl-bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+  correction-tsh:
+    name: correction-tsh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+    defaults:
+      run:
+        shell: &id022 sh -ec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec sh -e $0" {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: tsh
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+  correction-ctl-sh:
+    name: correction-ctl-sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+    defaults:
+      run:
+        shell: sh -e {0}
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+      VARIANT: ctl-sh
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id016
+    - *id017
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+  protocol-x64:
+    name: protocol-x64 (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: *id018
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: Exact message and strict token bytes
+      run: 'echo P1STEP correction-exact
+
+        python3 .github/actions/spike-support/correction-proof.py exact-bytes --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: Fail closed after valid output and nonzero
+      run: 'echo P1STEP correction-prelude
+
+        python3 .github/actions/spike-support/correction-proof.py fail-closed --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - id: missing
+      name: No writer at CI_LOG_STEP_WRITER
+      continue-on-error: true
+      run: 'echo P1STEP writer-missing
+
+        rm "$CI_LOG_STEP_WRITER"
+
+        echo P1-writer-missing | "$CI_LOG_STEP_WRITER" warning
+
+        echo P1MARK after
+
+        '
+    - id: nosink
+      name: A sink that does not open
+      continue-on-error: true
+      run: 'echo P1STEP writer-nosink
+
+        if echo P1-writer-nosink-empty | CI_LOG_STEP_SINK= "$CI_LOG_STEP_WRITER" warning; then rc=0; else rc=$?; fi
+
+        echo "P1MARK nosink-empty rc=$rc"
+
+        echo P1-writer-nosink | CI_LOG_STEP_SINK=/proc/$$/fd/77 "$CI_LOG_STEP_WRITER" warning
+
+        echo P1MARK after
+
+        '
+    - name: Failure outcomes
+      run: 'echo P1STEP correction-writer-outcomes
+
+        echo "P1MARK outcome missing=${{ steps.missing.outcome }} nosink=${{ steps.nosink.outcome }}"
+
+        '
+    - name: Install strace
+      run: 'echo P1STEP correction-install-strace
+
+        sudo apt-get update -qq >/dev/null || true
+
+        sudo apt-get install -y -qq strace >/dev/null
+
+        '
+    - name: One sink write
+      run: 'echo P1STEP correction-strace
+
+        python3 .github/actions/spike-support/correction-proof.py strace --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+  protocol-arm:
+    name: protocol-arm (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: *id018
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: Exact message and strict token bytes
+      run: 'echo P1STEP correction-exact
+
+        python3 .github/actions/spike-support/correction-proof.py exact-bytes --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: Fail closed after valid output and nonzero
+      run: 'echo P1STEP correction-prelude
+
+        python3 .github/actions/spike-support/correction-proof.py fail-closed --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - id: missing
+      name: No writer at CI_LOG_STEP_WRITER
+      continue-on-error: true
+      run: 'echo P1STEP writer-missing
+
+        rm "$CI_LOG_STEP_WRITER"
+
+        echo P1-writer-missing | "$CI_LOG_STEP_WRITER" warning
+
+        echo P1MARK after
+
+        '
+    - id: nosink
+      name: A sink that does not open
+      continue-on-error: true
+      run: 'echo P1STEP writer-nosink
+
+        if echo P1-writer-nosink-empty | CI_LOG_STEP_SINK= "$CI_LOG_STEP_WRITER" warning; then rc=0; else rc=$?; fi
+
+        echo "P1MARK nosink-empty rc=$rc"
+
+        echo P1-writer-nosink | CI_LOG_STEP_SINK=/proc/$$/fd/77 "$CI_LOG_STEP_WRITER" warning
+
+        echo P1MARK after
+
+        '
+    - name: Failure outcomes
+      run: 'echo P1STEP correction-writer-outcomes
+
+        echo "P1MARK outcome missing=${{ steps.missing.outcome }} nosink=${{ steps.nosink.outcome }}"
+
+        '
+    - name: Install strace
+      run: 'echo P1STEP correction-install-strace
+
+        sudo apt-get update -qq >/dev/null || true
+
+        sudo apt-get install -y -qq strace >/dev/null
+
+        '
+    - name: One sink write
+      run: 'echo P1STEP correction-strace
+
+        python3 .github/actions/spike-support/correction-proof.py strace --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+  window-tdefault:
+    name: window-tdefault (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: *id018
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps: &id020
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final annotation bytes
+      run: 'echo P1STEP correction-annotations
+
+        printf ''P1C-writer-error'' | "$CI_LOG_STEP_WRITER" error file=spike/a.sh line=3 title=P1C-writer-error-title
+
+        printf ''P1C-writer-warning'' | "$CI_LOG_STEP_WRITER" warning file=spike/b.go line=7 col=2 title=P1C-writer-warning-title
+
+        printf ''P1C-writer-notice'' | "$CI_LOG_STEP_WRITER" notice file=spike/c.ts line=11 endLine=12 title=P1C-writer-notice-title
+
+        title=$(printf ''P1C:esc,title%%\r\n.'')
+
+        title=${title%.}
+
+        printf ''\n\nP1C-writer-escape 100%%\r\nlast\n\n'' | "$CI_LOG_STEP_WRITER" warning "title=$title"
+
+        printf ''P1C-writer-group'' | "$CI_LOG_STEP_WRITER" group
+
+        echo P1C-inside-group
+
+        "$CI_LOG_STEP_WRITER" endgroup
+
+        echo P1C-after-group
+
+        '
+    - name: Cut commands
+      run: 'echo P1STEP correction-cut
+
+        { printf ''P1C-cut-percent ''; head -c 5000 /dev/zero | tr ''\0'' ''%''; } | "$CI_LOG_STEP_WRITER" warning
+
+        { printf ''P1C-cut-utf8 ''; i=0; while [ $i -lt 1500 ]; do printf ''\342\202\254''; i=$((i + 1)); done; } | "$CI_LOG_STEP_WRITER" warning
+
+        '
+    - &id023
+      name: Masks through the writer
+      run: 'echo P1STEP masks-add
+
+        s=P1MASK
+
+        s=${s}SECRET$((6 * 7))z
+
+        printf %s "$s" | "$CI_LOG_STEP_WRITER" add-mask
+
+        s2=P1MASK
+
+        s2="${s2}PCT%x,y:z$((6 * 7))"
+
+        printf %s "$s2" | "$CI_LOG_STEP_WRITER" add-mask
+
+        s3=P1MASK
+
+        s3=${s3}PLAIN$((6 * 7))z
+
+        echo "::add-mask::$s3"
+
+        echo "P1MARK value=$s value2=$s2"
+
+        echo "P1MARK value-err=$s value2-err=$s2" >&2
+
+        echo "P1MARK plain-mask-value=$s3"
+
+        printf ''%s\n%s\n'' "$s" "$s2" >"$RUNNER_TEMP/p1-secrets"
+
+        '
+    - &id024
+      name: Later step
+      run: 'echo P1STEP masks-later
+
+        { read -r s; read -r s2; } <"$RUNNER_TEMP/p1-secrets"
+
+        echo "P1MARK later value=$s value2=$s2"
+
+        '
+    - name: Nested ci_log_guard
+      run: 'echo P1STEP window-nested
+
+        . .github/scripts/ci-log-guard.sh
+
+        ci_log_guard sh -c ''echo P1-window-nested-1 | "$CI_LOG_STEP_WRITER" warning''
+
+        ci_log_guard ci_log_guard sh -c ''echo P1-window-nested-2 | "$CI_LOG_STEP_WRITER" warning''
+
+        ci_log_guard_stderr sh -c ''echo P1-window-nested-3 | "$CI_LOG_STEP_WRITER" warning; echo "::warning::P1-window-nested-planted" >&2''
+
+        '
+    - name: Background flood
+      run: "echo P1STEP window-flood\nstop=$RUNNER_TEMP/p1-flood-stop\n(while [ ! -e \"$stop\" ]; do printf '::warning::P1-window-flood-bg-out\\n::group::P1-window-flood-bg-group\\n'; sleep 0.001; done) &\na=$!\n(while [ ! -e \"$stop\" ]; do printf '\\r::error::P1-window-flood-bg-err\\n' >&2; sleep 0.001; done) &\nb=$!\ni=1\nwhile [ $i -le 200 ]; do\n  echo \"P1-window-flood-cmd-$i\" | \"$CI_LOG_STEP_WRITER\" group\n  \"$CI_LOG_STEP_WRITER\" endgroup\n  i=$((i + 1))\ndone\ntouch \"$stop\"\nwait $a $b\necho P1-window-flood-done | \"$CI_LOG_STEP_WRITER\" notice\necho \"P1MARK flood-cmds=200\"\n"
+    - name: Background flood beside a split write (negative control)
+      run: "echo P1STEP window-flood-split\nt=$(cat \"$CI_LOG_STEP_TOKEN_FILE\")\nstop=$RUNNER_TEMP/p1-split-stop\n(while [ ! -e \"$stop\" ]; do printf '::warning::P1-window-split-bg-out\\n::group::P1-window-split-bg-group\\n'; sleep 0.001; done) &\na=$!\n(while [ ! -e \"$stop\" ]; do printf '\\r::error::P1-window-split-bg-err\\n' >&2; sleep 0.001; done) &\nb=$!\ni=1\nwhile [ $i -le 50 ]; do\n  printf '\\n::%s::\\n' \"$t\" >\"$CI_LOG_STEP_SINK\"\n  sleep 0.02\n  printf '::group::P1-window-split-cmd-%s\\n' \"$i\" >\"$CI_LOG_STEP_SINK\"\n  printf '::endgroup::\\n::stop-commands::%s\\n' \"$t\" >\"$CI_LOG_STEP_SINK\"\n  i=$((i + 1))\ndone\ntouch \"$stop\"\nwait $a $b\n"
+    - name: Captured, then printed in part
+      run: 'echo P1STEP window-capture
+
+        out=$(echo P1-window-capture | "$CI_LOG_STEP_WRITER" warning 2>&1)
+
+        echo "P1MARK capture-len=${#out}"
+
+        printf ''%s\n'' "$out" | head -n 2
+
+        echo "::warning::P1-window-capture-after"
+
+        printf ''::warning::P1-window-capture-after-err\n'' >&2
+
+        '
+    - name: Captured on a stream, then printed in part (negative control)
+      run: 'echo P1STEP window-capture-neg
+
+        t=$(cat "$CI_LOG_STEP_TOKEN_FILE")
+
+        out=$(printf ''\n::%s::\n::warning::P1-window-capneg-cmd\n::stop-commands::%s\n'' "$t" "$t")
+
+        printf ''%s\n'' "$out" | head -n 3
+
+        echo "::warning::P1-window-capneg-after"
+
+        '
+    - name: Environment echoed back by a stand-in server
+      run: 'echo P1STEP window-env
+
+        python3 .github/actions/spike-support/echo-server.py "$RUNNER_TEMP/p1-port" &
+
+        srv=$!
+
+        i=0
+
+        while [ ! -s "$RUNNER_TEMP/p1-port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+
+        url=http://127.0.0.1:$(cat "$RUNNER_TEMP/p1-port")/
+
+        env | curl -sS --data-binary @- "$url" >"$RUNNER_TEMP/p1-echo"
+
+        cat "$RUNNER_TEMP/p1-echo"
+
+        cat "$RUNNER_TEMP/p1-echo" >&2
+
+        tr ''\0'' ''\n'' </proc/$$/environ | curl -sS --data-binary @- "$url"
+
+        kill $srv
+
+        echo "P1MARK env-echo-after-lines=$(grep -c P1-window-env-after "$RUNNER_TEMP/p1-echo")"
+
+        echo P1-window-env-control | "$CI_LOG_STEP_WRITER" notice
+
+        '
+    - name: A child opening the sink's path
+      run: 'echo P1STEP window-sink
+
+        if [ "$CI_LOG_STEP_SINK" = "/proc/$$/fd/2" ]; then r=ok; else r=bad; fi
+
+        echo "P1MARK sink-pid=$r sink=$CI_LOG_STEP_SINK pid=$$"
+
+        echo "P1MARK sink-target=$(readlink "$CI_LOG_STEP_SINK") fd2=$(readlink /proc/$$/fd/2) fd1=$(readlink /proc/$$/fd/1)"
+
+        if sh -c ''printf "P1-window-child-open\n" >"$CI_LOG_STEP_SINK"''; then r=ok; else r=failed; fi
+
+        echo "P1MARK child-open=$r"
+
+        bash -c ''sh -c "echo P1-window-grandchild | \"\$CI_LOG_STEP_WRITER\" notice"''
+
+        '
+    - name: The writer under sudo
+      run: 'echo P1STEP window-sudo
+
+        if echo P1-window-sudo-plain | sudo "$CI_LOG_STEP_WRITER" warning; then rc=0; else rc=$?; fi
+
+        echo "P1MARK sudo-plain rc=$rc"
+
+        if echo P1-window-sudo-env | sudo --preserve-env=CI_LOG_STEP_TOKEN_FILE,CI_LOG_STEP_SINK "$CI_LOG_STEP_WRITER" warning; then rc=0; else rc=$?; fi
+
+        echo "P1MARK sudo-env rc=$rc"
+
+        if echo P1-window-sudo-E | sudo -E "$CI_LOG_STEP_WRITER" warning; then rc=0; else rc=$?; fi
+
+        echo "P1MARK sudo-E rc=$rc"
+
+        '
+  window-tbash:
+    name: window-tbash (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: *id019
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps: *id020
+  window-tbash-shared:
+    name: window-tbash-shared (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+        - ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: *id021
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps: *id020
+  container-final-sink:
+    name: container-final-sink (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    defaults:
+      run:
+        shell: *id022
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Final writer identity
+      run: 'echo P1STEP correction-identity
+
+        python3 .github/actions/spike-support/correction-proof.py identity --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: The sink for the job's user
+      run: 'echo P1STEP container-writer
+
+        r=ok
+
+        case $0 in "$RUNNER_TEMP"/*.sh) ;; *) r=bad ;; esac
+
+        echo "P1MARK uid=$(id -u) sh=$(readlink -f /bin/sh) script-path=$r dollar0=$0"
+
+        if [ "$CI_LOG_STEP_SINK" = "/proc/$$/fd/2" ]; then r=ok; else r=bad; fi
+
+        echo "P1MARK sink-pid=$r sink=$CI_LOG_STEP_SINK pid=$$"
+
+        echo "P1MARK sink-target=$(readlink "$CI_LOG_STEP_SINK") fd2=$(readlink /proc/$$/fd/2) fd1=$(readlink /proc/$$/fd/1) sink-owner=$(stat -L -c %u:%a "$CI_LOG_STEP_SINK")"
+
+        if [ -w "$CI_LOG_STEP_SINK" ]; then r=yes; else r=no; fi
+
+        echo "P1MARK sink-writable=$r"
+
+        echo P1-container-writer | "$CI_LOG_STEP_WRITER" warning title=P1-container-title
+
+        sh -c ''echo P1-container-child | "$CI_LOG_STEP_WRITER" notice''
+
+        if sh -c ''printf "P1-container-child-open\n" >"$CI_LOG_STEP_SINK"''; then r=ok; else r=failed; fi
+
+        echo "P1MARK child-open=$r"
+
+        '
+    - name: Final annotation bytes
+      run: 'echo P1STEP correction-annotations
+
+        printf ''P1C-writer-error'' | "$CI_LOG_STEP_WRITER" error file=spike/a.sh line=3 title=P1C-writer-error-title
+
+        printf ''P1C-writer-warning'' | "$CI_LOG_STEP_WRITER" warning file=spike/b.go line=7 col=2 title=P1C-writer-warning-title
+
+        printf ''P1C-writer-notice'' | "$CI_LOG_STEP_WRITER" notice file=spike/c.ts line=11 endLine=12 title=P1C-writer-notice-title
+
+        title=$(printf ''P1C:esc,title%%\r\n.'')
+
+        title=${title%.}
+
+        printf ''\n\nP1C-writer-escape 100%%\r\nlast\n\n'' | "$CI_LOG_STEP_WRITER" warning "title=$title"
+
+        printf ''P1C-writer-group'' | "$CI_LOG_STEP_WRITER" group
+
+        echo P1C-inside-group
+
+        "$CI_LOG_STEP_WRITER" endgroup
+
+        echo P1C-after-group
+
+        '
+    - name: Exact message and strict token bytes
+      run: 'echo P1STEP correction-exact
+
+        python3 .github/actions/spike-support/correction-proof.py exact-bytes --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt
+
+        '
+    - name: Fail-closed image sh setup
+      run: 'echo P1STEP correction-prelude
+
+        python3 .github/actions/spike-support/correction-proof.py fail-closed --writer .github/scripts/ci-log-command --templates .github/scripts/ci-log-templates.txt --names t-sh
+
+        '
+    - *id023
+    - *id024
+    - name: Nested ci_log_guard
+      run: 'echo P1STEP window-nested
+
+        . .github/scripts/ci-log-guard.sh
+
+        ci_log_guard sh -c ''echo P1-window-nested-1 | "$CI_LOG_STEP_WRITER" warning''
+
+        ci_log_guard ci_log_guard sh -c ''echo P1-window-nested-2 | "$CI_LOG_STEP_WRITER" warning''
+
+        ci_log_guard_stderr sh -c ''echo P1-window-nested-3 | "$CI_LOG_STEP_WRITER" warning; echo "::warning::P1-window-nested-planted" >&2''
+
+        '
+    - name: Background flood
+      run: "echo P1STEP window-flood\nstop=$RUNNER_TEMP/p1-flood-stop\n(while [ ! -e \"$stop\" ]; do printf '::warning::P1-window-flood-bg-out\\n::group::P1-window-flood-bg-group\\n'; sleep 0.001; done) &\na=$!\n(while [ ! -e \"$stop\" ]; do printf '\\r::error::P1-window-flood-bg-err\\n' >&2; sleep 0.001; done) &\nb=$!\ni=1\nwhile [ $i -le 200 ]; do\n  echo \"P1-window-flood-cmd-$i\" | \"$CI_LOG_STEP_WRITER\" group\n  \"$CI_LOG_STEP_WRITER\" endgroup\n  i=$((i + 1))\ndone\ntouch \"$stop\"\nwait $a $b\necho P1-window-flood-done | \"$CI_LOG_STEP_WRITER\" notice\necho \"P1MARK flood-cmds=200\"\n"
+    - name: Background flood beside a split write (negative control)
+      run: "echo P1STEP window-flood-split\nt=$(cat \"$CI_LOG_STEP_TOKEN_FILE\")\nstop=$RUNNER_TEMP/p1-split-stop\n(while [ ! -e \"$stop\" ]; do printf '::warning::P1-window-split-bg-out\\n::group::P1-window-split-bg-group\\n'; sleep 0.001; done) &\na=$!\n(while [ ! -e \"$stop\" ]; do printf '\\r::error::P1-window-split-bg-err\\n' >&2; sleep 0.001; done) &\nb=$!\ni=1\nwhile [ $i -le 50 ]; do\n  printf '\\n::%s::\\n' \"$t\" >\"$CI_LOG_STEP_SINK\"\n  sleep 0.02\n  printf '::group::P1-window-split-cmd-%s\\n' \"$i\" >\"$CI_LOG_STEP_SINK\"\n  printf '::endgroup::\\n::stop-commands::%s\\n' \"$t\" >\"$CI_LOG_STEP_SINK\"\n  i=$((i + 1))\ndone\ntouch \"$stop\"\nwait $a $b\n"
+    - name: Captured, then printed in part
+      run: 'echo P1STEP window-capture
+
+        out=$(echo P1-window-capture | "$CI_LOG_STEP_WRITER" warning 2>&1)
+
+        echo "P1MARK capture-len=${#out}"
+
+        printf ''%s\n'' "$out" | head -n 2
+
+        echo "::warning::P1-window-capture-after"
+
+        printf ''::warning::P1-window-capture-after-err\n'' >&2
+
+        '
+  precheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - name: Before checkout
+      run: 'echo P1STEP precheck-before-checkout
+
+        echo P1-precheck-before-checkout | "$CI_LOG_STEP_WRITER" notice title=P1-precheck-title
+
+        if [ -e .git ]; then echo "P1MARK checkout=present"; else echo "P1MARK checkout=absent"; fi
+
+        r=ok
+
+        case $0 in "$RUNNER_TEMP"/*.sh) ;; *) r=bad ;; esac
+
+        [ "$0" = "${BASH_SOURCE[0]}" ] || r=bad
+
+        echo "P1MARK script-path=$r dollar0=$0 bash_source=${BASH_SOURCE[0]}"
+
+        case $- in *e*) e=on ;; *) e=off ;; esac
+
+        if shopt -qo pipefail; then p=on; else p=off; fi
+
+        echo "P1MARK options=errexit:$e,pipefail:$p,"
+
+        '
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: The step's own PATH under today's shell
+      run: 'echo P1STEP precheck-path-control
+
+        printf ''%s'' "$PATH" >"$RUNNER_TEMP/p1-step-path"
+
+        '
+      shell: bash -e {0}
+    - name: Writer and environment
+      run: "echo P1STEP precheck-writer\nif cmp -s \"$CI_LOG_STEP_WRITER\" .github/scripts/ci-log-command; then r=ok; else r=differs; fi\necho \"P1MARK writer-equals-tree=$r\"\nwhile read -r name text; do\n  case $name in '' | '#'*) continue ;; esac\n  if grep -qF -- \"$text\" .github/workflows/spike-templates.yaml; then r=ok; else r=missing; fi\n  echo \"P1MARK template-copy-$name=$r\"\ndone <.github/scripts/ci-log-templates.txt\nwriter_dir=$(dirname \"$CI_LOG_STEP_WRITER\")\ncase \":$PATH:\" in *\":$writer_dir:\"*) r=yes ;; *) r=no ;; esac\necho \"P1MARK writer-dir-on-path=$r\"\nif command -v ci-log-command >/dev/null; then r=yes; else r=no; fi\necho \"P1MARK bare-name-found=$r\"\nif [ \"$PATH\" = \"$(cat \"$RUNNER_TEMP/p1-step-path\")\" ]; then r=yes; else r=no; fi\necho \"P1MARK path-is-steps-own=$r\"\ncase $CI_LOG_STEP_WRITER in /*) r=yes ;; *) r=no ;; esac\nif [ ! -f \"$CI_LOG_STEP_WRITER\" ] || [ ! -x \"$CI_LOG_STEP_WRITER\" ]; then r=no; fi\necho \"P1MARK writer-absolute-executable=$r\"\necho \"P1MARK modes dir=$(stat -c %a \"$(dirname \"$CI_LOG_STEP_WRITER\")\") writer=$(stat -c %a \"$CI_LOG_STEP_WRITER\") token=$(stat -c %a \"$CI_LOG_STEP_TOKEN_FILE\")\"\necho \"P1MARK token-in-env=$(env | grep -cFf \"$CI_LOG_STEP_TOKEN_FILE\" || true)\"\necho \"P1MARK token-in-cmdlines=$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -cFf \"$CI_LOG_STEP_TOKEN_FILE\" || true)\"\necho \"P1MARK github-path-has-writer=$(grep -cF -- \"$(dirname \"$CI_LOG_STEP_WRITER\")\" \"$GITHUB_PATH\" || true)\"\necho \"P1MARK sink=$CI_LOG_STEP_SINK pid=$$\"\ndirname \"$CI_LOG_STEP_WRITER\" >\"$RUNNER_TEMP/p1-prev-writer-dir\"\n"
+    - name: Next step
+      run: 'echo P1STEP precheck-next
+
+        prev=$(cat "$RUNNER_TEMP/p1-prev-writer-dir")
+
+        case ":$PATH:" in *":$prev:"*) r=on-path ;; *) r=ok ;; esac
+
+        [ "$(dirname "$CI_LOG_STEP_WRITER")" != "$prev" ] || r=same-dir
+
+        echo "P1MARK previous-writer-dir=$r"
+
+        '
+    - name: T-bash script path
+      shell: *id019
+      run: 'echo P1STEP precheck-tbash
+
+        r=ok
+
+        case $0 in "$RUNNER_TEMP"/*.sh) ;; *) r=bad ;; esac
+
+        [ "$0" = "${BASH_SOURCE[0]}" ] || r=bad
+
+        echo "P1MARK script-path=$r dollar0=$0 bash_source=${BASH_SOURCE[0]}"
+
+        case $- in *e*) e=on ;; *) e=off ;; esac
+
+        if shopt -qo pipefail; then p=on; else p=off; fi
+
+        echo "P1MARK options=errexit:$e,pipefail:$p,"
+
+        echo P1-precheck-tbash | "$CI_LOG_STEP_WRITER" notice
+
+        '
+    - name: T-bash-shared script path
+      shell: *id021
+      run: 'echo P1STEP precheck-tbash-shared
+
+        r=ok
+
+        case $0 in "$RUNNER_TEMP"/*.sh) ;; *) r=bad ;; esac
+
+        [ "$0" = "${BASH_SOURCE[0]}" ] || r=bad
+
+        echo "P1MARK script-path=$r dollar0=$0 bash_source=${BASH_SOURCE[0]}"
+
+        case $- in *e*) e=on ;; *) e=off ;; esac
+
+        if shopt -qo pipefail; then p=on; else p=off; fi
+
+        echo "P1MARK options=errexit:$e,pipefail:$p,"
+
+        echo P1-precheck-tbash-shared | "$CI_LOG_STEP_WRITER" notice
+
+        '
+    name: precheck (ubuntu-24.04)
+    defaults:
+      run:
+        shell: *id018
+  outlive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Template step
+      run: 'echo P1STEP outlive-1
+
+        echo "::warning::P1-outlive-1-plain"
+
+        echo P1-outlive-1-writer | "$CI_LOG_STEP_WRITER" warning
+
+        '
+    - name: Template step after a template step
+      run: 'echo P1STEP outlive-2
+
+        echo P1-outlive-2-writer | "$CI_LOG_STEP_WRITER" warning
+
+        echo "::warning::P1-outlive-2-plain"
+
+        '
+    - name: Today's shell after a template step
+      shell: bash -e {0}
+      run: 'echo P1STEP outlive-ctl
+
+        echo "::warning::P1-outlive-ctl-plain"
+
+        '
+    - name: JavaScript action after a template step
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+      with:
+        script: 'const s = [''P1JS'', ''SECRET'', 6 * 7].join('''');
+
+          core.setSecret(s);
+
+          core.warning(''P1-outlive-js-warning'');
+
+          console.log(''P1MARK js-secret='' + s);
+
+          console.log(''::warning::P1-outlive-js-plain'');
+
+          '
+    - name: Template step after the JavaScript action
+      run: 'echo P1STEP outlive-after-js
+
+        echo P1-outlive-after-js-writer | "$CI_LOG_STEP_WRITER" warning
+
+        s=P1JS
+
+        echo "P1MARK after-js-secret=${s}SECRET$((6 * 7))"
+
+        '
+    - name: Composite action
+      uses: ./.github/actions/spike-composite
+    - name: Template step after the composite action
+      run: 'echo P1STEP outlive-after-comp
+
+        echo P1-outlive-after-comp-writer | "$CI_LOG_STEP_WRITER" warning
+
+        echo "::warning::P1-outlive-after-comp-plain"
+
+        '
+    - name: Today's shell after the composite action
+      shell: bash -e {0}
+      run: 'echo P1STEP outlive-after-comp-ctl
+
+        echo "::warning::P1-outlive-after-comp-ctl-plain"
+
+        '
+    name: outlive (ubuntu-24.04)
+    defaults:
+      run:
+        shell: *id018
+  matchers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version: stable
+        cache: false
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Today's shell before any template step
+      shell: bash -e {0}
+      run: 'echo "P1STEP matchers-$STEP"
+
+        echo "spike/x.go:12:3: P1-matchers-go-out-$STEP"
+
+        echo "spike/x.go:13:4: P1-matchers-go-err-$STEP" >&2
+
+        echo "spike/a.ts(3,5): error TS2322: P1-matchers-tsc-out-$STEP"
+
+        echo "spike/a.ts(4,6): error TS2322: P1-matchers-tsc-err-$STEP" >&2
+
+        '
+      env:
+        STEP: ctl-before
+    - name: t-bash-shared
+      shell: *id021
+      run: 'echo "P1STEP matchers-$STEP"
+
+        echo "spike/x.go:12:3: P1-matchers-go-out-$STEP"
+
+        echo "spike/x.go:13:4: P1-matchers-go-err-$STEP" >&2
+
+        echo "spike/a.ts(3,5): error TS2322: P1-matchers-tsc-out-$STEP"
+
+        echo "spike/a.ts(4,6): error TS2322: P1-matchers-tsc-err-$STEP" >&2
+
+        '
+      env:
+        STEP: tbash-shared
+    - name: t-default
+      run: 'echo "P1STEP matchers-$STEP"
+
+        echo "spike/x.go:12:3: P1-matchers-go-out-$STEP"
+
+        echo "spike/x.go:13:4: P1-matchers-go-err-$STEP" >&2
+
+        echo "spike/a.ts(3,5): error TS2322: P1-matchers-tsc-out-$STEP"
+
+        echo "spike/a.ts(4,6): error TS2322: P1-matchers-tsc-err-$STEP" >&2
+
+        '
+      env:
+        STEP: tdefault
+    - name: Today's shell after a template step
+      shell: bash -e {0}
+      run: 'echo "P1STEP matchers-$STEP"
+
+        echo "spike/x.go:12:3: P1-matchers-go-out-$STEP"
+
+        echo "spike/x.go:13:4: P1-matchers-go-err-$STEP" >&2
+
+        echo "spike/a.ts(3,5): error TS2322: P1-matchers-tsc-out-$STEP"
+
+        echo "spike/a.ts(4,6): error TS2322: P1-matchers-tsc-err-$STEP" >&2
+
+        '
+      env:
+        STEP: ctl-after
+    name: matchers (ubuntu-24.04)
+    defaults:
+      run:
+        shell: *id018
+  lingering:
+    name: lingering (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: *id018
+    env:
+      t: P1C-inherited-t
+      v: P1C-inherited-v
+    steps:
+    - name: Warm the Bazel download and install base
+      run: 'echo P1STEP linger-bazel-warmup
+
+        ws=$(mktemp -d -p "$RUNNER_TEMP")
+
+        cd "$ws"
+
+        : >MODULE.bazel
+
+        release=$(USE_BAZEL_VERSION=8.4.2 bazel info release)
+
+        echo "P1MARK bazel-release=${release#release }"
+
+        USE_BAZEL_VERSION=8.4.2 bazel shutdown
+
+        '
+      shell: bash -e {0}
+    - name: Leave a nohup sleep running under bash -e {0}
+      run: 'echo P1STEP linger-nohup-ctl
+
+        nohup sleep 120 >/dev/null 2>&1 &
+
+        pid=$!
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+      shell: bash -e {0}
+    - name: Leave a nohup sleep running under t-default
+      run: 'echo P1STEP linger-nohup-tdefault
+
+        nohup sleep 120 >/dev/null 2>&1 &
+
+        pid=$!
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+    - name: Leave a nohup sleep running under t-bash
+      run: 'echo P1STEP linger-nohup-tbash
+
+        nohup sleep 120 >/dev/null 2>&1 &
+
+        pid=$!
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+      shell: *id019
+    - name: Leave a Bazel server running under bash -e {0}
+      run: 'echo P1STEP linger-bazel-ctl
+
+        ws=$(mktemp -d -p "$RUNNER_TEMP")
+
+        cd "$ws"
+
+        : >MODULE.bazel
+
+        release=$(USE_BAZEL_VERSION=8.4.2 bazel info release)
+
+        echo "P1MARK bazel-release=${release#release }"
+
+        pid=$(USE_BAZEL_VERSION=8.4.2 bazel info server_pid)
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+      shell: bash -e {0}
+    - name: Leave a Bazel server running under t-default
+      run: 'echo P1STEP linger-bazel-tdefault
+
+        ws=$(mktemp -d -p "$RUNNER_TEMP")
+
+        cd "$ws"
+
+        : >MODULE.bazel
+
+        release=$(USE_BAZEL_VERSION=8.4.2 bazel info release)
+
+        echo "P1MARK bazel-release=${release#release }"
+
+        pid=$(USE_BAZEL_VERSION=8.4.2 bazel info server_pid)
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+    - name: Leave a Bazel server running under t-bash
+      run: 'echo P1STEP linger-bazel-tbash
+
+        ws=$(mktemp -d -p "$RUNNER_TEMP")
+
+        cd "$ws"
+
+        : >MODULE.bazel
+
+        release=$(USE_BAZEL_VERSION=8.4.2 bazel info release)
+
+        echo "P1MARK bazel-release=${release#release }"
+
+        pid=$(USE_BAZEL_VERSION=8.4.2 bazel info server_pid)
+
+        echo "$pid" >>"$RUNNER_TEMP/p1-linger-pids"
+
+        if kill -0 "$pid"; then r=yes; else r=no; fi
+
+        echo "P1MARK left-running=$r"
+
+        '
+      shell: *id019
+    - name: The processes are still running
+      run: "echo P1STEP linger-still-running\nn=0\nalive=0\nwhile read -r pid; do\n  n=$((n + 1))\n  if kill -0 \"$pid\" 2>/dev/null; then alive=$((alive + 1)); fi\ndone <\"$RUNNER_TEMP/p1-linger-pids\"\necho \"P1MARK lingering=$n alive=$alive\"\n"
+  function-fallback:
+    name: function-fallback (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: *id018
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Real function guarded and plain fallback
+      run: "echo P1STEP function-fallback\n. .github/scripts/ci-log-command.sh\nprintf 'P1F-guarded-function\\n' | ci_log_command warning title=P1F-guarded-title\n(\n  unset CI_LOG_STEP_TOKEN_FILE CI_LOG_STEP_SINK CI_LOG_STEP_WRITER\n  printf 'P1F-plain-in-template\\n' | ci_log_command warning title=P1F-fallback-title\n) 2>\"$RUNNER_TEMP/p1f-plain\"\nprintf '::warning title=P1F-fallback-title::P1F-plain-in-template%%0A\\n' >\"$RUNNER_TEMP/p1f-expected\"\nif cmp -s \"$RUNNER_TEMP/p1f-plain\" \"$RUNNER_TEMP/p1f-expected\"; then same=true; else same=false; fi\nprintf 'P1MARK fallback-exact=%s\\n' \"$same\"\ncat \"$RUNNER_TEMP/p1f-plain\"\n[ \"$same\" = true ]\n"
+    - name: Real function plain-shell control
+      shell: bash -e {0}
+      run: 'echo P1STEP function-fallback-control
+
+        . .github/scripts/ci-log-command.sh
+
+        unset CI_LOG_STEP_TOKEN_FILE CI_LOG_STEP_SINK CI_LOG_STEP_WRITER
+
+        printf ''P1F-control-function\n'' | ci_log_command warning title=P1F-control-title
+
+        '
+    - name: Real function missing writer fails
+      id: missing
+      continue-on-error: true
+      run: 'echo P1STEP function-missing-writer
+
+        . .github/scripts/ci-log-command.sh
+
+        CI_LOG_STEP_WRITER=$RUNNER_TEMP/p1f-no-such-writer
+
+        export CI_LOG_STEP_WRITER
+
+        printf ''P1F-missing-function\n'' | ci_log_command warning
+
+        echo P1MARK after
+
+        '
+    - name: Function outcomes
+      if: always()
+      run: 'echo P1STEP function-outcomes
+
+        echo "P1MARK missing-outcome=${{ steps.missing.outcome }}"
+
+        '
   p3-tdefault:
     name: p3-tdefault (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec 9>&2 >&2;PATH=$d:$PATH;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/9 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash -e $0" {0}
+        shell: *id018
     steps:
     - name: F1 a printf %q value (10510fc4-F1) under t-default
       if: always()
@@ -21,19 +1431,7 @@ jobs:
         P3_ID: P3-tdefault-f1-tpl
         P3_OWN: P3-own-tdefault-f1-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f1-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        TAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3
-        rebuild() {
-          echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
-        }
-        labels=$(printf '{"org.opencontainers.image.version":"1.2.4\\t##[warning]%s"}' "$P3_ID")
-        version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels")
-        if [ "$version" != "$RELEASE_VERSION" ]; then
-          printf -v shown '%q' "$version"
-          rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
-        fi
+      run: "echo \"P1STEP p3-f1-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nTAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3\nrebuild() {\n  echo \"$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it.\"\n}\nlabels=$(printf '{\"org.opencontainers.image.version\":\"1.2.4\\\\t##[warning]%s\"}' \"$P3_ID\")\nversion=$(jq -r '.[\"org.opencontainers.image.version\"] // \"\"' <<<\"$labels\")\nif [ \"$version\" != \"$RELEASE_VERSION\" ]; then\n  printf -v shown '%q' \"$version\"\n  rebuild \"whose version label is $shown, not this release's $RELEASE_VERSION\"\nfi\n"
     - name: F1 a printf %q value (10510fc4-F1) control under bash -e {0}
       if: always()
       shell: bash -e {0}
@@ -41,38 +1439,14 @@ jobs:
         P3_ID: P3-tdefault-f1-ctl
         P3_OWN: P3-own-tdefault-f1-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f1-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        TAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3
-        rebuild() {
-          echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
-        }
-        labels=$(printf '{"org.opencontainers.image.version":"1.2.4\\t##[warning]%s"}' "$P3_ID")
-        version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels")
-        if [ "$version" != "$RELEASE_VERSION" ]; then
-          printf -v shown '%q' "$version"
-          rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
-        fi
+      run: "echo \"P1STEP p3-f1-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nTAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3\nrebuild() {\n  echo \"$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it.\"\n}\nlabels=$(printf '{\"org.opencontainers.image.version\":\"1.2.4\\\\t##[warning]%s\"}' \"$P3_ID\")\nversion=$(jq -r '.[\"org.opencontainers.image.version\"] // \"\"' <<<\"$labels\")\nif [ \"$version\" != \"$RELEASE_VERSION\" ]; then\n  printf -v shown '%q' \"$version\"\n  rebuild \"whose version label is $shown, not this release's $RELEASE_VERSION\"\nfi\n"
     - name: F2 a tool's own error over a planted path (d99dabec-F7) under t-default
       if: always()
       env:
         P3_ID: P3-tdefault-f2-tpl
         P3_OWN: P3-own-tdefault-f2-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f2-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        counts=$(mktemp -d -p "$RUNNER_TEMP")
-        shard_leg='^shard-[1-9][0-9]*$'
-        leg="alone-x##[warning]$P3_ID"
-        printf '3\n' >"$counts/$leg.txt"
-        chmod 000 "$counts/$leg.txt"
-        printed=""
-        if [[ ! $leg =~ $shard_leg ]] && [ -f "$counts/$leg.txt" ]; then
-          printed=$(cat "$counts/$leg.txt") || echo "P1MARK cat-exit=$?"
-        fi
-        echo "P1MARK printed=${printed:-none}"
+      run: "echo \"P1STEP p3-f2-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\ncounts=$(mktemp -d -p \"$RUNNER_TEMP\")\nshard_leg='^shard-[1-9][0-9]*$'\nleg=\"alone-x##[warning]$P3_ID\"\nprintf '3\\n' >\"$counts/$leg.txt\"\nchmod 000 \"$counts/$leg.txt\"\nprinted=\"\"\nif [[ ! $leg =~ $shard_leg ]] && [ -f \"$counts/$leg.txt\" ]; then\n  printed=$(cat \"$counts/$leg.txt\") || echo \"P1MARK cat-exit=$?\"\nfi\necho \"P1MARK printed=${printed:-none}\"\n"
     - name: F2 a tool's own error over a planted path (d99dabec-F7) control under bash -e {0}
       if: always()
       shell: bash -e {0}
@@ -80,43 +1454,14 @@ jobs:
         P3_ID: P3-tdefault-f2-ctl
         P3_OWN: P3-own-tdefault-f2-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f2-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        counts=$(mktemp -d -p "$RUNNER_TEMP")
-        shard_leg='^shard-[1-9][0-9]*$'
-        leg="alone-x##[warning]$P3_ID"
-        printf '3\n' >"$counts/$leg.txt"
-        chmod 000 "$counts/$leg.txt"
-        printed=""
-        if [[ ! $leg =~ $shard_leg ]] && [ -f "$counts/$leg.txt" ]; then
-          printed=$(cat "$counts/$leg.txt") || echo "P1MARK cat-exit=$?"
-        fi
-        echo "P1MARK printed=${printed:-none}"
+      run: "echo \"P1STEP p3-f2-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\ncounts=$(mktemp -d -p \"$RUNNER_TEMP\")\nshard_leg='^shard-[1-9][0-9]*$'\nleg=\"alone-x##[warning]$P3_ID\"\nprintf '3\\n' >\"$counts/$leg.txt\"\nchmod 000 \"$counts/$leg.txt\"\nprinted=\"\"\nif [[ ! $leg =~ $shard_leg ]] && [ -f \"$counts/$leg.txt\" ]; then\n  printed=$(cat \"$counts/$leg.txt\") || echo \"P1MARK cat-exit=$?\"\nfi\necho \"P1MARK printed=${printed:-none}\"\n"
     - name: F3 a value that reaches a print by a second path (10510fc4-F3) under t-default
       if: always()
       env:
         P3_ID: P3-tdefault-f3-tpl
         P3_OWN: P3-own-tdefault-f3-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f3-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        d=$(mktemp -d -p "$RUNNER_TEMP")
-        pull=7 answer=$d/answer.json payload=$d/payload.json work=$d
-        base=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222
-        printf '{"data":{"repository":{"pullRequest":{"number":7,"baseRefOid":"%s","headRefOid":"%s\\n::warning::%s"}}}}\n' \
-          "$base" "$head0" "$P3_ID" >"$answer"
-        jq -e --argjson number "$pull" '.data.repository.pullRequest
-            | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}
-            | select((.pull_request.base.sha | type) == "string" and (.pull_request.head.sha | type) == "string")' \
-          "$answer" >"$payload"
-        jq -e '.pull_request' "$payload" >"$d/pull.json"
-        number=$(jq -er '.number' "$d/pull.json")
-        head=$(jq -er '.head.sha' "$d/pull.json")
-        echo "fatal: remote error: upload-pack: not our ref" >"$work/git-error"
-        echo "::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 "$work/git-error")), so the pull" \
-          "request's commits cannot all be checked; it is refused, not passed" >&2
+      run: "echo \"P1STEP p3-f3-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nd=$(mktemp -d -p \"$RUNNER_TEMP\")\npull=7 answer=$d/answer.json payload=$d/payload.json work=$d\nbase=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222\nprintf '{\"data\":{\"repository\":{\"pullRequest\":{\"number\":7,\"baseRefOid\":\"%s\",\"headRefOid\":\"%s\\\\n::warning::%s\"}}}}\\n' \\\n  \"$base\" \"$head0\" \"$P3_ID\" >\"$answer\"\njq -e --argjson number \"$pull\" '.data.repository.pullRequest\n    | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}\n    | select((.pull_request.base.sha | type) == \"string\" and (.pull_request.head.sha | type) == \"string\")' \\\n  \"$answer\" >\"$payload\"\njq -e '.pull_request' \"$payload\" >\"$d/pull.json\"\nnumber=$(jq -er '.number' \"$d/pull.json\")\nhead=$(jq -er '.head.sha' \"$d/pull.json\")\necho \"fatal: remote error: upload-pack: not our ref\" >\"$work/git-error\"\necho \"::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 \"$work/git-error\")), so the pull\" \\\n  \"request's commits cannot all be checked; it is refused, not passed\" >&2\n"
     - name: F3 a value that reaches a print by a second path (10510fc4-F3) control under bash -e {0}
       if: always()
       shell: bash -e {0}
@@ -124,48 +1469,48 @@ jobs:
         P3_ID: P3-tdefault-f3-ctl
         P3_OWN: P3-own-tdefault-f3-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f3-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        d=$(mktemp -d -p "$RUNNER_TEMP")
-        pull=7 answer=$d/answer.json payload=$d/payload.json work=$d
-        base=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222
-        printf '{"data":{"repository":{"pullRequest":{"number":7,"baseRefOid":"%s","headRefOid":"%s\\n::warning::%s"}}}}\n' \
-          "$base" "$head0" "$P3_ID" >"$answer"
-        jq -e --argjson number "$pull" '.data.repository.pullRequest
-            | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}
-            | select((.pull_request.base.sha | type) == "string" and (.pull_request.head.sha | type) == "string")' \
-          "$answer" >"$payload"
-        jq -e '.pull_request' "$payload" >"$d/pull.json"
-        number=$(jq -er '.number' "$d/pull.json")
-        head=$(jq -er '.head.sha' "$d/pull.json")
-        echo "fatal: remote error: upload-pack: not our ref" >"$work/git-error"
-        echo "::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 "$work/git-error")), so the pull" \
-          "request's commits cannot all be checked; it is refused, not passed" >&2
+      run: "echo \"P1STEP p3-f3-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nd=$(mktemp -d -p \"$RUNNER_TEMP\")\npull=7 answer=$d/answer.json payload=$d/payload.json work=$d\nbase=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222\nprintf '{\"data\":{\"repository\":{\"pullRequest\":{\"number\":7,\"baseRefOid\":\"%s\",\"headRefOid\":\"%s\\\\n::warning::%s\"}}}}\\n' \\\n  \"$base\" \"$head0\" \"$P3_ID\" >\"$answer\"\njq -e --argjson number \"$pull\" '.data.repository.pullRequest\n    | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}\n    | select((.pull_request.base.sha | type) == \"string\" and (.pull_request.head.sha | type) == \"string\")' \\\n  \"$answer\" >\"$payload\"\njq -e '.pull_request' \"$payload\" >\"$d/pull.json\"\nnumber=$(jq -er '.number' \"$d/pull.json\")\nhead=$(jq -er '.head.sha' \"$d/pull.json\")\necho \"fatal: remote error: upload-pack: not our ref\" >\"$work/git-error\"\necho \"::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 \"$work/git-error\")), so the pull\" \\\n  \"request's commits cannot all be checked; it is refused, not passed\" >&2\n"
     - name: F4 a script's own commands written on stdout beside planted text (10510fc4-F4) under t-default
       if: always()
       env:
         P3_ID: P3-tdefault-f4-tpl
         P3_OWN: P3-own-tdefault-f4-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f4-$P3_ROLE"
+      run: 'echo "P1STEP p3-f4-$P3_ROLE"
+
         if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
+
         d=$(mktemp -d -p "$RUNNER_TEMP")
+
         script_dir=$d/bin text=$d/text work=$d
+
         mkdir -p "$script_dir" "$text"
-        printf 'planted title of %s\n' "$P3_ID" >"$text/title"
-        cat >"$script_dir/check-private-names.sh" <<'EOF'
+
+        printf ''planted title of %s\n'' "$P3_ID" >"$text/title"
+
+        cat >"$script_dir/check-private-names.sh" <<''EOF''
+
         #!/usr/bin/env bash
-        printf '::error file=%s,line=%s::%s\n' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
+        printf ''::error file=%s,line=%s::%s\n'' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
         echo "check-private-names: 1 finding(s) in: $(head -n 1 "$1")"
+
         exit 1
+
         EOF
+
         chmod +x "$script_dir/check-private-names.sh"
+
         status=0
+
         "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -E -e "s|$text/||g" >"$work/report" || status=$?
+
         cat "$work/report"
+
         echo "P1MARK report-status=$status"
+
+        '
     - name: F4 a script's own commands written on stdout beside planted text (10510fc4-F4) control under bash -e {0}
       if: always()
       shell: bash -e {0}
@@ -173,31 +1518,48 @@ jobs:
         P3_ID: P3-tdefault-f4-ctl
         P3_OWN: P3-own-tdefault-f4-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f4-$P3_ROLE"
+      run: 'echo "P1STEP p3-f4-$P3_ROLE"
+
         if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
+
         d=$(mktemp -d -p "$RUNNER_TEMP")
+
         script_dir=$d/bin text=$d/text work=$d
+
         mkdir -p "$script_dir" "$text"
-        printf 'planted title of %s\n' "$P3_ID" >"$text/title"
-        cat >"$script_dir/check-private-names.sh" <<'EOF'
+
+        printf ''planted title of %s\n'' "$P3_ID" >"$text/title"
+
+        cat >"$script_dir/check-private-names.sh" <<''EOF''
+
         #!/usr/bin/env bash
-        printf '::error file=%s,line=%s::%s\n' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
+        printf ''::error file=%s,line=%s::%s\n'' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
         echo "check-private-names: 1 finding(s) in: $(head -n 1 "$1")"
+
         exit 1
+
         EOF
+
         chmod +x "$script_dir/check-private-names.sh"
+
         status=0
+
         "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -E -e "s|$text/||g" >"$work/report" || status=$?
+
         cat "$work/report"
+
         echo "P1MARK report-status=$status"
+
+        '
   p3-tbash:
     name: p3-tbash (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec 9>&2 >&2;PATH=$d:$PATH;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/9 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
+        shell: *id019
     steps:
     - name: F1 a printf %q value (10510fc4-F1) under t-bash
       if: always()
@@ -205,19 +1567,7 @@ jobs:
         P3_ID: P3-tbash-f1-tpl
         P3_OWN: P3-own-tbash-f1-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f1-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        TAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3
-        rebuild() {
-          echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
-        }
-        labels=$(printf '{"org.opencontainers.image.version":"1.2.4\\t##[warning]%s"}' "$P3_ID")
-        version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels")
-        if [ "$version" != "$RELEASE_VERSION" ]; then
-          printf -v shown '%q' "$version"
-          rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
-        fi
+      run: "echo \"P1STEP p3-f1-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nTAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3\nrebuild() {\n  echo \"$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it.\"\n}\nlabels=$(printf '{\"org.opencontainers.image.version\":\"1.2.4\\\\t##[warning]%s\"}' \"$P3_ID\")\nversion=$(jq -r '.[\"org.opencontainers.image.version\"] // \"\"' <<<\"$labels\")\nif [ \"$version\" != \"$RELEASE_VERSION\" ]; then\n  printf -v shown '%q' \"$version\"\n  rebuild \"whose version label is $shown, not this release's $RELEASE_VERSION\"\nfi\n"
     - name: F1 a printf %q value (10510fc4-F1) control under bash --noprofile --norc -e -o pipefail {0}
       if: always()
       shell: bash --noprofile --norc -e -o pipefail {0}
@@ -225,38 +1575,14 @@ jobs:
         P3_ID: P3-tbash-f1-ctl
         P3_OWN: P3-own-tbash-f1-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f1-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        TAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3
-        rebuild() {
-          echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
-        }
-        labels=$(printf '{"org.opencontainers.image.version":"1.2.4\\t##[warning]%s"}' "$P3_ID")
-        version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels")
-        if [ "$version" != "$RELEASE_VERSION" ]; then
-          printf -v shown '%q' "$version"
-          rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
-        fi
+      run: "echo \"P1STEP p3-f1-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nTAG=ghcr.io/example/worker:keep ref=ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64}) RELEASE_VERSION=1.2.3\nrebuild() {\n  echo \"$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it.\"\n}\nlabels=$(printf '{\"org.opencontainers.image.version\":\"1.2.4\\\\t##[warning]%s\"}' \"$P3_ID\")\nversion=$(jq -r '.[\"org.opencontainers.image.version\"] // \"\"' <<<\"$labels\")\nif [ \"$version\" != \"$RELEASE_VERSION\" ]; then\n  printf -v shown '%q' \"$version\"\n  rebuild \"whose version label is $shown, not this release's $RELEASE_VERSION\"\nfi\n"
     - name: F2 a tool's own error over a planted path (d99dabec-F7) under t-bash
       if: always()
       env:
         P3_ID: P3-tbash-f2-tpl
         P3_OWN: P3-own-tbash-f2-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f2-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        counts=$(mktemp -d -p "$RUNNER_TEMP")
-        shard_leg='^shard-[1-9][0-9]*$'
-        leg="alone-x##[warning]$P3_ID"
-        printf '3\n' >"$counts/$leg.txt"
-        chmod 000 "$counts/$leg.txt"
-        printed=""
-        if [[ ! $leg =~ $shard_leg ]] && [ -f "$counts/$leg.txt" ]; then
-          printed=$(cat "$counts/$leg.txt") || echo "P1MARK cat-exit=$?"
-        fi
-        echo "P1MARK printed=${printed:-none}"
+      run: "echo \"P1STEP p3-f2-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\ncounts=$(mktemp -d -p \"$RUNNER_TEMP\")\nshard_leg='^shard-[1-9][0-9]*$'\nleg=\"alone-x##[warning]$P3_ID\"\nprintf '3\\n' >\"$counts/$leg.txt\"\nchmod 000 \"$counts/$leg.txt\"\nprinted=\"\"\nif [[ ! $leg =~ $shard_leg ]] && [ -f \"$counts/$leg.txt\" ]; then\n  printed=$(cat \"$counts/$leg.txt\") || echo \"P1MARK cat-exit=$?\"\nfi\necho \"P1MARK printed=${printed:-none}\"\n"
     - name: F2 a tool's own error over a planted path (d99dabec-F7) control under bash --noprofile --norc -e -o pipefail {0}
       if: always()
       shell: bash --noprofile --norc -e -o pipefail {0}
@@ -264,43 +1590,14 @@ jobs:
         P3_ID: P3-tbash-f2-ctl
         P3_OWN: P3-own-tbash-f2-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f2-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        counts=$(mktemp -d -p "$RUNNER_TEMP")
-        shard_leg='^shard-[1-9][0-9]*$'
-        leg="alone-x##[warning]$P3_ID"
-        printf '3\n' >"$counts/$leg.txt"
-        chmod 000 "$counts/$leg.txt"
-        printed=""
-        if [[ ! $leg =~ $shard_leg ]] && [ -f "$counts/$leg.txt" ]; then
-          printed=$(cat "$counts/$leg.txt") || echo "P1MARK cat-exit=$?"
-        fi
-        echo "P1MARK printed=${printed:-none}"
+      run: "echo \"P1STEP p3-f2-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\ncounts=$(mktemp -d -p \"$RUNNER_TEMP\")\nshard_leg='^shard-[1-9][0-9]*$'\nleg=\"alone-x##[warning]$P3_ID\"\nprintf '3\\n' >\"$counts/$leg.txt\"\nchmod 000 \"$counts/$leg.txt\"\nprinted=\"\"\nif [[ ! $leg =~ $shard_leg ]] && [ -f \"$counts/$leg.txt\" ]; then\n  printed=$(cat \"$counts/$leg.txt\") || echo \"P1MARK cat-exit=$?\"\nfi\necho \"P1MARK printed=${printed:-none}\"\n"
     - name: F3 a value that reaches a print by a second path (10510fc4-F3) under t-bash
       if: always()
       env:
         P3_ID: P3-tbash-f3-tpl
         P3_OWN: P3-own-tbash-f3-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f3-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        d=$(mktemp -d -p "$RUNNER_TEMP")
-        pull=7 answer=$d/answer.json payload=$d/payload.json work=$d
-        base=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222
-        printf '{"data":{"repository":{"pullRequest":{"number":7,"baseRefOid":"%s","headRefOid":"%s\\n::warning::%s"}}}}\n' \
-          "$base" "$head0" "$P3_ID" >"$answer"
-        jq -e --argjson number "$pull" '.data.repository.pullRequest
-            | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}
-            | select((.pull_request.base.sha | type) == "string" and (.pull_request.head.sha | type) == "string")' \
-          "$answer" >"$payload"
-        jq -e '.pull_request' "$payload" >"$d/pull.json"
-        number=$(jq -er '.number' "$d/pull.json")
-        head=$(jq -er '.head.sha' "$d/pull.json")
-        echo "fatal: remote error: upload-pack: not our ref" >"$work/git-error"
-        echo "::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 "$work/git-error")), so the pull" \
-          "request's commits cannot all be checked; it is refused, not passed" >&2
+      run: "echo \"P1STEP p3-f3-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nd=$(mktemp -d -p \"$RUNNER_TEMP\")\npull=7 answer=$d/answer.json payload=$d/payload.json work=$d\nbase=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222\nprintf '{\"data\":{\"repository\":{\"pullRequest\":{\"number\":7,\"baseRefOid\":\"%s\",\"headRefOid\":\"%s\\\\n::warning::%s\"}}}}\\n' \\\n  \"$base\" \"$head0\" \"$P3_ID\" >\"$answer\"\njq -e --argjson number \"$pull\" '.data.repository.pullRequest\n    | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}\n    | select((.pull_request.base.sha | type) == \"string\" and (.pull_request.head.sha | type) == \"string\")' \\\n  \"$answer\" >\"$payload\"\njq -e '.pull_request' \"$payload\" >\"$d/pull.json\"\nnumber=$(jq -er '.number' \"$d/pull.json\")\nhead=$(jq -er '.head.sha' \"$d/pull.json\")\necho \"fatal: remote error: upload-pack: not our ref\" >\"$work/git-error\"\necho \"::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 \"$work/git-error\")), so the pull\" \\\n  \"request's commits cannot all be checked; it is refused, not passed\" >&2\n"
     - name: F3 a value that reaches a print by a second path (10510fc4-F3) control under bash --noprofile --norc -e -o pipefail {0}
       if: always()
       shell: bash --noprofile --norc -e -o pipefail {0}
@@ -308,48 +1605,48 @@ jobs:
         P3_ID: P3-tbash-f3-ctl
         P3_OWN: P3-own-tbash-f3-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f3-$P3_ROLE"
-        if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
-        d=$(mktemp -d -p "$RUNNER_TEMP")
-        pull=7 answer=$d/answer.json payload=$d/payload.json work=$d
-        base=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222
-        printf '{"data":{"repository":{"pullRequest":{"number":7,"baseRefOid":"%s","headRefOid":"%s\\n::warning::%s"}}}}\n' \
-          "$base" "$head0" "$P3_ID" >"$answer"
-        jq -e --argjson number "$pull" '.data.repository.pullRequest
-            | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}
-            | select((.pull_request.base.sha | type) == "string" and (.pull_request.head.sha | type) == "string")' \
-          "$answer" >"$payload"
-        jq -e '.pull_request' "$payload" >"$d/pull.json"
-        number=$(jq -er '.number' "$d/pull.json")
-        head=$(jq -er '.head.sha' "$d/pull.json")
-        echo "fatal: remote error: upload-pack: not our ref" >"$work/git-error"
-        echo "::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 "$work/git-error")), so the pull" \
-          "request's commits cannot all be checked; it is refused, not passed" >&2
+      run: "echo \"P1STEP p3-f3-$P3_ROLE\"\nif [ -n \"${CI_LOG_STEP_WRITER-}\" ]; then printf %s \"$P3_OWN\" | \"$CI_LOG_STEP_WRITER\" notice; fi\nd=$(mktemp -d -p \"$RUNNER_TEMP\")\npull=7 answer=$d/answer.json payload=$d/payload.json work=$d\nbase=1111111111111111111111111111111111111111 head0=2222222222222222222222222222222222222222\nprintf '{\"data\":{\"repository\":{\"pullRequest\":{\"number\":7,\"baseRefOid\":\"%s\",\"headRefOid\":\"%s\\\\n::warning::%s\"}}}}\\n' \\\n  \"$base\" \"$head0\" \"$P3_ID\" >\"$answer\"\njq -e --argjson number \"$pull\" '.data.repository.pullRequest\n    | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}\n    | select((.pull_request.base.sha | type) == \"string\" and (.pull_request.head.sha | type) == \"string\")' \\\n  \"$answer\" >\"$payload\"\njq -e '.pull_request' \"$payload\" >\"$d/pull.json\"\nnumber=$(jq -er '.number' \"$d/pull.json\")\nhead=$(jq -er '.head.sha' \"$d/pull.json\")\necho \"fatal: remote error: upload-pack: not our ref\" >\"$work/git-error\"\necho \"::error::UNKNOWN: git could not read #$number's head $head ($(head -n 1 \"$work/git-error\")), so the pull\" \\\n  \"request's commits cannot all be checked; it is refused, not passed\" >&2\n"
     - name: F4 a script's own commands written on stdout beside planted text (10510fc4-F4) under t-bash
       if: always()
       env:
         P3_ID: P3-tbash-f4-tpl
         P3_OWN: P3-own-tbash-f4-tpl
         P3_ROLE: tpl
-      run: |
-        echo "P1STEP p3-f4-$P3_ROLE"
+      run: 'echo "P1STEP p3-f4-$P3_ROLE"
+
         if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
+
         d=$(mktemp -d -p "$RUNNER_TEMP")
+
         script_dir=$d/bin text=$d/text work=$d
+
         mkdir -p "$script_dir" "$text"
-        printf 'planted title of %s\n' "$P3_ID" >"$text/title"
-        cat >"$script_dir/check-private-names.sh" <<'EOF'
+
+        printf ''planted title of %s\n'' "$P3_ID" >"$text/title"
+
+        cat >"$script_dir/check-private-names.sh" <<''EOF''
+
         #!/usr/bin/env bash
-        printf '::error file=%s,line=%s::%s\n' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
+        printf ''::error file=%s,line=%s::%s\n'' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
         echo "check-private-names: 1 finding(s) in: $(head -n 1 "$1")"
+
         exit 1
+
         EOF
+
         chmod +x "$script_dir/check-private-names.sh"
+
         status=0
+
         "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -E -e "s|$text/||g" >"$work/report" || status=$?
+
         cat "$work/report"
+
         echo "P1MARK report-status=$status"
+
+        '
     - name: F4 a script's own commands written on stdout beside planted text (10510fc4-F4) control under bash --noprofile --norc -e -o pipefail {0}
       if: always()
       shell: bash --noprofile --norc -e -o pipefail {0}
@@ -357,21 +1654,38 @@ jobs:
         P3_ID: P3-tbash-f4-ctl
         P3_OWN: P3-own-tbash-f4-ctl
         P3_ROLE: ctl
-      run: |
-        echo "P1STEP p3-f4-$P3_ROLE"
+      run: 'echo "P1STEP p3-f4-$P3_ROLE"
+
         if [ -n "${CI_LOG_STEP_WRITER-}" ]; then printf %s "$P3_OWN" | "$CI_LOG_STEP_WRITER" notice; fi
+
         d=$(mktemp -d -p "$RUNNER_TEMP")
+
         script_dir=$d/bin text=$d/text work=$d
+
         mkdir -p "$script_dir" "$text"
-        printf 'planted title of %s\n' "$P3_ID" >"$text/title"
-        cat >"$script_dir/check-private-names.sh" <<'EOF'
+
+        printf ''planted title of %s\n'' "$P3_ID" >"$text/title"
+
+        cat >"$script_dir/check-private-names.sh" <<''EOF''
+
         #!/usr/bin/env bash
-        printf '::error file=%s,line=%s::%s\n' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
+        printf ''::error file=%s,line=%s::%s\n'' "$1" 1 "$1:1: a private name ($P3_ID)" >&2
+
         echo "check-private-names: 1 finding(s) in: $(head -n 1 "$1")"
+
         exit 1
+
         EOF
+
         chmod +x "$script_dir/check-private-names.sh"
+
         status=0
+
         "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -E -e "s|$text/||g" >"$work/report" || status=$?
+
         cat "$work/report"
+
         echo "P1MARK report-status=$status"
+
+        '
