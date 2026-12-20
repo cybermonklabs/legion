@@ -1175,7 +1175,7 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 // this change first did, names sjawhar as an owner the App is installed on. The installations
 // hold an owner with no token: the App is installed on acme and GitHub refuses its reading
 // lease there, so the bundle holds no acme directory. A sentence built from the installations
-// alone says the controller's token reaches every repository of acme.
+// alone names acme, where the controller's gh holds no token.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsNoTokenOf(t *testing.T) {

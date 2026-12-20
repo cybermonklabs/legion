@@ -1553,10 +1553,6 @@
       "uncached_seconds": 23.1,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test": {
-      "uncached_seconds": 93.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/dispatch/store/storetest:storetest_test": {
       "uncached_seconds": 123.1,
       "uncached_runs": ["49384048764"]

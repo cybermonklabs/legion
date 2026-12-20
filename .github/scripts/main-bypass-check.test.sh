@@ -25,10 +25,12 @@ run_bypass() {
   jq -nc --arg sha "$1" --arg tree "$untested_tree" '[{sha: $sha, tree: $tree}]' > "$work/head-history.json"
   printf '[]\n' > "$work/tree-runs.json"
   printf '[]\n' > "$work/head-pulls.json"
+  printf 'null\n' > "$work/train-run.json"
   set +e
   out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS='[]' CI_OK='[]' HEAD_TREE=$untested_tree \
     TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=$untested_base HEAD_HISTORY_FILE="$work/head-history.json" \
-    HEAD_PULLS_FILE="$work/head-pulls.json" timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
+    HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" TRAIN_HISTORY_LIMIT=3200 \
+    timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   set -e
   err=$(cat "$work/err")
 }

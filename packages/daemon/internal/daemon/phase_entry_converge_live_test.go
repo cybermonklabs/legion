@@ -417,7 +417,7 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 			!working.Pending.ConfirmedAt.IsZero()
 	})
 	r.note("read back: the initial implementing delivery %s reached the worker stream and its task's turn confirmed it", first.DeliveryID)
-	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s from its initial task's turn, which it goes on in: 200", convergeFirstHead)
@@ -553,7 +553,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 
 	// The second: the implementer, still in its turn, pushes a head of its own and completes there.
 	r.push(convergeFirstHead, convergeSecondHead, "fix the fault the tests showed")
-	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.note("drove the implementer's push of %s and GitHub's synchronize of #%d to it, then its completion there, still in its first turn: 200", convergeSecondHead, r.number)
@@ -591,7 +591,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("read back under the lock: ServingGeneration=%d, and held task %s is entry %d of generation %d in phase %s, unconfirmed and undelivered",
 		held.ServingGeneration, held.Pending.ID, held.Pending.Entry, held.Pending.Generation, held.Pending.Phase)
 
-	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.report("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the old-head completion attributed to held entry 1 = %d %s %s, want 409 HANDOFF_STALE_ENTRY", status, failure.Code, failure.Error)
 	}
@@ -662,7 +662,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("read back: the tester was sent %s (%s), and the state reads phaseEntry %d, givenEntry %d",
 		second.DeliveryID, firstLine(second.Message), phaseEntry, givenEntry)
 
-	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.report("test")); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's work = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()

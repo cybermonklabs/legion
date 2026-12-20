@@ -84,24 +84,20 @@ func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
 }
 
 // newCIRepositoryRigOf is a ciRepositoryRig whose c1 names ciRepo in ci_repo, and names none where
-// ciRepo is "" (ciEachHeadVerification). A document naming one is written under the next
-// release's manifest, the first that creates ci_repo (useTheNextReleasesManifest), and this
-// build's manifest is put back before anything reads it, so each read is this build's own. The
-// manifest is the package's, so a test that names a repository is serial. The App reads
-// Acme/Widgets as well as acme/widgets and acme/infra, for the test of a row stored with capitals.
+// ciRepo is "" (ciEachHeadVerification). This build creates ci_repo, so the document is written
+// under its own manifest. The App reads Acme/Widgets as well as acme/widgets and acme/infra, for
+// the test of a row stored with capitals.
 func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	issue := issueInRepository(t, handler, "RESRP", "acme/widgets", "A check CI proves in two repositories")
-	if ciRepo == "" {
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
-	} else {
-		restore := useTheNextReleasesManifest(t)
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciRepoVerification(ciRepo))
-		restore()
+	verification := ciEachHeadVerification
+	if ciRepo != "" {
+		verification = ciRepoVerification(ciRepo)
 	}
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	return ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
 		writeHead(t, database, repo, number, sha, "open", issue.Key)
 	}}
@@ -354,9 +350,8 @@ func writeWidgetsMergedLastAtTheLowerNumber(t *testing.T, rig ciRepositoryRig) {
 // acme/infra is open at ciEachHeadH3, which holds no run of that name. c1's one subject is #70's
 // head, a pass of c1 stands there, and GitHub is asked nothing for #9's head. The read serves
 // ci_repo as written.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
@@ -380,9 +375,8 @@ func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T)
 // TestACheckNamingItsRepositoryReadsNoOnAFailThere: c1 names acme/widgets, and go-checks failed at
 // the head of #70 of acme/widgets, while #9 of acme/infra is open with no run of that name. c1
 // reads no, and its one subject, #70's head, reads no for fail.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryReadsNoOnAFailThere(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
@@ -402,9 +396,8 @@ func TestACheckNamingItsRepositoryReadsNoOnAFailThere(t *testing.T) {
 // TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun: c1 names acme/widgets, and
 // go-checks passed at the head of #70 of acme/widgets and failed at the head of #9 of acme/infra.
 // c1 holds no result derived from acme/infra's run, and a pass of it stands on acme/widgets' run.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
@@ -427,9 +420,8 @@ func TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun(t *tes
 // is open at ciEachHeadH1, and #9 of acme/infra, the higher number, is open at ciEachHeadH3, with
 // go-checks passed at both. c1's own read is the read of #5's head in acme/widgets, the open pull
 // request of the highest number in the repository c1 names.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryReadsItsOwnOpenHeadOfALowerNumber(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 5, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
@@ -444,9 +436,8 @@ func TestACheckNamingItsRepositoryReadsItsOwnOpenHeadOfALowerNumber(t *testing.T
 // open at ciEachHeadH1 and #9 of acme/infra at ciEachHeadH3. A read at #9's head (?at=) reads c1 as
 // not_derived_at, whose detail names the head of #70 of acme/widgets as the one head c1 is derived
 // at, and never the head of acme/infra.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestAReadAtAnotherRepositorysHeadIsNotDerivedThere(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
@@ -467,14 +458,14 @@ func TestAReadAtAnotherRepositorysHeadIsNotDerivedThere(t *testing.T) {
 // case, each way round. #70 is open at ciEachHeadH1, where go-checks passed, and #9 of acme/infra
 // at ciEachHeadH3, where it failed: c1 stands on #70's head, its one subject, whose read names the
 // repository as the row stores it. The read serves ci_repo as written.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads; so neither case is either.
 func TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase(t *testing.T) {
+	t.Parallel()
 	for _, each := range []struct{ name, ciRepo, row string }{
 		{"a row with capitals", "acme/widgets", "Acme/Widgets"},
 		{"a ci_repo with capitals", "Acme/Widgets", "acme/widgets"},
 	} {
 		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newCIRepositoryRigOf(t, each.ciRepo)
 			rig.write(each.row, 70, ciEachHeadH1)
 			rig.write("acme/infra", 9, ciEachHeadH3)
@@ -500,9 +491,8 @@ func TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase(t *testing.T) {
 // which merged before it. c1 is read at #69's final head alone: its read names that head of
 // acme/widgets, it is c1's one subject, and GitHub is asked nothing at #70's final head, which an
 // order by number would read, nor at #9's head.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/infra", 9, ciEachHeadH3)
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
@@ -527,9 +517,8 @@ func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) 
 // reads c1 there in acme/widgets alone: its `ci` is the pass of #70's final head, c1 holds the
 // pass derived from that run and neither a result of acme/infra's run nor any fail, a pass of it
 // stands there, and GitHub is asked nothing for acme/infra's runs.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
 	rig.write("acme/infra", 9, ciRepoWidgetsOlder)
@@ -565,9 +554,8 @@ func TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone(t *
 // build judges by has offered it, so no read gives it one and acme/infra's merges cannot be
 // ordered. c1 does not read read_failed: it reads #69's final head, where go-checks passed, and a
 // pass of it stands.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
 	writeHead(t, rig.database, "acme/infra", 9, ciRepoInfraTimed, "merged", rig.issue)
@@ -604,9 +592,8 @@ func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t
 // is compared with that repository's pull request heads alone. c1 naming no repository, over the
 // same rows, reads them as the issue's: their merges, across both repositories, cannot be ordered,
 // so it reads read_failed too, and its detail names the issue alone.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdered(t *testing.T) {
+	t.Parallel()
 	write := func(rig ciRepositoryRig) {
 		t.Helper()
 		writeWidgetsMergedLastAtTheLowerNumber(t, rig)
@@ -712,9 +699,8 @@ func TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead(t *testing.T) {
 // has no pull request, while #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed.
 // c1's read is no_result for the case no_head, naming acme/other and no commit, GitHub is asked
 // nothing at #70's head, and c1 reads no.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/other")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(93, "go-checks", "success"))
@@ -734,9 +720,8 @@ func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {
 // are stored under. #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of
 // acme/infra at ciEachHeadH3, which holds no run of that name. c1 is read at #70's head alone and a
 // pass of it stands there, as a check naming acme/widgets is. Its ci_repo is served as written.
-//
-//nolint:paralleltest // it writes c1 under the next release's manifest (newCIRepositoryRigOf), which every test of the package reads.
 func TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows(t *testing.T) {
+	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets.git")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)

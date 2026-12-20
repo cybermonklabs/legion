@@ -240,15 +240,12 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // part's final head alone, and its pass stands there, since a check that names branches is compared
 // only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
 // subject of it.
-//
-//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
+	t.Parallel()
 	rig := newHeadRuleRig(t)
-	restore := useTheNextReleasesManifest(t)
 	if w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+partRef+`"`)); w.Code != http.StatusCreated {
 		t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
 	}
-	restore()
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	recordStored(t, rig.handler, rig.issue, "part", ciJobCommit)
 	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)

@@ -891,8 +891,9 @@ EOF
 
 cat >"$bin/uv" <<'EOF'
 #!/usr/bin/env bash
-# The fake uv: zstd_compress's `uv run ... python3 -c ...` passes its input through.
-cat
+case ${!#} in
+  *copy_stream*) exec cat ;;
+esac
 EOF
 
 cat >"$bin/dispatch" <<'EOF'
