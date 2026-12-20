@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { createEnvoyClient, type PublishInput } from "@legion/envoy-client/transport";
 import {
   awaitDelivered,
@@ -107,7 +106,6 @@ test("the real listener decides each role publisher live row", () =>
           timer.startedWaitingAtMs = Date.now();
           // The delay is part of the rule being proved, especially in row d. Use the product's
           // requested milliseconds on the real clock rather than invoking its callback early.
-          await sleep(timer.delayMs);
           await until(
             "the reminder's full timer delay has elapsed",
             () => Date.now() >= (timer.startedWaitingAtMs ?? 0) + timer.delayMs

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import type { EnvoyFetch, PublishInput } from "@legion/envoy-client/transport";
@@ -137,8 +136,10 @@ test("the real listener decides each role publisher live row", () =>
             const wait: { atMs: number; ms: number; endedAtMs?: number } = { atMs: Date.now(), ms };
             waits.push(wait);
             const sleeping = (async () => {
-              await sleep(ms, undefined, { signal: stopped.signal });
-              await until("the product's full resend delay", () => Date.now() >= wait.atMs + ms);
+              await until("the product's full resend delay", () => {
+                stopped.signal.throwIfAborted();
+                return Date.now() >= wait.atMs + ms;
+              });
               wait.endedAtMs = Date.now();
             })();
             pending.push(sleeping);
@@ -292,19 +293,27 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
           kind: "settle",
           lastAssistantText: "The live proof still owes work.",
         } as const;
+        // Use the product's requested milliseconds on the real clock rather than invoking its
+        // callback early.
+        const fire = async (timer: (typeof timers)[number]) => {
+          const startedAtMs = Date.now();
+          await until(
+            "the reminder's full timer delay has elapsed",
+            () => Date.now() >= startedAtMs + timer.delayMs
+          );
+          await timer.callback();
+        };
         const next = async () => {
           await reminder.settle(turn);
           const timer = timers.shift();
           if (!timer) throw new Error("the product armed no reminder");
-          await sleep(timer.delayMs);
-          await timer.callback();
+          await fire(timer);
         };
         expect(typeof (await reminder.settle(turn))).toBe("string");
         expect(reminder.continuationDropped()).toBe(true);
         const firstTimer = timers.shift();
         if (!firstTimer) throw new Error("the dropped continuation armed no timer");
-        await sleep(firstTimer.delayMs);
-        await firstTimer.callback();
+        await fire(firstTimer);
         const initial = await live.observed();
         expect(initial.sends).toHaveLength(1);
         expectAuthFirstSend(live, initial);

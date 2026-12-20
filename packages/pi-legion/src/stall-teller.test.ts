@@ -26,6 +26,7 @@ import {
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
@@ -219,17 +220,15 @@ const UNREACHABLE = "Unable to connect. Is the computer able to access the url?"
 /** The listener's 503 when the secrets broker it checks a token with does not answer. */
 const BROKER_DOWN = "the secrets broker cannot be reached; try again in a minute";
 
-/** One turn of the event loop, which waits on no duration: nothing the re-sends do waits on a
- * clock but the rig's own waits, so every promise they chain settles inside it, and they are at
- * their next wait or done when this returns; a rig whose waits end at once runs them to their end
- * inside it, since every microtask runs before a timer's callback. It is a turn rather than an
- * awaited event because a case here asserts that nothing more happened — no second publish, no
+/** One turn of the event loop (`turn`), which waits on no duration: nothing the re-sends do waits
+ * on a clock but the rig's own waits, so every promise they chain settles inside it, and they are
+ * at their next wait or done when this returns; a rig whose waits end at once runs them to their
+ * end inside it, since every microtask runs before the turn's callback. It is a turn rather than
+ * an awaited event because a case here asserts that nothing more happened — no second publish, no
  * further wait — and the absence of an event has no event to await; `legion.test.ts` waits the
  * same way for the same reason. */
-async function settled(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  await promise;
+function settled(): Promise<void> {
+  return turn();
 }
 
 test("a phase worker's session tells the issue's own live architect, with the evidence", async () => {
