@@ -172,6 +172,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH`; tmux publishes no binary of its own.
+
 - `ip` declares Ubuntu 24.04's iproute2 `ip`, the build the runner images install, with the libbpf, libelf, libmnl and libcap it links, locked and unpacked the same way; `packages/dispatch/e2e/own-network.sh` makes its veth pair and addresses with it, so the targets that run that script name it.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
