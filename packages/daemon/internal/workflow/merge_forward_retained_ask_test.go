@@ -15,18 +15,13 @@ import (
 
 // A stopped task keeps its pull request and ask when a later version removes its implementation
 // step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
-// even though b has the implementer's newer row. A child-held restart tells that same worker the
-// ask was dropped. The new line still cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// even though b has the implementer's newer row. The new line still cannot make a fresh ask.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		child bool
+		name string
 	}{
 		{name: "the reviewer starts"},
-		{name: "an open child holds the reviewer start", child: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -54,65 +49,16 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			if asked, open := record.OpenMergeForward(before); !open || asked.Withdrawn {
 				t.Fatalf("a's stopped pull request holds %+v, want its open, unwithdrawn ask", before.MergeForward)
 			}
-			if tc.child {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.store.DeletePlan(t.Context(), tx, key, 1)
-				})
-				seedTasks(t, pool, key, 1,
-					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
-				mirrorChild(t, pool, cwChild, key, "todo", 1)
-				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
-				// Apply the held-start entry's effects to the migrated owned wait. The old
-				// implementer's ended run still identifies the recipient of the dropped ask.
-				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
-						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
-				})
-				migrated := issueOf(t, pool, engine, key)
-				if migrated.Phase != phase.Implementing || !sameOwnedWait(migrated.ChildrenWait, &wait) {
-					t.Fatalf("the held entry left %s in %s under %+v, want b's implementing phase beside a's unchanged wait %+v",
-						key, migrated.Phase, migrated.ChildrenWait, wait)
-				}
-				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
-				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
-			} else {
-				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
-					keyed(t, "a", "", []string{"reviewer"}),
-					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-					keyed(t, "c", "", []string{"implementer"}, "a", "b")))
-			}
+			applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
+				keyed(t, "a", "", []string{"reviewer"}),
+				keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
+				keyed(t, "c", "", []string{"implementer"}, "a", "b")))
 
 			tasks := tasksOf(t, pool, engine, key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 			if got := ownTaskPullRequest(t, pool, "b"); !reflect.DeepEqual(got, b) {
 				t.Fatalf("b's pull request changed from %+v to %+v while a restarted", b, got)
-			}
-			if tc.child {
-				dropped := record.DroppedMergeForward{Head: ownTaskHeadA, Base: "main", Role: claim.RoleImplementer}
-				want := []record.RoleMessage{{Role: string(agentClaim(t, key, "impl-a")), Body: dropped.RoleMessageBody(key)}}
-				if got := childrenRoleMessageRecords(t, pool); !reflect.DeepEqual(got, want) {
-					t.Fatalf("the child-held restart told %+v, want %+v: a's previous worker alone", got, want)
-				}
-				onTask(t, pool, engine, key, "a", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-					if !record.StartHeldByChildren(s.issue, s.plan, "a", phase.Reviewing) {
-						t.Fatalf("a's reviewer start is not held by its issue's child wait: %+v", s.issue.ChildrenWait)
-					}
-					return nil
-				})
-				if got := ownTaskPullRequest(t, pool, "a").MergeForward; got != nil {
-					t.Fatalf("a's child-held restart kept %+v, want its old ask dropped", got)
-				}
-				if got := cwPhaseEnded(t, pool, key); len(got) != 0 {
-					t.Fatalf("the child-held restart ended phases %+v, want none: the stop already ended a's step", got)
-				}
-				if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
-					t.Fatalf("the child-held restart sent merge-forward messages %+v, want only a's original ask", got)
-				}
-				return
 			}
 			wantWithdrawn := wantAsk
 			wantWithdrawn.Step, wantWithdrawn.Phase = record.MergeForwardWithdrawn, phase.Reviewing

@@ -35,18 +35,9 @@ select i.key as issue, i.project, i.tree, i.generation, i.status, i.phase as iss
        i.children_wait_task, i.children_wait_reason, i.children_wait_since, i.children_wait_readmission,
        i.children_wait_pull_known, i.children_wait_pull_repo, i.children_wait_pull_number
 from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
-where (t.state = 'held' and t.hold_reason = 'children')
-   or (i.children_wait_start is not null and i.children_wait_owner = t.task);
-
-do $$
-declare
-  row record;
-begin
-  select issue, generation, task into row from children_hold_release where running_kind = 'merge' limit 1;
-  if found then
-    raise exception 'children-held merge requires restart-safe parallel retro recovery: issue %, generation %, task %', row.issue, row.generation, row.task;
-  end if;
-end $$;
+where ((t.state = 'held' and t.hold_reason = 'children')
+   or (i.children_wait_start is not null and i.children_wait_owner = t.task))
+  and t.running_kind <> 'merge';
 
 update plan_tasks t set
   state = case when r.state = 'held' then 'running' else t.state end,

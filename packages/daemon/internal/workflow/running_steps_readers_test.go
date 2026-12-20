@@ -426,7 +426,6 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 	}{
 		{name: "admitted", at: phase.Admitted},
 		{name: "awaiting a person", at: phase.AwaitingPerson, rows: step(1, "planner")},
-		{name: "awaiting its children", at: phase.AwaitingChildren, rows: step(2, "implementer")},
 		{name: "planning", at: phase.Planning, rows: step(1, "planner"), want: claim.RolePlanner},
 		{name: "implementing", at: phase.Implementing, rows: step(2, "implementer"), want: claim.RoleImplementer},
 		{name: "testing", at: phase.Testing, rows: step(3, "tester"), want: claim.RoleTester},
@@ -439,7 +438,7 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "done", at: phase.Done},
 		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
 		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
-		{name: "held for its children", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
+		{name: "held from its retro", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
 		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -311,7 +311,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					}
 				} else {
 					if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != changeGeneration || got.NextChange != 0 ||
-						got.NextChanges != before.NextChanges || got.Hold != nil || got.Awaiting != nil || got.ChildrenWait != nil {
+						got.NextChanges != before.NextChanges || got.Hold != nil || got.Awaiting != nil {
 						t.Fatalf("the change after its fresh recovery read = %+v, want verifying at generation %d with no open change or hold", got, changeGeneration)
 					}
 					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskDone || task.StoppedReason != "" ||

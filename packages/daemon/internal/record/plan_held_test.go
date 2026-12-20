@@ -122,7 +122,7 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
 		}
 
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
 			t.Fatalf("held task c moved reads %s at %+v for %q, want running at %+v with no hold reason", c.State, c.Place, c.HoldReason, second)

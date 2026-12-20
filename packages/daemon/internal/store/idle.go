@@ -26,10 +26,9 @@ type builtSQL string
 
 // idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
-// task it carries, a stop), an architect's notice, the message that tells a parent's worker the
-// admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
-// (record.CapPrompt), the ask an update round puts to a role of the
+// task it carries, a stop), an architect's notice, the words a hook fired on a move back puts in
+// front of a role (record.HookPrompt), a kept prompt to an agent of a task (record.CapPrompt),
+// the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -124,9 +123,9 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on the
 // agent's step when the prompt was written, which can be another role's claim, as the planner's can
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
-// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
-// phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
-// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt it is the
+// claim the daemon's executor delivers it to (record.ClaimOrOwn):
+// the claim the row names (record.HookPrompt.Claim), which a writer
 // names wherever it is not the role's own token, else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the

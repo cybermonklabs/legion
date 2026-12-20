@@ -44,12 +44,19 @@ func OpenChildren(ctx context.Context, tx pgx.Tx, store Store, project string, p
 		if found, ok := records[row.Key]; ok {
 			child = &found
 		}
-		if closedByRecord(row, child) || !ChildOpen(row, child) {
+		if !childHoldsClose(row, child) {
 			continue
 		}
 		open = append(open, OpenChild{Key: row.Key, Status: row.Status})
 	}
 	return open, nil
+}
+
+// childHoldsClose is OpenChildren's judgement of one row of the mirror's children with the
+// daemon's own record of that child, nil where it records none: the record closes it first
+// (closedByRecord), then the status the mirror shows decides (ChildOpen).
+func childHoldsClose(row DispatchIssueRow, child *Issue) bool {
+	return !closedByRecord(row, child) && ChildOpen(row, child)
 }
 
 // ClosableRoots is the key of every tree root of issues whose close close_root judges over its

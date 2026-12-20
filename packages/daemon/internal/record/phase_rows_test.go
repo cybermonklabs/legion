@@ -320,21 +320,16 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 // Each task reads the completion of its current implementer step, including an ended stored run
 // while the task still waits in implementing. A later entry of another task of the same role and
 // an open pull request on that task's branch do not hide b's handoff. The pull request b's run
-// names does. The same tasks and completions under the issue's children wait are excluded by
-// StandingOfTask, not by the copied issue phase.
+// names does.
 //
-// Negative controls: replace the exact phases join in handedOffSQL with the role's row-now
-// lateral read to lose b's handoff; prefix the StandingOfTask guard's predicate with `false &&`
-// to list the issue awaiting its children too.
+// Negative control: replace the exact phases join in handedOffSQL with the role's row-now lateral
+// read to lose b's handoff.
 func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	issue := issueFixture("LEGION-298")
-	waiting := issueFixture("LEGION-299")
-	waiting.Phase = phase.AwaitingChildren
-	waiting.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "Build a.", Reason: "a child of it is open", Since: planGivenAt.Add(time.Minute)}
 	plan := func(key string) (PlanVersion, []PlanTask, []PlanStep) {
 		v := PlanVersion{Issue: key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 		var tasks []PlanTask
@@ -365,7 +360,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	branches := map[string]string{}
 	var bRun StepRef
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, one := range []Issue{issue, waiting} {
+		for _, one := range []Issue{issue} {
 			v, tasks, steps := plan(one.Key)
 			putPlan(t, tx, v, tasks, steps)
 			for _, id := range []string{"a", "b"} {
@@ -376,13 +371,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				}
 				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID,
 					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
-			}
-			if one.ChildrenWait != nil {
-				// The wait of a plan of several tasks holds the start of the one task the test
-				// names, read from the store: b, whose step's completion the guard must leave out.
-				owned := *one.ChildrenWait
-				owned.Owner = taskOf(t, tx, one.Key, one.Generation, "b").ID
-				one.SetChildrenWait(&owned)
 			}
 			seeded := seedAt(t, tx, one, one.Phase)
 			token := claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer")
@@ -419,7 +407,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		}
 		want := []string{"LEGION-298 task b at b-head"}
 		if got := read(tx); !slices.Equal(got, want) {
-			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row, and no task of LEGION-299, which stands at no step",
+			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row",
 				got, want)
 		}
 		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"])))

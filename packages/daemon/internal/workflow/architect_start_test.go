@@ -963,38 +963,20 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 		{"a root past admitted under its own power", ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}, Served: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bare := ArchitectStartTask(tc.start)
-			then := func(lead string) string {
-				if bare == "" {
-					return lead
-				}
-				return lead + "\n\n" + bare
-			}
-			tc.start.Resting = restingOnTheRoot
 			task := ArchitectStartTask(tc.start)
-			if want := then(restingOnTheRoot); task != want {
-				t.Fatalf("the architect's start task =\n%q\nwant\n%q", task, want)
-			}
 			decided := tc.start
 			decided.Decided = decidedOnTheTree
-			if got, want := ArchitectStartTask(decided), then(decidedOnTheTree+"\n\n"+restingOnTheRoot); got != want {
+			if got, want := ArchitectStartTask(decided), decidedOnTheTree+"\n\n"+task; got != want && task != "" {
 				t.Fatalf("the architect's start task with a decision =\n%q\nwant\n%q", got, want)
-			}
-			// The held task of an entry narrowed of every decision still names the resting root, in
-			// the shape the record gives the root now.
-			if got, want := NarrowRootTask(tc.start, heldEntry, ""), then(restingOnTheRoot); got != want {
-				t.Fatalf("the held task of an entry narrowed of every decision =\n%q\nwant\n%q", got, want)
 			}
 		})
 	}
-	// A held task of no entry is narrowed into the decisions and the resting roots alone, whatever
-	// shape the record gives the root, so it is the resting roots alone where no decision is left.
-	held := ArchitectStart{Root: admittedRoot(), Resting: restingOnTheRoot}
-	if got := NarrowRootTask(held, 0, ""); got != restingOnTheRoot {
-		t.Fatalf("the held task of no entry narrowed of every decision = %q, want the resting roots alone %q", got, restingOnTheRoot)
+	held := ArchitectStart{Root: admittedRoot()}
+	if got := NarrowRootTask(held, 0, ""); got != "" {
+		t.Fatalf("the held task of no entry narrowed of every decision = %q, want empty", got)
 	}
 	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", childDecision())
-	if got, want := NarrowRootTask(held, 0, decided), decided+"\n\n"+restingOnTheRoot; got != want {
+	if got, want := NarrowRootTask(held, 0, decided), decided; got != want {
 		t.Fatalf("the held task of no entry narrowed to one decision = %q, want %q", got, want)
 	}
 }

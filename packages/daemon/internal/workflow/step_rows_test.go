@@ -372,8 +372,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false, nil)
-				return err
+				return engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, nil)
 			})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleReviewer, stepPlace(3), "the tester's pass", func() {
@@ -437,8 +436,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false, nil)
-				return err
+				return engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, nil)
 			})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleReviewer, stepPlace(3), "the tester's pass", func() {
@@ -480,16 +478,6 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		held := stoppedAtTesting(t, pool, engine)
 		entered(t, pool, engine, held.Key, claim.RoleImplementer, stepPlace(1), "the restart", func() {
 			restartsAtStepOne(t, pool, engine, held.Key)
-		})
-	})
-
-	t.Run("a return out of awaiting_children", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := returnEngine()
-		waiting := waitsOnItsChild(t, pool, engine, "implementer", "reviewer")
-		entered(t, pool, engine, waiting.Key, claim.RoleReviewer, stepPlace(2), "the return", func() {
-			returnsFromChildren(t, pool, engine, waiting.Key)
 		})
 	})
 

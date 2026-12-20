@@ -1778,8 +1778,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 		if says := record.MergedHeadApproval("head " + forwardHead); !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, says) {
 			t.Errorf("the merger's task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 		}
-		if issue := storedIssue(t, pool, "LEGION-208"); issue.Hold != nil || issue.ChildrenWait != nil || issue.Awaiting != nil {
-			t.Fatalf("the merger is blocked by hold %+v, children %+v or person %+v, want it working without another gate", issue.Hold, issue.ChildrenWait, issue.Awaiting)
+		if issue := storedIssue(t, pool, "LEGION-208"); issue.Hold != nil || issue.Awaiting != nil {
+			t.Fatalf("the merger is blocked by hold %+v or person %+v, want it working without another gate", issue.Hold, issue.Awaiting)
 		}
 		if slices.ContainsFunc(superviseRowsOf(t, pool, "LEGION-208", "start"), func(row record.SuperviseRequest) bool {
 			return row.Role == claim.RoleReviewer
@@ -2282,7 +2282,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
 				}
-				if err := engine.store.HoldTask(ctx, tx, s.taskID, record.HoldForChildren); err != nil {
+				if err := engine.store.HoldTask(ctx, tx, s.taskID, "children"); err != nil {
 					return err
 				}
 				held, err = engine.standingScope(ctx, tx, s.issue)

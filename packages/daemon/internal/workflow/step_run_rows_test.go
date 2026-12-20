@@ -387,7 +387,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		treeRoleToken(t, waitingKey, claim.RoleImplementer))
 	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
 	// The deploy's Migrate applies the step runs and every migration after them, the owner of a
-	// wait on open children (20261209072212_children_wait_owner) among them, and nothing else.
+	// wait on open children (20261209072212_children_wait_owner) and the release of that wait
+	// (20261219223719_children_holds) among them, and nothing else.
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
@@ -441,32 +442,16 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 	}
 
-	// The waiting parent's conversion starts no work: its task default, of today's steps, stands
-	// at the start the wait holds, its owner, with no run of it, and the wait keeps its start, task
-	// text, reason and moment.
-	held := storedIssue(t, pool, waitingKey)
-	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != defaultTask ||
-		wait.Owner.Generation() != 1 || wait.Start != phase.Testing || wait.Task != "Test the widget." || wait.Reason != "a child is open" ||
-		!wait.Since.Equal(stepClock) {
-		t.Fatalf("%s after the migration = phase %s holding %+v, want awaiting_children holding the start of testing of its task default, "+
-			"with the text, reason and moment the release before wrote", waitingKey, held.Phase, wait)
+	// The waiting parent's conversion releases the start its wait held: its task default, of
+	// today's steps, runs at that start, testing, and waits for its agent, with no run of it yet,
+	// and the issue stands in testing with no hold.
+	if held := storedIssue(t, pool, waitingKey); held.Phase != phase.Testing || held.Hold != nil {
+		t.Fatalf("%s after the migration = phase %s with hold %+v, want testing, the start its wait held, with no hold", waitingKey, held.Phase, held.Hold)
 	}
-	before := runRows(t, pool, waitingKey)
-	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
-		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
-	}
-	// The child finishes, and the return releases the held start on the task's own place, role and
-	// claim, once.
-	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
-	returnsFromChildren(t, pool, engine, waitingKey)
-	added := addedRuns(before, runRows(t, pool, waitingKey))
-	token := treeRoleToken(t, waitingKey, claim.RoleTester)
-	if len(added) != 1 || added[0].runKey() != "default/step/3/1" || added[0].role != string(claim.RoleTester) || added[0].claim != token ||
-		added[0].run != string(record.RunOpen) || added[0].branch != claim.IssueBranch(waitingKey) || added[0].number == 0 {
-		t.Fatalf("the return of %s started the runs %+v, want one, default/step/3/1, open as the tester on its claim %s, the issue's branch and its pull request",
-			waitingKey, added, token)
-	}
-	if back := storedIssue(t, pool, waitingKey); back.Phase != phase.Testing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return = phase %s holding %+v, want testing, the start it held, holding no wait", waitingKey, back.Phase, back.ChildrenWait)
+	released := tasksOf(t, pool, engine, waitingKey)
+	assertTask(t, released, defaultTask, record.TaskRunning, stepPlace(3))
+	assertWaits(t, released, defaultTask, stepPlace(3), record.StepWaitAgent)
+	if before := runRows(t, pool, waitingKey); len(before) != 2 {
+		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the tester's step", waitingKey, before)
 	}
 }

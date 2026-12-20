@@ -417,7 +417,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				for _, held := range []struct {
 					name string
 					wait bool
-				}{{"last step passes", false}, {"held parent is released", true}} {
+				}{{"last step passes", false}, {"a child beneath holds nothing", true}} {
 					t.Run("acceptance before "+string(later.role)+"/"+held.name, func(t *testing.T) {
 						t.Parallel()
 						pool, engine, clock := signedOffBefore(t, later.role)
@@ -429,20 +429,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 							approveReview(t, pool, engine)
 						} else {
 							move(t, pool, engine, "LEGION-208", later.trigger, record.TaskPlace{}, record.PhaseRow{})
-						}
-						if held.wait {
-							from := phase.Merging
-							if line.oldLine {
-								from = phase.Retro
-							}
-							if parent := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(parent) || parent.Hold.From != from {
-								t.Fatalf("after the last step: %s with hold %+v, want held from %s for %s", parent.Phase, parent.Hold, from, heldParentChild)
-							}
-							if starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleMerger); len(starts) != 0 {
-								t.Fatalf("while the parent is held: merger starts = %+v, want none", starts)
-							}
-							clock.now = clock.now.Add(time.Second)
-							childLeavesDone(t, pool, engine)
 						}
 						finishEntry(t, pool, engine, clock, "retro done")
 						if !line.oldLine {

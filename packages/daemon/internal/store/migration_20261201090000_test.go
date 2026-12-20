@@ -172,8 +172,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		hold       record.Hold
 		place      record.TaskPlace
 	}{
-		{"LEGION-208", 2, record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceMerge}},
-		{"LEGION-209", 1, record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceRetro}},
+		{"LEGION-208", 2, record.Hold{From: phase.Merging, Reason: "children"}, record.TaskPlace{Kind: record.PlaceMerge}},
+		{"LEGION-209", 1, record.Hold{From: phase.Retro, Reason: "children"}, record.TaskPlace{Kind: record.PlaceRetro}},
 		{"LEGION-210", 1, record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, record.TaskPlace{Kind: record.PlaceMerge}},
 		{"LEGION-211", 1, record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, record.TaskPlace{Kind: record.PlaceMerge}},
 	}
@@ -305,7 +305,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		ended record.RetroEndCause
 	}{
 		{issue("LEGION-212", 1, phase.Merging, nil, "in_progress"), record.RetroEndReport},
-		{issue("LEGION-213", 1, phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, "in_progress"), record.RetroEndReport},
+		{issue("LEGION-213", 1, phase.Held, &record.Hold{From: phase.Merging, Reason: "children"}, "in_progress"), record.RetroEndReport},
 		{issue("LEGION-214", 1, phase.Merging, nil, "in_progress"), ""},
 		{issue("LEGION-215", 1, phase.Merging, nil, "in_progress"), ""},
 		{issue("LEGION-216", 1, phase.Done, nil, "done"), ""},
@@ -326,7 +326,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err != nil {
 			return err
 		}
-		if err := records.HoldTask(ctx, tx, held, record.HoldForChildren); err != nil {
+		if err := records.HoldTask(ctx, tx, held, "children"); err != nil {
 			return err
 		}
 		for _, seed := range seeds {

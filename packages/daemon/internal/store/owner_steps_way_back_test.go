@@ -262,10 +262,10 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 		reason record.Hold
 	}{
 		{"LEGION-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
-		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
+		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: "children"}},
 		{"LEGION-210", record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
 		{"OTHER-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
-		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
+		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: "children"}},
 	}
 	for _, tc := range []struct {
 		name      string

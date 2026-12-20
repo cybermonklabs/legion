@@ -145,7 +145,7 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 // Nothing blocked is an empty list, never nil: the state serves it as an array and the notice
 // leaves it out.
 func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
-	got := Blocked(map[string]Row{}, []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil, record.LineFacts{})
+	got := Blocked(map[string]Row{}, []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil)
 	if len(got) != 0 || got == nil {
 		t.Fatalf("Blocked = %#v, want an empty list", got)
 	}

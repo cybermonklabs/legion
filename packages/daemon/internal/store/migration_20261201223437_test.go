@@ -165,12 +165,12 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 	migrateThrough(t, store, doneByChecksVersion-1)
 
 	status := map[phase.Phase]string{
-		phase.Admitted: "todo", phase.AwaitingPerson: "in_progress", phase.AwaitingChildren: "in_progress",
+		phase.Admitted: "todo", phase.AwaitingPerson: "in_progress", phase.Phase("awaiting_children"): "in_progress",
 		phase.Planning: "in_progress", phase.Implementing: "in_progress", phase.Testing: "testing",
 		phase.Reviewing: "needs_review", phase.Step: "in_progress", phase.Accepting: "needs_review", phase.Retro: "retro",
 		phase.Merging: "retro", phase.Done: "done", phase.Held: "in_progress",
 	}
-	for n, at := range phase.All {
+	for n, at := range append(slices.Clone(phase.All), phase.Phase("awaiting_children")) {
 		// phase.All now holds phase.Verifying, the phase this migration adds to issues_phase_check;
 		// writing it before the migration is what LEGION-399 below proves the check refuses. The
 		// store below this migration has every other phase, so this loop writes each of those and
@@ -185,7 +185,7 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 			columns, values = ", held_from", ", 'implementing'"
 		case phase.AwaitingPerson:
 			columns, values = ", awaiting_ask", ", 'ask-1'"
-		case phase.AwaitingChildren:
+		case phase.Phase("awaiting_children"):
 			columns = ", children_wait_start, children_wait_task, children_wait_reason, children_wait_since"
 			values = ", 'implementing', 'task', 'reason', now()"
 		}

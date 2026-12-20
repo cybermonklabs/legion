@@ -167,13 +167,12 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	facts := judged.Facts
 	var unread []string
 	for read, found := range map[string]bool{
-		"the tree's lifecycle":            len(facts.Lifecycles) > 0,
-		"the open gate":                   facts.Gates[root].Open(),
-		"the owed start":                  len(facts.OwedRows) > 0,
-		"the done parent":                 len(facts.Parents) > 0,
-		"the done root":                   len(facts.Roots) > 0,
-		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
-		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
+		"the tree's lifecycle":     len(facts.Lifecycles) > 0,
+		"the open gate":            facts.Gates[root].Open(),
+		"the owed start":           len(facts.OwedRows) > 0,
+		"the done parent":          len(facts.Parents) > 0,
+		"the done root":            len(facts.Roots) > 0,
+		"the child's Dispatch row": len(judged.Rows[child].Blockers) > 0,
 	} {
 		if !found {
 			unread = append(unread, read)

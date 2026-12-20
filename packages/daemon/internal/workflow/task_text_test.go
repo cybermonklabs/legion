@@ -891,14 +891,10 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 // and, on its last line, the sentences the daemon adds after the text. Each row composes a start
 // task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
 // of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
-// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
-// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
-// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
-// from awaiting_children after its own pull request merged during the wait (returnTask, then
-// withBaseMergeRun), whose last line holds both sentences. Of the merged-children sentence, rows
-// (4) and (6) read the child and the pull request it names alone. The rewrite at the send
-// (WithTaskText) gives each the text "Text two" in place of "Text one" and changes nothing else, so
-// each sentence after the text stays, in its order.
+// parent's resume in testing (ResumeTask); and (4) a reviewer's start with its round's sentences
+// (namingTheReviewRound). The rewrite at the send (WithTaskText) gives each the text "Text two" in
+// place of "Text one" and changes nothing else, so each sentence after the text stays, in its
+// order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
@@ -922,60 +918,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return phaseResumeTask(t, pool, engine, key)
 			},
 		},
-		{
-			name: "parent returning from awaiting_children", role: claim.RoleImplementer, parent: true,
-			named: []string{cwChild, "sjawhar/legion#43"},
-			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, start string) string {
-				stepChild(t, pool, cwChild, phase.Done, nil)
-				seedChildPR(t, pool, record.PullRequestMerged)
-				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-				var work string
-				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					s, err := engine.standingScope(ctx, tx, issue)
-					if err != nil {
-						return err
-					}
-					work, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
-					return err
-				})
-				return work
-			},
-		},
 		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
-		{
-			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
-			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},
-			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
-				stepChild(t, pool, cwChild, phase.Done, nil)
-				seedChildPR(t, pool, record.PullRequestMerged)
-				var work string
-				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					s, err := engine.standingScope(ctx, tx, issue)
-					if err != nil {
-						return err
-					}
-					run, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
-					if err != nil {
-						return err
-					}
-					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.Run.GivenFor), not the task sent to the tester with its
-					// base-merge sentence.
-					start, ok := run.GivenFor(issue.Generation)
-					if !ok {
-						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
-					}
-					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
-					returned, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
-					if err != nil {
-						return err
-					}
-					work, err = engine.withBaseMergeRun(ctx, tx, issue, held.Start, returned)
-					return err
-				})
-				return work
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1022,18 +965,16 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	}
 }
 
-// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
+// Rows b to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
 // task's last line after the closing fence is the daemon's, whatever its words, and the rewrite
 // keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
-// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
-// it, so its last line holds two merged-children sentences (returnTask twice); it takes the later
-// text. (b) A last line that holds a base-merge sentence in other words, as another release wrote
-// it, takes the later text and stays as it is. (c) Two lines after the closing fence are no owners
-// part, and the task is answered as it is. (d) A parent's testing task with no plan rows, which
-// ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's
-// task as a testing start sends it, a merged-children then a base-merge sentence on its last line,
-// given the text it holds, is the same string, no copy made. (f) The same task given a later text
-// that holds a run of three backticks takes it in a fence of four, its last line kept.
+// own code. (b) A last line that holds a base-merge sentence in other words, as another release
+// wrote it, takes the later text and stays as it is. (c) Two lines after the closing fence are no
+// owners part, and the task is answered as it is. (d) A parent's testing task with no plan rows,
+// which ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The start's
+// task as a testing start sends it, a base-merge sentence on its last line, given the text it
+// holds, is the same string, no copy made. (f) The same task given a later text that holds a run
+// of three backticks takes it in a fence of four, its last line kept.
 func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
@@ -1051,26 +992,12 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	if !strings.HasSuffix(start, "\n"+one+"\n```\n") {
 		t.Fatalf("the implementer's start = %q, want it to end with its owner's part holding %q", start, one)
 	}
-	stepChild(t, pool, cwChild, phase.Done, nil)
-	seedChildPR(t, pool, record.PullRequestMerged)
-	var twice, sent, unplanned string
+	var sent, unplanned string
 	bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
 	bareTask := task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, "the reviewer asked again")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-		s, err := engine.standingScope(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		once, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
-		if err != nil {
-			return err
-		}
-		held.Task = once
-		if twice, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false); err != nil {
-			return err
-		}
-		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, once); err != nil {
+		var err error
+		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, start); err != nil {
 			return err
 		}
 		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, bareTask)
@@ -1081,11 +1008,8 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	retold := func(task, text string) string {
 		return strings.Replace(task, "\n```\n"+one+"\n```\n", "\n"+ownersText(text)[len(ownersSentence):], 1)
 	}
-	if _, after, _ := strings.Cut(twice, "\n"+one+"\n```\n"); strings.Count(after, " merged during the wait: ") != 2 || strings.Contains(after, "\n") {
-		t.Fatalf("the task of a worker stopped twice = %q, want its last line to hold two merged-children sentences", twice)
-	}
-	if _, after, _ := strings.Cut(sent, "\n"+one+"\n```\n"); !strings.HasSuffix(after, " "+baseMergeRun) || !strings.Contains(after, " merged during the wait: ") {
-		t.Fatalf("the return's task as a testing start sends it = %q, want a merged-children then a base-merge sentence on its last line", sent)
+	if _, after, _ := strings.Cut(sent, "\n"+one+"\n```\n"); after != " "+baseMergeRun {
+		t.Fatalf("the start's task as a testing start sends it = %q, want the base-merge sentence alone on its last line", sent)
 	}
 	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
 		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
@@ -1097,7 +1021,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		name, task, text, want string
 		holds                  bool
 	}{
-		{"a two merged-children sentences", twice, two, retold(twice, two), true},
 		{"b a base-merge sentence in other words", start + " " + earlier, two, retold(start+" "+earlier, two), true},
 		{"c two lines after the closing fence", start + "one line\nand another", two, start + "one line\nand another", false},
 		{"d no owners part, ending with the base-merge sentence", unplanned, two, unplanned, false},

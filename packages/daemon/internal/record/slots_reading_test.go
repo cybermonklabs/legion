@@ -31,7 +31,7 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 			"The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reading := SlotsReadingOf(4, holders, nil, nil, tc.d)
+			reading := SlotsReadingOf(4, holders, nil, tc.d)
 			if !reflect.DeepEqual(reading.BelowFirstWaiting, tc.want) {
 				t.Errorf("belowFirstWaiting = %+v, want %+v", reading.BelowFirstWaiting, tc.want)
 			}
@@ -78,7 +78,7 @@ func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
 			for i, held := range tc.holders {
 				issues[i], slots[i] = held.Issue, Slot{Issue: held.Issue.Key, Index: i}
 			}
-			reading := SlotsReadingOf(tc.cap, tc.holders, nil, nil, nil)
+			reading := SlotsReadingOf(tc.cap, tc.holders, nil, nil)
 			held := HoldersOf(issues, slots)
 			if reading.P0 != tc.want || reading.P0 != held.P0 {
 				t.Errorf("the reading says %d P0 holders, HoldersOf %d, want %d", reading.P0, held.P0, tc.want)

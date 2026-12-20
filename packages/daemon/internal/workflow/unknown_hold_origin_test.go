@@ -1,22 +1,18 @@
 package workflow
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -250,15 +246,6 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	if task := legacyTaskAt(t, pool, released, 3); task.State != record.TaskWaiting || task.HoldOriginUnknown {
 		t.Fatalf("the task of %s copied from its start is %s, its hold's origin unknown %t; want waiting with no hold", released,
 			task.State, task.HoldOriginUnknown)
-	}
-
-	err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.HoldTask(ctx, tx, storedTaskID(t, tx, records, released, 1, defaultTask), record.HoldForChildren)
-	})
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "23514" || refused.ConstraintName != "plan_tasks_hold_origin_unknown_check" {
-		t.Fatalf("a hold for children of the task of %s, whose hold's origin is unknown = %v, want the check plan_tasks_hold_origin_unknown_check to refuse it (23514)",
-			released, err)
 	}
 
 	seedRecord(t, pool, func(tx pgx.Tx) error {

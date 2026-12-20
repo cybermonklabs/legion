@@ -1,13 +1,10 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -82,59 +79,6 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
 	if err == nil || stops {
 		t.Fatalf("the return of a missing testing place = stop %t, %v; want an error and no stop", stops, err)
-	}
-}
-
-// A held reviewing that comes back past the implementer's step on an open pull request starts the
-// first step after it, at its place and under the role the plan names there: in `checker
-// implementer linter reviewer` two steps of roles the deployment defines run as step, the
-// checker's at step 1 and the linter's at step 3. LEGION-208 waits in awaiting_children holding
-// the start of reviewing, its task at step 4, and the linter's row still holds the handoff of its
-// last run. The return takes the task to step 3 with the linter running, starts the linter once,
-// on a task that names the start it held, and clears the linter's handoff; it starts neither the
-// checker, the first place that runs as step, nor the reviewer, and tells the architect of no wait
-// on its sign_off.
-func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := deploymentEngine()
-	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
-		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
-			"checker", "implementer", "linter", "reviewer")
-	})
-	seedTreeLifecycle(t, pool, waiting.Key)
-	seedPhase(t, pool, record.PhaseRow{Issue: waiting.Key, Role: "linter", Claim: "linter-claim", HandoffCommit: "head", Verdict: "pass",
-		Summary: "Linted."})
-
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, waiting.Key)
-		if err != nil {
-			return err
-		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
-	})
-
-	assertWalksAt(t, pool, engine, waiting.Key, phase.Step, stepPlace(3))
-	if got := workerAt(t, pool, engine, waiting.Key, phase.Step); got != "linter" {
-		t.Fatalf("the running role = %q, want linter", got)
-	}
-	linters := roleStartsOf(t, pool, waiting.Key, "linter")
-	if len(linters) != 1 || linters[0].Phase != phase.Step {
-		t.Fatalf("the linter's starts = %+v, want one of step", linters)
-	}
-	if want := "and starts the linter's step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
-		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
-	}
-	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {
-		if starts := roleStartsOf(t, pool, waiting.Key, role); len(starts) != 0 {
-			t.Fatalf("the return started the %s %+v, want never", role, starts)
-		}
-	}
-	if got := handoffOf(roleRowOf(t, pool, engine, waiting.Key, "linter")); got != (phaseHandoff{}) {
-		t.Fatalf("the linter's handoff after the return = %+v, want it cleared", got)
-	}
-	if told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind); len(told) != 0 {
-		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the linter", told)
 	}
 }
 

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"bytes"
-	"context"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -136,44 +135,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		if strings.Count(line, "workflow: a stopped task starts again at its first step") != 1 || !strings.Contains(line, "act=task_restarted") ||
 			!strings.Contains(line, "the issue was set to todo while its task was stopped") || strings.Contains(line, "workflow: a held phase is released") {
 			t.Fatalf("the log of the todo = %q, want one line of the task restarted, act task_restarted, naming the todo, and no release of a held phase", line)
-		}
-	})
-
-	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Retro)
-		heldWork{from: phase.Retro, reason: record.HoldForChildren}.stand(t, pool, root)
-		task, outbox, statuses := taskOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key), len(statusWrites(t, pool, root.Key))
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("%s after the todo stands in %s with hold %+v, want held from retro for its children still", root.Key, issue.Phase, issue.Hold)
-		}
-		if issue.Status != "in_progress" || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {
-			t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want in_progress kept, todo and 2 recorded", root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq)
-		}
-		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
-			t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
-		}
-		// The write carries why the hold stands, written for the person who set the todo and read
-		// beside the board's move: the issues the retro waits for. The architect's rules for
-		// ending a child stay in the architect's retro-held notice, which this text is not.
-		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
-			t.Fatalf("the architect's retro-held notice = %q, want it carrying the rules for ending a child and the sentence on a status not taken yet", notice)
-		}
-		if got, writes := outboxRowsOf(t, pool, root.Key), statusWrites(t, pool, root.Key); got != outbox+1 || len(writes) != statuses+1 ||
-			writes[len(writes)-1] != record.OrdinaryStatusWrite("in_progress", "todo", why) {
-			t.Fatalf("the todo queued %d outbox rows of %s, its status writes now %+v; want one, the status the record keeps, in_progress, written back over the todo with the reason %q for the person, and nothing started",
-				got-outbox, root.Key, writes, why)
-		}
-		if line := logged.String(); strings.Count(line, "workflow: a todo leaves the hold of a root that waits before its retro") != 1 || !strings.Contains(line, heldBeneath) {
-			t.Fatalf("the log of the todo = %q, want one line saying the hold stays, naming %s", line, heldBeneath)
 		}
 	})
 
@@ -411,30 +372,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				}
 			},
 		},
-		{
-			name: "the start of a held retro",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Admitted)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-				walksTodaysLine(t, pool, root.Key, root.Generation)
-				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-				approveReview(t, pool, engine)
-				held := issueOf(t, pool, engine, root.Key)
-				if !record.HeldForChildren(held) {
-					t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
-				}
-				return held
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				childLeavesDone(t, pool, engine)
-				assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-			},
-		},
 	} {
 		for _, tc := range []struct {
 			name string
@@ -581,87 +518,6 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 	})
 }
 
-// A restart held on open children keeps the pull request selected when its task was composed.
-// Opening a preferred branch peer during the wait changes neither the kept bytes nor the head
-// and identity of the run the return starts. The negative control is the return selecting a
-// fresh branch row instead of the saved snapshot: its text still names X, but its run names Y.
-func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
-	t.Parallel()
-	const (
-		repo         = "sjawhar/legion"
-		x, y         = 42, 46
-		headX, headY = "head-x", "head-y"
-	)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
-		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-	root = stopsAtTesting(t, pool, engine, root)
-	ended := latestStepOneRun(t, pool, root.Key, "a")
-	if ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x) {
-		t.Fatalf("the earlier run = %+v, want an ended run naming %s#%d", ended, repo, x)
-	}
-	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the restart was refused: %+v", result.Refusal)
-	}
-	waiting := storedIssue(t, pool, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-		t.Fatalf("the restart left %+v, want its start held on open children", waiting)
-	}
-	wait := *waiting.ChildrenWait
-	if want := (record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}); wait.TaskPull != want {
-		t.Fatalf("the kept selection = %+v, want %+v", wait.TaskPull, want)
-	}
-	kept := wait.Task
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
-		Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
-	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
-		t.Fatalf("the fresh branch selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
-	}
-	writes := len(stepWrites(t, pool, root.Key))
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	run := latestStepOneRun(t, pool, root.Key, "a")
-	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
-		t.Fatalf("the return's run = %+v, want the next run open", run)
-	}
-	t.Run("the run sends the kept bytes", func(t *testing.T) {
-		if run.Entry.Task != kept || run.Entry.Given != kept {
-			t.Fatalf("the return's task = %q, given = %q, want the kept bytes %q", run.Entry.Task, run.Entry.Given, kept)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry || starts[len(starts)-1].Task != kept {
-			t.Fatalf("the implementer's starts = %+v, want the return's entry %d with the kept task %q", starts, run.Entry.Entry, kept)
-		}
-	})
-	t.Run("the run starts at X's head", func(t *testing.T) {
-		if run.StartCommit != headX {
-			t.Fatalf("the return's start commit = %q, want %s", run.StartCommit, headX)
-		}
-	})
-	t.Run("the step start records X's head", func(t *testing.T) {
-		startRecordsHead(t, pool, root, run, writes, headX)
-	})
-	t.Run("the new run records X and the ended run keeps its identity", func(t *testing.T) {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			for ref, want := range map[record.StepRef]int{run.Ref: x, ended.Ref: x} {
-				pr, err := record.NewStore().PullRequestOfRun(t.Context(), tx, ref)
-				if err != nil {
-					return err
-				}
-				if pr == nil || pr.Repo != repo || pr.Number != want {
-					t.Fatalf("run %+v records %+v, want %s#%d", ref, pr, repo, want)
-				}
-			}
-			return nil
-		})
-	})
-}
-
 // latestStepOneRun is the latest stored run of task's first step on key; it fails where none is
 // stored.
 func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record.Run {
@@ -691,94 +547,6 @@ func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run r
 		}
 	}
 	t.Fatal("the return wrote no start record for its run")
-}
-
-// A task's first start (startReady, firstStartPull) names no own pull request in its text, but it
-// resolves its row before it composes its given work, so the given work, its saved selection,
-// start commit and run share X. A later child wait keeps X even once Y ranks first. Its control is
-// composing the given work before the first start resolves its row: the saved selection is then
-// unknown, and the return selects Y.
-func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *testing.T) {
-	t.Parallel()
-	const (
-		repo         = "sjawhar/legion"
-		x, y         = 42, 46
-		headX, headY = "head-x", "head-y"
-	)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
-		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	// A version taken once the work is under way starts the waiting task through startReady with
-	// no open child, so the first start runs at once.
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
-	})
-
-	first := latestStepOneRun(t, pool, root.Key, "a")
-	want := record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}
-	if first.Mark != record.RunOpen || first.StartCommit != headX || !first.PullRequest.Names(repo, x) {
-		t.Fatalf("the first run = %+v, want an open run of %s#%d at %s", first, repo, x, headX)
-	}
-	if first.Entry.Given == "" || strings.Contains(first.Entry.Given, repo+"#") {
-		t.Fatalf("the first start's given task = %q, want composed work naming no own pull request", first.Entry.Given)
-	}
-	if first.Entry.GivenPull != want {
-		t.Fatalf("the first start's saved selection = %+v, want its actual selection %+v", first.Entry.GivenPull, want)
-	}
-	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Task != first.Entry.Task {
-		t.Fatalf("the first queued start = %+v, want its run's task %q", start, first.Entry.Task)
-	}
-	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		stopped, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: cwChild, Status: "todo"}}, nil)
-		if err == nil && !stopped {
-			t.Fatal("the first run was not held on its open child")
-		}
-		return err
-	})
-	waiting := storedIssue(t, pool, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-		t.Fatalf("the first run's child wait = %+v, want its work held", waiting)
-	}
-	if wait := waiting.ChildrenWait; wait.Task != first.Entry.Given || wait.TaskPull != want {
-		t.Fatalf("the child wait = %+v, want the first given bytes %q and selection %+v", wait, first.Entry.Given, want)
-	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
-		Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
-	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
-		t.Fatalf("the fresh branch selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
-	}
-	writes := len(stepWrites(t, pool, root.Key))
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	run := latestStepOneRun(t, pool, root.Key, "a")
-	if run.Mark != record.RunOpen || run.Ref.Starts() != first.Ref.Starts()+1 ||
-		run.StartCommit != headX || !run.PullRequest.Names(repo, x) || run.Entry.GivenPull != want {
-		t.Fatalf("the return's run = %+v, want the next open run naming X at %s with selection %+v", run, headX, want)
-	}
-	if run.Entry.Given != first.Entry.Given || run.Entry.Task != first.Entry.Given {
-		t.Fatalf("the return's given/task = %q / %q, want the first given bytes %q", run.Entry.Given, run.Entry.Task, first.Entry.Given)
-	}
-	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != first.Entry.Given {
-		t.Fatalf("the return's queued start = %+v, want its entry %d with the first given bytes %q", start, run.Entry.Entry, first.Entry.Given)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ended, found, err := record.NewStore().Run(t.Context(), tx, first.Ref)
-		if err == nil && (!found || ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x)) {
-			t.Fatalf("the first run after the return = %+v, found %t, want ended still naming X", ended, found)
-		}
-		return err
-	})
-	startRecordsHead(t, pool, root, run, writes, headX)
 }
 
 // A first start keeps its explicit provenance through a persisted join or agent wait and
@@ -952,68 +720,4 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 			}
 		})
 	}
-}
-
-// A task's first step that comes due while an open Dispatch child holds it (startReady,
-// holdFirstStep) resolves its row before it composes the held work: the wait keeps text naming
-// no pull request of its own beside known X. Once Y ranks first and the child closes, the return's
-// run records X, starts at X's head and sends the kept bytes. Its control is holdFirstStep
-// composing on no read and saving an unknown selection: the return then takes the legacy path,
-// and its run records Y.
-func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
-	t.Parallel()
-	const (
-		repo         = "sjawhar/legion"
-		x, y         = 42, 46
-		headX, headY = "head-x", "head-y"
-	)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
-		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	// A version taken once the work is under way starts the waiting task through startReady,
-	// whose guard of open children reaches every start but the gate's opening.
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
-	})
-
-	waiting := storedIssue(t, pool, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Implementing {
-		t.Fatalf("the first step after the ready start = %+v, want its start of implementing held on the open child", waiting)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
-		t.Fatalf("the held first step started the implementer: %+v", starts)
-	}
-	wait := *waiting.ChildrenWait
-	if want := (record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}); wait.TaskPull != want {
-		t.Fatalf("the held first step's selection = %+v, want %+v", wait.TaskPull, want)
-	}
-	if wait.Task == "" || strings.Contains(wait.Task, repo+"#") {
-		t.Fatalf("the held first step's task = %q, want composed work naming no own pull request", wait.Task)
-	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
-		Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
-	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
-		t.Fatalf("the fresh branch selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
-	}
-	writes := len(stepWrites(t, pool, root.Key))
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	run := latestStepOneRun(t, pool, root.Key, "a")
-	if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headX || !run.PullRequest.Names(repo, x) ||
-		run.Entry.GivenPull != wait.TaskPull {
-		t.Fatalf("the return's run = %+v, want task a's first run open, naming X at %s with selection %+v", run, headX, wait.TaskPull)
-	}
-	if run.Entry.Given != wait.Task || run.Entry.Task != wait.Task {
-		t.Fatalf("the return's given/task = %q / %q, want the kept bytes %q", run.Entry.Given, run.Entry.Task, wait.Task)
-	}
-	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != wait.Task {
-		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes %q", start, run.Entry.Entry, wait.Task)
-	}
-	startRecordsHead(t, pool, root, run, writes, headX)
 }

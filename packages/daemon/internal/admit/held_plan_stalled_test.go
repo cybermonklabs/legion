@@ -61,37 +61,33 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	seedMirror(t, pool, control, "in_progress")
 	seedClaim(t, records, control, control, claim.RoleArchitect, supervise.StateIdle)
 	blockedChild(control, controlChild, "A1", "LEGION-609")
-	const heldParent, heldChild = "LEGION-610", "LEGION-611"
-	treeOf(heldParent, "B", &record.Hold{From: phase.Retro, Reason: record.HoldForChildren})
-	blockedChild(heldParent, heldChild, "B1", "LEGION-619")
 	const stopped = "LEGION-620"
 	treeOf(stopped, "C", &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped})
 
 	// This case distinguishes waits from stops in a project that can still move.
-	// The two holds and the person waiting above do not make a working project by themselves.
+	// The hold and the person waiting above do not make a working project by themselves.
 	const working = "LEGION-630"
 	seedQuietRoot(t, pool, working, "D", phase.Implementing)
 	seedClaim(t, records, working, working, claim.RoleImplementer, supervise.StateWorking)
 
-	// The premise, read from the one walk the measure reads (record.Waiting's second answer): each
-	// held root reads the word of its hold, the held parent's child the Dispatch blocker that
-	// holds it, and the control's child its root's wait on a person, each a wait by design.
+	// The premise, read from the one walk the measure reads (record.Waiting's second answer): the
+	// held root reads the word of its hold, and the control's child its root's wait on a person, a
+	// wait by design.
 	facts, slots := passFacts(t, pool)
 	words := passWords(t, pool, facts, slots)
 	for key, want := range map[string]record.HeldReason{
-		heldParent: record.HeldChildrenBeforeRetro, stopped: record.HeldTaskStopped,
-		heldChild: record.HeldDispatchBlocker, controlChild: record.HeldRootAwaitingPerson,
+		stopped: record.HeldTaskStopped, controlChild: record.HeldRootAwaitingPerson,
 	} {
 		if got := words[key]; got != want {
 			t.Fatalf("the line leaves %s behind for %q, want %q", key, got, want)
 		}
 	}
 
-	settled := settleMovements(t, pool, control, controlChild, heldParent, heldChild, stopped)
+	settled := settleMovements(t, pool, control, controlChild, stopped)
 	admission.now = func() time.Time { return settled.Add(bound + time.Hour) }
 	tick(t, pool, admission, "holds of a plan")
 
-	if got, want := stalledRoots(t, pool), []string{heldParent, stopped}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told of %v, want %v: a held parent and a stopped task are no wait by design, and a tree whose root waits on a person is", got, want)
+	if got, want := stalledRoots(t, pool), []string{stopped}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the controller was told of %v, want %v: a stopped task is no wait by design, and a tree whose root waits on a person is", got, want)
 	}
 }

@@ -205,8 +205,8 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 // need finishes, its first start names the defect, including after another stop and restart.
 // Removing the waiting task gives the defect back; replacing the plan gives it to the first new
 // task. Other tasks do not name that defect, an earlier generation's defect, or a request.
-// An open, unbound child does not hold starts of a multi-task plan, and closes before the merge,
-// which an open child holds; the single-owner held-start disclosure is covered separately below.
+// An open, unbound child holds no start of a multi-task plan, and closes before the merge, which
+// an open child holds.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	type restart int
@@ -368,9 +368,8 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							}
 							noChildHold := func() {
 								t.Helper()
-								issue := issueOf(t, pool, engine, root.Key)
-								if issue.ChildrenWait != nil {
-									t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
+								if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
+									t.Fatalf("multi-task plan with an unbound child holds %+v, want no hold", issue.Hold)
 								}
 							}
 							// Each task's open run binds the pull request of its own branch. A
@@ -523,7 +522,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							}
 							tasks = identity(selection.task, "need", "sibling")
 							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
-							if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.ChildrenWait != nil {
+							if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 								t.Fatalf("after readiness and any child wait: issue %+v, task %+v; want implementing with no held start",
 									issue, tasks[selection.task])
 							}
@@ -545,9 +544,10 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 	}
 }
 
-// A single-task restart is held by an open child. The held work and its released start both name
-// the carried defect, but neither names an earlier generation's defect or a separate request.
-func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
+// A single-task restart under an open child starts at once: the child holds no start. The
+// restarted start names the carried defect, but never an earlier generation's defect or a separate
+// request.
+func TestARestartUnderAnOpenChildDisclosesItsCarriedDefect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -578,11 +578,8 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	fixing := keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:a"})
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, fixing)))
 
-	issue := issueOf(t, pool, engine, root.Key)
-	task := tasksOf(t, pool, engine, root.Key)["a"]
-	wait := issue.ChildrenWait
-	if issue.Phase != phase.AwaitingChildren || wait == nil || wait.Owner != task.ID || wait.Start != phase.Implementing {
-		t.Fatalf("the issue and task after restart = %+v, %+v; want a's implementing start held for its child", issue, task)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("the issue after the restart = %+v; want a's implementing step started, no hold", issue)
 	}
 	discloses := func(who, work string) {
 		t.Helper()
@@ -591,10 +588,6 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 			strings.Contains(lines, earlier) || strings.Contains(lines, request) {
 			t.Fatalf("%s disclosure = %q, want only defect %d, %q", who, lines, reasons[0].ID, text)
 		}
-	}
-	discloses("held implementer", wait.Task)
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 0 {
-		t.Fatalf("the implementer starts while the child is open = %+v, want none", starts)
 	}
 	assertDefects := func(merged bool) {
 		t.Helper()
@@ -618,16 +611,11 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 		}
 	}
 	assertDefects(false)
-	returnsFromChildren(t, pool, engine, root.Key)
-	issue = issueOf(t, pool, engine, root.Key)
-	if issue.ChildrenWait != nil || issue.Phase != phase.Implementing {
-		t.Fatalf("after the child closes the issue = %+v, want implementing with no held start", issue)
-	}
 	starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")
 	if len(starts) != 1 {
-		t.Fatalf("the implementer's starts after the wait = %+v, want one", starts)
+		t.Fatalf("the implementer's starts after the restart = %+v, want one", starts)
 	}
-	discloses("released implementer", starts[0].Task)
+	discloses("restarted implementer", starts[0].Task)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
 	if task := tasksOf(t, pool, engine, root.Key)["a"]; task.Place.Kind == record.PlaceRetro {

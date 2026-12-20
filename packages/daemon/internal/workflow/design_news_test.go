@@ -169,7 +169,6 @@ func treeSummaryNews() News {
 			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsAlreadyTaken},
 			{Issue: "LEGION-214", Phase: phase.Admitted, State: NewsAdmitted},
 			{Issue: "LEGION-215", Phase: phase.Held, State: NewsStopped},
-			{Issue: "LEGION-217", Phase: phase.AwaitingChildren, State: NewsAwaitingChildren},
 			{Issue: "LEGION-216", Phase: phase.Done, State: NewsDone},
 		}}
 }

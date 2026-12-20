@@ -558,24 +558,16 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		}
 	}
 
-	t.Run("the release of a parent held for its child", func(t *testing.T) {
+	t.Run("the pass of the last step with a child beneath", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewing(t, true)
-		// heldFromMerging fails unless key is held from merging for its children, after when.
-		heldFromMerging := func(when string) {
-			t.Helper()
-			if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
-				t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
-			}
-		}
-		approveReview(t, pool, engine)
-		heldFromMerging("the review")
-		mergesIntoOther(t, pool, engine)
-		heldFromMerging("its merge")
-
 		mark := lastOutboxID(t, pool)
-		childLeavesDone(t, pool, engine)
-		staysInMerging(t, pool, engine, mark, "the release of its hold")
+		approveReview(t, pool, engine)
+		staysInMerging(t, pool, engine, mark, "the pass of its review with a child beneath")
+		mergesIntoOther(t, pool, engine)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
+			t.Fatalf("%s after its merge into another issue's branch stands in %s, status %s; want it in merging", key, after.Phase, after.Status)
+		}
 	})
 
 	t.Run("the pass of the last step", func(t *testing.T) {

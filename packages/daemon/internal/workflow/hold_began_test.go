@@ -104,16 +104,6 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's stop")
 	})
 
-	t.Run("a parent held before its retro for its children", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-		reviewingWithoutAcceptance(t, pool, engine, root.Key)
-		approvesReviewOf(t, pool, engine, root.Key)
-		heldSince(t, pool, root.Key, record.HoldForChildren, stepClock, "after its reviewer's approval")
-	})
-
 	t.Run("a later hold reads its own beginning, not an ended hold's", func(t *testing.T) {
 		pool, engine, root := implementing(t)
 		implementerFailed(t, pool, engine, root)

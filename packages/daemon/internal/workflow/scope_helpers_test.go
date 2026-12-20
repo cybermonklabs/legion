@@ -34,8 +34,7 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	_, err = e.StartPromotedWorker(ctx, tx, s, role, false, nil)
-	return err
+	return e.StartPromotedWorker(ctx, tx, s, role, nil)
 }
 
 // sendOwedOn sends role of issue the work of the entry entry, the run of role's entry, raised, as

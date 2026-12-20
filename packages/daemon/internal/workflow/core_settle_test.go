@@ -157,7 +157,7 @@ func TestAHeldRetroIsReleasedByTheFirstSettleAfterItsTreeRuns(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			root.Hold = &record.Hold{From: phase.Retro, Reason: "children"}
 			seedAt(t, pool, root, phase.Held)
 			settle := func() {
 				t.Helper()

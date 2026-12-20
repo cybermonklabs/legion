@@ -290,50 +290,6 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	}
 }
 
-// A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
-// child is done, its pull request merged during the wait: the return takes the parent to its
-// acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the
-// wait held, which holdForChildren built for the place of the acceptance, and starts no claim of a
-// step's worker. The awaiting-children notice that the parent waits on its sign_off goes as before.
-//
-// The control: ReturnFromChildren that gives Engine.start its empty task text at an architect's
-// place queues an owner-step that holds no task.
-func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := stepEngine(nil)
-	parent := cwSeedWaiting(t, pool, cwParent, phase.Accepting)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/" + cwParent, HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, cwParent)
-		if err != nil {
-			return err
-		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
-	})
-
-	if got := issueAt(t, pool, cwParent); got != phase.Accepting {
-		t.Fatalf("%s stands at %s after the return, want accepting", cwParent, got)
-	}
-	told := ownerSteps(t, pool, cwParent)
-	if len(told) != 1 || told[0].OwnerStep == nil || told[0].Phase != phase.Accepting {
-		t.Fatalf("the return told %+v, want exactly one owner-step in accepting", told)
-	}
-	if want := parent.ChildrenWait.Task; told[0].Reason != want {
-		t.Fatalf("the owner-step's task is %q, want the task the wait held for the acceptance, line for line: %q", told[0].Reason, want)
-	}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		if starts := roleStartsOf(t, pool, cwParent, role); len(starts) != 0 {
-			t.Fatalf("the return queued the %s starts %+v, want none", role, starts)
-		}
-	}
-	if waits := noticesOf(t, pool, cwParent, AwaitingChildrenNoticeKind); len(waits) != 1 {
-		t.Fatalf("the return told the awaiting-children notices %+v, want the one that says it waits on the sign_off", waits)
-	}
-}
-
 // acceptingChildPlan writes the plan of LEGION-209 at generation 3, the default steps as task a,
 // running at its acceptance, step 5: a child whose task stop_task can stop there.
 func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {

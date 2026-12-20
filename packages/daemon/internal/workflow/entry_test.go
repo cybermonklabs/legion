@@ -242,8 +242,7 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
-		return err
+		return engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, nil)
 	})
 
 	starts := superviseRowsOf(t, pool, entryIssue, "start")

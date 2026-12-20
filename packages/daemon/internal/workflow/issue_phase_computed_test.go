@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -158,30 +157,6 @@ func openRunEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role)
 	return entry
 }
 
-// openChildrenJudged is the key of each open Dispatch child key waits on as the admission pass
-// judges it (record.ReadLineFacts over the project's live issues: LineFacts.StartedParentWaits),
-// the judgement the pass moves a started parent into awaiting_children by and takes it back by;
-// none where key waits on no open child.
-func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
-	t.Helper()
-	var open []string
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		issues, err := records.LiveIssues(t.Context(), tx, "LEGION")
-		if err != nil {
-			return err
-		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
-		for _, child := range facts.StartedParentWaits[key].Open {
-			open = append(open, child.Key)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read the line facts: %v", err)
-	}
-	return open
-}
-
 // Where an issue stands is computed from its step runs and plan rows and its own states (R20),
 // never read from the copy the one writer keeps for Dispatch (issues.phase, held_from,
 // hold_reason, observed_step_role) nor from a role's phases row, and whether a parent waits on
@@ -279,33 +254,6 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 			t.Fatalf("the state serves %s at the phase entry %d, want %d, the entry its tester's open run raised", root.Key, got, second)
 		}
 	})
-	t.Run("whether it waits on open children", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedAt(t, pool, root, phase.Implementing)
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		wait := storedIssue(t, pool, root.Key).ChildrenWait
-		if wait == nil || wait.Start != phase.Testing || !slices.Equal(wait.Children, []string{cwChild}) {
-			t.Fatalf("%s after the implementer's completion waits %+v, want the start of testing held by %s", root.Key, wait, cwChild)
-		}
-		if open := openChildrenJudged(t, pool, root.Key); !slices.Equal(open, []string{cwChild}) {
-			t.Fatalf("the pass judges %s waiting on the open children %v, want %s, which Dispatch shows at todo", root.Key, open, cwChild)
-		}
-		returnsFromChildren(t, pool, engine, root.Key)
-		if back := storedIssue(t, pool, root.Key); back.ChildrenWait != nil {
-			t.Fatalf("%s after its return still waits %+v, want no wait", root.Key, back.ChildrenWait)
-		}
-
-		leaveStale(t, pool, `update issues set phase = 'awaiting_children', children_wait_start = $2, children_wait_task = $3,
-			children_wait_reason = $4, children_wait_since = $5, children_wait_children = $6, children_wait_owner = $7 where key = $1`,
-			root.Key, string(wait.Start), wait.Task, wait.Reason, wait.Since, wait.Children, wait.Owner.String())
-
-		if open := openChildrenJudged(t, pool, root.Key); len(open) != 0 {
-			t.Fatalf("the pass judges %s waiting on the open children %v, want none: Dispatch shows %s done", root.Key, open, cwChild)
-		}
-	})
 	t.Run("merging over done tasks with issue_state verifying", func(t *testing.T) {
 		t.Parallel()
 		const key = "LEGION-208"
@@ -390,9 +338,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		then taskOf
 		at   phase.Phase
 		want claim.Role
-		// waits is a's start that the issue's wait on its open children holds, a being the wait's
-		// owner; none where the issue waits on no children.
-		waits phase.Phase
 		// hold is the hold the issue stands under, where the case names one.
 		hold *record.Hold
 	}{
@@ -404,12 +349,8 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
-		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
-		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},
-		{name: "a, the owner of the children wait, implementing beside b at its checker's step", a: implementer, b: checker, waits: phase.Implementing,
-			at: phase.Step, want: "checker"},
 		{name: "a at its retro beside b at its checker's step", a: record.TaskPlace{Kind: record.PlaceRetro}, needs: []string{"b"}, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a at its merge beside b at its checker's step", a: record.TaskPlace{Kind: record.PlaceMerge}, needs: []string{"b"}, b: checker,
@@ -459,28 +400,11 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 					return tc.then(t.Context(), tx, records, storedTaskID(t, tx, records, root.Key, root.Generation, a.id))
 				})
 			}
-			if tc.waits != "" {
-				// The wait holds a's start, as the owner migration leaves a plan of several tasks
-				// (cwOwnedWait).
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					issue, err := records.Issue(t.Context(), tx, root.Key)
-					if err != nil || issue == nil {
-						return fmt.Errorf("read %s before its wait: %v (recorded %t)", root.Key, err, issue != nil)
-					}
-					issue.SetChildrenWait(&record.ChildrenWait{Owner: storedTaskID(t, tx, records, root.Key, root.Generation, a.id), Start: tc.waits,
-						Task: cwOwnedTask, Reason: cwOwnedReason, Since: cwAt, Children: []string{cwChild}})
-					return records.PutStanding(t.Context(), tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
-				})
-			}
 			standAsRows(t, pool, root.Key)
 
 			issue := issueOf(t, pool, engine, root.Key)
 			if issue.Phase != tc.at {
 				t.Fatalf("UNKNOWN: %s stands in %s, want %s: the case's premise", root.Key, issue.Phase, tc.at)
-			}
-			if wait := issue.ChildrenWait; tc.waits != "" && (wait == nil || wait.Owner.String() != a.id || wait.Start != tc.waits) {
-				t.Fatalf("UNKNOWN: %s holds the wait %+v, want one of task %s holding its start of %s: the case's premise", root.Key, wait, a.id, tc.waits)
 			}
 			if tc.hold != nil && !sameHold(issue.Hold, tc.hold) {
 				t.Fatalf("UNKNOWN: %s stands under the hold %+v, want %+v: the case's premise", root.Key, issue.Hold, tc.hold)
