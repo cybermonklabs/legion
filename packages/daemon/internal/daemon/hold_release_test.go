@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // shelvedEvents is the event feed of a fake Dispatch that a row fills before it publishes: its
@@ -98,7 +99,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -163,7 +164,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "LEGION", log)
 	// The engine, but for the pinned event, whose every handling fails as a defect's would.
 	const pinned = "LEGION-301"
@@ -240,7 +241,7 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -290,7 +291,7 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -333,7 +334,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -557,7 +558,7 @@ func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *pilotDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *pilotDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *pilotDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -580,7 +581,7 @@ func (d *pilotDispatch) PutStepExperiment(context.Context, string, string, dispa
 func (d *pilotDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -651,7 +652,7 @@ func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id i
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *filteringDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *filteringDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *filteringDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -678,7 +679,7 @@ func (d *filteringDispatch) PutStepExperiment(context.Context, string, string, d
 func (d *filteringDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -715,7 +716,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 		t.Fatalf("publish LEGION-EDGE's own pending event: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
@@ -775,7 +776,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
@@ -850,7 +851,7 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	var logBuf logtest.Buffer
 	log := slog.New(slog.NewTextHandler(&logBuf, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -908,7 +909,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
@@ -993,7 +994,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
@@ -1117,7 +1118,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {

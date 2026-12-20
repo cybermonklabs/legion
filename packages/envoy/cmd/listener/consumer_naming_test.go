@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -29,7 +30,7 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
@@ -102,7 +103,7 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)

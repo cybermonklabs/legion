@@ -8,6 +8,7 @@ go_library(
         "cache.go",
         "connection.go",
         "consented.go",
+        "delegation.go",
         "googleaccount.go",
         "googleaccounts.go",
         "introspect.go",
@@ -18,6 +19,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
@@ -43,6 +45,7 @@ go_test(
         "brokertoken_test.go",
         "connection_test.go",
         "connection_ts_test.go",
+        "delegation_test.go",
         "dpopproof_origin_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",

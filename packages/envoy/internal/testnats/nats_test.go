@@ -104,12 +104,25 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// recordsOwnFailure marks fatalRecorder as a selfRecorder: its Fatalf records the message, so
+// gaveUp need not copy it to stderr.
+func (f *fatalRecorder) recordsOwnFailure() {}
+
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
 	}
 	return time.Time{}, false
 }
+
+// deadlineRecorder is fatalRecorder with a test binary deadline of its own, given when the handle is
+// made, which testDeadline and the shared wait read in place of the test's.
+type deadlineRecorder struct {
+	*fatalRecorder
+	deadline time.Time
+}
+
+func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
 // namedTB is a test under another name, so one test can ask a server for accounts as many tests.
 type namedTB struct {

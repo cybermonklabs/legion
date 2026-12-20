@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // owedPassStart is the fake clock's first reading in each row of the owed pass's timer.
@@ -691,7 +692,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	const root, boot = "LEGION-101", "owed-pass-test"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &logtest.Buffer{}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: boot, log: jsonLogger(logged),
@@ -805,7 +806,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &logtest.Buffer{}
 	clock := clocktest.New(owedPassStart)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.admission.UseClock(clock.Now)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}

@@ -348,7 +348,8 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 		served[i] = make(chan struct{})
 		go func() {
 			defer close(served[i])
-			listener.codeReturned(m.serve(ctx, listener.Addr().String()))
+			_, err := m.serve(ctx, listener.Addr().String())
+			listener.codeReturned(err)
 		}()
 	}
 	t.Cleanup(func() {

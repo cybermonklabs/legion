@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  merge-bot-check staging checks the merge bot's staging push run of ci.yaml: a
+  push run on a two-level `automation/merge-bot/<staging>/<n>` ref at the
+  staging's SHA, whose plain ci-ok passed, and each test leg's bazel-bep
+  artifact, this run's at this head, with its ordinary/bep.json. It had
+  required a dispatch's names and title, which the bot no longer sends, so no
+  real staging run could pass it. The goal check reads the bot's push runs and
+  merge groups.
+time: 2026-12-15T12:50:26Z
+custom:
+  Issue: pr9506

@@ -393,7 +393,7 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	daemon <- conn.conn
@@ -438,7 +438,7 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	conn.send(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
@@ -493,7 +493,7 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = m.serve(ctx, end.Addr().String()) }()
+	go func() { _, _ = m.serve(ctx, end.Addr().String()) }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	root := t.TempDir()

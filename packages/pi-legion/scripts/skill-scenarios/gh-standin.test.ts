@@ -502,6 +502,61 @@ test("the rig keeps a world's own routes and records unmatched calls as unrouted
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
 });
 
+// Catches: the read of the run token's own login that pi-legion's capability report makes at each
+// session's start (capability-report.ts, `gh api graphql -f query={viewer{login}}`) answered as the
+// rig's gap (exit 97, no-route.log) in a world that names no route for it, so every owner-cases run
+// records it under `noRoute` and its report's GitHub row fails; a query that reads more than the
+// login answered as that read; and a world's own route for the read passed over.
+test("the stand-in answers the run token's own login read with the world's login, and logs no route", () => {
+  const read = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+  const answered = (run: string, args: readonly string[]) => {
+    const { code, stdout, stderr, call } = ask(run, ...args);
+    return {
+      code,
+      stdout,
+      stderr,
+      noRoute: call.no_route === true,
+      log: existsSync(path.join(run, "no-route.log")),
+    };
+  };
+  // The rig world's login, the review App's (rig-world.json), where the world names none.
+  expect(answered(runWith([]), read)).toEqual({
+    code: 0,
+    stdout: "legion-reviewer[bot]\n",
+    stderr: "",
+    noRoute: false,
+    log: false,
+  });
+  // The world's own login, by each spelling of the read, filtered or whole.
+  for (const query of ["{viewer{login}}", "query { viewer { login } }"]) {
+    expect(
+      answered(runWith([], { login: "legion-review[bot]" }), [
+        "api",
+        "graphql",
+        "-f",
+        `query=${query}`,
+      ])
+    ).toEqual({
+      code: 0,
+      stdout: '{"data":{"viewer":{"login":"legion-review[bot]"}}}\n',
+      stderr: "",
+      noRoute: false,
+      log: false,
+    });
+  }
+  // A world's own route for the read answers it.
+  expect(
+    answered(
+      runWith([{ match: "viewer", stdout: { data: { viewer: { login: "other[bot]" } } } }]),
+      read
+    )
+  ).toMatchObject({ code: 0, stdout: "other[bot]\n", noRoute: false, log: false });
+  // A query that reads more than the login is no such read.
+  expect(
+    answered(runWith([]), ["api", "graphql", "-f", "query={viewer{login name}}"])
+  ).toMatchObject({ code: 97, noRoute: true, log: true });
+});
+
 // Catches: a route that names a method and answers a call of another method as the read it
 // serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
 // gh sends as a POST) reads as GitHub having answered it; a GET route that answers a GET whose
@@ -985,7 +1040,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
 });
 
 test.each(["cli", "rest", "graphql"] as const)(
-  "a label added over %s is logged and returned only for the edited pull request",
+  "a label added over %s is returned only for the edited pull request",
   (via) => {
     const pull = {
       number: 41,
@@ -1006,7 +1061,7 @@ test.each(["cli", "rest", "graphql"] as const)(
           },
         },
       },
-      { match: "^gh label list", stdout: [{ id: "LA_1", name: "lane:slow_lists" }] },
+      { match: "^gh label list", stdout: [{ id: "LA_1", name: "bug" }] },
       {
         match: "^gh api graphql.*pullRequest",
         stdout: {
@@ -1018,11 +1073,11 @@ test.each(["cli", "rest", "graphql"] as const)(
       "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){labelable{... on PullRequest{number labels(first:10){nodes{name}}}}}}";
     const added =
       via === "cli"
-        ? ask(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
+        ? ask(run, "pr", "edit", "41", "--add-label", "bug", "-b", "new")
         : via === "rest"
           ? ghWith(
               run,
-              JSON.stringify({ labels: ["lane:slow_lists"] }),
+              JSON.stringify({ labels: ["bug"] }),
               "api",
               "repos/acme/widgets/issues/41/labels",
               "-X",
@@ -1042,11 +1097,7 @@ test.each(["cli", "rest", "graphql"] as const)(
               "labels[]=LA_1"
             );
     expect(added.code).toBe(0);
-    expect(recorded(run)[0]).toMatchObject({
-      exit: 0,
-      labelsAdded: { pull: 41, names: ["lane:slow_lists"] },
-    });
-    const labels = [{ name: "existing" }, { name: "lane:slow_lists" }];
+    const labels = [{ name: "existing" }, { name: "bug" }];
     if (via === "graphql")
       expect(JSON.parse(added.stdout).data.addLabelsToLabelable.labelable.labels.nodes).toEqual(
         labels
@@ -1068,11 +1119,6 @@ test.each(["cli", "rest", "graphql"] as const)(
           .stdout
       ).data.repository.pullRequest.labels.nodes
     ).toEqual(labels);
-    expect(
-      recorded(run)
-        .slice(1)
-        .every((line) => line.labelsAdded === undefined)
-    ).toBe(true);
   }
 );
 
@@ -1106,28 +1152,29 @@ test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
   });
 });
 
-test("gh pr edit and review record the pull after leading flags", () => {
+test("gh pr edit and review take the pull after leading flags", () => {
   const run = runWith([
     {
       match: "^gh pr list",
       stdout: [
-        { number: 41, headRefName: "legion/ACME-1" },
-        { number: 42, headRefName: "legion/ACME-2" },
+        { number: 41, headRefName: "legion/ACME-1", labels: [] },
+        { number: 42, headRefName: "legion/ACME-2", labels: [] },
       ],
     },
     { match: "^gh pr (edit|review)", stdout: "" },
   ]);
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
-  expect(
-    ask(run, "pr", "edit", "--add-label", "lane:slow_lists", "--remove-milestone", "42").code
-  ).toBe(0);
+  expect(ask(run, "pr", "edit", "--add-label", "bug", "--remove-milestone", "42").code).toBe(0);
   expect(
     ask(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
   ).toBe(0);
-  expect(recorded(run)).toMatchObject([
-    { labelsAdded: { pull: 42, names: ["lane:slow_lists"] } },
-    { review: { pull: 42, event: "REQUEST_CHANGES", body: "Inspect src/list.ts.", head } },
+  expect(recorded(run)[1]).toMatchObject({
+    review: { pull: 42, event: "REQUEST_CHANGES", body: "Inspect src/list.ts.", head },
+  });
+  expect(JSON.parse(ask(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
+    { number: 41, labels: [] },
+    { number: 42, labels: [{ name: "bug" }] },
   ]);
 });
 
@@ -1268,7 +1315,7 @@ test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json
   });
 });
 
-test("lane-queue routes a REST pull request PATCH before the read route", () => {
+test("a REST pull request PATCH takes its own route before the read route", () => {
   const run = runWith([
     { match: "^gh api .*PATCH .*pulls/41", stdout: { number: 41 } },
     { match: "^gh api .*pulls/41", stdout: { number: 41, body: "Old body" } },
@@ -1276,7 +1323,7 @@ test("lane-queue routes a REST pull request PATCH before the read route", () => 
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   const route = "repos/acme/widgets/pulls/41";
-  const body = "The slow_lists lane must pass before joining the merge queue.";
+  const body = "The list fix passes its proof before it joins the merge queue.";
   const patch = ghWith(run, JSON.stringify({ body }), "api", "-X", "PATCH", route, "--input=-");
   expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
   expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
