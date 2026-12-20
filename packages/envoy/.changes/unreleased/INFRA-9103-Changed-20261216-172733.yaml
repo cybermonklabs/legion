@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch drops `embeddings_cosine`, the HNSW graph of every kind's vectors in `embeddings`, which
+  no statement reads since the release in which a search at a past time finds comments and
+  documents by their words alone. Each server process drops it with `DROP INDEX CONCURRENTLY` in the
+  background once it serves, never during boot: each lock wait is bounded at five minutes, a drop
+  that maintenance of the table holds up is tried again a minute later, and a drop cut short is
+  finished by the next try. Verified leftovers of a concurrent rebuild of the graph go with it; while
+  an index build of the table is in progress no drop is sent at all, and the per-kind graphs are
+  never touched. The store's list of retired
+  indexes (`store.RetiredIndexes`, `store.IndexRetired`) is the one a recurring index rebuild skips.
+  Deploy this release only once no process of a build before that past-time search change serves; a
+  rollback onto such a build first drops whatever graph stands and builds it again concurrently
+  (`internal/dispatch/store/README.md`, "Retired indexes").
+time: 2026-12-16T17:27:33Z
+custom:
+    Issue: INFRA-9103
