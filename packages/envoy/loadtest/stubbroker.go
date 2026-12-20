@@ -35,8 +35,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // The broker routes the stand-in serves, as http.ServeMux patterns: each one Dispatch's broker
@@ -136,7 +134,7 @@ func stubBrokerEmpty(key string) func(*stubBroker, *http.Request) (int, any) {
 // drawn from draws, or latency where no sample was given.
 type stubBroker struct {
 	token          string
-	introspections map[string]oauthwire.Introspection
+	introspections map[string]json.RawMessage
 	latency        time.Duration
 	draws          *stubDraws[time.Duration]
 	lg             *log.Logger
@@ -191,7 +189,7 @@ func (s *stubBroker) introspect(r *http.Request) (int, any) {
 	if answer, ok := s.introspections[r.PostForm.Get("token")]; ok {
 		return http.StatusOK, answer
 	}
-	return http.StatusOK, oauthwire.Introspection{Active: false}
+	return http.StatusOK, json.RawMessage(`{"active":false}`)
 }
 
 // stubBrokerSample reads the broker's answer times from sample: every line must be one of
@@ -224,7 +222,7 @@ const stubBrokerKey = "secrets_broker"
 type stubBrokerOptions struct {
 	listen         string
 	token          string
-	introspections map[string]oauthwire.Introspection
+	introspections map[string]json.RawMessage
 	latency        time.Duration
 	draws          *stubDraws[time.Duration]
 	answerTime     standIn
@@ -273,6 +271,14 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 		}
 		if err := json.Unmarshal(raw, &opts.introspections); err != nil {
 			return stubBrokerOptions{}, fmt.Errorf("-introspections %s is no object of token to introspection: %w", *introspectionsFile, err)
+		}
+		for token, answer := range opts.introspections {
+			var active struct {
+				Active *bool `json:"active"`
+			}
+			if err := json.Unmarshal(answer, &active); err != nil || active.Active == nil {
+				return stubBrokerOptions{}, fmt.Errorf("-introspections %s: the answer for %q is no RFC 7662 answer with a boolean active: %s", *introspectionsFile, token, answer)
+			}
 		}
 	}
 	var err error
