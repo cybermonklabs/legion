@@ -29,6 +29,7 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	var items strings.Builder
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	seeding := r.searches == 1
 	for _, hit := range hits {
 		r.citations[hit.Href] = hit
 		body := bodies[hit.Key()]
@@ -39,6 +40,9 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 			} else {
 				r.runesLeft -= runes
 			}
+		}
+		if seeding {
+			r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body))
 		}
 		writeItem(&items, hit, body)
 	}

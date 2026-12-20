@@ -265,6 +265,13 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 			used := outcome.Usage
 			record.InputTokens, record.OutputTokens = used.Input, used.Output
 			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+			if used.ReasoningReported {
+				record.ThinkingTokens = &used.Reasoning
+			}
+			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
+			if first := outcome.FirstCall; first.Metered {
+				record.Card.FirstCall = &modelrun.CallTokens{Input: first.Input, CacheRead: first.CacheRead, CacheWrite: first.CacheWrite}
+			}
 			return nil
 		},
 	}, emit)

@@ -2071,3 +2071,41 @@ func TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack(t *testing.T) 
 		t.Errorf("another caller asking the whole quota after %d unsent attempts: %v, want it served, since each gave its charge back", reads.Load(), err)
 	}
 }
+
+// TestTheOutcomeCountsTheRunsCallsSearchesAndSeed: a run tells its caller what the card's
+// readings need of it beside its usage: its model calls, a refused first reply and the ask again
+// counted both; its searches, the seeding search one; its first model call's usage alone, with the
+// prompt tokens its provider served from the cache; and the characters of each body the seed gave
+// the first call, in the seed's rank order, as cut.
+func TestTheOutcomeCountsTheRunsCallsSearchesAndSeed(t *testing.T) {
+	t.Parallel()
+	model := goingtest.NewModel(t,
+		goingtest.Reply{Final: &goingtest.Final{Answer: "DEMO has 42 issues."},
+			Usage: json.RawMessage(`{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240,"prompt_tokens_details":{"cached_tokens":800}}`)},
+		goingtest.Reply{Final: &goingtest.Final{Answer: "The DEMO project's issues are in its list."},
+			Usage: json.RawMessage(`{"prompt_tokens":1300,"completion_tokens":20,"total_tokens":1320}`)},
+	)
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	reads := testReads()
+	if err := answerer.Run(t.Context(), reads.request("Show a chart of the DEMO project's issues by status.", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.ended(t)
+	if calls := len(model.Requests()); calls != 2 {
+		t.Fatalf("the model served %d calls, want the refused reply and the ask again", calls)
+	}
+	outcome := stream.reported(t)
+	if outcome.ModelCalls != 2 || outcome.Searches != 1 {
+		t.Errorf("the outcome counts %d model calls and %d searches, want 2 and 1", outcome.ModelCalls, outcome.Searches)
+	}
+	if first := outcome.FirstCall; first.Input != 400 || first.CacheRead != 800 || !first.Metered || outcome.Usage.Input != 1700 {
+		t.Errorf("the first call's usage is %+v and the run's %+v, want the first call alone: 400 input and 800 read from the cache", first, outcome.Usage)
+	}
+	want := []int{
+		len([]rune(reads.bodies[routeHit.Key()])), len([]rune(reads.bodies[planHit.Key()])),
+	}
+	if !slices.Equal(outcome.SeedBodyChars, want) {
+		t.Errorf("the seed's bodies are %v characters, want %v, in the seed's order", outcome.SeedBodyChars, want)
+	}
+}

@@ -458,3 +458,57 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }
+
+// TestTheBarCardRecordCountsThinkingTokens: the bar-card record counts the reasoning tokens the
+// provider reported, and carries the card's own observations: its model calls and searches, its
+// first call's prompt tokens with those served from the cache, and each seed body's characters. A
+// provider that reports no reasoning gives a record with no thinking_tokens at all, never a 0.
+func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, usage, thinking string
+	}{
+		{"reported", `{"prompt_tokens":1200,"completion_tokens":130,"total_tokens":1330,"prompt_tokens_details":{"cached_tokens":800},"completion_tokens_details":{"reasoning_tokens":90}}`, "90"},
+		{"not reported", `{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240,"prompt_tokens_details":{"cached_tokens":800}}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{
+				Final: &goingtest.Final{Answer: "The pelicans arrive in spring: [ARZ-1](/issues/ARZ-1)."},
+				Usage: json.RawMessage(c.usage),
+			})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+				answerer: answerer, clock: clocktest.Held(), logger: logger, buildCommit: "3482759d",
+			})
+			rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+			seedGoingProject(t, handler, "ARZ")
+			response := rig.ask(t, "alice", map[string]any{"words": "what is the pelican migration?", "project": "ARZ"})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+			}
+			run := decodeBody[askedRun](t, response)
+			rig.awaitTerminal(t, run.ID)
+			served.detached.Wait()
+			records := runRecords(t, logged, "bar-card")
+			if len(records) != 1 {
+				t.Fatalf("the run logged the bar-card records %v, want one", records)
+			}
+			record := records[0]
+			if got, logged := record["thinking_tokens"]; got != c.thinking || logged != (c.thinking != "") {
+				t.Errorf("the record's thinking_tokens is %q (logged %t), want %q: %v", got, logged, c.thinking, record)
+			}
+			for field, value := range map[string]string{
+				"model_calls": "1", "searches": "1", "first_call_input_tokens": "400", "first_call_cache_read_tokens": "800",
+				"first_call_cache_write_tokens": "0",
+			} {
+				if record[field] != value {
+					t.Errorf("the record's %s is %q, want %q: %v", field, record[field], value, record)
+				}
+			}
+			if record["seed_body_chars"] == "" {
+				t.Errorf("the record names no seed body sizes: %v", record)
+			}
+		})
+	}
+}

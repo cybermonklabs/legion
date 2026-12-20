@@ -114,6 +114,15 @@ type Outcome struct {
 	// Usage is what the run's model calls used, summed, as their provider reported it; a call
 	// still out as its attempt ended, which left no step, reported none.
 	Usage agentloop.Usage
+	// ModelCalls is how many model calls the run made, a structured request refused with a 400
+	// included, and Searches how many searches, the seeding search included.
+	ModelCalls, Searches int
+	// FirstCall is what the run's first model call used, as its provider reported it: zero, and
+	// not metered, where the run made none or its provider reported nothing.
+	FirstCall agentloop.Usage
+	// SeedBodyChars is the characters of each body the seeding search gave the first call, in the
+	// seed's rank order, each as cut, 0 for a hit given no body.
+	SeedBodyChars []int
 }
 
 // Answerer answers one question from what Dispatch holds. It is built once at boot from the
@@ -640,6 +649,9 @@ type answerRun struct {
 	searches  int
 	runesLeft int
 	spent     bool
+	// seedBodies is the characters of each body the seeding search gave the model, in its rank
+	// order (Outcome.SeedBodyChars).
+	seedBodies []int
 	// reads counts the read tools' calls, against readMax.
 	reads int
 	// made is each read the run made that answered, by its source as a block's spec names it,
@@ -698,6 +710,10 @@ type answerRun struct {
 	reservations []*modelpace.Reservation
 	drawn        int
 	used         agentloop.Usage
+	// firstCall is what the run's first model call used (Outcome.FirstCall), and settled how many
+	// of its model calls have settled; both are guarded by pace.
+	firstCall agentloop.Usage
+	settled   int
 
 	// readErr is the first store read that failed, which ends the run: Run sends its code as
 	// the run's one ending, and stop has already kept the run from making another call. The
@@ -881,6 +897,10 @@ func (r *answerRun) settle(usage agentloop.Usage) {
 	}
 	r.reservations, r.drawn = r.reservations[:0], 0
 	r.used = agentloop.SumUsage(r.used, usage)
+	if r.settled == 0 {
+		r.firstCall = usage
+	}
+	r.settled++
 	r.pace.Unlock()
 	r.steps.settled(charged)
 }
@@ -986,13 +1006,14 @@ func (r *answerRun) restart(filter *answerFilter) {
 	}
 }
 
-// end tells the caller what the answer came to, with what the run's model calls used, then writes
-// the run's terminal frame.
+// end tells the caller what the answer came to, with what the run's model calls used and the
+// run's counts, then writes the run's terminal frame.
 func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	if r.request.OnOutcome != nil {
 		r.pace.Lock()
-		outcome.Usage = r.used
+		outcome.Usage, outcome.FirstCall = r.used, r.firstCall
 		r.pace.Unlock()
+		outcome.ModelCalls, outcome.Searches, outcome.SeedBodyChars = r.steps.callsMade(), r.searches, r.seedBodies
 		if err := r.request.OnOutcome(outcome); err != nil {
 			return err
 		}
