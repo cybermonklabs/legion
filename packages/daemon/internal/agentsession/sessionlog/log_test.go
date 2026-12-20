@@ -854,8 +854,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
-		t.Fatal(err)
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
 	}
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
