@@ -1,4 +1,4 @@
-package storetest
+package xidwindowtest
 
 import (
 	"fmt"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A Measure needs its test to run alone in the process (requireMeasuredAlone). One in a parallel
@@ -19,9 +20,9 @@ import (
 // so it needs no such rule and runs in a parallel test
 // (TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements).
 func TestAMeasureInAParallelTestStopsBeforeItMeasures(t *testing.T) {
-	database := Open(t)
+	database := storetest.Open(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	measure := func(t testing.TB) (stopped string, ran bool) {
 		stopping := &stoppingTB{TB: t}
 		measured := make(chan struct{})
