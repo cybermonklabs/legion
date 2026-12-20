@@ -638,6 +638,90 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
   · rw [hT, hwait] at hjw
     exact absurd hjw (by decide)
 
+/-! ## The exclusions M3 asks, and the report path open -/
+
+/-- `P` of the open run of `t`'s step whose report is owed, `t` idle with no start owed: the shape of each state whose
+owed report every completion of its run gets refused. -/
+def OwedRefused (s : State) (t : Task) (P : OpenRun → Prop) : Prop :=
+  Idle t ∧ ¬ StartOwed s t ∧ ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
+    ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧ P o
+
+/-- **Finding, with LEGION (2026-12-20).** An implementer's owed report while the issue's pull request closed, or merged
+at no head: rule 14c refuses every completion of its run, 409 HANDOFF_NO_PULL_REQUEST (`Settled`), and M7's close notice
+names only the merge. The copy reaches it (`Witnesses/ReportRefusals.lean`, `Closed`). -/
+def ImplementationPullStall (s : State) (t : Task) : Prop := OwedRefused s t fun _ => ImplementationPullSettled s t
+
+/-- **Finding, with LEGION (2026-12-20).** A reviewer's owed report at an attesting review whose row requests changes,
+every input the step attests on main: rule 14c refuses every list of failed tasks, 409 FAILED_TASKS_REQUIRED or
+FAILED_INPUTS_ON_MAIN. The copy reaches it (`Witnesses/ReportRefusals.lean`, `OnMain`). -/
+def ReviewInputsOnMainStall (s : State) (t : Task) : Prop := OwedRefused s t fun o => ReviewFailsOnMain s t o.role
+
+/-- **Finding, with LEGION (2026-12-20).** An attester's owed report at its attesting step while an input has not passed
+or holds no passed head: rule 14c refuses every completion, 409 ATTESTATION_INPUT_RUNNING. The copy reaches it
+(`Witnesses/ReportRefusals.lean`, `Running`). -/
+def AttestingInputStall (s : State) (t : Task) : Prop := OwedRefused s t fun _ => AttestingInputUnpassed s t
+
+/-- **Finding, with LEGION (2026-12-20).** A reviewer's owed report at a review whose pass records a head, its row
+holding an approval at no head and no pull request head to fall back on: rule 16b refuses every completion, 409
+HANDOFF_HEAD_REQUIRED. The copy reaches it (`Witnesses/ReportRefusals.lean`, `Headless`). -/
+def ApprovalHeadlessStall (s : State) (t : Task) : Prop := OwedRefused s t fun o => ApprovalHeadless s t o.role
+
+def NoImplementationPullStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ImplementationPullStall s t
+def NoReviewInputsOnMainStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ReviewInputsOnMainStall s t
+def NoAttestingInputStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ AttestingInputStall s t
+def NoApprovalHeadlessStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ApprovalHeadlessStall s t
+
+/-- The exclusions M3's report path reads: the named stall `NothingToMerge`, the temporary `ReviewOnMainRefused`, and
+the four findings with LEGION. -/
+structure ReportExcluded (s : State) : Prop where
+  nothingToMerge : NoNothingToMerge s
+  reviewOnMainRefused : NoReviewOnMainRefused s
+  implementationPull : NoImplementationPullStall s
+  reviewInputsOnMain : NoReviewInputsOnMainStall s
+  attestingInput : NoAttestingInputStall s
+  approvalHeadless : NoApprovalHeadlessStall s
+
+/-- The loader's facts on runs M3's report path reads. -/
+structure RunsLoaded (s : State) : Prop where
+  roles : RunRolesAtSteps s
+  entries : EntriesApart s
+  generation : GenerationAbove s
+  current : OpenRunCurrent s
+  named : NamedTasks s
+  phases : RunPhases s
+
+/-- **M3's report path is open** (INFRA-6532 (i)): an owed report of the open run of a task idle at a step, started,
+owed no start and not accepting, is ended by a completion its run can send (`ReportOpen`), outside the excluded states. -/
+theorem report_open {s : State} {t : Task} {o : OpenRun}
+    (hN : (s.tasks.map (·.id)).Nodup) (hl : s.lingers = false) (ht : t ∈ s.tasks) (hi : Idle t)
+    (hs : (stepAt t t.«at»).2 = true) (hso : ¬ StartOwed s t) (hacc : phaseAt t ≠ Accepting)
+    (ho : o ∈ s.openRuns) (h1 : o.task = t.id) (h2 : o.place = t.«at») (h3 : o.generation = s.generation)
+    (hc : (rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t)
+    (hL : RunsLoaded s) (hX : ReportExcluded s) : ReportOpen s t :=
+  ⟨o, ho, h1, h2, h3, hc, openCompletion s t o, openCompletion_sends s t o,
+    report_taken_open hN hl ht hi hs hso hacc ho h1 h2 h3 hc hL.roles hL.entries hL.generation hL.current hL.named
+      hL.phases (hX.nothingToMerge t ht) (hX.reviewOnMainRefused t ht)
+      (fun h => hX.implementationPull t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
+      (fun h => hX.reviewInputsOnMain t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
+      (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
+      (fun h => hX.approvalHeadless t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)⟩
+
+/-- `ReportOpen` with its completion named (`openCompletion`), which decides, so the kernel checks a concrete state's M3. -/
+def ReportOpenBy (s : State) (t : Task) : Prop :=
+  ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
+    ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧ Taken s (openCompletion s t o)
+
+instance (s : State) (t : Task) : Decidable (ReportOpenBy s t) := by unfold ReportOpenBy; infer_instance
+
+theorem reportOpen_of_by {s : State} {t : Task} (h : ReportOpenBy s t) : ReportOpen s t := by
+  obtain ⟨o, ho, h1, h2, h3, hc, hT⟩ := h
+  exact ⟨o, ho, h1, h2, h3, hc, openCompletion s t o, openCompletion_sends s t o, hT⟩
+
+/-- info: 'Workflow.Progress.Close.report_taken_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_taken_open
+/-- info: 'Workflow.Progress.Close.report_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_open
+
 end Close
 end Progress
 end Workflow
