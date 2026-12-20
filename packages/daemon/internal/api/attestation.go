@@ -35,7 +35,10 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // The read is of the entry of role's run where the task stands (roleEntry), the run the workflow
 // core holds it to, never the entry the claim serves: a claim still on the entry before, whose
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
-// (INFRA-9239).
+// (INFRA-9239). Where that run is of an earlier generation, which roleEntry answers for a role
+// that raised no entry at this one (record.EntryRunAt's fallback, the number the next raise rises
+// above), the read is of entry 0: the core reads the step's own run there, and a boot's open of an
+// uncounted run raised none, so an earlier generation's number is no entry of it (readEntry).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -68,7 +71,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
 		return nil, false
 	}
-	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
+	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {
@@ -107,4 +110,15 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		}
 	}
 	return proof, true
+}
+
+// readEntry is the entry an ancestry read names for run, the run of role's step where the task
+// stands (roleEntry): its own, and 0 where it is of another generation than the issue's, or where
+// the store holds no such run. The core holds the read to the entry of the run it reads the report
+// against, which is that step's run at this generation (workflow's attestationOf).
+func (p completionPosition) readEntry(run record.Run) int64 {
+	if run.Ref.Generation() != p.issue.Generation {
+		return 0
+	}
+	return run.Entry.Entry
 }

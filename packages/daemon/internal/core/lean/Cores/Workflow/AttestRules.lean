@@ -42,8 +42,8 @@ instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHold
 
 /-- doc.go rule 14c's ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place or entry than `entry`'s,
 the run's, which the route reads; or `r`'s own entry, the one its claim serves, stands for no entry of `entry`
-(`entryStale`: above 0, not that run's entry, and not one below it that no run of another step raised); or the read is
-of another attempt, head or inputs. -/
+(`entryStale`: both above 0, as rule 8 requires, `r`'s not that run's entry, and not one below it that no run of another
+step raised); or the read is of another attempt, head or inputs. -/
 def StaleRead (runs : List Run) (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
     (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨ entryStale runs entry r = true ∨
