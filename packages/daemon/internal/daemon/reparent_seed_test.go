@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The re-parented root of these tests, which ran as a tree of its own, and its new parent, the root
@@ -82,12 +83,12 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": tc.markdown, reparentDoc + "@6": tc.markdown}}
 			client.issue = dispatch.Issue{Key: reparentParent, Status: tc.status, Labels: tc.labels, PrimaryArtifactID: reparentDoc}
 			client.approval = tc.approval
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
-				handlers: []intake.Handler{engine}, now: time.Now}
+				handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			putOutboxIssue(t, pool, records, record.Issue{Key: reparentParent, Tree: reparentParent, Project: "LEGION", Title: "parent", Phase: phase.Planning,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
 				DefaultBranch: "main", GitHubRepo: "acme/widgets"})

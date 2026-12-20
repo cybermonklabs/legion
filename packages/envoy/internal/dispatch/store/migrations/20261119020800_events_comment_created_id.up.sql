@@ -13,13 +13,11 @@
 --
 -- It is built `concurrently`, outside the runner's transaction: a plain build would hold SHARE on
 -- events, which blocks every write, for the length of a read of the table. A concurrent build
--- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and the census exempts
--- it from its table size limit on that ground (pgmigrate's concurrentIndex), while no earlier
--- pending migration runs a DO block: it sorts before versions the release before it applied, so
--- that release's deployments hold it pending with this release's other backfill indexes alone
--- (store's TestCensusAdmitsTheBackfillIndexes). A failed build leaves an INVALID index of this
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on.
+-- A failed build leaves an INVALID index of this
 -- name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
 -- It is a performance index: no constraint and no later migration depends on it.
+-- replaces: 20261119020800_events_comment_created_id.up.sql sha256:23a88495c8bdf456d46ca4e12820ac6031d9cdbb341df91b7d6cc2298fd97e8a
 create index concurrently if not exists events_comment_created_id
     on events ((payload->>'id'), id)
     where type = 'comment.created';

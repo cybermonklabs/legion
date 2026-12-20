@@ -181,7 +181,7 @@ func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]st
 		t.Fatalf("record %s: %v", issue.Key, err)
 	}
 	return &nextBranchRig{t: t, pool: pool, github: github, runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
-		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now}}
+		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
 // branchRigIssue is LEGION-208 at generation 2, a root on acme/widgets whose recorded default
