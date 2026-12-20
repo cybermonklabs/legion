@@ -16,6 +16,7 @@
 //	MERGE_BOT_RUNNER_PUBLIC_URL    the base URL the deployment routes to that listener (required)
 //	MERGE_BOT_RUNNER_URL_KEY_FILE  the key that signs its archive URLs, 32 bytes or more (required)
 //	MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB  the spool's size above which it refuses runs (100)
+//	BAZELISK_HOME                     the bazelisk home the image seeded (the image sets it)
 //
 //	NATS_URLS                         the bus's servers, comma-separated (required)
 //	MERGE_BOT_RUNNER_NATS_TOKEN_FILE  the runner's projected service token (required)
@@ -72,12 +73,22 @@ func settings(getenv func(string) string) (runner.Settings, addresses, error) {
 		{"MERGE_BOT_RUNNER_REPO", s.Repo}, {"MERGE_BOT_RUNNER_WORKDIR", s.Workdir},
 		{"MERGE_BOT_RUNNER_BAZELRC", s.Bazelrc}, {"MERGE_BOT_RUNNER_ARCH", s.Arch},
 		{"MERGE_BOT_RUNNER_PUBLIC_URL", getenv("MERGE_BOT_RUNNER_PUBLIC_URL")}, {"MERGE_BOT_RUNNER_URL_KEY_FILE", getenv("MERGE_BOT_RUNNER_URL_KEY_FILE")},
+		{"BAZELISK_HOME", getenv("BAZELISK_HOME")},
 	} {
 		if required.value == "" {
 			return s, none, fmt.Errorf("%s is required", required.name)
 		}
 	}
 	s.PublicURL = getenv("MERGE_BOT_RUNNER_PUBLIC_URL")
+	// The image seeds one Bazel in its bazelisk home and names it by its digest, so the
+	// deployment sets only the home; BAZELISK_VERIFY_SHA256, which every command of a run reads,
+	// is that digest.
+	s.BazeliskHome = getenv("BAZELISK_HOME")
+	digest, err := runner.PinnedBazel(s.BazeliskHome)
+	if err != nil {
+		return s, none, err
+	}
+	s.BazelDigest = digest
 	key, err := os.ReadFile(getenv("MERGE_BOT_RUNNER_URL_KEY_FILE"))
 	if err != nil {
 		return s, none, fmt.Errorf("MERGE_BOT_RUNNER_URL_KEY_FILE cannot be read: %w", err)

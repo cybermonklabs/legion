@@ -3,6 +3,8 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -144,7 +146,18 @@ func testSettings(t *testing.T, o origin, bazel string) Settings {
 	if err := os.WriteFile(rc, []byte("build:remote --remote_executor=grpc://executor.internal.example:8980\ntest:remote --test_env=LEGION_RUNNER_TOOLS=tools-1 --test_env=LEGION_SERVICE_IMAGES=images-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH"),
+	// The bazelisk home the image seeds: the pinned Bazel's bytes under its own digest.
+	home := t.TempDir()
+	pinned := []byte("#!/bin/sh\necho the pinned Bazel\n")
+	sum := sha256.Sum256(pinned)
+	digest := hex.EncodeToString(sum[:])
+	if err := os.MkdirAll(filepath.Dir(SeededBazel(home, digest)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(SeededBazel(home, digest), pinned, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH"), BazeliskHome: home, BazelDigest: digest,
 		URLKey: []byte(testURLKey), PublicURL: "https://" + strings.ReplaceAll(hostArch(), "_", "-") + ".archives.example.invalid", SpoolLimit: 1 << 30}
 }
 

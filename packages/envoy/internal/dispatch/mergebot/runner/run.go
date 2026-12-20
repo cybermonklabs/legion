@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +51,13 @@ type Settings struct {
 	Bazel string
 	// Path is the PATH the runner's commands run with, after the directory of its Bazel wrapper.
 	Path string
+	// BazeliskHome is the directory the image seeded with the pinned Bazel, which the runner's
+	// commands read as BAZELISK_HOME: no command of a run downloads a Bazel.
+	BazeliskHome string
+	// BazelDigest is the SHA-256 of that Bazel, .github/ci-tools.yaml's row for this
+	// architecture, which the runner's commands read as BAZELISK_VERIFY_SHA256: a download
+	// bazelisk would make after all is held to it, so it fails rather than runs.
+	BazelDigest string
 	// URLKey signs the public archive listener's URLs: at least 32 bytes.
 	URLKey []byte
 	// PublicURL is the base URL the deployment routes to the public archive listener.
@@ -100,9 +110,59 @@ var (
 // once, at its verdict, so an older record serves no reader.
 const recordsKept = 30 * 24 * time.Hour
 
-// Open opens the runner of s: it refuses settings it cannot run with and a checkout whose
-// .bazelrc names a remote executor, and ends each run its volume holds as running, since this
-// process did not start it.
+// bazelDigest is the SHA-256 of the Bazel the image seeded, as .github/ci-tools.yaml writes a
+// row's digest: 64 lower-case hex digits.
+var bazelDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// PinnedBazel is the digest of the one Bazel the image seeded in home, the name of the single
+// directory under its downloads/sha256: the image computes it for the architecture it builds, so
+// nothing but the home has to name it.
+func PinnedBazel(home string) (string, error) {
+	entries, err := os.ReadDir(filepath.Join(home, "downloads", "sha256"))
+	if err != nil {
+		return "", fmt.Errorf("the bazelisk home holds no seeded Bazel: %w", err)
+	}
+	var digests []string
+	for _, entry := range entries {
+		if entry.IsDir() && bazelDigest.MatchString(entry.Name()) {
+			digests = append(digests, entry.Name())
+		}
+	}
+	if len(digests) != 1 {
+		return "", fmt.Errorf("the bazelisk home %s holds %d seeded Bazels, want the one the image pinned", home, len(digests))
+	}
+	return digests[0], nil
+}
+
+// SeededBazel is where bazelisk finds a Bazel of that digest without downloading one, the layout
+// setup-bazel seeds on a GitHub runner and the runner's image seeds in its bazelisk home.
+func SeededBazel(home, digest string) string {
+	return filepath.Join(home, "downloads", "sha256", digest, "bin", "bazel")
+}
+
+// checkSeededBazel refuses a start whose seeded Bazel is missing or is not the pinned bytes: the
+// runner would otherwise run a Bazel nothing holds to the repository's pin, or bazelisk would
+// download one, which BAZELISK_VERIFY_SHA256 then refuses in the middle of a run rather than here.
+func checkSeededBazel(home, digest string) error {
+	path := SeededBazel(home, digest)
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("the pinned Bazel is not in the bazelisk home: %w", err)
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return fmt.Errorf("the pinned Bazel cannot be read: %w", err)
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != digest {
+		return fmt.Errorf("the Bazel at %s is %s, and this runner's pin is %s", path, got, digest)
+	}
+	return nil
+}
+
+// Open opens the runner of s: it refuses settings it cannot run with, a seeded Bazel that is not
+// the pinned bytes, and a checkout whose .bazelrc names a remote executor, and ends each run its
+// volume holds as running, since this process did not start it.
 func Open(s Settings) (*Runner, error) {
 	switch {
 	case !repoName.MatchString(s.Repo):
@@ -117,12 +177,19 @@ func Open(s Settings) (*Runner, error) {
 		return nil, errors.New("the run bound and the detection bound must be positive")
 	case !filepath.IsAbs(s.Bazel) || strings.ContainsRune(s.Bazel, '\''):
 		return nil, fmt.Errorf("the Bazel client %q is not an absolute path without a quote", s.Bazel)
+	case !filepath.IsAbs(s.BazeliskHome) || strings.ContainsRune(s.BazeliskHome, '\''):
+		return nil, fmt.Errorf("the bazelisk home %q is not an absolute path without a quote", s.BazeliskHome)
+	case !bazelDigest.MatchString(s.BazelDigest):
+		return nil, fmt.Errorf("the pinned Bazel's digest %q is not a 64-hex SHA-256", s.BazelDigest)
 	case strings.ContainsRune(s.Bazelrc, '\''):
 		return nil, fmt.Errorf("the operator's file %q holds a quote", s.Bazelrc)
 	case len(s.URLKey) < 32:
 		return nil, errors.New("the archive URL key holds fewer than 32 bytes")
 	case s.SpoolLimit <= 0:
 		return nil, errors.New("the spool limit is not positive")
+	}
+	if err := checkSeededBazel(s.BazeliskHome, s.BazelDigest); err != nil {
+		return nil, err
 	}
 	if u, err := url.Parse(s.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || strings.Trim(u.Path, "/") != "" {
 		return nil, fmt.Errorf("the public URL %q is no http(s) origin: the public listener serves /a/{digest} at its root", s.PublicURL)
@@ -644,6 +711,10 @@ func (p *pass) env() []string {
 		"GITHUB_JOB=" + p.job,
 		"CI_DAILY_PAIR=false",
 		"BAZEL=" + filepath.Join(p.r.archDir("bin"), "bazel"),
+		// Every Bazel of a run is the one the image seeded, and a download bazelisk would make
+		// after all is held to the pinned digest, so it fails rather than runs.
+		"BAZELISK_HOME=" + p.r.s.BazeliskHome,
+		"BAZELISK_VERIFY_SHA256=" + p.r.s.BazelDigest,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",

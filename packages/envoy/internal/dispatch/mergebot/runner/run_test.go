@@ -39,6 +39,7 @@ fi
 # records the one it read, and a fetch (the selection's) fails where a block rule holds.
 cfg=$(sed -n 's/^common --downloader_config=//p' "$HOME/.bazelrc" 2>/dev/null | tail -n 1)
 echo "$cmd ${1:-}|$cfg" >> "$rec/$arch.downloader"
+printf 'BAZELISK_HOME=%s BAZELISK_VERIFY_SHA256=%s\n' "${BAZELISK_HOME:-}" "${BAZELISK_VERIFY_SHA256:-}" >> "$rec/$arch.environment"
 bep=; patterns=; target=; requested=; prev=
 for a; do
   case "$a" in
@@ -618,5 +619,37 @@ func TestACancelInterruptsBazelsWholeProcessGroup(t *testing.T) {
 	}
 	if result, _ := r.Result(req.Run); result.Verdict != Unavailable || result.Reason != "cancelled" {
 		t.Fatalf("the run is %s %q, want unavailable cancelled", result.Verdict, result.Reason)
+	}
+}
+
+// The runner refuses to start when the seeded Bazel is not the pinned bytes, and every Bazel
+// command of a run reads that home and that digest, so no command downloads a Bazel of its own.
+func TestAMismatchedBazelRefusesTheStartAndEachCommandReadsThePin(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	start(t, r, testRequest("pinned", "automation/merge-bot-run", stagingA, 1, staged, main))
+	lines := f.read(t, "arm64.environment")
+	if len(lines) == 0 {
+		t.Fatal("no Bazel command of the run recorded its bazelisk environment")
+	}
+	for _, line := range lines {
+		if line != "BAZELISK_HOME="+r.s.BazeliskHome+" BAZELISK_VERIFY_SHA256="+r.s.BazelDigest {
+			t.Errorf("a Bazel command read %q, want the seeded home and the pinned digest", line)
+		}
+	}
+	// The same home with other bytes under the pinned digest: the runner refuses to start.
+	if err := os.WriteFile(SeededBazel(r.s.BazeliskHome, r.s.BazelDigest), []byte("another Bazel\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(r.s); err == nil || !strings.Contains(err.Error(), "and this runner's pin is "+r.s.BazelDigest) {
+		t.Fatalf("a runner on a Bazel that is not the pinned bytes started: %v", err)
+	}
+	if err := os.Remove(SeededBazel(r.s.BazeliskHome, r.s.BazelDigest)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(r.s); err == nil || !strings.Contains(err.Error(), "the pinned Bazel is not in the bazelisk home") {
+		t.Fatalf("a runner with no seeded Bazel started: %v", err)
 	}
 }

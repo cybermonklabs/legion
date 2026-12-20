@@ -51,16 +51,50 @@ COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 
-# The packages the runner compiles, and nothing else of the module: the command, the runner, the
-# conflict worker's proxy settings it takes requests in, the log handler and programfile. They are
-# what `go list -deps ./cmd/merge-bot-runner` lists of this module, read in packages/envoy with
-# GOWORK=off, GOOS=linux, CGO_ENABLED=0 and GOARCH amd64 and arm64 alike.
+# The packages the runner compiles, and nothing else of the module. They are what
+# `go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}'
+# ./cmd/merge-bot-runner` lists of this module, read in packages/envoy with GOWORK=off, GOOS=linux,
+# CGO_ENABLED=0 and GOARCH amd64 and arm64 alike, which give the same list. A package the runner
+# starts to use is missing here until that command is read again, and the build says so.
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY packages/envoy/cievidence ./cievidence
+COPY packages/envoy/cipheraddr ./cipheraddr
 COPY packages/envoy/cmd/merge-bot-runner ./cmd/merge-bot-runner
+COPY packages/envoy/consumernames ./consumernames
+COPY packages/envoy/httpoutage ./httpoutage
+COPY packages/envoy/internal/buildversion ./internal/buildversion
+COPY packages/envoy/internal/bus ./internal/bus
+COPY packages/envoy/internal/cipher/githubname ./internal/cipher/githubname
+COPY packages/envoy/internal/cipher/oauthwire ./internal/cipher/oauthwire
+COPY packages/envoy/internal/cipher/proof ./internal/cipher/proof
+COPY packages/envoy/internal/cipher/record ./internal/cipher/record
+COPY packages/envoy/internal/cipherclient ./internal/cipherclient
+COPY packages/envoy/internal/clock ./internal/clock
+COPY packages/envoy/internal/contracts ./internal/contracts
+COPY packages/envoy/internal/ctxlock ./internal/ctxlock
 COPY packages/envoy/internal/dispatch/mergebot/runner ./internal/dispatch/mergebot/runner
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
+COPY packages/envoy/internal/dpopproof ./internal/dpopproof
+COPY packages/envoy/internal/fold ./internal/fold
+COPY packages/envoy/internal/googleidentity ./internal/googleidentity
+COPY packages/envoy/internal/id ./internal/id
 COPY packages/envoy/internal/logging ./internal/logging
+COPY packages/envoy/internal/nettimeout ./internal/nettimeout
+COPY packages/envoy/internal/oauthrefusal ./internal/oauthrefusal
+COPY packages/envoy/internal/oidc ./internal/oidc
+COPY packages/envoy/internal/redact ./internal/redact
+COPY packages/envoy/internal/redirects ./internal/redirects
+COPY packages/envoy/internal/serverwait ./internal/serverwait
+COPY packages/envoy/legiontasks ./legiontasks
+COPY packages/envoy/listenerwire ./listenerwire
+COPY packages/envoy/natsconn ./natsconn
+COPY packages/envoy/natscred ./natscred
+COPY packages/envoy/natsgrant ./natsgrant
+COPY packages/envoy/natsurl ./natsurl
+COPY packages/envoy/natsversion ./natsversion
 COPY packages/envoy/programfile ./programfile
+COPY packages/envoy/tlsalert ./tlsalert
+COPY packages/envoy/topology ./topology
 
 # /out/go-notices: the licenses of what merge-bot-runner compiles in, the Go standard library and
 # runtime among them; the tools stage assembles the image's notices from it. Fails the build when
@@ -97,6 +131,20 @@ RUN --mount=type=bind,source=.github/scripts/fetch-ci-tool.sh,target=/repo/.gith
     --mount=type=bind,source=.github/ci-tools.yaml,target=/repo/.github/ci-tools.yaml \
     set -eu; \
     for tool in bazelisk bun jq; do bash /repo/.github/scripts/fetch-ci-tool.sh "$tool" "/out/bin/$tool"; done; \
+    # The Bazel the checkout's .bazelversion pins, where bazelisk finds it without a download:
+    # its row's binary under its own digest, with the metadata file bazelisk reads for the version
+    # (setup-bazel's layout). The runner passes that home and digest to every Bazel command
+    # (BAZELISK_HOME, BAZELISK_VERIFY_SHA256), so a download it would make after all is refused.
+    bazel_row=bazel; case "$(uname -m)" in aarch64 | arm64) bazel_row=bazel-aarch64 ;; esac; \
+    bazel_version=$(bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_field "$1" version' _ "$bazel_row"); \
+    bazel_digest=$(bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_digest "$1"' _ "$bazel_row"); \
+    pinned=$(tr -d '[:space:]' < /repo/.bazelversion); \
+    [ "$bazel_version" = "$pinned" ] || { echo "tools: .bazelversion pins $pinned and the $bazel_row row is $bazel_version" >&2; exit 1; }; \
+    machine=$(uname -m); case "$machine" in aarch64) machine=arm64 ;; esac; \
+    mkdir -p "/out/bazelisk/downloads/sha256/$bazel_digest/bin" /out/bazelisk/downloads/metadata/bazelbuild; \
+    bash /repo/.github/scripts/fetch-ci-tool.sh "$bazel_row" "/out/bazelisk/downloads/sha256/$bazel_digest/bin/bazel"; \
+    printf '%s' "$bazel_digest" > "/out/bazelisk/downloads/metadata/bazelbuild/bazel-$bazel_version-linux-$machine"; \
+    printf 'bazel=%s\nbazel_digest=%s\n' "$bazel_version" "$bazel_digest" >> /in/bazel-pin; \
     version() { bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_field "$1" version' _ "$1"; }; \
     bazelisk=$(version bazelisk); bun=$(version bun-linux-x64); jq=$(version jq); \
     for pinned in "$bazelisk" "$bun" "$jq"; do \
@@ -181,6 +229,17 @@ RUN set -eu; \
     echo "bun $(bun --version)"; jq --version; git --version; bash --version | sed -n 1p; \
     python3 -c 'import sys, yaml; print("python3", sys.version.split()[0], "PyYAML", yaml.__version__)'; \
     gcc --version | sed -n 1p
+
+# The bazelisk home the runner's commands read: the pinned Bazel alone, owned by the runner's user
+# so bazelisk writes its own files beside it. The runner reads the one digest under it, holds any
+# download bazelisk would still make to that digest (BAZELISK_VERIFY_SHA256 of every command of a
+# run), and refuses to start when these bytes are not it.
+COPY --from=tools --chown=10001:10001 /out/bazelisk /opt/bazelisk
+ENV BAZELISK_HOME=/opt/bazelisk
+RUN set -eu; \
+    digest=$(ls /opt/bazelisk/downloads/sha256); \
+    echo "$digest  /opt/bazelisk/downloads/sha256/$digest/bin/bazel" | sha256sum -c -; \
+    echo "bazel: the pinned $(cat /opt/bazelisk/downloads/metadata/bazelbuild/bazel-*-linux-*) under $BAZELISK_HOME"
 
 COPY --from=build /out/merge-bot-runner /usr/local/bin/merge-bot-runner
 COPY --from=tools /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES

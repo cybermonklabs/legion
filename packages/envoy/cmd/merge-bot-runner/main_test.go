@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -47,6 +50,17 @@ func environment(t *testing.T) (env map[string]string, workdir string) {
 		t.Fatal(err)
 	}
 	workdir = t.TempDir()
+	// The bazelisk home the image seeds: the pinned Bazel under its own digest.
+	home := t.TempDir()
+	pinned := []byte("#!/bin/sh\nexit 2\n")
+	sum := sha256.Sum256(pinned)
+	digest := hex.EncodeToString(sum[:])
+	if err := os.MkdirAll(filepath.Dir(runner.SeededBazel(home, digest)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runner.SeededBazel(home, digest), pinned, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	key := filepath.Join(t.TempDir(), "url.key")
 	if err := os.WriteFile(key, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -66,6 +80,7 @@ func environment(t *testing.T) (env map[string]string, workdir string) {
 		"NATS_URLS":                        "nats://bus.example.invalid:4222",
 		"MERGE_BOT_RUNNER_NATS_TOKEN_FILE": key,
 		"MERGE_BOT_RUNNER_PROJECT_TOKEN":   "infra",
+		"BAZELISK_HOME":                    home,
 	}, workdir
 }
 
@@ -103,6 +118,18 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 		"with a project token that is no one subject token": {func(env map[string]string, _ string) {
 			env["MERGE_BOT_RUNNER_PROJECT_TOKEN"] = "infra.legion"
 		}, "is not 1 to 64 letters"},
+		"with a Bazel that is not the pinned bytes": {func(env map[string]string, _ string) {
+			pinned, err := runner.PinnedBazel(env["BAZELISK_HOME"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(runner.SeededBazel(env["BAZELISK_HOME"], pinned), []byte("another Bazel\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "and this runner's pin is "},
+		"with no seeded Bazel": {func(env map[string]string, _ string) {
+			env["BAZELISK_HOME"] = t.TempDir()
+		}, "the bazelisk home holds no seeded Bazel"},
 		"with a checkout that names a remote executor": {func(_ map[string]string, workdir string) {
 			checkout := filepath.Join(workdir, arch(false), "checkout")
 			if err := os.MkdirAll(checkout, 0o700); err != nil {

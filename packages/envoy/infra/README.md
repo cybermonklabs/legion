@@ -1425,6 +1425,7 @@ environment:
 | `MERGE_BOT_RUNNER_PROJECT_TOKEN` | `mergeBotRunnerProjectToken` |
 | `MERGE_BOT_RUNNER_NATS_TOKEN_FILE` | `/var/run/secrets/envoy/nats-token`: the projected token of `<hostname>-merge-bot-runner` for `natsAudience`, which lives an hour and which the kubelet rewrites before it lapses |
 | `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS` and `ENVOY_NATS_SOCKS5_PROXY` | the app's own: `natsUrl`, `1`, and the front door's proxy, which is not rendered with `natsInCluster` |
+| `BAZELISK_HOME` | `/opt/bazelisk`, the image's own setting, not the component's: the image seeds it with the Bazel `.bazelversion` pins, and the runner reads that one digest and gives every Bazel command of a run `BAZELISK_HOME` and `BAZELISK_VERIFY_SHA256`, so no command downloads a Bazel |
 
 The component renders neither `MERGE_BOT_RUNNER_DETECT_BOUND` nor `MERGE_BOT_RUNNER_RUN_BOUND`, so
 the runner keeps its own bounds, 120 seconds and 60 minutes.
