@@ -4414,7 +4414,9 @@ func TestLean_Progress_Close_report_open(t *testing.T) {
 
 var faultsReportRefusedM3 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReportRefusedM3",
 	"Workflow.Faults.ReportRefusedM3.nextMove_before",
-	"Workflow.Faults.ReportRefusedM3.progressing_before")
+	"Workflow.Faults.ReportRefusedM3.progressing_before",
+	"Workflow.Faults.ReportRefusedM3.strict",
+	"Workflow.Faults.ReportRefusedM3.strict_control")
 
 func TestLean_Faults_ReportRefusedM3_nextMove_before(t *testing.T) {
 	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.nextMove_before")
@@ -4422,4 +4424,158 @@ func TestLean_Faults_ReportRefusedM3_nextMove_before(t *testing.T) {
 
 func TestLean_Faults_ReportRefusedM3_progressing_before(t *testing.T) {
 	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.progressing_before")
+}
+
+func TestLean_Faults_ReportRefusedM3_strict(t *testing.T) {
+	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.strict")
+}
+
+func TestLean_Faults_ReportRefusedM3_strict_control(t *testing.T) {
+	faultsReportRefusedM3.Check(t, "Workflow.Faults.ReportRefusedM3.strict_control")
+}
+
+var witnessesReportRefusals = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReportRefusals",
+	"Workflow.Witnesses.ReportRefusals.Closed.refused",
+	"Workflow.Witnesses.ReportRefusals.Closed.before_fix",
+	"Workflow.Witnesses.ReportRefusals.Closed.moves",
+	"Workflow.Witnesses.ReportRefusals.Closed.control",
+	"Workflow.Witnesses.ReportRefusals.OnMain.refused",
+	"Workflow.Witnesses.ReportRefusals.OnMain.stuck",
+	"Workflow.Witnesses.ReportRefusals.OnMain.control",
+	"Workflow.Witnesses.ReportRefusals.Running.refused",
+	"Workflow.Witnesses.ReportRefusals.Running.moves",
+	"Workflow.Witnesses.ReportRefusals.Running.control",
+	"Workflow.Witnesses.ReportRefusals.Headless.control",
+	"Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck",
+	"Workflow.Witnesses.ReportRefusals.NothingToMerge.refused",
+	"Workflow.Witnesses.ReportRefusals.NothingToMerge.stuck",
+	"Workflow.Witnesses.ReportRefusals.NothingToMerge.control",
+	"Workflow.Witnesses.ReportRefusals.ForeignClosed.refused",
+	"Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck",
+	"Workflow.Witnesses.ReportRefusals.ForeignClosed.control",
+	"Workflow.Witnesses.ReportRefusals.SelfHead.refused",
+	"Workflow.Witnesses.ReportRefusals.SelfHead.stuck",
+	"Workflow.Witnesses.ReportRefusals.SelfHead.control",
+	"Workflow.Witnesses.ReportRefusals.RunningNoInput.control")
+
+func TestLean_ReportRefusals_Closed_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Closed.refused")
+}
+
+func TestLean_ReportRefusals_Closed_before_fix(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Closed.before_fix")
+}
+
+func TestLean_ReportRefusals_Closed_moves(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Closed.moves")
+}
+
+func TestLean_ReportRefusals_Closed_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Closed.control")
+}
+
+func TestLean_ReportRefusals_OnMain_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.OnMain.refused")
+}
+
+func TestLean_ReportRefusals_OnMain_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.OnMain.stuck")
+}
+
+func TestLean_ReportRefusals_OnMain_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.OnMain.control")
+}
+
+func TestLean_ReportRefusals_Running_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Running.refused")
+}
+
+func TestLean_ReportRefusals_Running_moves(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Running.moves")
+}
+
+func TestLean_ReportRefusals_Running_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Running.control")
+}
+
+func TestLean_ReportRefusals_Headless_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.control")
+}
+
+func TestLean_ReportRefusals_ReviewOnMainRefused_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck")
+}
+
+func TestLean_ReportRefusals_NothingToMerge_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.NothingToMerge.refused")
+}
+
+func TestLean_ReportRefusals_NothingToMerge_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.NothingToMerge.stuck")
+}
+
+func TestLean_ReportRefusals_NothingToMerge_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.NothingToMerge.control")
+}
+
+func TestLean_ReportRefusals_ForeignClosed_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.refused")
+}
+
+func TestLean_ReportRefusals_ForeignClosed_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck")
+}
+
+func TestLean_ReportRefusals_ForeignClosed_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.control")
+}
+
+func TestLean_ReportRefusals_SelfHead_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.SelfHead.refused")
+}
+
+func TestLean_ReportRefusals_SelfHead_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.SelfHead.stuck")
+}
+
+func TestLean_ReportRefusals_SelfHead_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.SelfHead.control")
+}
+
+func TestLean_ReportRefusals_RunningNoInput_control(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.RunningNoInput.control")
+}
+
+var reportSameRun = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportSameRun",
+	"Workflow.Progress.SameRun.joinInputEdge_wellFounded",
+	"Workflow.Progress.SameRun.case_same")
+
+func TestLean_SameRun_joinInputEdge_wellFounded(t *testing.T) {
+	reportSameRun.Check(t, "Workflow.Progress.SameRun.joinInputEdge_wellFounded")
+}
+
+func TestLean_SameRun_case_same(t *testing.T) {
+	reportSameRun.Check(t, "Workflow.Progress.SameRun.case_same")
+}
+
+var runsCurrentFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.RunsCurrentFindings",
+	"Workflow.RunsCurrentFindings.cx1_breaks",
+	"Workflow.RunsCurrentFindings.cx2_breaks",
+	"Workflow.RunsCurrentFindings.cx3_breaks",
+	"Workflow.RunsCurrentFindings.cx4_breaks")
+
+func TestLean_RunsCurrentFindings_cx1_breaks(t *testing.T) {
+	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx1_breaks")
+}
+
+func TestLean_RunsCurrentFindings_cx2_breaks(t *testing.T) {
+	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx2_breaks")
+}
+
+func TestLean_RunsCurrentFindings_cx3_breaks(t *testing.T) {
+	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx3_breaks")
+}
+
+func TestLean_RunsCurrentFindings_cx4_breaks(t *testing.T) {
+	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx4_breaks")
 }

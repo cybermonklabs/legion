@@ -7837,6 +7837,156 @@
       "name": "Workflow.Faults.ReportRefusedM3.progressing_before",
       "module": "Cores.Workflow.Faults.ReportRefusedM3",
       "test": "TestLean_Faults_ReportRefusedM3_progressing_before"
+    },
+    {
+      "name": "Workflow.Faults.ReportRefusedM3.strict",
+      "module": "Cores.Workflow.Faults.ReportRefusedM3",
+      "test": "TestLean_Faults_ReportRefusedM3_strict"
+    },
+    {
+      "name": "Workflow.Faults.ReportRefusedM3.strict_control",
+      "module": "Cores.Workflow.Faults.ReportRefusedM3",
+      "test": "TestLean_Faults_ReportRefusedM3_strict_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Closed.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Closed_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Closed.before_fix",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Closed_before_fix"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Closed.moves",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Closed_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Closed.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Closed_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.OnMain.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_OnMain_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.OnMain.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_OnMain_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.OnMain.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_OnMain_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Running.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Running_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Running.moves",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Running_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Running.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Running_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Headless.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Headless_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_ReviewOnMainRefused_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.NothingToMerge.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_NothingToMerge_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.NothingToMerge.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_NothingToMerge_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.NothingToMerge.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_NothingToMerge_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_ForeignClosed_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_ForeignClosed_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_ForeignClosed_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.SelfHead.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_SelfHead_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.SelfHead.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_SelfHead_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.SelfHead.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_SelfHead_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.RunningNoInput.control",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_RunningNoInput_control"
+    },
+    {
+      "name": "Workflow.Progress.SameRun.joinInputEdge_wellFounded",
+      "module": "Cores.Workflow.ReportSameRun",
+      "test": "TestLean_SameRun_joinInputEdge_wellFounded"
+    },
+    {
+      "name": "Workflow.Progress.SameRun.case_same",
+      "module": "Cores.Workflow.ReportSameRun",
+      "test": "TestLean_SameRun_case_same"
+    },
+    {
+      "name": "Workflow.RunsCurrentFindings.cx1_breaks",
+      "module": "Cores.Workflow.RunsCurrentFindings",
+      "test": "TestLean_RunsCurrentFindings_cx1_breaks"
+    },
+    {
+      "name": "Workflow.RunsCurrentFindings.cx2_breaks",
+      "module": "Cores.Workflow.RunsCurrentFindings",
+      "test": "TestLean_RunsCurrentFindings_cx2_breaks"
+    },
+    {
+      "name": "Workflow.RunsCurrentFindings.cx3_breaks",
+      "module": "Cores.Workflow.RunsCurrentFindings",
+      "test": "TestLean_RunsCurrentFindings_cx3_breaks"
+    },
+    {
+      "name": "Workflow.RunsCurrentFindings.cx4_breaks",
+      "module": "Cores.Workflow.RunsCurrentFindings",
+      "test": "TestLean_RunsCurrentFindings_cx4_breaks"
     }
   ],
   "faults": [
