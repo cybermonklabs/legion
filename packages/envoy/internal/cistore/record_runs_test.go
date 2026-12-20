@@ -360,8 +360,8 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 			if err := json.Unmarshal(payload, &settlement); err != nil {
 				t.Fatalf("decode the settlement: %v", err)
 			}
-			if raw, ok := settlement["concluded_runs"]; ok || !slices.Equal(sum.Passed.Checks, []string{"go-tests"}) {
-				t.Fatalf("the settlement names passed %v and concluded_runs %s; want go-tests passed and no concluded_runs", sum.Passed.Checks, raw)
+			if raw, ok := settlement["concluded_runs"]; ok || sum.Passed.Count != 1 || len(sum.Passed.Checks) != 0 {
+				t.Fatalf("the settlement counts %d passed checks named %v and concluded_runs %s; want go-tests counted passed, unnamed as the passed group names no check, and no concluded_runs", sum.Passed.Count, sum.Passed.Checks, raw)
 			}
 		})
 	}

@@ -129,8 +129,9 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("github-webhook: read the event name: %w", err)
 		}
-		var body map[string]any
-		if err := json.Unmarshal(p.Body, &body); err != nil {
+		// The body decodes as the listener's webhook route decodes one (contracts.DecodeGithubEvent).
+		body, err := contracts.DecodeGithubEvent(event, p.Body)
+		if err != nil {
 			return nil, fmt.Errorf("github-webhook: read the body: %w", err)
 		}
 		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}, p.Trigger)
@@ -155,8 +156,8 @@ func (p Publish) Messages() ([]Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		var body map[string]any
-		if err := json.Unmarshal(raw, &body); err != nil {
+		body, err := contracts.DecodeGithubEvent(event, raw)
+		if err != nil {
 			return nil, fmt.Errorf("github-ci: read the body: %w", err)
 		}
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}

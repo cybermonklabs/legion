@@ -288,7 +288,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
-        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/recorded/push.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":delivery"],
@@ -304,6 +304,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",

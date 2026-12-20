@@ -68,7 +68,7 @@ func TestGitHubPayloadMemberDigestsNameEachTopLevelMember(t *testing.T) {
 func TestGitHubDeliveryDigestDoesNotAllocateBodySizedMemory(t *testing.T) {
 	raw := []byte(`{"ref":"refs/heads/main","after":"abc","installation":{"id":123},"padding":"` +
 		strings.Repeat("x", 2<<20) + `"}`)
-	body := map[string]any{"ref": "refs/heads/main", "after": "abc"}
+	body := decodeGithubIdentity(raw)
 	result := testing.Benchmark(func(b *testing.B) {
 		for range b.N {
 			_, _, digest, _ := githubDeliveryIdentity("push", body, raw)

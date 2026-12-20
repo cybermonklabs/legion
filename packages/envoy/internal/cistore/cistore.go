@@ -270,6 +270,16 @@ type State struct {
 	EmittedCount   uint64            `json:"emitted_count"`
 	SettledEmitted bool              `json:"settled_emitted"`
 	Claim          *SettlementClaim  `json:"claim,omitempty"`
+	// PublishedDigest is the digest of the last settlement the summary loop published for this
+	// head (settlementDigest): its content, less the fields that tell one settlement of the head
+	// from another. The loop publishes no settlement whose digest it is, and marks the head settled
+	// in its place (publish). No change of the record clears it, a re-arm (rearm) included, since a
+	// re-armed head can settle again in the content it last settled in. SettledHash cannot serve:
+	// only a verified settlement establishes it, an ordinary CI change clears it, and it keeps a
+	// snapshot rather than a settlement's content. An earlier listener or Dispatch drops the field
+	// at its next write, so the head's next settlement is published whatever its content.
+	// Hash leaves it out.
+	PublishedDigest string `json:"published_digest,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -394,12 +404,12 @@ const handoverGrace = 5 * time.Minute
 
 // legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its
 // last event is at least debounce plus handoverGrace before now. A record without a schema settles
-// only in [debounce, debounce+handoverGrace) after its last event; past that it never settles, and
-// it stays settled_emitted false with no schema until the bucket's seven-day TTL expires it, which
-// is expected. An observation that changes the record stamps it, and the commit then settles as any
-// other; a stamped record is never held back, so a settlement pending across a restart still
-// publishes. Seven days after the last head-gated listener stops, no record without a schema
-// remains.
+// only in [its quiet (quietFor), debounce+handoverGrace) after its last event; past that it never
+// settles, and it stays settled_emitted false with no schema until the bucket's seven-day TTL
+// expires it, which is expected. An observation that changes the record stamps it, and the commit
+// then settles as any other; a stamped record is never held back, so a settlement pending across a
+// restart still publishes. Seven days after the last head-gated listener stops, no record without
+// a schema remains.
 //
 // A record without a schema whose last_event_at is ahead of this listener's clock publishes once
 // wall time reaches its band. Raising ENVOY_CI_DEBOUNCE moves the band's far edge with it, so a
@@ -409,13 +419,15 @@ func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 }
 
 // due reports whether r is waiting to settle at now: unsettled, not given up at now
-// (verifyStopped), ready (SettlementReady), quiet for debounce since its last event, and not a
-// head-gated listener's leftover (legacyBacklog).
+// (verifyStopped), ready (SettlementReady), not waiting for its repository's aggregate check
+// (gateAggregateWaiting), quiet since its last event for its quiet (quietFor: the debounce, or
+// noAggregateQuiet), and not a head-gated listener's leftover (legacyBacklog).
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
 	return !r.SettledEmitted &&
 		!verifyStopped(r, now) &&
 		r.ready &&
-		now-r.LastEventAt >= debounce.Milliseconds() &&
+		r.gate != gateAggregateWaiting &&
+		now-r.LastEventAt >= quietFor(r, debounce).Milliseconds() &&
 		!legacyBacklog(r, now, debounce)
 }
 
@@ -588,6 +600,10 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
+	// aggregate is the aggregate check of each repository that names one (WithAggregateChecks),
+	// which each row's gate is read from (rowOf, gateOf), and nil in a store opened without them or
+	// with checks that name none, whose records settle on the debounce alone.
+	aggregate *AggregateChecks
 	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
 	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
 	// It is empty in every Writer and in a listener configured to mark no run.
@@ -628,6 +644,7 @@ type openOpts struct {
 	ttl             time.Duration
 	clock           clock.Clock
 	verify          bool
+	aggregate       *AggregateChecks
 	summaryObserver SummaryObserver
 	mergeWindowApp  string
 	mergeBotApp     string
@@ -672,6 +689,24 @@ func WithClock(c clock.Clock) Option {
 func WithVerify(on bool) Option {
 	return func(o *openOpts) {
 		o.verify = on
+	}
+}
+
+// WithAggregateChecks has the summary loop settle a head of a repository that names an aggregate
+// check only once that check run is in the head's record and finished, and a head of any other
+// repository only once its record has had no event for noAggregateQuiet (AggregateChecks,
+// ENVOY_CI_AGGREGATE_CHECKS). checks that name no repository, as ParseAggregateChecks reads an
+// unset or empty ENVOY_CI_AGGREGATE_CHECKS, leave the store as one opened without it: every head
+// settles on the debounce alone, as every listener before ENVOY_CI_AGGREGATE_CHECKS did. The
+// listener opens its store with it whatever the setting names, so an unset setting keeps that
+// timing.
+func WithAggregateChecks(checks AggregateChecks) Option {
+	return func(o *openOpts) {
+		if len(checks.entries) == 0 {
+			o.aggregate = nil
+			return
+		}
+		o.aggregate = &checks
 	}
 }
 
@@ -731,6 +766,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		logger:          logger,
 		clock:           o.clock,
 		verify:          o.verify,
+		aggregate:       o.aggregate,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
@@ -1284,12 +1320,12 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 // newCICopy is the copy of the CI bucket s keeps: the one place its records are decoded, each to
-// its row (decodeRecord), and the one place a record the bucket no longer holds is reported to the
-// summary loop. Every removal the copy makes for the bucket's sake comes through Removed -- a
-// delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
+// its row (decodeRecord, rowOf), and the one place a record the bucket no longer holds is reported
+// to the summary loop. Every removal the copy makes for the bucket's sake comes through Removed --
+// a delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
 // loop hears of each once.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -2235,7 +2271,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	if err != nil || !ok {
 		return state, ok, err
 	}
-	written := cachedOf(state, revision)
+	written := s.rowOf(state, revision)
 	// Stored a moment ago: the update returns no time, so this clock's stands in for it.
 	written.stored = time.Now().UnixMilli()
 	s.mu.Lock()
@@ -2334,7 +2370,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := s.rowOf(*state, 0)
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -2471,7 +2507,7 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := s.rowOf(*state, 0)
 		if current.Hash() != hash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -2521,26 +2557,30 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 	return released, err
 }
 
-// MarkSettled records a successfully published claim only while the durable claim still matches
-// published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
-// belongs to another holder, it leaves the record unchanged. An observation that re-armed the
-// record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
-// fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
-// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A merge-window run that arrived after the authorization
+// MarkSettled records the settlement built from built (ClaimStillHeld's read), with digest as its
+// PublishedDigest, only while the durable claim still matches built's claim ID, generation and
+// ClaimedAt. A missing claim or another holder leaves the record unchanged. published counts one
+// emission (EmittedCount); a settlement suppressed because it repeats PublishedDigest counts none.
+// An observation that re-armed the record without replacing its holder keeps its newer snapshot
+// unsettled, but does not erase the fact that the obsolete snapshot emitted.
+// A verified claim establishes SettledHash, even when its settlement repeats the last published
+// content. A no-request settlement preserves only an existing SettledHash equal to its claim's
+// Hash. Every other settlement clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
-func (s *Store) MarkSettled(key string, published State) (bool, error) {
-	generation := published.Generation
-	if published.Claim == nil || published.Claim.Generation != generation {
+func (s *Store) MarkSettled(key string, built State, digest string, published bool) (bool, error) {
+	generation := built.Generation
+	if built.Claim == nil || built.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
+		if !state.Claim.sameHolder(built.Claim.ID, generation, built.Claim.ClaimedAt) {
 			return false, nil
 		}
-		state.EmittedCount++
+		if published {
+			state.EmittedCount++
+		}
+		state.PublishedDigest = digest
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
 			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
@@ -2548,7 +2588,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.SettledHash = ""
 			}
-			if !sameMergeWindowRuns(*state, published) {
+			if !sameMergeWindowRuns(*state, built) {
 				rearm(state)
 			}
 		}
