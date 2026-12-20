@@ -129,7 +129,10 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (//packages/daemon/internal/daemon:daemon_test and its group parts set race = "on", in the
 	// test-x86_64 legs of .github/workflows/ci.yaml).
-	conn      atomic.Pointer[nats.Conn]
+	conn atomic.Pointer[nats.Conn]
+	// dialed, when a test sets it, hears the name of each NATS connection the daemon's one dial
+	// (dial) opens, so a test can tell that a connection went through it; nil in production.
+	dialed    func(name string)
 	consumers *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means

@@ -640,8 +640,8 @@ name: Private names
 on: pull_request_target
 jobs:
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-latest
     steps:
       - run: echo names

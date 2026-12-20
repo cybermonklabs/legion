@@ -547,6 +547,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestOwnRow",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
@@ -593,6 +594,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
+        "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
@@ -734,6 +736,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
@@ -985,6 +988,12 @@ MODULES = {
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
     ],
+    "Cores.Workflow.Faults.PullRequestOwnRow": [
+        "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
         "Cores.Workflow.C5Starts",
@@ -1148,6 +1157,9 @@ MODULES = {
         "Cores.Workflow.Codec",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.LoadedPlan": [
+        "Cores.Workflow.Types",
     ],
     "Cores.Workflow.Main9982Rules": [
         "Cores.Workflow.ProofsReturn",
@@ -1392,6 +1404,7 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressEntryMoves",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1422,6 +1435,7 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
+        "Cores.Workflow.LoadedPlan",
     ],
     "Cores.Workflow.RejoinRound": [
         "Cores.Workflow.SettleAttest",
@@ -1433,6 +1447,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.ReviewHandler": [
+        "Cores.Workflow.GateRules",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
