@@ -550,8 +550,7 @@ rerun into; the loader reads a left task as done, and the engine ends unfinished
 workflow or a next change ends). A done attester whose own work is on main is rerun too (LEGION 2026-12-18 20:55Z, (a),
 on ProgressProof's on-main case of `FinishedAttesterUncovered`): it checks the input's new head, which would otherwise
 stand unchecked or merge unchecked by it; the rerun implements nothing and keeps its merged work (`OnMainRerun.lean`).
-It takes only a done task: never a task waiting at its own merge's gate on main, which moves on there (LEGION 15:49Z,
-`rerunsDone_not_at_gate`). -/
+It takes only a done task: never a task waiting at its own merge's gate, on main or not (`rerunsDone_not_at_gate`). -/
 def rerunsDone (s : State) (t : Task) : Bool :=
   t.state == TaskDone && !implements t && (joinInputs s.tasks t).2 &&
     (stepAt t (firstAttesting t)).2 && ownEvidenceStale s t &&

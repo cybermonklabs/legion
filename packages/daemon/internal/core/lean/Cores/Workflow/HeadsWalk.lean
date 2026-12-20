@@ -660,11 +660,16 @@ theorem KeepsHeads.finishRounds {a : Stepping} :
 theorem KeepsHeads.finishAttested {a x : Stepping} (h : KeepsHeads a x) : KeepsHeads a (finishAttested x) :=
   KeepsHeads.finishRounds h
 
+/-- The merge's gate: the finish, then the read of its task where that task is not on main
+(`SettleAttest.mergeAttested_reads`). -/
 theorem KeepsHeads.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsHeads a x) :
     KeepsHeadsP a (mergeAttested x ti) := by
-  show KeepsHeadsP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' kh_step
+  show KeepsHeads a (Workflow.mergeAttested x ti).2
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  split
+  · exact KeepsHeads.finishAttested h
+  · exact KeepsHeads.queueAttestationRead (KeepsHeads.finishAttested h)
 
 /-- The pass `passAttested` records of a task that waits for its attestation writes no passed head. -/
 theorem passRecorded_hshape (st : Stepping) (ti : Nat) (hw : (st.s.tasks.getD ti default).wait = WaitAttestation) :

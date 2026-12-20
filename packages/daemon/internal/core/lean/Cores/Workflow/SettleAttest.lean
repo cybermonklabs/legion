@@ -1365,7 +1365,7 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
     rw [hK, hT]
     exact complete_upd st.s R F.told F.lastEffect t
   rw [hT]
-  exact ⟨fun h => h.imp id fun ⟨h1, h2⟩ => ⟨h1, (hc _).mp h2⟩, fun h => h.imp id fun ⟨h1, h2⟩ => ⟨h1, (hc _).mpr h2⟩⟩
+  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
 
 /-! ## The stepping at a task's move -/
 

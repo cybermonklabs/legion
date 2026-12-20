@@ -28,6 +28,7 @@ go_test(
         "codec_lean_test.go",
         "core_fixes_lean_test.go",
         "lean_test.go",
+        "main_gate_lean_test.go",
         "progress_lean_test.go",
         "r9_inputs_lean_test.go",
         "rows_lean_test.go",

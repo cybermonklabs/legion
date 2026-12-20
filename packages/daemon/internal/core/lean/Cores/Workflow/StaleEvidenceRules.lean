@@ -457,15 +457,14 @@ theorem onMain_doneOrSame {x y : Task} (h : DoneOrSame x y) : onMain y = onMain 
   rcases h with rfl | ⟨-, rfl⟩ <;> rfl
 
 /-- **LEGION's (b), 2026-12-18 15:08Z.** In a pass of the settle, the gate of a merge (`GateOpensAt`, read on the stepping
-the pass's loop holds when it reaches the merge) whose work is not on main never opens while another task is one the
-pass's rerun takes: the rerun runs first (`settlePassDone`), the task it takes runs and waits for its join through the
-pass (`joins_settleAt`), and the gate of a task off main needs every other task done or standing on main. A task on main
-passes its gate whatever the other tasks (LEGION's decision of 2026-12-18 15:49Z, `mainGate`), so (b) reads the gate of
-a task off main. -/
+the pass's loop holds when it reaches the merge) never opens while another task is one the pass's rerun takes: the
+rerun runs first (`settlePassDone`), the task it takes runs and waits for its join through the pass (`joins_settleAt`),
+and the gate needs every other task done or standing on main (Go's gate, which LEGION's ruling (B) of 2026-12-19
+21:37:45Z keeps). Under the exception of 2026-12-18 15:49Z, which ruling (B) superseded, a task on main passed its gate
+whatever the other tasks, and this statement read the gate of a task off main alone. -/
 theorem gate_shut_on_rerun (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j k : Nat) (hj : j < st.s.tasks.length) (hk : k < st.s.tasks.length)
-    (hjk : j ≠ k) (hr : rerunsDone st.s (st.s.tasks.getD k default) = true)
-    (hm : onMain (st.s.tasks.getD j default) = false) :
+    (hjk : j ≠ k) (hr : rerunsDone st.s (st.s.tasks.getD k default) = true) :
     ¬ GateOpensAt (settleAt (rerunDone st) j) j := by
   have hNr : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
   obtain ⟨_, -, hD⟩ := rerun_rejoins_done st hN ha hlin
@@ -484,18 +483,9 @@ theorem gate_shut_on_rerun (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (whole_finishAttested _).1.2.2.1.trans (hInv.1.2.2.1.trans (RerunDone.rerunDone_ids st))
   have hlenA := length_of_ids hidsA
   have hNA : ((finishAttested (settleAt (rerunDone st) j)).s.tasks.map (·.id)).Nodup := by rw [hidsA]; exact hN
-  have hmA : onMain ((finishAttested (settleAt (rerunDone st) j)).s.tasks.getD j default) = false := by
-    have e1 : onMain ((rerunDone st).s.tasks.getD j default) = onMain (st.s.tasks.getD j default) := by
-      rcases RerunDone.rerunDone_task st hN j with h | ⟨-, -, h⟩
-      · exact congrArg onMain h
-      · exact (congrArg onMain h).trans rfl
-    rw [onMain_doneOrSame ((whole_finishAttested (settleAt (rerunDone st) j)).2 j),
-      onMain_doneOrSame (hInv.2 j (Nat.le_refl j)), onMain_doneOrSame ((whole_finishAttested (rerunDone st)).2 j), e1,
-      hm]
   intro hopen
   unfold GateOpensAt GateOpen at hopen
-  rcases hopen with ho | ⟨hall, -⟩
-  · rw [hmA] at ho; exact Bool.false_ne_true ho
+  obtain ⟨hall, -⟩ := hopen
   have := hall _ (SettleStill.getD_mem (by rw [hlenA]; exact hk)) (ids_ne hNA (by rw [hlenA]; exact hj)
     (by rw [hlenA]; exact hk) hjk)
   rw [hk2, inputDone_rejoined] at this

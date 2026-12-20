@@ -20,8 +20,9 @@ issue's base (`pullState`, `pullMergedIntoIssueBase`), the loader's fact `passed
   one, its merged work kept (`KeepsMergedWork`); every other task on main is left as it was. So no task on main that
   implements anything is changed by the rerun, and none that implements nothing loses its merged work (R7, "merged work
   is never sent back", over the new rerun).
-- `rerunsDone_not_at_gate`: the rerun takes only a done task, never a task waiting at its merge's gate, which on main
-  moves on there (LEGION 15:49Z, the main gate).
+- `rerunsDone_not_at_gate`: the rerun takes only a done task, never a task waiting at its merge's gate, on main or not:
+  a task on main moves on there once every other task is done or stands as on main (Go's gate, which LEGION's ruling
+  (B) of 2026-12-19 21:37:45Z keeps).
 - `StaleEvidence.settle_rejoins_stale` and `settle_leaves_no_stale_done` read the done case with no on-main premise.
 -/
 
@@ -66,7 +67,7 @@ theorem rerun_on_main : RerunsOnMain rerunDone := by
     · rw [hr] at hr'; exact Bool.noConfusion hr'
 
 /-- The rerun takes only a done task: never one waiting for its attestation, as a task on main waits at its merge's
-gate before it moves on there (LEGION 15:49Z). -/
+gate before it moves on there (Go's gate, LEGION's ruling (B) of 2026-12-19 21:37:45Z). -/
 theorem rerunsDone_not_at_gate {s : State} {t : Task} (h : rerunsDone s t = true) :
     ¬ (t.state = TaskRunning ∧ t.wait = WaitAttestation) := by
   rintro ⟨hr, -⟩

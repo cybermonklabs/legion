@@ -812,11 +812,16 @@ theorem KeepsPN.finishRounds {a : Stepping} :
 theorem KeepsPN.finishAttested {a x : Stepping} (h : KeepsPN a x) : KeepsPN a (finishAttested x) :=
   KeepsPN.finishRounds h
 
+/-- The merge's gate: the finish, then the read of its task where that task is not on main
+(`SettleAttest.mergeAttested_reads`). -/
 theorem KeepsPN.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsPN a x) :
     KeepsPNP a (mergeAttested x ti) := by
-  show KeepsPNP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' kp_step
+  show KeepsPN a (Workflow.mergeAttested x ti).2
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  split
+  · exact KeepsPN.finishAttested h
+  · exact KeepsPN.queueAttestationRead (KeepsPN.finishAttested h)
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`). -/
 theorem KeepsPN.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Bool} (h : KeepsPN a x)

@@ -55,8 +55,8 @@ What moved between 1f57adef, where this module was first written, and 0d2156a2 (
   steps passed with its own pull request merged); `finishAttested` (`:117-172`) and `queueAttestationRead`
   (`:606-627`) read it in place of the plain record-done `inputsDone` (`:75-83`, now read by nothing on this path).
 - `attestation.go:381-425` `mergeAttested`: a task whose own pull request merged passes its gate once the other tasks
-  hold it no more, and asks no read of its head (the 15:49Z on-main gate, now in the engine); the other tasks are
-  judged by `inputDone`, not record-done.
+  hold it no more, and asks no read of its head (rule 7b of main's #9982 and Go's gate, which LEGION's ruling (B) of
+  2026-12-19 21:37:45Z keeps); the other tasks are judged by `inputDone`, not record-done.
 - `attestation.go:606-632` `queueAttestationRead` asks the read on `ReadStands` and no longer errs where the place has
   no run of the task's own (`ownRun`, `:629-632`).
 - Lines that only moved: `attesterCovered` `:30`, `taskAttested` `:47`, `joinedCurrent` `:85`, `ownHeadCovered` `:100`,
@@ -69,8 +69,9 @@ Where a decided rule changes the review path's Go, the handler follows the rule,
 `:1836-1838`, `attestation.go:183-185`, `engine_transition.go:89-91`) and the transition's children's and retro's holds
 (`no-obsolete-hold-for-go.md`); LEGION's decision of 2026-12-18 15:01Z deletes the stop of a task with no step to return
 to (that note's §8, `engine_transition.go:111`). A decided rule whose Go note changes only the core (the on-main gate of
-15:49Z, `main-gate-for-go.md`; #9982's cover and the on-main needs, `attest-coverage-for-go.md`; the revocable returns,
-`input-return-for-go.md`, `rule-2-for-go.md`) does not change the review path, which keeps the engine's own readings.
+2026-12-18 15:49Z, `main-gate-for-go.md`, which LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded with Go's gate;
+#9982's cover and the on-main needs, `attest-coverage-for-go.md`; the revocable returns, `input-return-for-go.md`,
+`rule-2-for-go.md`) does not change the review path, which keeps the engine's own readings.
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -295,9 +296,9 @@ def engineFinishAttested (st : Stepping) : Stepping :=
 
 /-- The engine's `mergeAttested` (`attestation.go:381-425`, rewritten at 0d2156a2): finish; a task whose own pull
 request merged as the issue's work asks no read of its head and passes once every other task holds it no more
-(`engineInputDone`), LEGION's decision of 2026-12-18 15:49Z now in the engine; any other task asks its read, waits on
-the same other tasks, and passes on its own cover. At 1f57adef every other task had to be record-done, with no pass on
-main, and the read of the merged task's head was asked too. -/
+(`engineInputDone`): rule 7b of main's #9982 and Go's gate, which LEGION's ruling (B) of 2026-12-19 21:37:45Z keeps;
+any other task asks its read, waits on the same other tasks, and passes on its own cover. At 1f57adef every other task
+had to be record-done, with no pass on main, and the read of the merged task's head was asked too. -/
 def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if !st.s.attests then
     return (true, st)

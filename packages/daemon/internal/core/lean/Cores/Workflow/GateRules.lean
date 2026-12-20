@@ -75,17 +75,17 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where `t`'s work is already on main (`onMain`), whatever the other
-tasks: R7's rule for work on main, no more work is asked of a merged task, so its step passes and it moves on to its
-merge (LEGION's decision of 2026-12-18 15:49Z, INFRA-3570, on ProgressProof's `mainGate`; before it, such a task also
-needed each other task done or standing as on main, LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at
-v104 and v105). Else it opens where each task of the issue but `t` is done or stands as on main (`inputDone`: its own
-pull request merged, LEGION's decision of 2026-12-16 22:42Z) and `t`'s attestation is complete: its own head is current,
-its needs are done, its join is current, every attester of `t` and of each input they co-read covered its inputs, and
-its join holds the head at which each input was attested by an attester that does not read `t`
-(`AttestationComplete`). -/
+/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
+(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s work is on main (`onMain`:
+`t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105) or
+`t`'s attestation is complete: its own head is current, its needs are done, its join is current, every attester of `t`
+and of each input they co-read covered its inputs, and its join holds the head at which each input was attested by an
+attester that does not read `t` (`AttestationComplete`). This is Go's gate (`attest.go` `mergeAttested` at
+cybermonklabs/legion#10082's head 73d2c816), as LEGION's ruling (B) of 2026-12-19 21:37:45Z keeps it; it superseded
+the exception of 2026-12-18 15:49Z (`onMain t ∨ ...`, ProgressProof's `mainGate`), whose kernel counterexample is
+`MainGate.old_on_main_false`. -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  onMain t = true ∨ (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ AttestationComplete s t
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -469,66 +469,66 @@ theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
         if onMain t then F else queueAttestationRead F F.s t) := by
   unfold mergeAttested
   simp only [Id.run_bind]
+  rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  cases hm : onMain t
-  · simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-    rw [others_loop]
-    by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-    · simp only [ha, ↓reduceIte, Id.run_pure]
-    · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-        simpa using ha
-      simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-  · simp only [↓reduceIte, Id.run_pure]
+  generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
+  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  · simp only [ha, ↓reduceIte, Id.run_pure]
+  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+      simpa using ha
+    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
 
 /-- The copy's gate reads `GateOpen`: `mergeAttested` lets the pass through exactly where the gate opens. -/
 theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by
   unfold mergeAttested GateOpensAt GateOpen
   simp only [Id.run_bind]
+  rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  cases hm : onMain t
-  · simp only [Bool.false_eq_true, ↓reduceIte, false_or, Id.run_bind]
-    rw [others_loop]
-    have hQt : (queueAttestationRead F F.s t).s.tasks = F.s.tasks := by
-      rcases queue_state F F.s t with h | h <;> rw [h]
-    by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-    · simp only [ha, ↓reduceIte, Id.run_pure]
-      obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
-      rw [hQt] at hu
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
+  have hGs := gateQueue_state F t
+  generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
+  have hQt : G.s.tasks = F.s.tasks := by
+    rcases hGs with h | h <;> rw [h]
+  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  · simp only [ha, ↓reduceIte, Id.run_pure]
+    obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
+    rw [hQt] at hu
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
+    constructor
+    · intro h; simp at h
+    · rintro ⟨hall, -⟩
+      rw [hall u hu hc.1] at hc
+      exact absurd hc.2 (by decide)
+  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+      simpa using ha
+    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
+      intro u hu hne
+      have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
+      exact this hne
+    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
+        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
+        (onMain t = true ∨ AttestationComplete q t)) := by
+      intro q
+      unfold AttestationComplete
+      simp only [Bool.or_eq_true, Bool.and_eq_true]
       constructor
-      · intro h; simp at h
-      · rintro ⟨hall, -⟩
-        rw [hall u hu hc.1] at hc
-        exact absurd hc.2 (by decide)
-    · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-        simpa using ha
-      simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-      have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
-        intro u hu hne
-        have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
-        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
-        exact this hne
-      have hconj : ∀ q : State, ((passedHeadCurrent q t && inputsDone q.tasks t &&
-          joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t) = true ↔
-          AttestationComplete q t) := by
-        intro q
-        unfold AttestationComplete
-        simp only [Bool.and_eq_true]
-        constructor
-        · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-          exact ⟨h2, h3, h4, h5, h6, h1⟩
-        · rintro ⟨h2, h3, h4, h5, h6, h1⟩
-          exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-      rw [hconj]
-      have hQ : AttestationComplete (queueAttestationRead F F.s t).s t ↔ AttestationComplete F.s t := by
-        rcases queue_state F F.s t with h | h
-        · rw [h]
-        · rw [h, complete_lastEffect]
-      rw [hQ]
-      exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
-  · simp only [↓reduceIte, Id.run_pure, true_or]
+      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
+      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+    rw [hconj]
+    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
+        (onMain t = true ∨ AttestationComplete F.s t) := by
+      rcases hGs with h | h
+      · rw [h]
+      · rw [h, complete_lastEffect]
+    rw [hQ]
+    exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 
 /-- info: 'Workflow.SettleAttest.growAttested_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms growAttested_lastEffect

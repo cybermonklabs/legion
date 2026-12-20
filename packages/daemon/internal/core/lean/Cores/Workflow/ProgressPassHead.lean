@@ -866,10 +866,14 @@ theorem Ph.finishRounds {st : Stepping} : ∀ {n : Nat}, Ph st → Ph (finishRou
 
 theorem Ph.finishAttested {st : Stepping} (h : Ph st) : Ph (finishAttested st) := Ph.finishRounds h
 
+/-- The merge's gate: the finish, then the read of its task where that task is not on main
+(`SettleAttest.mergeAttested_reads`). -/
 theorem Ph.mergeAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (mergeAttested st ti).2 := by
-  show PhP _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' ph_step
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  split
+  · exact Ph.finishAttested h
+  · exact Ph.queueAttestationRead (Ph.finishAttested h)
 
 theorem Ph.passAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (passAttested st ti).2 := by
   show PhP _

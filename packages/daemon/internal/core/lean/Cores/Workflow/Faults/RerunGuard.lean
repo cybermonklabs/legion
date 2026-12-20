@@ -20,9 +20,8 @@ Planted, each refuted with a control:
   (`refutes_outOfFlow`, `refutes_verifying`). Controls: the copy leaves both states as they were, and on
   `testerFinished` (in the workflow, nothing verifying) the unguarded rerun and the copy's agree.
 - `gateFirstPass`: the pass that reads the gate before the rerun (`settlePass`, then `rerunDone`). `GateNotOnRerun r`
-  (the gate a pass reads, on the stepping its loop holds at a merge off main after the pre-step `r`, never opens while
-  another task is one the pass's rerun takes; a task on main passes its gate whatever the others, `mainGate`) holds of
-  the copy, whose pre-step is the rerun (`order_rule`, from
+  (the gate a pass reads, on the stepping its loop holds at a merge after the pre-step `r`, never opens while another
+  task is one the pass's rerun takes) holds of the copy, whose pre-step is the rerun (`order_rule`, from
   `StaleEvidence.gate_shut_on_rerun`), and fails where no rerun precedes the gate read (`refutes_order`) at `gateOnDone`,
   P1 as DoneReaders states it: the merge `m` (first in the list, its test not attesting) waits at its gate with its join
   current; `a` implements and stands passed on main at `h1`; `a`'s tester `b` is done with a pass of `a` at `h0`, so the
@@ -122,14 +121,15 @@ def gateFirstRounds : Nat → Stepping → Stepping
 
 def gateFirstSettle (st : Stepping) : Stepping := gateFirstRounds (st.s.tasks.length + 1) st
 
-/-- (b) over the pre-step `r` a pass runs before its loop: the gate the loop reads at a merge `j` whose work is not on
-main (on the stepping it holds there, `settleAt`) never opens while another task `k` is one the rerun of the done
-attesters takes on the pass's input. A task on main passes its gate whatever the other tasks (LEGION 2026-12-18 15:49Z,
-`mainGate`). The copy's pre-step is `rerunDone`; a pass that reads the gate before the rerun has none (`id`). -/
+/-- (b) over the pre-step `r` a pass runs before its loop: the gate the loop reads at a merge `j` (on the stepping it
+holds there, `settleAt`) never opens while another task `k` is one the rerun of the done attesters takes on the pass's
+input. The copy's pre-step is `rerunDone`; a pass that reads the gate before the rerun has none (`id`). Under the
+exception of 2026-12-18 15:49Z, which LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded, a task on main passed its
+gate whatever the other tasks, and this statement read a merge off main alone. -/
 def GateNotOnRerun (r : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j k, j < st.s.tasks.length → k < st.s.tasks.length → j ≠ k →
-      rerunsDone st.s (st.s.tasks.getD k default) = true → onMain (st.s.tasks.getD j default) = false →
+      rerunsDone st.s (st.s.tasks.getD k default) = true →
       ¬ GateOpensAt (settleAt (r st) j) j
 
 /-- The copy keeps it. -/
@@ -191,7 +191,7 @@ theorem controls_order :
 theorem refutes_order : ¬ GateNotOnRerun id := by
   intro h
   obtain ⟨hN, ha, hl, hr, hopen, -⟩ := facts_order
-  exact h (at300 gateOnDone) hN ha hl 0 2 (by decide) (by decide) (by decide) hr (by decide +kernel) hopen
+  exact h (at300 gateOnDone) hN ha hl 0 2 (by decide) (by decide) (by decide) hr hopen
 
 /-- info: 'Workflow.Faults.RerunGuard.guard_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms guard_rule

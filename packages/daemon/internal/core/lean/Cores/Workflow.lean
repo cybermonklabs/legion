@@ -96,7 +96,6 @@ import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Faults.MergedGateUnloaded
 import Cores.Workflow.MainGateRules
 import Cores.Workflow.Witnesses.MainGateRoute
-import Cores.Workflow.Faults.MainGateStalls
 import Cores.Workflow.Witnesses.RerunUnmerged
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules

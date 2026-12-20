@@ -1034,10 +1034,15 @@ theorem KeepsPQ.finishRounds : ∀ {n : Nat} {x : Stepping}, KeepsPQ a x ex →
 theorem KeepsPQ.finishAttested (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.finishAttested x) ex :=
   KeepsPQ.finishRounds h
 
+/-- The merge's gate: the finish, then the read of its task where that task is not on main
+(`SettleAttest.mergeAttested_reads`). -/
 theorem KeepsPQ.mergeAttested {ti : Nat} (h : KeepsPQ a x ex) : KeepsPQP a ex (mergeAttested x ti) := by
-  show KeepsPQP a ex _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' kq_step
+  show KeepsPQ a (Workflow.mergeAttested x ti).2 ex
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  split
+  · exact KeepsPQ.finishAttested h
+  · exact KeepsPQ.queueAttestationRead (KeepsPQ.finishAttested h)
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`). -/
 theorem KeepsPQ.passGate {j : Nat} {ls : Bool} {t : Task} {ch : Bool} (h : KeepsPQ a x ex)

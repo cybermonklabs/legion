@@ -22,11 +22,10 @@ settle is the third pass's input, within one more than the three tasks.
 **A named limit of (b).** (b) holds per pass (`StaleEvidence.gate_shut_on_rerun`), not per settle: LEGION decided at
 2026-12-18 16:28Z to keep it so. `gate_before_later_rerun` is the witness: with `a` and `c` on main by their own pull
 requests, a merge `m` that reads `k` waits at its gate; pass 1 opens the gate and moves `m` on before pass 2's rerun
-takes `k`. The limit sends no work back where `m`'s gate opens with every other task done or on main, as here: every
-input with stale evidence stands on main and is not revocable (`StaleInputOnMain.stale_input_on_main`,
-`stale_input_not_revocable`), and the issue cannot close while `k`'s rerun runs (the engine's standing, cited in
-`StaleInputOnMain`). A gate of a task on main opens whatever the other tasks (LEGION 2026-12-18 15:49Z, `mainGate`),
-and (b) reads the gate of a task off main.
+takes `k`. The limit sends no work back, since `m`'s gate opens only with every other task done or on main (Go's gate,
+which LEGION's ruling (B) of 2026-12-19 21:37:45Z keeps): every input with stale evidence stands on main and is not
+revocable (`StaleInputOnMain.stale_input_on_main`, `stale_input_not_revocable`), and the issue cannot close while
+`k`'s rerun runs (the engine's standing, cited in `StaleInputOnMain`).
 -/
 
 namespace Workflow.Faults.RerunLater

@@ -4,19 +4,18 @@ import Cores.Workflow.DoneOnly
 /-!
 # At an open gate, a stale input stands on main (INFRA-6532, #10082)
 
-LEGION decided at 2026-12-18 16:28Z to keep (b) per pass: the gate of a task off main a pass reads never opens while that
-pass's rerun takes a tester (`StaleEvidence.gate_shut_on_rerun`). Within one settle the gate can still open on a done
-tester a later pass reruns (`Faults/RerunLater.gate_before_later_rerun`), a named limit. This module shows that limit
-cannot send work back where every other task is done or stands on main:
+LEGION decided at 2026-12-18 16:28Z to keep (b) per pass: the gate a pass reads never opens while that pass's rerun takes
+a tester (`StaleEvidence.gate_shut_on_rerun`). Within one settle the gate can still open on a done tester a later pass
+reruns (`Faults/RerunLater.gate_before_later_rerun`), a named limit. This module shows that limit cannot send work back:
 
-- `stale_input_on_main`: where the merge `m`'s gate is open (`GateOpen`) and every other task is done or stands on main,
-  every input an attester reads and holds stale evidence for stands on main (`standsOnMain`), or is `m` itself on main:
-  a done input off main has a current pass from each attester that reads it (`DoneCovered`). So no such input is
-  revocable (`stale_input_not_revocable`): a failure the rerun tester reports for it sends no work back. R7 refuses a
-  failure whose named tasks are all on main (`FAILED_INPUTS_ON_MAIN`), and the return skips an input that is not
-  revocable (`returnInputs`, `Step.lean:344`). The gate of a task on main opens whatever the other tasks (LEGION
-  2026-12-18 15:49Z, `mainGate`), so where `m` is on main and another task is not done, an input with stale evidence
-  can be off main and revocable: the other tasks are a hypothesis of both.
+- `stale_input_on_main`: where the merge `m`'s gate is open (`GateOpen`: every other task is done or stands on main, Go's
+  gate, which LEGION's ruling (B) of 2026-12-19 21:37:45Z keeps), every input an attester reads and holds stale evidence
+  for stands on main (`standsOnMain`), or is `m` itself on main: a done input off main has a current pass from each
+  attester that reads it (`DoneCovered`). So no such input is revocable (`stale_input_not_revocable`): a failure the
+  rerun tester reports for it sends no work back. R7 refuses a failure whose named tasks are all on main
+  (`FAILED_INPUTS_ON_MAIN`), and the return skips an input that is not revocable (`returnInputs`, `Step.lean:344`).
+  Under the exception of 2026-12-18 15:49Z, which ruling (B) superseded, the gate of a task on main opened whatever the
+  other tasks, so both statements took the other tasks as a hypothesis; the open gate gives it now.
 - The copy keeps `DoneCovered`: the finish makes done only a task whose attestation is complete
   (`finishAttested_doneCovered`), and a rejoin, so the rerun of the done attesters, makes no task done
   (`rerunDone_doneCovered`). A done the engine writes (a left task the loader reads as done,
@@ -102,14 +101,11 @@ theorem eq_of_id_eq {l : List Task} (hN : (l.map (·.id)).Nodup) {a b : Task} (h
     · exact (hx (by rw [← h]; exact List.mem_map.mpr ⟨a, ha', rfl⟩)).elim
     · exact ih hxs ha' hb'
 
-/-- **At an open gate, a stale input stands on main.** Where the merge `m`'s gate is open on `s` with every other task
-done or standing on main, and `s` meets `DoneCovered`, each input an attester `X` reads at an attesting place and holds
-stale evidence for stands on main, or is `m`, on main. The gate of a task on main opens whatever the other tasks
-(LEGION's decision of 2026-12-18 15:49Z, `mainGate`), so the other tasks are a hypothesis here: with them, the two
-are the gate as it read before that decision. -/
+/-- **At an open gate, a stale input stands on main.** Where the merge `m`'s gate is open on `s` (every other task done
+or standing on main, Go's gate) and `s` meets `DoneCovered`, each input an attester `X` reads at an attesting place and
+holds stale evidence for stands on main, or is `m`, on main. -/
 theorem stale_input_on_main {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hDC : DoneCovered s) {m X : Task}
-    (hm : m ∈ s.tasks) (hX : X ∈ s.tasks) (hgate : GateOpen s m)
-    (hall : ∀ u ∈ s.tasks, u.id ≠ m.id → inputDone u = true) {k : Nat} (hk : k < X.line.length)
+    (hm : m ∈ s.tasks) (hX : X ∈ s.tasks) (hgate : GateOpen s m) {k : Nat} (hk : k < X.line.length)
     (hp : isStepPlace X (Int64.ofNat (k + 1)) = true) {id : String}
     (hin : id ∈ attestedInputs s X (Int64.ofNat (k + 1))) (hfound : (taskOf s.tasks id).2 = true)
     (hst : StaleRow s X (Int64.ofNat (k + 1)) id) :
@@ -119,13 +115,13 @@ theorem stale_input_on_main {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hDC 
   · -- the input is `m`: its gate opens on its work on main, or its attestation is complete, which covers `X`
     have hxm : (taskOf s.tasks id).1 = m := eq_of_id_eq hN hmem.1 hm hid
     have hidm : id = m.id := hmem.2.symm.trans hid
-    rcases hgate with ho | ⟨-, hc⟩
+    rcases hgate.2 with ho | hc
     · exact Or.inr ⟨hxm, ho⟩
     · exfalso
       subst hidm
       exact not_stale_of_covered (covered_of_taskAttested hc.2.2.1 hX hin) hk hp hin hst
   · -- another task: done or standing on main
-    have hdone := hall _ hmem.1 hid
+    have hdone := hgate.1 _ hmem.1 hid
     unfold inputDone at hdone
     rcases Bool.or_eq_true_iff.mp hdone with hd | hs
     · cases hmn : onMain (taskOf s.tasks id).1
@@ -138,13 +134,12 @@ theorem stale_input_on_main {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hDC 
 
 /-- **Its recheck sends no work back.** The same input is not revocable: its work is on main. -/
 theorem stale_input_not_revocable {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hDC : DoneCovered s) {m X : Task}
-    (hm : m ∈ s.tasks) (hX : X ∈ s.tasks) (hgate : GateOpen s m)
-    (hall : ∀ u ∈ s.tasks, u.id ≠ m.id → inputDone u = true) {k : Nat} (hk : k < X.line.length)
+    (hm : m ∈ s.tasks) (hX : X ∈ s.tasks) (hgate : GateOpen s m) {k : Nat} (hk : k < X.line.length)
     (hp : isStepPlace X (Int64.ofNat (k + 1)) = true) {id : String}
     (hin : id ∈ attestedInputs s X (Int64.ofNat (k + 1))) (hfound : (taskOf s.tasks id).2 = true)
     (hst : StaleRow s X (Int64.ofNat (k + 1)) id) : revocable (taskOf s.tasks id).1 = false := by
   have hon : onMain (taskOf s.tasks id).1 = true := by
-    rcases stale_input_on_main hN hDC hm hX hgate hall hk hp hin hfound hst with h | ⟨h, ho⟩
+    rcases stale_input_on_main hN hDC hm hX hgate hk hp hin hfound hst with h | ⟨h, ho⟩
     · unfold standsOnMain at h
       exact ((Bool.and_eq_true _ _).mp h).2
     · rw [h]; exact ho

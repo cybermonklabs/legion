@@ -1,7 +1,7 @@
 import Cores.Workflow.MainGateRules
 
 /-!
-# The `mainGate` route on the copy with the gate rule (INFRA-6532, LEGION 2026-12-18 15:49Z)
+# The `mainGate` route on the copy with Go's gate (INFRA-6532, LEGION's ruling (B) of 2026-12-19 21:37:45Z)
 
 ProgressProof's route to `mainGate` (`scratch/ClosePort/reach/MainGate.lean` in `infra-6532-progress`, kernel-checked
 there on the copy at `ce14c883`), its fixture and its five facts copied here and run on this copy's `step`, each fact
@@ -13,22 +13,22 @@ its acts and then its close (`Settle`, then `AgentAvailable` of the issue's gene
 * Fact 1: `m`'s reviewer approves at `hm`, a pass of `t` at `h0`; `m` waits for attestation (`t` is not done).
 * Fact 2: the carried re-admission (generation 4, no runs); the close returns `t`, unreadable, to its implementation.
 * Fact 3: a person merges `m`'s own pull request #12 to main: `m` is on main.
-* Fact 4: `t`'s run starts, its start is delivered, its implementer passes it at `h1`. At `ce14c883` the rule acted
-  here: the report's own settle of the attestations reached `m`, on main, waiting at its review with its work standing;
-  no rejoin took it (`!onMain`), its review step passed and its gate opened on main (`mergeAttested`), so it moved on to
-  its merge. On this copy the report is refused (`fact4_takes_merge`, the issue's pull request merged), and since
-  LEGION's decision of 2026-12-19 02:28:59Z the waiting rejoin takes `m` on main too: where the report is taken
-  (`fact4_control`), `m`, its join holding `t` at `h0`, is rejoined and its review runs again.
+* Fact 4: `t`'s run starts, its start is delivered, its implementer passes it at `h1`. At `ce14c883` the exception of
+  2026-12-18 15:49Z acted here: the report's own settle of the attestations reached `m`, on main, waiting at its review
+  with its work standing; no rejoin took it (`!onMain`), its review step passed and its gate opened on main whatever
+  `t` (`mergeAttested`), so it moved on to its merge. LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded that
+  exception with Go's gate (`t` not done keeps `m`'s gate shut). On this copy the report is refused
+  (`fact4_takes_merge`, the issue's pull request merged), and since LEGION's decision of 2026-12-19 02:28:59Z the
+  waiting rejoin takes `m` on main too: where the report is taken (`fact4_control`), `m`, its join holding `t` at `h0`,
+  is rejoined and its review runs again.
 * Fact 5: the read of `t`'s head answers `h1`.
 
-`route_ends_merged`: the route ends with `m` merged (verifying, the merge taken at fact 4), `t` passed at `h1` with its
-own head read and not done (its finish still needs `m`'s pass at `h1`, which nothing asks of a merged task), and the
-close a fixpoint of the workflow core. `t`'s passed head `h1` is on no merged head: `m`'s merged head `hm` joined `t` at
-`h0` (`unmergedHeads`, the copy's reading of the close's new fact by its loader contract). By the mapping in
-`main-gate-for-go.md`, these are the close facts `Close.Unmerged.mainGateFacts` (`infra-6532/close-unmerged-head`),
-whose judge refuses the close and starts the next change carrying `t@h1` (`Close.Unmerged.main_gate_change`).
-`go_table` is `TestMainGateTable` on this copy: in each of its three cases `m`, its join holding `t` at `h0`, is
-rejoined (02:28:59Z); `old_go_table_false` shows the table before it false.
+`route_ends_merged`: the route ends with `m`, on main, waiting for attestation at its review, its join holding `t` at
+`h0`; `t` runs at its implementation, passed at `h0`; the close is a fixpoint of the workflow core and its fact is
+empty. `route_next_moves` says what can move there. `go_table` is `TestMainGateTable` on this copy: in each of its three
+cases `m`, its join holding `t` at `h0`, is rejoined (02:28:59Z); `old_go_table_false` shows the table before it false.
+`passed_off_main_holds` and `exception_opens` (t-g1-mg) read Go's gate and the superseded exception on one state, and
+`no_spare_false` shows `MainGate.pass_moves_on_main` false without the waiting rejoin's spare, every other task done.
 -/
 
 namespace Workflow.Witnesses.MainGateRoute
@@ -296,6 +296,67 @@ theorem old_go_table_false :
         TaskVerifying := by decide +kernel
     exact hv h.1
 
+/-! ## Go's gate and the superseded exception (t-g1-mg, `infra-6532/g1-mg` 765abbb5) -/
+
+/-- The exception of 2026-12-18 15:49Z, which LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded: after the
+finish, a task on main passes its gate whatever the other tasks. -/
+def exceptionGate (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let finished := finishAttested st
+  if onMain (finished.s.tasks.getD ti default) then (true, finished) else mergeAttested st ti
+
+def passedOffMain : Task :=
+  { (default : Task) with id := "a", state := TaskPassed }
+
+def merged : Task :=
+  { (default : Task) with id := "m", state := TaskRunning, pullState := PullRequestMerged }
+
+def gateState : Stepping :=
+  { s := { (default : State) with tasks := [passedOffMain, merged] }, effects := [], «at» := 0 }
+
+/-- A passed off-main task holds the gate even when the merge task is on main (Go's gate). -/
+theorem passed_off_main_holds : (mergeAttested gateState 1).1 = false := by
+  decide +kernel
+
+/-- The superseded exception opens the gate for the same state. -/
+theorem exception_opens : (exceptionGate gateState 1).1 = true := by
+  decide +kernel
+
+/-! ## The waiting rejoin's spare is needed, every other task done -/
+
+/-- `MainGate.pass_moves_on_main` without the waiting rejoin's spare (`MainGate.RejoinSpares`). -/
+def NoSpareMoves : Prop :=
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
+      onMain (st.s.tasks.getD j default) = true → SettleAttest.WaitsSettled st.s (st.s.tasks.getD j default) →
+      (∀ u ∈ (SettleAttest.settleAt st j).s.tasks, u.id ≠ (st.s.tasks.getD j default).id → inputDone u = true) →
+      SettleAttest.EndsStep st.s (st.s.tasks.getD j default) m
+
+/-- `TestMainGateTable`'s `input_done_moves` case at a `Settle` at 600: `t` done at `h1`; `m` on main waits at its
+review where its work stands, its join holding `t` at `h0`. -/
+def doneStep : Stepping := { s := tableAt (tableT TaskDone) PullRequestMerged, effects := [], «at» := 600 }
+
+/-- **Without the spare the statement is false**, every other task done: at `doneStep` `m`'s join holds `t` at `h0`,
+so the waiting rejoin takes it (LEGION 2026-12-19 02:28:59Z) and one pass ends no step of it (`go_table`). This is the
+counterexample `Faults/MainGateStalls.lean`'s `old_moves_false` gave at `stuck`, where `t`, passed off main, also kept
+`m`'s gate shut. -/
+theorem no_spare_false : ¬ NoSpareMoves := by
+  intro h
+  have hf : (doneStep.s.tasks.map (·.id)).Nodup ∧ doneStep.s.attests = true ∧ doneStep.s.lingers = false ∧
+      onMain (doneStep.s.tasks.getD 1 default) = true ∧
+      SettleAttest.WaitsSettled doneStep.s (doneStep.s.tasks.getD 1 default) ∧
+      (∀ u ∈ (SettleAttest.settleAt doneStep 1).s.tasks, u.id ≠ (doneStep.s.tasks.getD 1 default).id →
+        inputDone u = true) := by
+    unfold SettleAttest.WaitsSettled SettleAttest.JoinReady
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  obtain ⟨hN, ha, hl, hm, hws, ho⟩ := hf
+  obtain ⟨m, hm', hall⟩ := h doneStep hN ha hl
+  obtain ⟨f, hf, hk', ht, -⟩ := hall 1 (by decide) hm hws ho
+  have he : (settlePass doneStep).effects = m := by rw [hm']; rfl
+  have hno : (settlePass doneStep).effects.any
+      (fun e => e.kind == EffectEndStep && e.step.task == "m") = false := by decide +kernel
+  rw [he, List.any_eq_false] at hno
+  exact hno f hf (by rw [hk', ht]; decide +kernel)
+
 /-- info: 'Workflow.Witnesses.MainGateRoute.route_to_fact4' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_to_fact4
 /-- info: 'Workflow.Witnesses.MainGateRoute.fact4_takes_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -312,5 +373,11 @@ theorem old_go_table_false :
 info: 'Workflow.Witnesses.MainGateRoute.old_go_table_false' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms old_go_table_false
+/-- info: 'Workflow.Witnesses.MainGateRoute.passed_off_main_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_off_main_holds
+/-- info: 'Workflow.Witnesses.MainGateRoute.exception_opens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms exception_opens
+/-- info: 'Workflow.Witnesses.MainGateRoute.no_spare_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms no_spare_false
 
 end Workflow.Witnesses.MainGateRoute

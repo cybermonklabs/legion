@@ -563,8 +563,8 @@ def rerunMerge : Task := { gateMerge "h1" with wait := WaitJoin, pass := 1, join
 /-- **The control of the stale-evidence rerun (LEGION 2026-12-18 07:39Z).** In `gateDeadlock` neither task has a next
 move (`gate_no_moves`). Its close rejoins `m`, which implements nothing and is not on main, because its own evidence for
 `t` attests `t` at `h0`, not at `t`'s passed head `h1` (`StaleEvidence.settle_rejoins_stale`): `m` waits for its join
-(M5), and `t` waits for its attester `m` (M6). The same deadlock with `m` on main, which the rerun skips, stays
-(`ProgressCloseCx3.cx_mainGate`). -/
+(M5), and `t` waits for its attester `m` (M6). The same deadlock with `m` on main moves too: the settle rejoins `m` on
+main (LEGION 2026-12-19 02:28:59Z, `ProgressCloseCx3.mainGate_control`). -/
 theorem gate_rerun_control :
     Inv gateDeadlock ∧ (closeFact step gateDeadlock 300 [] []).tasks = [gateInput, rerunMerge] ∧
       ∀ reaches, Progressing reaches (closeFact step gateDeadlock 300 [] []) := by

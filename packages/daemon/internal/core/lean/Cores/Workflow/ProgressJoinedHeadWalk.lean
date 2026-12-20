@@ -1316,11 +1316,16 @@ theorem KeepsJH.finishRounds {a : Stepping} :
 theorem KeepsJH.finishAttested {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (finishAttested x) :=
   KeepsJH.finishRounds h
 
+/-- The merge's gate: the finish, then the read of its task where that task is not on main
+(`SettleAttest.mergeAttested_reads`). -/
 theorem KeepsJH.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsJH a x) :
     KeepsJHP a (mergeAttested x ti) := by
-  show KeepsJHP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' kj_step
+  show KeepsJH a (Workflow.mergeAttested x ti).2
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  split
+  · exact KeepsJH.finishAttested h
+  · exact KeepsJH.queueAttestationRead (KeepsJH.finishAttested h)
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): of a task whose joined head the
 reference held, as it moves the task out of its wait. -/

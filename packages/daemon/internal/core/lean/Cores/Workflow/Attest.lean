@@ -963,27 +963,25 @@ def doneState (s : State) (t : Task) : TaskState :=
 /-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
 so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
-the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. A task whose work is already on main (`onMain`) passes its gate whatever the other
-tasks: R7's rule for work on main, no more work is asked of a merged task, so its step passes and it moves on to its
-merge, the merge already made (LEGION's decision of 2026-12-18 15:49Z, INFRA-3570, on ProgressProof's `mainGate`:
-before it, such a task waited at its gate for another task not done, whose finish waited for that task's attestation,
-which only its attesting step run again could write, and a task on main is never rejoined). No read of such a task is
-asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). Where it is not on
-main, the gate opens where each other task is done or stands as on main and the task's own attestation is complete
-(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
+the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here. The gate is Go's
+(`core/workflow/attest.go` `mergeAttested` at cybermonklabs/legion#10082's head 73d2c816), as LEGION's ruling (B) of
+2026-12-19 21:37:45Z keeps it: where each other task is done or stands as on main (`inputDone`), the gate opens on the
+task's own coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the
+read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to
+verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). Ruling (B)
+superseded the exception of 2026-12-18 15:49Z (ProgressProof's `mainGate`), under which a task on main passed its gate
+whatever the other tasks. No read of a task on main is asked at its gate: no read of its head can send merged work back
+(main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through
+`onMain`; rule 7b). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
-  if onMain t then
-    return (true, st)
-  st := queueAttestationRead st st.s t
+  st := if onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t), st)
+  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a

@@ -855,11 +855,14 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
     · exact hu hm.1.2.2.2.2
     · exact hm.2.1 ⟨h.1, hr⟩
 
-/-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone. -/
+/-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone, which the gate
+asks only of a task not on main (Go's gate, LEGION's ruling (B) of 2026-12-19 21:37:45Z: a task on main can be held,
+and no read of it is asked, rule 7b). -/
 theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
     (hQ : Claim x k c) (hc : c = settleAt x k) (hs : SettleStep x k c c') :
     Claim x (k + 1) c' ∧
-      (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) → c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) := by
+      (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) → onMain (x.s.tasks.getD k default) = false →
+        c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) := by
   obtain ⟨hlen, htasks, hF, hK⟩ := hQ
   have hck : c.s.tasks.getD k default = (finishAttested x).s.tasks.getD k default := by
     rw [htasks k hk, if_neg (Nat.lt_irrefl k)]
@@ -891,7 +894,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
         · unfold isDone; rw [hr.2.1.1]; decide
       refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
-        hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
+        hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h _ => absurd h hnm⟩
       by_cases hjk : j = k
       · subst hjk
         have h1 : (rejoinedFrom c j).s.tasks.getD j default = Rejoined (c.s.tasks.getD j default) := by
@@ -907,36 +910,39 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         · simp only [hlt, ↓reduceIte, show ¬ j < k + 1 by omega]
     · have hc' : c' = c := (hs.1 hr).2 (by simpa using hok)
       subst hc'
-      exact ⟨⟨hlen, same c' rfl (fun h => hok h.2), hF, hK⟩, fun h => absurd h hnm⟩
+      exact ⟨⟨hlen, same c' rfl (fun h => hok h.2), hF, hK⟩, fun h _ => absurd h hnm⟩
   · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
     · obtain ⟨hg, hno⟩ := hm.1 k hk hmv
       have hheld := ((hs.2.1 hmv).2 hg (by rw [hc]; exact hno)).2.2.2
       have hT : c.s.tasks.getD k default = x.s.tasks.getD k default := by rw [hck, moves_finish hmv]
-      have hq : c' = queueAttestationRead c c.s (x.s.tasks.getD k default) := by
-        rw [hheld]
+      have hgr : gateRead c k = if onMain (x.s.tasks.getD k default) then c
+          else queueAttestationRead c c.s (x.s.tasks.getD k default) := by
         unfold gateRead
         dsimp only
         rw [rounds_finished hF, hT]
-        have hon : onMain (x.s.tasks.getD k default) = false := by
-          cases hmn : onMain (x.s.tasks.getD k default)
-          · rfl
-          · exfalso
-            apply hno
-            unfold GateOpensAt
-            rw [← hc, finish_finished hF, hT]
-            exact Or.inl hmn
-        simp only [hon, Bool.false_eq_true, ↓reduceIte]
+      cases hon : onMain (x.s.tasks.getD k default)
+      · have hq : c' = queueAttestationRead c c.s (x.s.tasks.getD k default) := by
+          rw [hheld, hgr, hon]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          have h3 := told3_queue c c.s (x.s.tasks.getD k default)
+          apply waitAttestation_waiting
+          rw [h3.tasks, hT]
+          exact hmv.1.2.1
         have h3 := told3_queue c c.s (x.s.tasks.getD k default)
-        apply waitAttestation_waiting
-        rw [h3.tasks, hT]
-        exact hmv.1.2.1
-      have h3 := told3_queue c c.s (x.s.tasks.getD k default)
-      rw [← hq] at h3
-      exact ⟨⟨by rw [h3.tasks, hlen], same c' h3.tasks (fun h => hr h.1), finished_told3 hF h3,
-        hK.trans (Keeps.told3 h3)⟩, fun _ => hq⟩
+        rw [← hq] at h3
+        exact ⟨⟨by rw [h3.tasks, hlen], same c' h3.tasks (fun h => hr h.1), finished_told3 hF h3,
+          hK.trans (Keeps.told3 h3)⟩, fun _ _ => hq⟩
+      · have hq : c' = c := by
+          rw [hheld, hgr, hon]
+          simp only [↓reduceIte]
+          apply waitAttestation_waiting
+          rw [hT]
+          exact hmv.1.2.1
+        subst hq
+        exact ⟨⟨hlen, same c' rfl (fun h => hr h.1), hF, hK⟩, fun _ h => absurd h (by decide)⟩
     · have hc' : c' = c := hs.2.2.2 hr hmv (hm.2 k hk)
       subst hc'
-      exact ⟨⟨hlen, same c' rfl (fun h => hr h.1), hF, hK⟩, fun h => absurd h hmv⟩
+      exact ⟨⟨hlen, same c' rfl (fun h => hr h.1), hF, hK⟩, fun h _ => absurd h hmv⟩
 
 theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by
   rw [settleAt_zero]
@@ -1176,22 +1182,23 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
       exact hno (gateOpen_rej (keeps_rej hck hQy) _ ho)
     have hwait : (y.s.tasks.getD k default).wait = WaitAttestation := by rw [hU]; exact hmx.1.2.1
     have hy0 : waitAttestation y k = y := waitAttestation_waiting y k hwait
-    have hq := (claim_step hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx
-    have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
-      have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
-      rw [← hq] at h1
-      refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
-        (fun hd h => by
-          rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
-      rw [hY]
-      exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
     have hgate : gateRead y k = y := by
       unfold gateRead
       dsimp only
       rw [rounds_finished hyF, hU]
       split
       · rfl
-      · exact queue_noop hasked
+      · rename_i hon
+        have hq := (claim_step hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx (by simpa using hon)
+        have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
+          have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
+          rw [← hq] at h1
+          refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
+            (fun hd h => by
+              rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
+          rw [hY]
+          exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
+        exact queue_noop hasked
     show MovedStep y k y y
     unfold MovedStep
     dsimp only

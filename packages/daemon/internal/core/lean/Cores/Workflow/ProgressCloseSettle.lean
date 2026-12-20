@@ -1325,9 +1325,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hRS (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
-      exact hshut (Or.inr ⟨hAllZ, hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,
-        hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩)⟩)
-    · exact hshut (Or.inl hOn)
+      exact hshut ⟨hAllZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,
+        hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩)⟩⟩
+    · exact hshut ⟨hAllZ, Or.inl hOn⟩
 
 /-- info: 'Workflow.Progress.Close.attestSettled_of_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attestSettled_of_rel

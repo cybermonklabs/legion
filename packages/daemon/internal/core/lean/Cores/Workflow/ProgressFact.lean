@@ -17,8 +17,8 @@ The start state keeps `KeptAll` (`ProgressKeptAll.lean`) and each fact meets `Fa
 (`excluded_of_stated`): the guarantee states only `Close.StatedExcluded`, and the close (`close_progress`) reads the
 result's `Kept` and all of `Close.Excluded`. The copy's settle fixpoint (LEGION 2026-12-18 01:41Z), its stale-evidence
 rerun (07:39Z), the decisions of 08:34Z on #10082, the rerun of the done attesters (15:08Z), the merge's gate on main
-(15:49Z), the reach rules (19:40Z, 20:55Z) and the waiting rejoin on main (2026-12-19 02:28:59Z) removed or narrowed the
-rest (`ProgressClose.lean`).
+(15:49Z, which LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded with Go's gate), the reach rules (19:40Z, 20:55Z)
+and the waiting rejoin on main (2026-12-19 02:28:59Z) removed or narrowed the rest (`ProgressClose.lean`).
 -/
 
 namespace Workflow

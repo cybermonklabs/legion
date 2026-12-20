@@ -3,9 +3,11 @@ import Cores.Workflow.Witnesses.MainGateRoute
 /-!
 # A rerun after an on-main merge returns an input: the copy now refuses its new head (INFRA-6532, SE-LIM's second shape)
 
-LEGION's `mainGate` rule (2026-12-18 15:49Z, INFRA-3570) has two halves. The copy's gate lets a task on main through
-whatever the other tasks (`MainGate.mergeAttested_on_main`); the close is never made over a task's passed head that no
-merged head holds, and the next change carries that head (`Close.Unmerged` on `infra-6532/close-unmerged-head`). This
+LEGION's `mainGate` rule (2026-12-18 15:49Z, INFRA-3570) had two halves. The copy's gate let a task on main through
+whatever the other tasks; LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded that half with Go's gate as it is
+(`MainGate.mergeAttested_on_main`: on main the gate opens where every other task is done or stands as on main). The
+close is never made over a task's passed head that no merged head holds, and the next change carries that head
+(`Close.Unmerged` on `infra-6532/close-unmerged-head`). This
 module was written (b72451e3, 2026-12-18 19:35Z) as the workflow half of the second shape: a settle's rerun of an
 attester, after a person merged the merge task's own pull request, fails an input, which is returned and passes at a new
 head that the merged head does not hold. The facts run on the copy's own `step` as `Witnesses/MainGateRoute.lean` runs
@@ -49,11 +51,13 @@ for attestation at its review (`a` is not done: `b`'s cover of `a` is at `a0`); 
   merge; the close's fact is `b`'s new head, which `m`'s next join takes. `control_rerun_passes_old_false`: the old
   control (`m` takes its merge at fact 3) is not the copy's. `control_no_merge`: the same six facts with #12 open: after
   fact 6 `m` is rejoined and takes no merge, so its next join takes `a` at `a2`.
-- `unmerged_after_second_pull_route`: a route the copy allows to an unmerged head after the on-main merge. With `b`
-  passed (not done) and stale, fact 1's close rejoins `b` and moves `m` to verifying in one pass; `b`'s rerun fails `a`;
-  a second own pull request #13 of `a` opens at `a2`, so `a`'s completion there passes; the close's fact is `a@a2`,
-  `b@hb3`. It needs that second own pull request, which the copy's `pullRequestEvent` takes; whether Go opens one there
-  is a Go question.
+- `unmerged_after_second_pull_route` (restated to ruling (B)): a route the copy allows to an unmerged head after the
+  on-main merge. With `b` passed (not done) and stale, fact 1's close rejoins `b`, which keeps `m`'s gate shut, so `m`
+  never verifies on the route; `b`'s rerun fails `a`; a second own pull request #13 of `a` opens at `a2`, so `a`'s
+  completion there passes; fact 6's close rejoins `m` (its join stale), and the close's fact is `a@a2`, `b@hb3`.
+  `unmerged_after_second_pull_route_old_false`: the statement under the exception (`m` verifying from fact 1's close)
+  is not the copy's. The route needs that second own pull request, which the copy's `pullRequestEvent` takes; whether
+  Go opens one there is a Go question.
 
 `r0` is a state, not the end of a route: any settle reruns its stale tester, merge or not (`control_no_merge`'s first
 close rejoins `b` as fact 1's does). The route puts the person's merge before that settle, which is the shape.
@@ -368,26 +372,42 @@ def q5 : State := fact5 q4
 def qpass6 : State × List Effect := fact6 q5
 def q6 : State := closeFact qpass6.1 540
 
-/-- **A route to an unmerged head after an on-main merge** (a finding of the copy, 2026-12-19). From `r0` with `b`
-passed (not done) and its evidence stale: fact 1's close rejoins `b` (the stale-evidence rejoin of a passed attester,
-`Step.lean:505-508`, which the rerun's guard (a) does not bound) and, in the same pass, moves `m`, on main, through the
-gate to verifying, its merge taken. Facts 2-3: `b`'s rerun fails `a`, which returns to its implementation while `m`
-verifies. A new own pull request #13 of `a` opens at `a2` (the copy's `pullRequestEvent` puts it in place of the
-issue's merged pull request, `Step.lean:631-635`). `a`'s completion at `a2` is no longer refused (#13 is open) and
-passes `a` at `a2`; facts 5-6 pass `b` at `hb3`. The close is a fixpoint of the workflow core with `m` verifying at
-`hm`, its join as fact 1 found it, and the close's fact `a@a2`, `b@hb3`: the shape `Close.Unmerged` is for. The route
-needs a second own pull request after the issue's merged one: the copy's `pullRequestEvent` takes any own event;
-whether Go opens one there is a Go question. -/
+/-- **The second-pull route under Go's gate** (restated to LEGION's ruling (B) of 2026-12-19 21:37:45Z; t-g1-mg's
+`second_pull_route` on `infra-6532/g1-mg` 765abbb5). From `r0` with `b` passed (not done) and its evidence stale: fact
+1's close rejoins `b` (the stale-evidence rejoin of a passed attester, `Step.lean:505-508`, which the rerun's guard (a)
+does not bound), and `b`, running, keeps the gate of `m`, on main, shut: `m` waits for attestation at its review and no
+fact of the route moves it to verifying. Facts 2-3: `b`'s rerun fails `a`, which returns to its implementation. A new
+own pull request #13 of `a` opens at `a2` (the copy's `pullRequestEvent` puts it in place of the issue's merged pull
+request, `Step.lean:631-635`); `a`'s completion at `a2` is no longer refused and passes `a` at `a2`; facts 5-6 pass `b`
+at `hb3`, and the close rejoins `m`, its join holding `a` at `a1` and `b` at `hb` (the waiting rejoin on main, LEGION
+2026-12-19 02:28:59Z): it waits for its join. The close is a fixpoint of the workflow core and its fact is `a@a2`,
+`b@hb3`, which `m`'s next join takes. The route needs a second own pull request after the issue's merged one: the
+copy's `pullRequestEvent` takes any own event; whether Go opens one there is a Go question. -/
 theorem unmerged_after_second_pull_route :
-    (q1.tasks.getD 2 default).state = TaskVerifying ∧ (q1.tasks.getD 1 default).wait = WaitJoin ∧
+    [q1, q2, q3, q3p, q4, q5, q6].all (fun s => (s.tasks.getD 2 default).state != TaskVerifying) = true ∧
+      (q1.tasks.getD 2 default).wait = WaitAttestation ∧ (q1.tasks.getD 1 default).wait = WaitJoin ∧
+      (q3.tasks.getD 0 default).state = TaskRunning ∧ q3.pullRequest.state = PullRequestMerged ∧
+      q3p.pullRequest.state = PullRequestOpen ∧ q3p.pullRequest.head = "a2" ∧
+      (q4.tasks.getD 0 default).state = TaskPassed ∧ (q4.tasks.getD 0 default).passedHead = "a2" ∧
+      (q6.tasks.getD 2 default).state = TaskRunning ∧ (q6.tasks.getD 2 default).wait = WaitJoin ∧
+      onMain (q6.tasks.getD 2 default) = true ∧ (q6.tasks.getD 2 default).joinedInputs = mTask.joinedInputs ∧
+      (q6.tasks.getD 1 default).state = TaskPassed ∧ (q6.tasks.getD 1 default).passedHead = "hb3" ∧
+      closeFact q6 600 = q6 ∧ unmergedHeads q6 = [("a", "a2"), ("b", "hb3")] := by
+  decide +kernel
+
+/-- **The route's statement under the exception of 2026-12-18 15:49Z is false** (kind: restated to LEGION ruling (B)
+2026-12-19 21:37:45Z): fact 1's close no longer moves `m`, on main, through its gate to verifying while `b` runs. -/
+theorem unmerged_after_second_pull_route_old_false :
+    ¬ ((q1.tasks.getD 2 default).state = TaskVerifying ∧ (q1.tasks.getD 1 default).wait = WaitJoin ∧
       (q3.tasks.getD 0 default).state = TaskRunning ∧ q3.pullRequest.state = PullRequestMerged ∧
       q3p.pullRequest.state = PullRequestOpen ∧ q3p.pullRequest.head = "a2" ∧
       (q4.tasks.getD 0 default).state = TaskPassed ∧ (q4.tasks.getD 0 default).passedHead = "a2" ∧
       (q6.tasks.getD 2 default).state = TaskVerifying ∧ onMain (q6.tasks.getD 2 default) = true ∧
       (q6.tasks.getD 2 default).joinedInputs = mTask.joinedInputs ∧
       (q6.tasks.getD 1 default).state = TaskPassed ∧ (q6.tasks.getD 1 default).passedHead = "hb3" ∧
-      closeFact q6 600 = q6 ∧ unmergedHeads q6 = [("a", "a2"), ("b", "hb3")] := by
-  decide +kernel
+      closeFact q6 600 = q6 ∧ unmergedHeads q6 = [("a", "a2"), ("b", "hb3")]) := by
+  intro h
+  exact absurd h.1 (by decide +kernel)
 
 /--
 info: 'Workflow.Witnesses.RerunUnmerged.rerun_returns_input' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -431,5 +451,11 @@ info: 'Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route' depend
  Quot.sound]
 -/
 #guard_msgs in #print axioms unmerged_after_second_pull_route
+/--
+info: 'Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route_old_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms unmerged_after_second_pull_route_old_false
 
 end Workflow.Witnesses.RerunUnmerged

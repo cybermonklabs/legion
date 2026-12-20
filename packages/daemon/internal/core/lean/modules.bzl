@@ -534,7 +534,6 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LaterStartsKept",
-        "Cores.Workflow.Faults.MainGateStalls",
         "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
         "Cores.Workflow.Faults.MergeOnMainOwesMerger",
@@ -958,9 +957,6 @@ MODULES = {
     "Cores.Workflow.Faults.LaterStartsKept": [
         "Cores.Workflow.VersionRules",
     ],
-    "Cores.Workflow.Faults.MainGateStalls": [
-        "Cores.Workflow.Witnesses.MainGateRoute",
-    ],
     "Cores.Workflow.Faults.MergeAtClosedPull": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",
         "Cores.Workflow.MergerNoPullRules",
@@ -1318,6 +1314,7 @@ MODULES = {
     "Cores.Workflow.MainGateRules": [
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.StaleEvidenceRules",
+        "Cores.Workflow.Witnesses.Main9982",
     ],
     "Cores.Workflow.MergeOnMainRules": [
         "Cores.Workflow.Proofs",

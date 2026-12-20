@@ -6645,6 +6645,11 @@
       "test": "TestLean_Faults_WorkUnstoodWaits_facts"
     },
     {
+      "name": "Workflow.MainGate.inputDone_iff",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_inputDone_iff"
+    },
+    {
       "name": "Workflow.MainGate.mergeAttested_on_main",
       "module": "Cores.Workflow.MainGateRules",
       "test": "TestLean_MainGateRules_mergeAttested_on_main"
@@ -6653,6 +6658,11 @@
       "name": "Workflow.MainGate.standsMerged_of_onMain",
       "module": "Cores.Workflow.MainGateRules",
       "test": "TestLean_MainGateRules_standsMerged_of_onMain"
+    },
+    {
+      "name": "Workflow.MainGate.b_on_main_attester_cannot_fail",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_b_on_main_attester_cannot_fail"
     },
     {
       "name": "Workflow.MainGate.on_main_never_waits",
@@ -6680,6 +6690,36 @@
       "test": "TestLean_MainGateRules_settle_moves_on_main"
     },
     {
+      "name": "Workflow.MainGate.shutStep_facts",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_shutStep_facts"
+    },
+    {
+      "name": "Workflow.MainGate.old_on_main_false",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_old_on_main_false"
+    },
+    {
+      "name": "Workflow.MainGate.old_never_waits_false",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_old_never_waits_false"
+    },
+    {
+      "name": "Workflow.MainGate.old_takes_merge_false",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_old_takes_merge_false"
+    },
+    {
+      "name": "Workflow.MainGate.old_pass_moves_false",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_old_pass_moves_false"
+    },
+    {
+      "name": "Workflow.MainGate.old_settle_moves_false",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGateRules_old_settle_moves_false"
+    },
+    {
       "name": "Workflow.Witnesses.MainGateRoute.route_to_fact4",
       "module": "Cores.Workflow.Witnesses.MainGateRoute",
       "test": "TestLean_Witnesses_MainGateRoute_route_to_fact4"
@@ -6698,6 +6738,21 @@
       "name": "Workflow.Witnesses.MainGateRoute.go_table",
       "module": "Cores.Workflow.Witnesses.MainGateRoute",
       "test": "TestLean_Witnesses_MainGateRoute_go_table"
+    },
+    {
+      "name": "Workflow.Witnesses.MainGateRoute.passed_off_main_holds",
+      "module": "Cores.Workflow.Witnesses.MainGateRoute",
+      "test": "TestLean_Witnesses_MainGateRoute_passed_off_main_holds"
+    },
+    {
+      "name": "Workflow.Witnesses.MainGateRoute.exception_opens",
+      "module": "Cores.Workflow.Witnesses.MainGateRoute",
+      "test": "TestLean_Witnesses_MainGateRoute_exception_opens"
+    },
+    {
+      "name": "Workflow.Witnesses.MainGateRoute.no_spare_false",
+      "module": "Cores.Workflow.Witnesses.MainGateRoute",
+      "test": "TestLean_Witnesses_MainGateRoute_no_spare_false"
     },
     {
       "name": "Workflow.Witnesses.RerunUnmerged.rerun_returns_input",
@@ -6743,6 +6798,11 @@
       "name": "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route",
       "module": "Cores.Workflow.Witnesses.RerunUnmerged",
       "test": "TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route_old_false",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route_old_false"
     },
     {
       "name": "Workflow.Witnesses.HeadsRoutes.r1",
@@ -6960,16 +7020,6 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_cleared"
     },
     {
-      "name": "Workflow.Faults.MainGateStalls.rule",
-      "module": "Cores.Workflow.Faults.MainGateStalls",
-      "test": "TestLean_Faults_MainGateStalls_rule"
-    },
-    {
-      "name": "Workflow.Faults.MainGateStalls.stuck_is_main_gate",
-      "module": "Cores.Workflow.Faults.MainGateStalls",
-      "test": "TestLean_Faults_MainGateStalls_stuck_is_main_gate"
-    },
-    {
       "name": "Workflow.GateLackRules.gate_lacking_rejoins",
       "module": "Cores.Workflow.GateLackRules",
       "test": "TestLean_GateLackRules_gate_lacking_rejoins"
@@ -7173,6 +7223,11 @@
       "name": "Workflow.Witnesses.Main9982.merged_gate_asks_no_read",
       "module": "Cores.Workflow.Witnesses.Main9982",
       "test": "TestLean_Witnesses_Main9982_merged_gate_asks_no_read"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.merged_gate_moves_false",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_merged_gate_moves_false"
     },
     {
       "name": "Workflow.Witnesses.Main9982.open_gate_asks_read",
@@ -9904,26 +9959,6 @@
       "test": "TestLean_Faults_WorkUnstoodWaits_refutes_time",
       "valid": "Workflow.Faults.WorkUnstoodWaits.controls",
       "valid_test": "TestLean_Faults_WorkUnstoodWaits_controls"
-    },
-    {
-      "id": "main-gate-stalls-gate",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.MainGateStalls",
-      "refutes": "Workflow.MainGate.mergeAttested_on_main",
-      "witness": "Workflow.Faults.MainGateStalls.refutes_gate",
-      "test": "TestLean_Faults_MainGateStalls_refutes_gate",
-      "valid": "Workflow.Faults.MainGateStalls.controls",
-      "valid_test": "TestLean_Faults_MainGateStalls_controls"
-    },
-    {
-      "id": "main-gate-stalls-settle",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.MainGateStalls",
-      "refutes": "Workflow.Faults.MainGateStalls.rule",
-      "witness": "Workflow.Faults.MainGateStalls.refutes_settle",
-      "test": "TestLean_Faults_MainGateStalls_refutes_settle",
-      "valid": "Workflow.Faults.MainGateStalls.controls",
-      "valid_test": "TestLean_Faults_MainGateStalls_controls"
     },
     {
       "id": "merge-missing-head-waits",

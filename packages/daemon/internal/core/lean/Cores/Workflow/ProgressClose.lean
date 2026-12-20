@@ -212,8 +212,9 @@ stale-evidence rerun (07:39Z) leave no finish, no rejoin, no review to enter aga
 `ProgressCloseSettle.lean` reads them from the copy, so no exclusion names them. The pass's returns and rejoins of a
 pull request that moved after the pass and of an unreadable merge (08:34Z), its re-entry of a review whose approval is
 not at the head (08:34Z), its rejoin of a wait whose work does not stand (08:34Z, item (9); on main too, 2026-12-19
-02:28:59Z) and the merge's gate on main (15:49Z) removed `PullMovedAfterPass`, `GateUnreadable` and `ApprovalNotAtHead`,
-and narrowed `WorkNotStanding`, `OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`. The
+02:28:59Z) and the merge's gate on main (15:49Z, which LEGION's ruling (B) of 2026-12-19 21:37:45Z superseded with Go's
+gate) removed `PullMovedAfterPass`, `GateUnreadable` and `ApprovalNotAtHead`, and narrowed `WorkNotStanding`,
+`OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`. The
 attestation-head fence's scope (08:34Z, `AttestHeadScope.lean`) narrowed the missing attestation head to the merge task
 that implements nothing, and the rejoin of a merge task whose read lacks a head its gate needs (19:40Z,
 `gateReadLacksHead`) to a passed merge task, which `Kept` excludes (`PassedNoMerge`, `no_passed_merge`,

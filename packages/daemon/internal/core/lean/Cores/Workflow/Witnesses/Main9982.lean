@@ -62,8 +62,10 @@ Row 5, the start names the missing inputs (`workflow/attestation.go:787-808`, `l
 Row 7b, no read at a merged gate (`workflow/attestation.go:867-871`, read through `onMain`):
 
 - `merged_gate_asks_no_read`: `m`'s own pull request merged to main, no read of `h`, and another task `o` runs: no read
-  of `h` is asked. The copy before asked it (`Faults/MergedGateReads.lean`). With LEGION's `mainGate` (2026-12-18
-  15:49Z) `m`, on main, passes its gate whatever `o`: it moves into its merge, verifying, the merge already made.
+  of `h` is asked. The copy before asked it (`Faults/MergedGateReads.lean`). `o` keeps `m`'s gate shut (Go's gate,
+  which LEGION's ruling (B) of 2026-12-19 21:37:45Z keeps), so nothing moves: the comparison's
+  `merged_gate_shut_asks_no_read`. Under the exception of 2026-12-18 15:49Z (`mainGate`), which ruling (B) superseded,
+  `m` moved into its merge whatever `o`; `merged_gate_moves_false` is that statement's kernel counterexample.
 - `open_gate_asks_read`, the control: `m`'s pull request open: the read of `h` is asked.
 
 Row 12, nobody is told that merged work failed (`workflow/attestation.go:427-436`; main's test at
@@ -283,12 +285,21 @@ def shutGate (pull : String) : State :=
 
 def mergedShutOut : State × List Effect := step (shutGate PullRequestMerged) (NewSettle 100)
 
-/-- No read of `m`'s merged head is asked (no `read_inputs` among the effects); `m`, on main, passes its gate whatever
-`o` (LEGION's `mainGate`, 2026-12-18 15:49Z) and moves into its merge, the merge already made: verifying at place 2. -/
+/-- No read of `m`'s merged head is asked (no `read_inputs` among the effects), and `o`, running, keeps `m`'s gate shut
+(Go's gate, LEGION's ruling (B) of 2026-12-19 21:37:45Z): the settle leaves `m` as it was and emits nothing. -/
 theorem merged_gate_asks_no_read :
-    mergedShutOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
-    (mergedShutOut.1.tasks.getD 1 default).state = TaskVerifying ∧ (mergedShutOut.1.tasks.getD 1 default).«at» = 2 := by
+    mergedShutOut.1.tasks.getD 1 default = mTask [] PullRequestMerged false ∧ mergedShutOut.2 = [] := by
   decide +kernel
+
+/-- **The statement under the exception of 2026-12-18 15:49Z is false** (kind: restated to LEGION ruling (B)
+2026-12-19 21:37:45Z): `m`, on main, no longer passes its gate whatever `o` and moves into its merge. -/
+theorem merged_gate_moves_false :
+    ¬ (mergedShutOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
+      (mergedShutOut.1.tasks.getD 1 default).state = TaskVerifying ∧
+      (mergedShutOut.1.tasks.getD 1 default).«at» = 2) := by
+  intro h
+  have hv : (mergedShutOut.1.tasks.getD 1 default).state ≠ TaskVerifying := by decide +kernel
+  exact hv h.2.1
 
 def openShutOut : State × List Effect := step (shutGate PullRequestOpen) (NewSettle 100)
 
@@ -394,6 +405,8 @@ info: 'Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns' depends
 #guard_msgs in #print axioms unread_start_says_no_run
 /-- info: 'Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_gate_asks_no_read
+/-- info: 'Workflow.Witnesses.Main9982.merged_gate_moves_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms merged_gate_moves_false
 /-- info: 'Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_gate_asks_read
 /-- info: 'Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
