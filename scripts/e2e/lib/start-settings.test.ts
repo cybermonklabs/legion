@@ -2664,14 +2664,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
-  // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
-  // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
+  // Two lines run text no reading of this tree can know. plan-pointer-drive.sh reads a stand-in's
+  // recorded arguments back with eval, by design. host-tools.sh's host_tool reaches :40 only after
+  // host_tool_end (:35) answered a path whose last component is mise (:36 breaks out of the loop
+  // otherwise), so "$program" names mise there and can be neither `source` nor `.`: it asks that
+  // mise which program a shim names. The scan refuses each by name, and those refusals, exactly as
+  // the scan writes them but for their lines (withoutLines), are all it may refuse: a new refusal
+  // anywhere fails this row, and so does a named one once it no longer occurs.
+  test("every library a script of scripts/e2e sources can be read, but for the two refusals named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
+        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );
