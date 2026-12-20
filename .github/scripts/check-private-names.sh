@@ -63,7 +63,7 @@
 #      each with the blanks around it (a carriage return among them) dropped, and a line left
 #      empty is dropped too, since grep reads an empty pattern as one that matches every line.
 #      Each term is matched as given, in any case, anywhere in a line or a path, so a term that
-#      holds a "/" is found across a path's parts: term_pattern turns it into a pattern for
+#      holds a "/" is found across a path's parts; term_pattern turns it into a pattern for
 #      grep -E -i in the run's locale, which counts a letter's case counterparts, and adds the few
 #      characters whose case mapping folds to a letter that grep does not count beside it (a
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
