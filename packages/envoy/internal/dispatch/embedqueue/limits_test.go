@@ -835,13 +835,16 @@ func (e *timeoutEmbedder) Embed(ctx context.Context, texts []string, inputType e
 func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	committing, finishDiagnostic := diagnoseDenseCommits(t, database)
+	defer finishDiagnostic()
 	limits := azureLimits(t)
 	// The token pace is not under test: a ceiling this high never waits.
 	limits.BackgroundTokensPerMinute = 100_000_000
 	seedManyIssues(t, database, "DENS", limits.MaxBatchTexts, func(i int) string { return denseCJK(32_000, i) })
 	embedder := &timeoutEmbedder{placeEmbedder{identity: configuredIdentity, limits: limits}}
 
-	succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), Deps{Store: database, Embedder: embedder})
+	succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), Deps{Store: committing, Embedder: embedder})
+	finishDiagnostic()
 	if err != nil || succeeded != 96 || failed != 0 || blocked || throttled {
 		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want all 96 committed", succeeded, failed, blocked, throttled, err)
 	}
