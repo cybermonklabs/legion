@@ -2060,7 +2060,7 @@ refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commi
 base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
 `refs/dispatch-build/main`, then freezes its commit as the release base under the lock. It never
 writes `origin/main` (`--refmap=` prevents Git from updating that tracking ref as a side effect).
-It fetches changed tags and missing history without files, then compares again. It refuses a remote it cannot
+It fetches changed refs and missing history, without files in a partial or shallow checkout (a shallow checkout that is not partial becomes a partial clone of origin), then compares again. It refuses a remote it cannot
 read, an incomplete fetch, or a local-only release tag: it never deletes a local tag or selects a
 release that origin does not advertise.
 

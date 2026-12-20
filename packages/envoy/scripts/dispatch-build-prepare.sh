@@ -41,9 +41,10 @@
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). resolve, prepare and
-# builder first fetch the refs of that history the checkout lacks (release_history), once their
-# arguments are checked.
+# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). Once their
+# arguments are checked, resolve, prepare and builder read origin's release tags, and origin's main
+# unless LEGION_BASE_SHA names the release base, and fetch what the checkout lacks
+# (release_history); an origin they cannot read is refused, even when the checkout lacks nothing.
 set -euo pipefail
 # prepare reads resolve's sha through a command substitution, where bash otherwise turns errexit
 # off: a refused build-dispatch-build.sh --resolve then ran on into resolve's next lines and printed
@@ -85,8 +86,8 @@ commit_pin() {
   printf '%s\n' "$commit"
 }
 
-# The time each attempt of release_history's fetch may take before it is stopped, and tried again
-# up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its own copy of the
+# The time each attempt of release_history's ls-remote and fetch may take before it is stopped,
+# and tried again up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its
 # fetch. A bound to stop a fetch that hangs, far above the fetch's measured time: on 2026-12-19, on
 # a development box at a load average of 13,556 to 15,202, the fetch that makes a clone of main 50
 # commits deep whole took 7.7, 9.0 and 10.9 s, and the one that gives a whole clone without
@@ -104,7 +105,7 @@ git_read() {
 # refspec into refspecs. Refuse a local-only release tag: deleting it would discard a local ref,
 # while leaving it would let a release origin does not advertise influence the choice.
 compare_refs() {
-  local oid ref local_ref local_oid local_lines
+  local oid ref want local_ref local_oid local_lines
   local -A local_refs=()
   refspecs=()
   local_lines=$(git_read for-each-ref --format='%(objectname) %(refname)' \
@@ -120,12 +121,12 @@ compare_refs() {
   while read -r oid ref; do
     [[ -n "$oid" ]] || continue
     case "$ref" in
-    refs/heads/main) local_ref=refs/dispatch-build/main ;;
-    refs/tags/legion-envoy-v*) local_ref=$ref ;;
+    refs/heads/main) local_ref=refs/dispatch-build/main want=$oid ;;
+    refs/tags/legion-envoy-v*) local_ref=$ref want=$ref ;;
     *) fail "origin advertised an unexpected ref $ref." ;;
     esac
     local_oid=${local_refs[$local_ref]:-}
-    [[ "$local_oid" == "$oid" ]] || refspecs+=("+$ref:$local_ref")
+    [[ "$local_oid" == "$oid" ]] || refspecs+=("+$want:$local_ref")
   done <<<"$remote_refs"
 }
 
@@ -165,7 +166,7 @@ git_failure() {
 # DISPATCH_RELEASE_BASE. Under the common-directory lock, fetch differing refs and recheck against
 # one origin snapshot. Common Git failures are classified without reproducing credentials.
 release_history() {
-  local tool common lock attempt start shallow fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
+  local tool common lock attempt start shallow promisor fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
   local refspecs=() fetch=() query=('refs/tags/legion-envoy-v*')
   local -A remote_tags=()
   if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
@@ -219,16 +220,25 @@ release_history() {
       if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
         refspecs+=("+$first_tag:$first_tag")
       else
-        refspecs+=('+refs/heads/main:refs/dispatch-build/main')
+        refspecs+=("+$main_seen:refs/dispatch-build/main")
       fi
+    fi
+    promisor=$(git_read config --bool --get remote.origin.promisor) || promisor=false
+    if [[ "$promisor" != true && "$shallow" == true ]]; then
+      note "the checkout is shallow and not a partial clone of origin: the fetch makes it one, so git leaves out the files of older commits and fetches each from origin when it is read."
     fi
     for attempt in 1 2 3; do
       # Disable origin's configured refmap: without this, Git also updates its tracking ref
       # refs/remotes/origin/main when it fetches main into our private ref.
-      fetch=(fetch --quiet --no-tags --refmap= --filter=blob:none)
+      fetch=(fetch --quiet --no-tags --refmap=)
       shallow=$(git_read rev-parse --is-shallow-repository) ||
         fail "git could not read whether the checkout of $here is shallow."
       [[ "$shallow" == false ]] || fetch+=(--unshallow)
+      # A blob-less fetch into a clone that is not partial makes it partial: git records
+      # remote.origin.promisor and partialclonefilter, and every later fetch leaves files out.
+      # Fetch without files only into a partial clone, or into a shallow one, whose missing
+      # history would otherwise bring every file of every commit.
+      [[ "$promisor" != true && "$shallow" == false ]] || fetch+=(--filter=blob:none)
       fetch+=(origin "${refspecs[@]}")
       start=$SECONDS
       if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >/dev/null 2>"$error_file" 9>&-; then

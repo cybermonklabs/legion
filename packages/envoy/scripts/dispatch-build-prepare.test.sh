@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dispatch-build-prepare.test.sh
 #
-# Exercises the real prepare and build scripts against fixture repositories: shallow checkouts,
-# complete checkouts without refs, and complete checkouts with stale main or release tags.
+# Exercises the real prepare and build scripts against fixture repositories: CI checkouts whose
+# change base LEGION_BASE_SHA is pinned (whole, shallow, or with origin/main elsewhere), shallow
+# checkouts, complete checkouts without refs, and complete checkouts with stale main or tags.
 # Each checkout gets its own copy of the scripts and pins, and every remote is local.
 # The checks cover exact changed-ref fetches, the previous-release selection, a current checkout
 # needing no object fetch, a HEAD older than the floor, a shallow checkout whose floor is present,
@@ -143,7 +144,9 @@ refused() {
   [[ "$status" -ne 0 && ! -s "$work/$1.out" && "$last" == "dispatch-build-prepare: "* && "$last" == *"$2"* ]]
 }
 
-# whole_clone <name> <with tags: yes|no> <with origin/main: yes|no>: a whole clone of main.
+# whole_clone <name> <with tags: yes|no> <with main refs: yes|no>: a whole clone of main. yes keeps
+# origin/main and adds refs/dispatch-build/main at origin's tip; no deletes origin/main and adds no
+# private main ref.
 whole_clone() {
   local clone="$work/$1"
   git clone -q --no-tags "file://$origin" "$clone"
@@ -167,7 +170,7 @@ resolved ci-base "$first_rollout" || fail "CI's pinned base did not select its o
   fail "the prepare step fetched main despite the CI base" ci-base
 grep -Fq -- '+refs/tags/legion-envoy-v30.12.0:refs/tags/legion-envoy-v30.12.0' "$work/ci-base.err" ||
   fail "the CI run did not fetch its missing tag" ci-base
-! grep -Fq -- '+refs/heads/main:' "$work/ci-base.err" ||
+! grep -Fq -- ':refs/dispatch-build/main' "$work/ci-base.err" ||
   fail "the CI run fetched main" ci-base
 printf 'PASS: CI uses its pinned base, fetches a missing tag and leaves origin/main unchanged\n'
 
@@ -194,7 +197,7 @@ resolved ci-shallow "$first_rollout" ||
   fail "the tag-only unshallow left the checkout shallow" ci-shallow
 [[ "$(git -C "$work/ci-shallow" rev-parse refs/remotes/origin/main)" == "$ci_shallow_main" ]] ||
   fail "the tag-only unshallow changed origin/main" ci-shallow
-! grep -Fq -- '+refs/heads/main:' "$work/ci-shallow.err" ||
+! grep -Fq -- ':refs/dispatch-build/main' "$work/ci-shallow.err" ||
   fail "the pinned shallow case fetched main" ci-shallow
 printf 'PASS: a pinned base below the shallow cut resolves after a tag-only unshallow\n'
 
@@ -203,18 +206,20 @@ printf 'PASS: a pinned base below the shallow cut resolves after a tag-only unsh
 whole_clone stale-main yes yes
 git -C "$work/stale-main" update-ref refs/remotes/origin/main "$floor"
 git -C "$work/stale-main" update-ref refs/dispatch-build/main "$floor"
-[[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" != "$tip" ]] ||
-  fail "the stale-main fixture has no stale ref"
+[[ "$(git -C "$work/stale-main" rev-parse refs/dispatch-build/main)" != "$tip" ]] ||
+  fail "the stale-main fixture's private main ref is not stale"
 resolve stale-main stale-main previous
-resolved stale-main "$newest" || fail "a stale origin/main did not resolve the newest release" stale-main
+resolved stale-main "$newest" || fail "a stale private main ref did not resolve the newest release" stale-main
 [[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" == "$floor" ]] ||
   fail "resolve changed origin/main" stale-main
 [[ "$(git -C "$work/stale-main" rev-parse refs/dispatch-build/main)" == "$tip" ]] ||
   fail "resolve left its private main ref stale" stale-main
-grep -Fq -- '+refs/heads/main:refs/dispatch-build/main' "$work/stale-main.err" ||
+grep -Fq -- "+$tip:refs/dispatch-build/main" "$work/stale-main.err" ||
   fail "the stale-main fetch did not name its private main ref" stale-main
 ! grep -Fq -- '+refs/tags/' "$work/stale-main.err" ||
   fail "the stale-main fetch also fetched unchanged tags" stale-main
+[[ -z "$(git -C "$work/stale-main" config --get remote.origin.promisor || true)" ]] ||
+  fail "resolve made the whole clone a partial clone of origin" stale-main
 printf 'PASS: a stale private main ref is refreshed without changing origin/main\n'
 
 # A second process can update the private ref after the lock is released. The build must resolve
@@ -241,7 +246,7 @@ resolved stale-tags "$newest" || fail "a missing newest release tag did not reso
   fail "resolve did not restore the newest release tag" stale-tags
 grep -Fq -- '+refs/tags/legion-envoy-v30.13.0:refs/tags/legion-envoy-v30.13.0' "$work/stale-tags.err" ||
   fail "the stale-tags fetch did not name the missing tag" stale-tags
-! grep -Fq -- '+refs/heads/main:' "$work/stale-tags.err" ||
+! grep -Fq -- ':refs/dispatch-build/main' "$work/stale-tags.err" ||
   fail "the stale-tags fetch also fetched unchanged main" stale-tags
 printf 'PASS: a missing newest release tag is refreshed before choosing the previous release\n'
 
@@ -308,7 +313,7 @@ for shape in agent pod pull-request no-origin-main no-tags; do
       fail "resolve $build in the $shape shape exited $status, not 0 with $(want "$build")" "$name"
     holds_refs "$name" || fail "resolve $build in the $shape shape left the checkout without a ref, or shallow" "$name"
   done
-  printf 'PASS: resolve previous, first-rollout and same in the %s shape print what a whole clone resolves, and leave origin/main, the tags and a whole history\n' "$shape"
+  printf 'PASS: resolve previous, first-rollout and same in the %s shape print what a whole clone resolves, and leave the private main ref, the tags and a whole history\n' "$shape"
 done
 
 # --- An unpushed commit on HEAD, which origin lacks: the fetch leaves HEAD out. ---
@@ -431,13 +436,13 @@ refused dns "DNS lookup failed" || fail "a failed DNS lookup did not report its 
 ! grep -qF SECRET-TOKEN "$work/dns.err" || fail "a failed DNS lookup exposed its credential" dns
 printf 'PASS: a failed DNS lookup reports its reason without exposing credentials\n'
 
-# The two patterns TQ10958b found with escaped parentheses and dots at 802805d9.
+# Git's authentication and lock failures are refused with their reason.
 for diag_case in auth lock; do
   whole_clone "diag-$diag_case" yes yes
   mkdir "$work/diag-$diag_case-bin"
   case "$diag_case" in
   auth) err_line='git@github.com: Permission denied (publickey).' ;;
-  lock) err_line="error: cannot lock ref 'refs/tags/legion-envoy-v30.11.0': Unable to create '/work/src/.git/shallow.lock': File exists." ;;
+  lock) err_line="fatal: Unable to create '/work/src/.git/shallow.lock': File exists." ;;
   esac
   cat >"$work/diag-$diag_case-bin/git" <<DIAGEOF
 #!/usr/bin/env bash
@@ -528,3 +533,29 @@ wait "$waiter" || status=$?
 ! grep -qE '^dispatch-build-prepare: (attempt [0-9]|fetched in )' "$work/locked-waiter.err" ||
   fail "a resolve that waited for the history lock fetched, though the refs were there once it held the lock" locked-waiter
 printf 'PASS: a resolve that starts while another holds the history lock waits, then finds the refs and fetches nothing (it reached the lock after %d polls of 50 ms)\n' "$polls"
+
+# Origin's main can move between the ref read and the fetch, as a merge lands on a busy
+# repository. The fetch must store the commit the read saw, not refuse the run.
+whole_clone main-moves yes yes
+git -C "$work/main-moves" update-ref refs/dispatch-build/main "$floor"
+mkdir "$work/main-moves-bin"
+real_git=$(command -v git)
+cat >"$work/main-moves-bin/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == --refmap= ]]; then
+    "$real_git" -C "$origin" commit -q --allow-empty -m landed-in-the-window
+    break
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$work/main-moves-bin/git"
+status=0
+PATH="$work/main-moves-bin:$PATH" "$work/main-moves/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
+  >"$work/main-moves.out" 2>"$work/main-moves.err" || status=$?
+git -C "$origin" reset -q --hard "$tip"
+resolved main-moves "$newest" || fail "a push to origin's main during the fetch refused the run" main-moves
+[[ "$(git -C "$work/main-moves" rev-parse refs/dispatch-build/main)" == "$tip" ]] ||
+  fail "the fetch stored a main other than the one the ref read saw" main-moves
+printf 'PASS: a push to main between the ref read and the fetch stores the main the read saw\n'
