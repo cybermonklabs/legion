@@ -254,7 +254,7 @@ The call starts before the property checks, but the stage records it after them,
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
 
-`--jobs N` is one pool of slots for all of a model's checkers. It defaults to Go's `GOMAXPROCS` at startup; Go accounts for the process's CPU quota when it chooses that default.
+`--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
 A Quint model runs `typecheck` first. Its `test`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
