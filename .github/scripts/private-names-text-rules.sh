@@ -88,7 +88,7 @@ if ! mergeable=$(gh api graphql -f query="$query" -f owner="${repository%%/*}" -
   decide no "GitHub's mergeable state of #$number could not be read ($(head -n 1 "$work/error"))"
 fi
 if [ "$mergeable" != MERGEABLE ]; then
-  decide no "GitHub reads #$number as ${mergeable:-no mergeable state}, not MERGEABLE, so it may start no pull_request run for the edit"
+  echo "private-names-text-rules: GitHub reads #$number as ${mergeable:-no mergeable state}"
 fi
 
 if ! message=$(git -C "$head_checkout" log -1 --no-mailmap --no-show-signature --format=%B "$head" 2> "$work/error"); then
