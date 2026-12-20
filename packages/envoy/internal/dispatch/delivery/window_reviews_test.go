@@ -198,8 +198,7 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 // An approval a review event recorded and no writers-only read has returned leaves the pull
 // request's reviews unread in what ReadWindow answers, and says so: the reviews' cause names the
 // reviewer and that no writers-only read has returned the approval, which the check run shows, so a
-// "Not judged" verdict on it names why. legion#10482's reviews were unread from 14:11Z to 14:30Z on
-// 2026-12-20 with no cause shown. Fails where the reviews are marked unread with no cause.
+// "Not judged" verdict on it names why. Fails where the reviews are marked unread with no cause.
 func TestAnUnconfirmedApprovalNamesItsCause(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -227,13 +226,12 @@ func TestAnUnconfirmedApprovalNamesItsCause(t *testing.T) {
 // the same pass, when it holds an approval no writers-only read has answered and its reviews are
 // marked unread. Neither a refresh nor the fenced read's own ask reads such a pull request: the
 // refresh selects none whose reviews are marked unread, and a fenced read asks for no refresh then
-// (notifyFencedReviewRead). So without that direct read the mark stays while events keep reaching
-// the row during each complete pass's list, as legion#10482's reviews stayed unread from 14:11Z to
-// 14:30Z on 2026-12-20. Here bob's approval of #7 arrives by event, a refresh's direct read of it is
-// refused, which marks #7's reviews unread, and then a pass's list read of #7 is fenced off by a
-// label event. Fails at the commit before this change: the list's fenced read counts as #7's read
-// of the pass, so the pass reads #7 no more, and bob's approval stays unconfirmed with #7's reviews
-// unread.
+// (notifyFencedReviewRead). So without that direct read the mark stays until a complete pass's list
+// write of it is not fenced off. Here bob's approval of #7 arrives by event, a refresh's direct read
+// of it is refused, which marks #7's reviews unread, and then a pass's list read of #7 is fenced off
+// by a label event. Fails at the commit before this change: the list's fenced read counts as #7's
+// read of the pass, so the pass reads #7 no more, and bob's approval stays unconfirmed with #7's
+// reviews unread.
 func TestAFencedListWriteIsReadAgainDirectlyInThePass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

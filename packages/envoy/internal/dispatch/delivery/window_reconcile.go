@@ -244,10 +244,11 @@ type windowPassCost struct {
 	// never reached among them. None of them is the `unread` of a pull request's facts.
 	filesRead, filesCapped, filesFailed, filesLeft int
 	// filesChoosing is the time a complete pass took to choose the pull requests whose files it
-	// reads (readPassFiles), on the reconcile's clock.
-	filesChoosing time.Duration
-	github, wait  time.Duration
-	requests      githubapp.RequestCounter
+	// reads (readPassFiles), on the reconcile's clock. filesLongest is the longest a file read that
+	// recorded its list took.
+	filesChoosing, filesLongest time.Duration
+	github, wait                time.Duration
+	requests                    githubapp.RequestCounter
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
@@ -313,8 +314,9 @@ const (
 	// reads and repair, the choosing of its file reads, and their least time.
 	windowPassMost = windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast
 	// windowPassMargin is the part of WindowReconcileInterval a pass at its longest leaves before the
-	// next is due, the margin a pass had before its file reads took time of their own: a pass that
-	// starts up to that late still ends before the next begins.
+	// next is due: 15 s, what #11175 left, where #11223's choosing left 5 s and a pass before #11175,
+	// at most windowPassTimeout, left 60 s. A pass that starts up to that late still ends before the
+	// next begins.
 	windowPassMargin = WindowReconcileInterval - windowPassMost
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
@@ -758,7 +760,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
-		"files_choosing", cost.filesChoosing,
+		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
@@ -1305,12 +1307,14 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // the most GitHub answers on one page of its list. It records each with an approval at any commit
 // or reviews beyond the first page, so readPull can finish their reviews within windowReviewPages,
 // and in a repository WithEveryPullRequest names every pull request the list answers. It answers
-// the numbers whose reads wrote or failed: readRetained reads none of them again in the pass. A
-// read an event fenced off wrote nothing, so its number is not answered, and readRetained reads it
-// directly in the same pass where it holds an approval, a queue place or reviews marked unread:
-// neither the refresh nor the fenced read's own ask reads a pull request whose reviews are marked
-// unread (notifyFencedReviewRead), so without that read the mark would stay while events kept
-// reaching its row during each pass's list. No query asks for statusCheckRollup.
+// the numbers it read, whether or not their reads failed, so readRetained reads none of them again
+// in the pass, but one: a read an event fenced off, of a pull request whose reviews are marked
+// unread. Neither the refresh nor the fenced read's own ask reads such a pull request
+// (notifyFencedReviewRead), so readRetained reads it directly in the same pass. That narrows, and
+// does not close, the span in which events that keep reaching its row keep its reviews unread: the
+// direct read is fenced off the same way by an event during its own few seconds. Any other fenced
+// pull request is left to the fence's ask, since a direct read the pass then cut would mark its
+// reviews unread, and the refresh selects none so marked. No query asks for statusCheckRollup.
 //
 // A pull request whose read fails does not stop the list: readPull has recorded what it could of
 // it, its reviews unread where a page of them failed, and readOpen reads and records every pull
@@ -1374,9 +1378,19 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 				continue
 			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
-			if wrote || err != nil {
-				seen[pull.Number] = true
+			if !wrote && err == nil {
+				// An event fenced the write off. The fence's own ask leaves a pull request whose
+				// reviews are marked unread to the next complete pass, so read it again directly now;
+				// leave any other to that ask, since a direct read the pass then cut would mark its
+				// reviews unread. Only reads, which this lease runs one at a time, mark or clear the
+				// reviews, so the mark read here is the one the fence branch saw.
+				var marked bool
+				if err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
+					answered.full, pull.Number, mergewindow.UnreadReviews).Scan(&marked); err == nil && marked {
+					continue
+				}
 			}
+			seen[pull.Number] = true
 			if err == nil {
 				continue
 			}

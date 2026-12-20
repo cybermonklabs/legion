@@ -256,11 +256,14 @@ func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (
 // reads with that error; any other failure, a read its own bound cut short among them, leaves that
 // pull request's files unread and goes on to the next. cost counts the lists recorded whole, those
 // recorded unread (readPullFiles' capped), those whose read failed on its own, and those not read
-// once a rate limit or the end of ctx stopped the reads, the one they cut among them.
+// once a rate limit or the end of ctx stopped the reads, the one they cut among them, and keeps the
+// longest time a read that recorded its list took, so windowFileReadTimeout can be checked against
+// the lists it reads.
 func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, heads []PullRequestHead, cost *windowPassCost) error {
 	recorded := false
 	var stop error
 	for i, head := range heads {
+		begin := r.clock.Now()
 		capped, err := r.readPullFiles(ctx, repo, head)
 		if windowReadEnds(ctx, err) {
 			cost.filesLeft += len(heads) - i
@@ -277,6 +280,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 		} else {
 			cost.filesRead++
 		}
+		cost.filesLongest = max(cost.filesLongest, r.clock.Now().Sub(begin))
 		recorded = true
 	}
 	if recorded {

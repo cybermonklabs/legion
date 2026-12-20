@@ -414,8 +414,8 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 // The order TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead rests on: one file read's own bound
 // is below the file reads' least time, so the first read of every pass meets its own bound before
 // their end. And a pass at its longest, its repository reads, its choosing and its file reads,
-// leaves at least 15 s before the next pass is due, the margin a pass had before the file reads
-// took time of their own, so a pass that starts a little late still ends before the next begins.
+// leaves at least 15 s before the next pass is due, what #11175 left, so a pass that starts a little
+// late still ends before the next begins.
 func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
 	t.Parallel()
 	if windowFileReadTimeout >= windowFileReadsLeast {
