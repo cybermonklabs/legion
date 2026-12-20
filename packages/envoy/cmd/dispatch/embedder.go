@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -24,39 +25,61 @@ const (
 	azureKeyNames = "DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY"
 	// azureKeylessNames is the keyless form of Azure credential, as a refusal names it.
 	azureKeylessNames = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
+	// keepWarmIntervalMin is the shortest DISPATCH_EMBED_KEEP_WARM_INTERVAL that turns the
+	// keep-warm on. It also limits the rate of keep-warm calls.
+	keepWarmIntervalMin = time.Second
 )
 
 // embedderConfig is where meaning search embeds text, as resolveEmbedder checked it. Place is
 // embed.PlaceBedrock (DISPATCH_EMBEDDER unset or bedrock), embed.PlaceAzure, or embed.PlaceDev
 // (DISPATCH_DEV_EMBEDDER=1, a local harness); the rest is Azure's alone, empty under the other
 // two. Under Azure exactly one credential is set: AzureKey, or the keyless trio AzureTenantID,
-// AzureClientID and AzureTokenFile, all three.
+// AzureClientID and AzureTokenFile, all three. AzureHedgeDeployment is where a query's second
+// call goes, empty for the primary's deployment; KeepWarmInterval is the keep-warm's interval, zero
+// for none, and KeepWarmDeployment the one deployment it calls, AzureDeployment or
+// AzureHedgeDeployment, empty where it is off.
 type embedderConfig struct {
 	Place                string
 	AzureEndpoint        string
 	AzureDeployment      string
+	AzureHedgeDeployment string
 	AzureTokensPerMinute int
 	AzureKey             string
 	AzureTenantID        string
 	AzureClientID        string
 	AzureTokenFile       string
+	KeepWarmInterval     time.Duration
+	KeepWarmDeployment   string
 }
 
-// resolveEmbedder reads DISPATCH_DEV_EMBEDDER, DISPATCH_EMBEDDER and the DISPATCH_AZURE_EMBED_*
-// settings, and refuses, naming the setting, every shape newEmbedder could not build or would
-// silently ignore: a DISPATCH_DEV_EMBEDDER that is neither 1 nor unset, and any other embedder
-// setting beside it; a place other than bedrock or azure; any DISPATCH_AZURE_EMBED_* setting
-// under Bedrock, DISPATCH_EMBEDDER's default; and under Azure, an endpoint that is missing or not
-// an absolute https URL with a host and no query or fragment, a quota that is missing or not a
-// positive integer, a key file that is unreadable or blank, both credential forms, neither, or
-// part of the keyless one. The shared Azure sign-in it reads but never refuses: whichever of the
-// embedder and the answerer is azure reads those three rows, so refusing them is
+// keepWarmDeploymentSetting names the one deployment the keep-warm calls. It is no
+// DISPATCH_AZURE_EMBED_* row, so resolveEmbedder refuses it under another place than Azure itself.
+const keepWarmDeploymentSetting = "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"
+
+// resolveEmbedder reads DISPATCH_DEV_EMBEDDER, DISPATCH_EMBEDDER, the DISPATCH_AZURE_EMBED_*
+// settings and the two DISPATCH_EMBED_KEEP_WARM_* settings, and refuses, naming the setting, every
+// shape newEmbedder could not build or would silently ignore: a DISPATCH_DEV_EMBEDDER that is
+// neither 1 nor unset, and any other embedder setting beside it; a place other than bedrock or
+// azure; any DISPATCH_AZURE_EMBED_* setting under Bedrock, DISPATCH_EMBEDDER's default; a keep-warm
+// interval that is no duration of at least keepWarmIntervalMin, or one that turns it on under
+// another place than Azure, since only the Azure client keeps the record of its host's calls the
+// keep-warm waits on; a keep-warm deployment under another place than Azure, or one that names
+// neither the primary's deployment nor the hedge deployment; and under Azure, an endpoint that is
+// missing or not an absolute https URL with a host and no query or fragment, a quota that is
+// missing or not a positive integer, a key file that is unreadable or blank, both credential
+// forms, neither, or part of the keyless one. The shared Azure sign-in it reads but never refuses:
+// whichever of the embedder and the answerer is azure reads those three rows, so refusing them is
 // resolveAnswerer's, which knows both places. It calls nothing, so a model service or a sign-in
 // that is down never refuses boot.
 //
 // The dev embedder is a local harness's, so resolveBootConfig refuses it without dev sign-in,
 // where it reads every setting that is only ever a local harness's.
 func resolveEmbedder(env settingValues) (embedderConfig, error) {
+	keepWarmRaw := strings.TrimSpace(env.get("DISPATCH_EMBED_KEEP_WARM_INTERVAL"))
+	keepWarm, err := keepWarmInterval(keepWarmRaw)
+	if err != nil {
+		return embedderConfig{}, err
+	}
 	switch flag := strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER")); flag {
 	case "":
 	case "1":
@@ -67,8 +90,14 @@ func resolveEmbedder(env settingValues) (embedderConfig, error) {
 		if place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER")); place != "" {
 			set = append([]string{"DISPATCH_EMBEDDER"}, set...)
 		}
+		if strings.TrimSpace(env.get(keepWarmDeploymentSetting)) != "" {
+			set = append(set, keepWarmDeploymentSetting)
+		}
 		if len(set) > 0 {
 			return embedderConfig{}, fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service and reads no setting of one", strings.Join(set, ", "))
+		}
+		if keepWarm > 0 {
+			return embedderConfig{}, fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service to keep warm", keepWarmRaw)
 		}
 		return embedderConfig{Place: embed.PlaceDev}, nil
 	default:
@@ -76,19 +105,71 @@ func resolveEmbedder(env settingValues) (embedderConfig, error) {
 	}
 	switch place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER")); place {
 	case "", embed.PlaceBedrock:
+		chosen := "DISPATCH_EMBEDDER is bedrock"
+		if place == "" {
+			chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
+		}
 		if set := settingsSet(env, azureEmbedSettingPrefix); len(set) > 0 {
-			chosen := "DISPATCH_EMBEDDER is bedrock"
-			if place == "" {
-				chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
-			}
 			return embedderConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure", strings.Join(set, ", "), chosen)
+		}
+		if keepWarm > 0 {
+			return embedderConfig{}, fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q, but %s: the keep-warm runs only with DISPATCH_EMBEDDER=azure, whose client keeps the record of its host's calls the keep-warm waits on", keepWarmRaw, chosen)
+		}
+		if strings.TrimSpace(env.get(keepWarmDeploymentSetting)) != "" {
+			return embedderConfig{}, fmt.Errorf("%s set, but %s: it names an Azure deployment, read only with DISPATCH_EMBEDDER=azure", keepWarmDeploymentSetting, chosen)
 		}
 		return embedderConfig{Place: embed.PlaceBedrock}, nil
 	case embed.PlaceAzure:
-		return resolveAzureEmbedder(env)
+		cfg, err := resolveAzureEmbedder(env)
+		if err != nil {
+			return embedderConfig{}, err
+		}
+		deployment, err := keepWarmDeployment(env, cfg)
+		if err != nil {
+			return embedderConfig{}, err
+		}
+		if keepWarm > 0 {
+			cfg.KeepWarmInterval, cfg.KeepWarmDeployment = keepWarm, deployment
+		}
+		return cfg, nil
 	default:
 		return embedderConfig{}, fmt.Errorf("DISPATCH_EMBEDDER=%q (expected bedrock or azure)", place)
 	}
+}
+
+// keepWarmInterval reads raw, DISPATCH_EMBED_KEEP_WARM_INTERVAL with whitespace at either end
+// taken off, as a Go duration: 0 where it is unset or 0, the keep-warm off, and otherwise at least
+// keepWarmIntervalMin.
+func keepWarmInterval(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < keepWarmIntervalMin) {
+		return 0, fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q (expected a Go duration of at least %s, such as 45s, or 0 for no keep-warm)", raw, keepWarmIntervalMin)
+	}
+	return value, nil
+}
+
+// keepWarmDeployment reads DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT under Azure, whose settings cfg
+// holds: the primary's deployment where it is unset, the arm INFRA-8556's idle bench calls
+// warm-same, and otherwise the deployment it names, which must be the primary's or the hedge
+// deployment, warm-other. A value set while the interval is 0 is checked and kept unused, so a
+// deployment turns the keep-warm off and on by the interval alone.
+func keepWarmDeployment(env settingValues, cfg embedderConfig) (string, error) {
+	named := strings.TrimSpace(env.get(keepWarmDeploymentSetting))
+	switch named {
+	case "":
+		return cfg.AzureDeployment, nil
+	case cfg.AzureDeployment, cfg.AzureHedgeDeployment:
+		return named, nil
+	}
+	hedge := "unset"
+	if cfg.AzureHedgeDeployment != "" {
+		hedge = strconv.Quote(cfg.AzureHedgeDeployment)
+	}
+	return "", fmt.Errorf("%s=%q names neither DISPATCH_AZURE_EMBED_DEPLOYMENT (%q) nor DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT (%s): the keep-warm calls one of the deployments a query embedding calls",
+		keepWarmDeploymentSetting, named, cfg.AzureDeployment, hedge)
 }
 
 // settingsSet names each variable of one group env sets, in table order: every row whose name
@@ -173,6 +254,7 @@ func resolveAzureEmbedder(env settingValues) (embedderConfig, error) {
 	}
 	cfg.AzureEndpoint = endpoint
 	cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
+	cfg.AzureHedgeDeployment = strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"))
 	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"))
 	if quota == "" {
 		return embedderConfig{}, errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota")
@@ -248,4 +330,56 @@ func newEmbedder(ctx context.Context, cfg embedderConfig) (embed.Embedder, error
 	}
 	slog.Info("dispatch: meaning search embeds through Azure AI Foundry", "place", embed.PlaceAzure, "identity", client.Identity(), "credential", credential)
 	return client, nil
+}
+
+// newQueryHedge builds the client a query embedding's second call goes to, from primary, the
+// client newEmbedder built of cfg: with DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT set, primary calling
+// that deployment on its own endpoint with its own credential (embed.AzureClient.ForDeployment),
+// whose calls share primary's record of the host's calls. It answers nil where the setting is
+// unset, so the second call goes to primary itself, and where primary is no Azure client, which
+// resolveEmbedder refuses beside the setting and DISPATCH_TEST_EMBEDDER_OFF leaves as nil. Only
+// the API's query embeddings call it: the embedding queue is given primary alone.
+func newQueryHedge(cfg embedderConfig, primary embed.Embedder) embed.Embedder {
+	client, ok := primary.(*embed.AzureClient)
+	if cfg.AzureHedgeDeployment == "" || !ok {
+		return nil
+	}
+	hedge := client.ForDeployment(cfg.AzureHedgeDeployment)
+	slog.Info("dispatch: a query embedding's second call goes to the hedge deployment", "identity", hedge.Identity(), "primary", client.Identity())
+	return hedge
+}
+
+// newKeepWarmTarget is the client the keep-warm calls, from primary, the client newEmbedder built
+// of cfg: primary itself where cfg.KeepWarmDeployment names the primary's deployment, and primary
+// calling the hedge deployment (embed.AzureClient.ForDeployment), whose calls share primary's
+// record of the host's calls, where it names that one. It answers nil, which runs no keep-warm,
+// where the keep-warm is off, and where primary is no Azure client, which resolveEmbedder refuses
+// beside a keep-warm interval and DISPATCH_TEST_EMBEDDER_OFF leaves as nil.
+func newKeepWarmTarget(cfg embedderConfig, primary embed.Embedder) *embed.AzureClient {
+	client, ok := primary.(*embed.AzureClient)
+	switch {
+	case !ok || cfg.KeepWarmInterval <= 0:
+		return nil
+	case cfg.KeepWarmDeployment == cfg.AzureDeployment:
+		return client
+	}
+	return client.ForDeployment(cfg.KeepWarmDeployment)
+}
+
+// startKeepWarm starts the embedder's keep-warm (embed.KeepWarm) on c until ctx ends: target, the
+// client newKeepWarmTarget built, calls its one deployment whenever the endpoint's host has had no
+// call from the process for interval. It is handed the client alone, nothing of the API, so a
+// keep-warm call stores no search record, takes no meaning slot and is in no count of searches. It
+// answers the wait for the keep-warm to return, which returns at once where target is nil, as it
+// is with the keep-warm off.
+func startKeepWarm(ctx context.Context, c embed.KeepWarmClock, interval time.Duration, target *embed.AzureClient) (wait func()) {
+	if target == nil {
+		return func() {}
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embed.KeepWarm(ctx, c, interval, target, slog.Default())
+	}()
+	return func() { <-stopped }
 }
