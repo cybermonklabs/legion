@@ -21,8 +21,9 @@ import (
 const HoldReleasedChannel = "dispatch_duty_holds"
 
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
-// store: *pgxpool.Pool and *store.Pool both satisfy it. A take uses an explicit transaction when
-// the pool can open one; its other statements each run in one transaction of their own.
+// store: *pgxpool.Pool and *store.Pool both satisfy it. A take also needs a pool that opens a
+// transaction (txBeginner); one that does not is refused before a take is sent. A hold's other
+// statements each run in one transaction of their own.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row

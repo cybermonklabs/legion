@@ -75,11 +75,11 @@ func (l *lateTake) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, err
 // before the test lets the take go (letGo).
 func (l *lateTake) takeEnded() bool { return l.take.Err() != nil }
 
-// Exec sends every statement but the take as it comes. A take reaches it only under the scratch
-// control that sends the take as one statement: let go while its context lasts, it lands as the
-// row asks (loseAnswer); where its context ends first, the caller is answered with that end, and
-// the statement reaches the database afterwards on a context of its own. duty's own take goes
-// through the transaction (lateTx).
+// Exec sends every statement but the take as it comes. A take reaches it only if duty sends it as
+// one statement, outside a transaction: let go while its context lasts, it lands as the row asks
+// (loseAnswer); where its context ends first, the caller is answered with that end, and the
+// statement reaches the database afterwards on a context of its own. duty's own take goes through
+// the transaction (lateTx).
 func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if !strings.HasPrefix(sql, "insert into duty_holds") {
 		return l.DurableLeases.Exec(ctx, sql, arguments...)
