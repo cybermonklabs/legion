@@ -8,12 +8,15 @@ INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `retu
 
 - `enter`: under `NoHolds` no hold is taken (`holdsStart_free`); the task, re-read with the view it was written with,
   accepts at an acceptance (an idle task at an acceptance carries it), waits for its busy agent (`waitAgent`), or enters
-  ready (`enterReady`). Its exemption leaves the list. Its holds (`holdRetro`, `awaitChildren`,
-  `rememberHeldRetroAgent`) only add effects and write tasks, so `enter` grows on every branch.
+  ready (`enterReady`), and where it enters its merge with stale steps to run again (S3) the first of them is owed or
+  held at its own place, a step and no merge by the contract's `RerunPlaces` (`afterEntry_keeps`). Its exemption leaves
+  the list. Its holds (`holdRetro`, `awaitChildren`, `rememberHeldRetroAgent`) only add effects and write tasks, so
+  `enter` grows on every branch. A move that writes the task before `enter` states the invariant where `enter` has
+  forgotten the task's running agent (`enter_keeps_of`), so no occupant names the task it writes.
 - `moveOn`: where the merge's gate holds the task, it waits for its attestation and carries it
   (`passAttested_held_keeps`, through `waitAttestation_keepsQ`); else at its line's end it is passed or done, waiting
   for nothing (carried), or it is put at its next place, a step since that place is not past its line's end
-  (`stepAt_next`), and entered (`enter_keeps`). Its exemptions leave the list.
+  (`stepAt_next`), and entered (`enter_keeps_of`). Its exemptions leave the list.
 - `returnInput`: the input is put running at the place, a step of its line, waiting for nothing, and entered moved
   back; marking its owed start failed (`oweFailedFrom`) keeps the effects' ids, and marking its held start failed
   (`setAgentWaitFailure`) keeps every held start, since `invalidAgentWait` reads no `start.failed`. Where no task has
@@ -74,10 +77,10 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
 
 A task that enters its merge with stale steps to run again (`t.reruns ≠ []`) has the start of the first of them owed, or
 held for its busy agent, at that step's own place `p` (`oweRerun`: `rerunStart` on the view `{ t with «at» := p }`, its
-running agent forgotten first, every task kept as it stood), and the merger is told (`tellMerger`, which writes no field
-the invariant reads). The contract's rerun places (`RerunPlaces`) make `p` a step of the task's line and no merge, so the
-start is owed (`rerunTail`) or held (`rerunWait_keeps`) there, and the task carries `MergeRerunCarried` at `p`: its
-exemption leaves the list. -/
+running agent forgotten first, every task kept as it stood), and the merger is told (`tellMerger`, which writes no
+field the invariant reads). The contract's rerun places (`RerunPlaces`) make `p` a step of the task's line and no
+merge, so the start is owed (`rerunTail`) or held (`rerunWait_keeps`) there, and the task carries `MergeRerunCarried`
+at `p`: its exemption leaves the list. -/
 
 /-- `forgetRunningAgent` reads of the stepping only its running steps and whether they are known. -/
 def forgetList (known : Bool) (ra : List AgentOccupant) (task : String) : List AgentOccupant :=
@@ -1152,7 +1155,8 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       have hgoneL := forgetRunningAgent_gone L T'.id hcL.contract.parts.2.1 hcL.occupants.1
       have hFL : (forgetRunningAgent L T'.id).s.tasks = L.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
       have hK1 : Keeps ((({ T' with «at» := T'.«at» + 1 } : Task).id, ({ T' with «at» := T'.«at» + 1 } : Task).«at») ::
-          (T.id, T.«at») :: P) (forgetRunningAgent { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } }
+          (T.id, T.«at») :: P)
+          (forgetRunningAgent { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } }
             ({ T' with «at» := T'.«at» + 1 } : Task).id) := by
         rw [forget_withTasks, ← hFL]
         refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIL) T'.id) (by rw [hFL]; exact hiL) _
@@ -1409,8 +1413,8 @@ theorem grows_returnInput (st : Stepping) (id : String) (place : Int64) (why : F
   exact (grows_leftFrom _ _ _).trans (grows_inputTail _ _ _ _ _)
 
 /-- `inputTail` keeps the invariant: the input, written running at a step waiting for nothing, owing no rerun, and
-exempt, is entered (`enter_keeps_of`, the input written where `enter` has forgotten its running agent); the failure marks
-keep every field the invariant reads. -/
+exempt, is entered (`enter_keeps_of`, the input written where `enter` has forgotten its running agent); the failure
+marks keep every field the invariant reads. -/
 theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (id : String) (input : Task)
     (why : FailedInput) (carried : Handoff) {k : Nat} (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : input.id = (st.s.tasks.getD k default).id)
@@ -1726,49 +1730,92 @@ info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [
 #guard_msgs in #print axioms grows_rememberHeldRetroAgent
 /-- info: 'Workflow.ProgressEntry.grows_holdsStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_holdsStart
-#print axioms forget_list
-#print axioms forget_withTasks
-#print axioms grows_withTasks
-#print axioms keeps_withTasks
-#print axioms fr_tellMerger
-#print axioms tellMerger_keeps
-#print axioms enterReady_off
-#print axioms holdRerun_eq
-#print axioms grows_holdRerun
-#print axioms grows_rerunStart
-#print axioms grows_oweRerun
-#print axioms grows_afterEntry
-#print axioms grows_rerunTail
-#print axioms OffKept.trans
-#print axioms offKept_same
-#print axioms offKept_forget
-#print axioms offKept_mootAgentTask
-#print axioms offKept_rows
-#print axioms offKept_mootOwed
-#print axioms offKept_owe
-#print axioms offKept_remember
-#print axioms offKept_tellEnded
-#print axioms offKept_tail
-#print axioms idleCarried_off
-#print axioms tellEnded_owed_eq
-#print axioms tellEnded_tasks_eq
-#print axioms remember_owed_eq
-#print axioms remember_tasks_eq
-#print axioms emit_owed_eq
-#print axioms emit_tasks_eq
-#print axioms tail_owes
-#print axioms rerunRows_keeps
-#print axioms mootRows_running
-#print axioms mootRows_waiters
-#print axioms rerunTail_keeps
-#print axioms rerunHeld_valid
-#print axioms rerunWait_keeps
-#print axioms rerun_standing
-#print axioms rerunStart_keeps
-#print axioms afterEntry_keeps
-#print axioms afterEntry_cond
-#print axioms mergeEntry_kept
-#print axioms enter_keeps_of
+/-- info: 'Workflow.ProgressEntry.forget_list' depends on axioms: [propext] -/
+#guard_msgs in #print axioms forget_list
+/-- info: 'Workflow.ProgressEntry.forget_withTasks' depends on axioms: [propext] -/
+#guard_msgs in #print axioms forget_withTasks
+/-- info: 'Workflow.ProgressEntry.grows_withTasks' does not depend on any axioms -/
+#guard_msgs in #print axioms grows_withTasks
+/-- info: 'Workflow.ProgressEntry.keeps_withTasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms keeps_withTasks
+/-- info: 'Workflow.ProgressEntry.fr_tellMerger' depends on axioms: [propext] -/
+#guard_msgs in #print axioms fr_tellMerger
+/-- info: 'Workflow.ProgressEntry.tellMerger_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tellMerger_keeps
+/-- info: 'Workflow.ProgressEntry.enterReady_off' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enterReady_off
+/-- info: 'Workflow.ProgressEntry.holdRerun_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms holdRerun_eq
+/-- info: 'Workflow.ProgressEntry.grows_holdRerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_holdRerun
+/-- info: 'Workflow.ProgressEntry.grows_rerunStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_rerunStart
+/-- info: 'Workflow.ProgressEntry.grows_oweRerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_oweRerun
+/-- info: 'Workflow.ProgressEntry.grows_afterEntry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_afterEntry
+/-- info: 'Workflow.ProgressEntry.grows_rerunTail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_rerunTail
+/-- info: 'Workflow.ProgressEntry.OffKept.trans' does not depend on any axioms -/
+#guard_msgs in #print axioms OffKept.trans
+/-- info: 'Workflow.ProgressEntry.offKept_same' does not depend on any axioms -/
+#guard_msgs in #print axioms offKept_same
+/-- info: 'Workflow.ProgressEntry.offKept_forget' depends on axioms: [propext] -/
+#guard_msgs in #print axioms offKept_forget
+/-- info: 'Workflow.ProgressEntry.offKept_mootAgentTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms offKept_mootAgentTask
+/-- info: 'Workflow.ProgressEntry.offKept_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms offKept_rows
+/-- info: 'Workflow.ProgressEntry.offKept_mootOwed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms offKept_mootOwed
+/-- info: 'Workflow.ProgressEntry.offKept_owe' depends on axioms: [propext] -/
+#guard_msgs in #print axioms offKept_owe
+/-- info: 'Workflow.ProgressEntry.offKept_remember' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms offKept_remember
+/-- info: 'Workflow.ProgressEntry.offKept_tellEnded' depends on axioms: [propext] -/
+#guard_msgs in #print axioms offKept_tellEnded
+/-- info: 'Workflow.ProgressEntry.offKept_tail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms offKept_tail
+/-- info: 'Workflow.ProgressEntry.idleCarried_off' depends on axioms: [propext] -/
+#guard_msgs in #print axioms idleCarried_off
+/-- info: 'Workflow.ProgressEntry.tellEnded_owed_eq' depends on axioms: [propext] -/
+#guard_msgs in #print axioms tellEnded_owed_eq
+/-- info: 'Workflow.ProgressEntry.tellEnded_tasks_eq' depends on axioms: [propext] -/
+#guard_msgs in #print axioms tellEnded_tasks_eq
+/-- info: 'Workflow.ProgressEntry.remember_owed_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms remember_owed_eq
+/-- info: 'Workflow.ProgressEntry.remember_tasks_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms remember_tasks_eq
+/-- info: 'Workflow.ProgressEntry.emit_owed_eq' does not depend on any axioms -/
+#guard_msgs in #print axioms emit_owed_eq
+/-- info: 'Workflow.ProgressEntry.emit_tasks_eq' does not depend on any axioms -/
+#guard_msgs in #print axioms emit_tasks_eq
+/-- info: 'Workflow.ProgressEntry.tail_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tail_owes
+/-- info: 'Workflow.ProgressEntry.rerunRows_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunRows_keeps
+/-- info: 'Workflow.ProgressEntry.mootRows_running' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mootRows_running
+/-- info: 'Workflow.ProgressEntry.mootRows_waiters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mootRows_waiters
+/-- info: 'Workflow.ProgressEntry.rerunTail_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunTail_keeps
+/-- info: 'Workflow.ProgressEntry.rerunHeld_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunHeld_valid
+/-- info: 'Workflow.ProgressEntry.rerunWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunWait_keeps
+/-- info: 'Workflow.ProgressEntry.rerun_standing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerun_standing
+/-- info: 'Workflow.ProgressEntry.rerunStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunStart_keeps
+/-- info: 'Workflow.ProgressEntry.afterEntry_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms afterEntry_keeps
+/-- info: 'Workflow.ProgressEntry.afterEntry_cond' depends on axioms: [propext] -/
+#guard_msgs in #print axioms afterEntry_cond
+/-- info: 'Workflow.ProgressEntry.mergeEntry_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mergeEntry_kept
+/-- info: 'Workflow.ProgressEntry.enter_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enter_keeps_of
 /-- info: 'Workflow.ProgressEntry.grows_enterRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_enterRest
 /-- info: 'Workflow.ProgressEntry.grows_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
