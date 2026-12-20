@@ -373,13 +373,11 @@ function retryStamp(entryId: string, retryRecovery: Record<string, unknown>) {
 // then draws a recovered attempt as its note and a superseded one as nothing
 // (`tui/src/chat/transcript-render-helpers.ts:389-396`, `tui/src/chat/assistant-message.ts:2152-2154`).
 for (const status of ["recovered", "superseded"] as const) {
-  test(`an attempt a retry ${status} shows the terminal's final form live once the stamp is written, and in a replay`, () => {
+  test(`an attempt a retry ${status} shows the terminal's final form live once the stamp is written, and in a replay of the session or of its file`, () => {
+    const asked = messageEntry("u1", null, PROMPT);
+    const fixed = messageEntry("a2", "f1", DONE);
     const attempt = messageEntry("f1", "u1", failed("429 Too Many Requests", { errorStatus: 429 }));
-    const branch: Record<string, unknown>[] = [
-      messageEntry("u1", null, PROMPT),
-      attempt,
-      messageEntry("a2", "f1", DONE),
-    ];
+    const branch: Record<string, unknown>[] = [asked, attempt, fixed];
     const entryOf = entries(...branch);
     const live = liveSession(entryOf);
     for (const entry of branch) {
@@ -415,6 +413,14 @@ for (const status of ["recovered", "superseded"] as const) {
       },
     ]);
     expect(replayedRows(branch, entries(...branch))).toEqual(shown);
+    // The file keeps the reply's line as it was first written, so its stamp is in the record alone.
+    const stored = [
+      asked,
+      messageEntry("f1", "u1", failed("429 Too Many Requests", { errorStatus: 429 })),
+      fixed,
+      stamp,
+    ];
+    expect(replayedRows(stored, entries(...stored))).toEqual(shown);
   });
 }
 

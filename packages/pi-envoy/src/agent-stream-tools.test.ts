@@ -108,6 +108,7 @@ function session(
       cutOf: () => undefined,
       openedAt: () => undefined,
       entries: () => undefined,
+      entry: () => undefined,
       forgotten: () => undefined,
       owned,
       progress: () => [],
@@ -655,33 +656,55 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.takeRedraws()).toEqual([]);
   });
 
-  test("a background job ends as its async-result says, one the process outlived reads incomplete, and so does one the restored host no longer lists", () => {
+  // The release delivers no async-result for a job it cancelled (`async/job-manager.ts:596-598`,
+  // `:609-613` at the pinned tag); a `wait` lists it (`tools/wait.ts:394`).
+  test("a background job ends as its async-result says, one a wait lists cancelled reads incomplete, and so do one the process outlived and one the restored host no longer lists", () => {
     const running = toolResult("b1", "bash", 1_500, {
       async: { jobId: "bg_1", state: "running", type: "bash" },
     });
     const branch = [journal(assistantCall("b1", "bash", "Sleeping", 1_000)), journal(running)];
-    const settled = (ending: unknown, jobs?: readonly OmpJob[]) => {
-      const whole = ending === undefined ? branch : [...branch, ending];
+    const settled = (endings: readonly unknown[], jobs?: readonly OmpJob[]) => {
+      const whole = [...branch, ...endings];
       const { publisher, tools } = session(whole);
       tools.restore(whole, 0, jobs);
       publisher.restore(transcriptMessages(whole, whole).messages);
       publisher.noteViewer();
       return results(publisher.replay("s1").frames).get("b1")?.status;
     };
-    expect(settled(undefined)).toBe("in_progress");
+    expect(settled([])).toBe("in_progress");
     expect(
-      settled({
-        customType: "async-result",
-        details: { jobs: [{ jobId: "bg_1", status: "cancelled", type: "bash" }] },
-        type: "custom_message",
-      })
+      settled([
+        {
+          customType: "async-result",
+          details: { jobs: [{ jobId: "bg_1", status: "failed", type: "bash" }] },
+          type: "custom_message",
+        },
+      ])
     ).toBe("failed");
-    expect(settled({ customType: "session_exit", type: "custom" })).toBe("incomplete");
-    expect(settled(undefined, [])).toBe("incomplete");
-    expect(settled(undefined, [{ id: "bg_1", status: "running" }])).toBe("in_progress");
-    expect(settled(undefined, [{ endTime: 2_000, id: "bg_1", status: "completed" }])).toBe(
-      "completed"
-    );
+    expect(
+      settled([
+        journal(assistantCall("w1", "wait", "Waiting", 1_800)),
+        journal(
+          toolResult("w1", "wait", 2_000, {
+            jobs: [
+              {
+                endTime: 1_900,
+                id: "bg_1",
+                label: "sleep 2400",
+                startTime: 1_100,
+                status: "cancelled",
+                type: "bash",
+              },
+            ],
+            op: "wait",
+          })
+        ),
+      ])
+    ).toBe("incomplete");
+    expect(settled([{ customType: "session_exit", type: "custom" }])).toBe("incomplete");
+    expect(settled([], [])).toBe("incomplete");
+    expect(settled([], [{ id: "bg_1", status: "running" }])).toBe("in_progress");
+    expect(settled([], [{ endTime: 2_000, id: "bg_1", status: "completed" }])).toBe("completed");
   });
 
   test("a child whose run exited 0 but whose merge failed reads failed with its error, as Oh My Pi's own rule reads it, whichever record of its end comes first", () => {
@@ -689,7 +712,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore([], 0);
     const states = () => tools.subagents().map(({ id, outcome, state }) => [id, state, outcome]);
     // Oh My Pi settles each inline child's progress row from its result: `completed` only for a
-    // zero exit with no error.
+    // zero exit with no error. An aborted run is cancelled, neither completed nor failed
+    // (`task/result-summary.ts:56-57` at the pinned tag).
     const progress = [
       { id: "Merged", status: "failed" },
       { id: "Broke", status: "failed" },
@@ -717,7 +741,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const ended = [
       ["Merged", "failed", "merge conflict in a.txt"],
       ["Broke", "failed", "exited"],
-      ["Stopped", "failed", undefined],
+      ["Stopped", "incomplete", undefined],
       ["Done", "completed", "All done."],
     ];
     expect(states()).toEqual(ended);
@@ -1697,6 +1721,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       file,
       {
         confirmed: () => undefined,
+        entry: () => undefined,
         openedAt: () => undefined,
         live: () => undefined,
         results: () => [],
@@ -2033,6 +2058,240 @@ describe("Oh My Pi's tool calls in the live view", () => {
   });
 });
 
+describe("a reply that failed, on a subagent's own page", () => {
+  const PROMPT = { content: "Fix the build.", role: "user", timestamp: 100 };
+  const DONE = {
+    content: [{ text: "Fixed.", type: "text" }],
+    model: "claude-opus-5",
+    provider: "anthropic",
+    role: "assistant",
+    stopReason: "stop",
+    timestamp: 300,
+  };
+  /** A reply Oh My Pi ended as `ending` says, as its journal holds it. */
+  const reply = (timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) => ({
+    content,
+    model: "claude-opus-5",
+    provider: "anthropic",
+    role: "assistant",
+    timestamp,
+    ...ending,
+  });
+  const said = (content: string, timestamp: number) => ({ content, role: "user", timestamp });
+  const message = (id: string, parentId: string | null, body: { readonly timestamp: number }) => ({
+    id,
+    message: body,
+    parentId,
+    timestamp: new Date(body.timestamp).toISOString(),
+    type: "message",
+  });
+
+  const ASKED = {
+    at: 100,
+    id: "u100",
+    model: undefined,
+    parts: [{ text: "Fix the build.", type: "text" }],
+  };
+  const FAILED = { at: 200, id: "a200", model: undefined, parts: [] };
+  const FIXED = {
+    at: 300,
+    id: "a300",
+    model: "anthropic/claude-opus-5",
+    parts: [{ text: "Fixed.", type: "text" }],
+  };
+  /** The notice the session's own conversation draws right after the reply of `at`
+   *  (`failedReplyEvent`). */
+  const NOTICE = (words: string, at = 200) => ({
+    at: at + 1,
+    id: `e:omp:failed:a${at}`,
+    model: undefined,
+    parts: [
+      { text: "Oh My Pi:", type: "text" },
+      { text: words, type: "text" },
+    ],
+  });
+
+  /** The rows of the page the session answers of its child Kid: read from Kid's own file, which
+   *  holds `file`, or off Kid's binding in this process where `binding` reports it; the newest
+   *  before the `end`th where `end` is given, as the cursor of an earlier page names them. */
+  async function childPage(
+    file: readonly object[] | undefined,
+    binding: Partial<OmpLiveSource> = {},
+    end?: number
+  ): Promise<{ at: number; id: string; model: string | undefined; parts: readonly object[] }[]> {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    if (file !== undefined) {
+      writeFileSync(childFile, file.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    }
+    const { publisher, tools } = session([], sessionFile, undefined, undefined, binding);
+    tools.restore([], 0);
+    publisher.noteViewer();
+    tools.updated(
+      TASK,
+      "task",
+      { details: { progress: [{ assignment: "Fix the build", id: "Kid", status: "running" }] } },
+      1_000
+    );
+    const cursor = publisher.mintCursor(
+      JSON.stringify(end === undefined ? ["c", "Kid"] : ["c", "Kid", end])
+    );
+    if (cursor === undefined) throw new Error("no cursor for the child's page");
+    const page = (await publisher.answerHistory("s1", cursor)) as
+      | AgentStreamHistoryPage
+      | undefined;
+    if (page === undefined) throw new Error("the session answered no page of the child");
+    return page.frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? [
+            {
+              at: frame.message.at,
+              id: frame.message.id,
+              model: frame.message.model,
+              parts: frame.message.parts,
+            },
+          ]
+        : []
+    );
+  }
+
+  test("a child's reply that failed with an error draws the terminal's Error line right after it, on the child's first page and on an earlier one", async () => {
+    const records = [
+      message("u1", null, PROMPT),
+      message(
+        "f1",
+        "u1",
+        reply(200, { errorMessage: "429 Too Many Requests", errorStatus: 429, stopReason: "error" })
+      ),
+      message("a2", "f1", DONE),
+      message("u3", "a2", said("Go on.", 400)),
+    ];
+    const notice = NOTICE("Error: 429 Too Many Requests");
+    expect(await childPage(records)).toEqual([
+      ASKED,
+      FAILED,
+      notice,
+      FIXED,
+      { at: 400, id: "u400", model: undefined, parts: [{ text: "Go on.", type: "text" }] },
+    ]);
+    expect(await childPage(records, {}, 3)).toEqual([ASKED, FAILED, notice]);
+  });
+
+  test("a child's reply a person interrupted or that aborted silently draws nothing on its page, and one that aborted for a reason draws the reason", async () => {
+    const reason = "Timed out after 600 s";
+    const records = [
+      message("u1", null, PROMPT),
+      message(
+        "i1",
+        "u1",
+        reply(200, { errorMessage: "Interrupted by user", stopReason: "aborted" }, [
+          { text: "Hel", type: "text" },
+        ])
+      ),
+      message("u2", "i1", said("Go on.", 300)),
+      message(
+        "s1",
+        "u2",
+        reply(400, { errorMessage: "__omp.silent_abort__", stopReason: "aborted" })
+      ),
+      message("u3", "s1", said("Once more.", 500)),
+      message("r1", "u3", reply(600, { errorMessage: reason, stopReason: "aborted" })),
+    ];
+    const rows = await childPage(records);
+    expect(rows.map(({ id }) => id)).toEqual([
+      "u100",
+      "a200",
+      "u300",
+      "a400",
+      "u500",
+      "a600",
+      "e:omp:failed:a600",
+    ]);
+    expect(rows.at(-1)).toEqual(NOTICE(reason, 600));
+  });
+
+  // The release stamps an attempt it retried in the entry it holds and in an entry_patch record
+  // after it, and the file keeps the reply's line as it was first written
+  // (`#writeRecoveryStamps`, `session/turn-recovery.ts:1955-1960`; `patchEntries`,
+  // `session/session-manager.ts:10921-10990`, at the pinned tag).
+  for (const status of ["recovered", "superseded"] as const) {
+    test(`a child's attempt a retry ${status}, read from the child's file, draws on its page as the terminal draws it`, async () => {
+      const retryRecovery = {
+        attempt: 1,
+        kind: "auto-retry",
+        note: "rate-limited; switched model; retried",
+        recovery: "model",
+        status,
+        ...(status === "recovered" && { recoveredAt: new Date(400).toISOString() }),
+      };
+      const records = [
+        message("u1", null, PROMPT),
+        message(
+          "f1",
+          "u1",
+          reply(200, {
+            errorMessage: "429 Too Many Requests",
+            errorStatus: 429,
+            stopReason: "error",
+          })
+        ),
+        message("a2", "f1", DONE),
+        {
+          customType: "entry_patch",
+          data: { patches: [{ entryId: "f1", message: { retryRecovery } }] },
+          id: "p1",
+          parentId: "a2",
+          timestamp: new Date(400).toISOString(),
+          type: "custom",
+        },
+      ];
+      const notice =
+        status === "recovered" ? [NOTICE("rate-limited; switched model; retried")] : [];
+      expect(await childPage(records)).toEqual([ASKED, FAILED, ...notice, FIXED]);
+      expect(await childPage(records, {}, 2 + notice.length)).toEqual([ASKED, FAILED, ...notice]);
+    });
+  }
+
+  // The release takes a held reply off the branch as it retries the call on another route, and
+  // writes an empty branch_summary that names the reply's entry (`discardEntryDurably`,
+  // `session/session-manager.ts:11434-11457` at the pinned tag); the child's terminal keeps it.
+  test("a child's held reply the release took off its branch stays on its page with its Error line, read from its file and off its binding", async () => {
+    const words =
+      "The route is cooling; no request goes to anthropic/claude-opus-5 until 2026-12-20T15:04:00.000Z (rate limited).";
+    const held = message(
+      "h1",
+      "u1",
+      reply(200, { errorMessage: words, heldByModelCallGuard: true, stopReason: "error" })
+    );
+    const marker = {
+      details: { discardedEntryId: "h1", kind: "discarded-entry-branch" },
+      fromId: "u1",
+      id: "b1",
+      parentId: "u1",
+      summary: "",
+      timestamp: new Date(250).toISOString(),
+      type: "branch_summary",
+    };
+    const asked = message("u1", null, PROMPT);
+    const fixed = message("a2", "b1", DONE);
+    const shown = [ASKED, FAILED, NOTICE(`Error: ${words}`), FIXED];
+    expect(await childPage([asked, held, marker, fixed])).toEqual(shown);
+
+    const entries = new Map<string, unknown>(
+      [asked, held, marker, fixed].map((entry) => [entry.id, entry])
+    );
+    expect(
+      await childPage(undefined, {
+        entries: (id) => (id === "Kid" ? [asked, marker, fixed] : undefined),
+        entry: (id, entryId) => (id === "Kid" ? entries.get(entryId) : undefined),
+        reported: (id) => id === "Kid",
+      })
+    ).toEqual(shown);
+  });
+});
+
 describe("the runs this process's events give a child", () => {
   test("an end its work holds as older news leaves the child running, so a later run only a frame reported starts no other run, its start staying its first frame's", () => {
     let runs: OmpLiveRun[] | undefined;
@@ -2068,6 +2327,7 @@ describe("a subagent's call results its own binding heard end", () => {
       "C.jsonl",
       {
         confirmed: (toolCallId) => source.confirmed("C", toolCallId),
+        entry: (entryId) => source.entry("C", entryId),
         openedAt: () => source.openedAt("C"),
         live: () => source.entries("C"),
         results: () => source.results("C"),

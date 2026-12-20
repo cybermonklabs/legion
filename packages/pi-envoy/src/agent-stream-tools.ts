@@ -42,8 +42,9 @@ import {
 import type { OmpLiveSource } from "./omp-live-runs";
 import {
   childSessionKey,
-  readSessionBranch,
+  readSessionRecords,
   SessionFileCalls,
+  type SessionRecords,
   type SessionSource,
   sessionStored,
 } from "./omp-session-file";
@@ -410,7 +411,9 @@ export class OmpAgentStreamTools {
     if (storage === undefined || parentFile === undefined) return;
     const asks = calls
       .filter((call) => this.#work.callStatus(call.toolCallId) === undefined)
-      .flatMap((call) => call.names.map((name) => ({ call, key: JSON.stringify([call.toolCallId, name]), name })))
+      .flatMap((call) =>
+        call.names.map((name) => ({ call, key: JSON.stringify([call.toolCallId, name]), name }))
+      )
       .filter(({ key }) => !this.#claimed.has(key));
     if (asks.length === 0) return;
     for (const { key } of asks) this.#claimed.add(key);
@@ -634,9 +637,15 @@ export class OmpAgentStreamTools {
     const calls = await this.#fileOf(child, found, found.path)
       .read(undefined, current)
       .catch(() => undefined);
-    const branch = calls === undefined ? undefined : await this.#childBranch(child, found);
-    if (calls === undefined || branch === undefined || !current()) return undefined;
-    const { messages } = transcriptMessages(branch, branch.slice(transcriptHistoryStart(branch)));
+    const records = calls === undefined ? undefined : await this.#childRecords(child, found);
+    if (calls === undefined || records === undefined || !current()) return undefined;
+    const { branch, entryOf } = records;
+    const { messages } = transcriptMessages(
+      branch,
+      branch.slice(transcriptHistoryStart(branch)),
+      undefined,
+      entryOf
+    );
     found.fileCalls = calls.slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls);
     this.#scope = {
       calls: new Map(calls.map((call) => [call.toolCallId, call])),
@@ -668,28 +677,28 @@ export class OmpAgentStreamTools {
     const [child, owner, part] = parsed as unknown[];
     if (typeof child !== "string" || typeof owner !== "string" || !isCount(part)) return undefined;
     const branch =
-      child === "" ? source.branch() : await this.#childBranch(child, this.#work.facts(child));
+      child === ""
+        ? source.branch()
+        : (await this.#childRecords(child, this.#work.facts(child)))?.branch;
     return branch === undefined ? undefined : imageIn(branch, owner, part)?.data;
   }
 
-  /** The branch of `child`'s own session, where it keeps one. */
-  async #childBranch(
-    id: string,
-    child: Child | undefined
-  ): Promise<readonly unknown[] | undefined> {
+  /** The records of `child`'s own session, where it keeps one. */
+  async #childRecords(id: string, child: Child | undefined): Promise<SessionRecords | undefined> {
     if (child?.path === undefined) return undefined;
     try {
-      return await readSessionBranch(child.path, this.#sourceOf(id));
+      return await readSessionRecords(child.path, this.#sourceOf(id));
     } catch {
       return undefined;
     }
   }
 
-  /** Where the child `id`'s own session is read: its binding's live branch, with the call results
-   *  that binding heard, else the storage. */
+  /** Where the child `id`'s own session is read: its binding's live branch and entries, with the
+   *  call results that binding heard, else the storage. */
   #sourceOf(id: string): SessionSource {
     return {
       confirmed: (toolCallId) => this.#host.live.confirmed(id, toolCallId),
+      entry: (entryId) => this.#host.live.entry(id, entryId),
       live: () => this.#host.live.entries(id),
       openedAt: () => this.#host.live.openedAt(id),
       results: () => this.#host.live.results(id),

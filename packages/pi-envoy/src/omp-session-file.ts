@@ -40,11 +40,21 @@ function journalEntries(jsonl: string): {
   return { entries, firstAt };
 }
 
-/** The active branch of `entries`, root first: the path from the last entry back through each
- *  parent. */
-function branchOf(entries: readonly Record<string, unknown>[]): unknown[] {
+/** Each of `entries` by its id. */
+function entriesById(
+  entries: readonly Record<string, unknown>[]
+): Map<string, Record<string, unknown>> {
   const byId = new Map<string, Record<string, unknown>>();
   for (const entry of entries) byId.set(text(entry.id) ?? "", entry);
+  return byId;
+}
+
+/** The active branch of `entries`, root first: the path from the last entry back through each
+ *  parent. */
+function branchOf(
+  entries: readonly Record<string, unknown>[],
+  byId = entriesById(entries)
+): unknown[] {
   const branch: unknown[] = [];
   for (let entry = entries.at(-1); entry !== undefined; ) {
     branch.push(entry);
@@ -54,11 +64,6 @@ function branchOf(entries: readonly Record<string, unknown>[]): unknown[] {
     if (branch.length > byId.size) break;
   }
   return branch.reverse();
-}
-
-/** The entries of an Oh My Pi session transcript's active branch, root first. */
-export function sessionBranch(jsonl: string): unknown[] {
-  return branchOf(journalEntries(jsonl).entries);
 }
 
 /** The key the release keeps a subagent's own session at, in the storage of the session that
@@ -76,28 +81,40 @@ export function childSessionKey(sessionKey: string, id: string): string | undefi
 }
 
 /** Where a child's own session is read: the active branch its own binding in this process holds
- *  (`live`), while one reports it, with when that session's header was written (`openedAt`), and
- *  the call results that binding heard end, which the branch may not hold yet (`results`), and
- *  which a read that finds one there lets go of (`confirmed`), else the session's storage at the
- *  child's key, whose first line is that header. */
+ *  (`live`), while one reports it, with any entry of that session by its id, one off the branch
+ *  included (`entry`), when that session's header was written (`openedAt`), and the call results
+ *  that binding heard end, which the branch may not hold yet (`results`), and which a read that
+ *  finds one there lets go of (`confirmed`), else the session's storage at the child's key, whose
+ *  first line is that header. */
 export interface SessionSource {
   readonly live: () => readonly unknown[] | undefined;
+  readonly entry: (id: string) => unknown;
   readonly openedAt: () => number | undefined;
   readonly results: () => Iterable<CallResult>;
   readonly confirmed: (toolCallId: string) => void;
   readonly storage: () => HostSessionStorage | undefined;
 }
 
-/** The active branch of the session `source` gives at `key`: its binding's own, else the
- *  transcript its storage holds. */
-export async function readSessionBranch(
+/** A session's active branch, root first, and any entry of the session by its id, one off the
+ *  branch included (`transcriptMessages`' `entryOf`). */
+export interface SessionRecords {
+  readonly branch: readonly unknown[];
+  readonly entryOf: (id: string) => unknown;
+}
+
+/** The records of the session `source` gives at `key`: its binding's own, else the transcript its
+ *  storage holds. */
+export async function readSessionRecords(
   key: string,
   source: SessionSource
-): Promise<readonly unknown[] | undefined> {
+): Promise<SessionRecords | undefined> {
   const live = source.live();
-  if (live !== undefined) return live;
+  if (live !== undefined) return { branch: live, entryOf: source.entry };
   const storage = source.storage();
-  return storage === undefined ? undefined : sessionBranch(await storage.readText(key));
+  if (storage === undefined) return undefined;
+  const { entries } = journalEntries(await storage.readText(key));
+  const byId = entriesById(entries);
+  return { branch: branchOf(entries, byId), entryOf: (id) => byId.get(id) };
 }
 
 /** Follows a child's own session that no binding of this process reports, another process's run

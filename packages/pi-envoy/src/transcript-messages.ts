@@ -863,9 +863,12 @@ export function transcriptMessage(
 }
 
 /** Project the retained branch oldest first, each failed reply followed by the notice of its
- *  failure (`failedReplyEvent`), as the live view records it. Compaction may cut off the
- *  instructions marker, but it does not start a new conversation. Read only marker metadata
- *  before the cut. `entryOf` reads any entry of the session (`transcriptMessage`). */
+ *  failure (`failedReplyEvent`), as the live view records it, in the words the newest retry stamp
+ *  of the reply gives where `entryOf` is given (`retriedReplyEvents`): a transcript read from the
+ *  storage, as a subagent's own page reads it, holds that stamp only in its record, where a loaded
+ *  session holds it on the reply too. Compaction may cut off the instructions marker, but it does
+ *  not start a new conversation. Read only marker metadata before the cut. `entryOf` reads any
+ *  entry of the session (`transcriptMessage`). */
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
@@ -884,12 +887,20 @@ export function transcriptMessages(
     hasDispatchFirst = true;
     break;
   }
-  const ordered = runtimeTranscriptOrder(live, 0, true);
-  for (const entry of ordered?.entries ?? live) {
+  const ordered = runtimeTranscriptOrder(live, 0, true)?.entries ?? live;
+  const retried = new Map<string, AgentStreamEvent | undefined>();
+  if (entryOf !== undefined) {
+    for (const entry of ordered) {
+      for (const { event, id } of retriedReplyEvents(entry, entryOf)) retried.set(id, event);
+    }
+  }
+  for (const entry of ordered) {
     const message = transcriptMessage(entry, legionOriginOf?.(entry), entryOf);
     if (message === undefined) continue;
     messages.push(message);
-    const ending = failedReplyEvent(message);
+    const id = retried.size === 0 ? undefined : failedReplyEventId(message);
+    const ending =
+      id !== undefined && retried.has(id) ? retried.get(id) : failedReplyEvent(message);
     if (ending !== undefined) messages.push(ending);
   }
   return { hasDispatchFirst, messages };
