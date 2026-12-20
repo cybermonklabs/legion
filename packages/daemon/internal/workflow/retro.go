@@ -823,8 +823,8 @@ func (e *Engine) endRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue recor
 // by cause, answering the row it ended and true, or the zero row and false where the retro is not
 // open (record.Store.EndRetroAfterClose). It is the one end of each retro of no phase that no report
 // ends: at its bound (retroBoundEnded), at a todo and at a next change's start (EndOpenRetro, with
-// its cause), and when its task leaves its merge (endRetroBesideMerge). What each end does after it is its
-// own, and the path every end takes after that is finishRetroAfterClose.
+// its cause), and when its task leaves its merge (endRetroBesideMerge). What each end does after
+// it is its own, and the path every end takes after that is finishRetroAfterClose.
 func (e *Engine) stopRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64, cause record.RetroEndCause) (record.RunRetro, bool, error) {
 	if err := e.nameRetroEnd(ctx, tx, issue, run, stepStopped); err != nil {
 		return record.RunRetro{}, false, err
