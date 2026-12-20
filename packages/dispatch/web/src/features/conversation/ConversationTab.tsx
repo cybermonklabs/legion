@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -18,7 +19,7 @@ import {
 import { api, issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -48,7 +49,7 @@ import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { CommentTurn, type QuoteReply } from "./ConversationCards";
+import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -86,8 +87,9 @@ import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./useP
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
-   *  what `IssuePage` has. A comment's anchor names one of them, and its link is built from it. */
-  issueArtifacts: ReadonlyMap<string, Artifact>;
+   *  what `IssuePage` has - and where each stands. A comment's anchor names one of them, and its
+   *  link is built from it. */
+  issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   focusItemId?: string;
   isClosed: boolean;
   issueKey: string;
@@ -124,8 +126,13 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
  * 5. Phone thread: below the phone breakpoint, an opened thread is a full-screen view over the
  *    list with its own composer at the foot; the list stays mounted under it, inert, and Back
  *    returns to it as it was.
+ *
+ * Memoized: the issue page draws it again at each answer of the issue read, every event of the
+ * issue brings one, and the tab draws every card's wrapper again each time it renders. An answer
+ * of the issue changes its props only where it changes what the tab shows of the issue: its key,
+ * whether it is closed, its documents' places.
  */
-export function ConversationTab({
+export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
   focusItemId,
   isClosed,
@@ -904,4 +911,4 @@ export function ConversationTab({
       )}
     </TabValuesContext.Provider>
   );
-}
+});
