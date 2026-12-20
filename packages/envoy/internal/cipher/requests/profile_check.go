@@ -244,11 +244,16 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	case errors.Is(err, secrets.ErrMintStoredValue):
 		// The stored value was read and the minter cannot mint from it: for a github-app secret
 		// it is no JSON object of an app_id and a private_key, or the key does not parse; for a
-		// github-installations one it is no installation tokens the decoder reads. The secret's
-		// owner stores a new value, and the release says the same thing again. GitHub said nothing
-		// here either, and the error holds no part of the value.
+		// github-app-kms one no object of an app_id and a Cloud KMS key version, or a key version
+		// GitHub answers another App for; for a github-installations one it is no installation
+		// tokens the decoder reads. The secret's owner stores a new value, and the release says the
+		// same thing again. Nothing GitHub said is about the profile, and the error holds no part of
+		// the value.
 		why := "the stored value is not an App id and private key the minter can read"
-		if served.Type() == policy.TypeGitHubInstallations {
+		switch served.Type() {
+		case policy.TypeGitHubAppKMS:
+			why = "the stored value is not an App id and Cloud KMS key version of that App the minter can sign with"
+		case policy.TypeGitHubInstallations:
 			why = "the stored value is not installation tokens the minter can read"
 		}
 		m.skippedNarrowingCheck(enrollmentID, name, why, err)

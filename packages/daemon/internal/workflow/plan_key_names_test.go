@@ -231,7 +231,7 @@ func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	if err != nil || implemented.Claim != want || implemented.Ref.Task().String() != "a" || implemented.Ref.Position() != 1 {
 		t.Fatalf("version 2's implementation run = %+v, want task a's step 1 under %s: %v", implemented, want, err)
 	}
-	mustTake(t, "numbered implementer's completion", apply("numbered-implemented", intake.HandoffComplete{
+	mustTake(t, "numbered implementer's completion", complete(t, pool, engine, "numbered-implemented", intake.HandoffComplete{
 		Issue: root.Key, Generation: root.Generation, Task: "a", Role: claim.RoleImplementer,
 		Claim: implemented.Claim, Entry: implemented.Entry.Entry, Commit: "head", Summary: "implemented",
 		HandoffRecord: "numbered-implementation", HandoffVersion: 1}))
