@@ -56,14 +56,31 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	stacked := rig.github.Commit(t, joinBranchOfD, map[string]string{"other.txt": "other\n"}, "LEGION-300: merge #70")
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, rig.pool, "github", id, fact, rig.runner.handlers...); err != nil {
+		result, err := intake.ApplyFact(ctx, rig.pool, "github", id, fact, rig.runner.handlers...)
+		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
+		}
+		if result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply %s = %+v (refusal %+v), want it taken", id, result, result.Refusal)
 		}
 	}
 	apply("pushed-join", intake.Push{Repo: "acme/widgets", Branch: joinBranchOfD, Before: folded, After: stacked, Pusher: "a-person"})
 	apply("merged-70", intake.PullRequestMerged{Repo: "acme/widgets", Number: 70, HeadSHA: "head-70", MergeSHA: stacked,
 		Base: joinBranchOfD, MergedAt: time.Now().UTC()})
 	logStackedMergeOf(t, rig, other.Key, 70)
+	var merged *record.PullRequest
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		merged, err = rig.records.PullRequestByNumber(ctx, tx, "acme/widgets", 70)
+		return err
+	}); err != nil {
+		t.Fatalf("read #70 after its merge: %v", err)
+	}
+	if merged == nil || merged.State != record.PullRequestMerged || merged.Base != joinBranchOfD || merged.MergeSHA != stacked ||
+		!merged.MergedIntoIssueBase {
+		t.Fatalf("premise: #70 after its merge = %+v, want it merged into %s at %s, recorded as a merge into another issue's branch",
+			merged, joinBranchOfD, stacked)
+	}
 
 	if n := joinRowsOf(t, rig, "d"); n != 0 {
 		t.Errorf("after #70 merged into %s the outbox holds %d task_branch rows of task d, want none: nothing joins task d again", joinBranchOfD, n)

@@ -420,7 +420,6 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 // of OTHER-0, an issue of another project: its name is another issue's Legion branch, so that merge
 // is no merge of ACME-22, which ends unread, though the daemon reads the record through its own
 // project's scope, where OTHER-0 is none.
-// LEGION ruled (INFRA-6532, 2026-12-20): another issue's branch is read from its name alone, whether or not the record holds the issue.
 // ACME-0's merged row makes it ANSWERED, so it is no candidate issue. The judge reads the record and
 // writes nothing.
 func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {

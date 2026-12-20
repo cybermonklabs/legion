@@ -28,13 +28,15 @@ var otherJoinBranch = claim.IssueBranch("LEGION-300") + claim.JoinBranchSuffix
 
 // mergeCase is the merge of a's own #42 that mergedIntoBase makes: the base it merges into, whether
 // LEGION-300 holds its open pull request #50 on otherIssueBranch (otherPull) or none yet, whether
-// LEGION-208 is a child of LEGION-300 (child), and whether the merge went into another issue's
-// branch (record.PullRequest.MergedIntoIssueBase, stacked).
+// the record already holds #50 merged into main a minute after #42's merge, as when that merge's
+// event came first (carriedFirst), whether LEGION-208 is a child of LEGION-300 (child), and whether
+// the merge went into another issue's branch (record.PullRequest.MergedIntoIssueBase, stacked).
 type mergeCase struct {
-	base      string
-	otherPull bool
-	child     bool
-	stacked   bool
+	base         string
+	otherPull    bool
+	carriedFirst bool
+	child        bool
+	stacked      bool
 }
 
 var (
@@ -54,6 +56,9 @@ func mergedIntoBase(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, inta
 	if c.otherPull {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-300", Repo: "sjawhar/legion", Number: 50,
 			Branch: otherIssueBranch, Base: "main", HeadSHA: "head-50", Failing: []string{}})
+	}
+	if c.carriedFirst {
+		seedPR(t, pool, carrierOf50())
 	}
 	if c.child {
 		parent := "LEGION-300"
@@ -75,6 +80,14 @@ func mergedIntoBase(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, inta
 	return pool, apply
 }
 
+// carrierOf50 is LEGION-300's #50 merged from otherIssueBranch into main two minutes after
+// linkedAt, a minute after mergedIntoBase's merge of #42.
+func carrierOf50() record.PullRequest {
+	return record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-300", Repo: "sjawhar/legion", Number: 50,
+		Branch: otherIssueBranch, Base: "main", HeadSHA: "head-50", MergeSHA: "merge-50", MergedAt: linkedAt.Add(2 * time.Minute),
+		Failing: []string{}}
+}
+
 // A merge of the own pull request of the task that merges into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it takes no merge and moves no
 // phase (merged), so the work of the other tasks has not merged in it, and it queues the close of
@@ -88,8 +101,8 @@ func mergedIntoBase(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, inta
 // #46, "Merged in #42.".
 //
 // The fault it catches is a merge into another issue's branch that closes the open pull requests of
-// the other tasks, as if their work had merged in the issue's merge, the old judge that asked
-// whether that issue had a pull request among them.
+// the other tasks, as if their work had merged in the issue's merge. The branch name identifies
+// another issue even when no pull request is recorded on it.
 func TestAMergeIntoAnotherIssuesBranchClosesNoOtherTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -160,4 +173,78 @@ func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testin
 		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
 		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
 	})
+}
+
+// The merge that carries the stacked merge of the task that merges on to a branch that is not
+// another issue's closes the other tasks' open pull requests, as a merge into the issue's own base
+// does (closeOtherTasksOnceCarried), and the close GitHub then reports is Legion's own and tells
+// nobody (closingMerge). It reads no stacked check wait, and the engine here runs no checking role.
+// a's #42 merges into the branch of LEGION-300, and LEGION-300's #50 then merges that branch into
+// main, LEGION-208 still in merging: the outbox holds the close of #45 and #46, "Merged in #42.".
+// The same holds where the record held #50's merge before #42's merge came (found at #42's merge),
+// and where it holds #50's merge with no event applied (found at LEGION-208's close). Where #50
+// merges into another issue's join branch instead, the change is stranded, and where #50 has not
+// merged, nothing carries it: neither closes anything, and a person's close of #45 is a close
+// without a merge. The control is #42's merge into main.
+//
+// The fault it catches is a stacked merge whose carrier never closes the other tasks' pull
+// requests, which then stay open, each holding the issue's close, after their work reached main.
+func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
+	t.Parallel()
+	strandedOn := claim.IssueBranch("LEGION-400") + claim.JoinBranchSuffix
+	for _, tc := range []struct {
+		name string
+		base string
+		// carry is where LEGION-300's #50 merges by its event, "" for not at all; carriedFirst
+		// records #50 merged before #42's merge; atClose records it merged after #42's merge with no
+		// event, then closes LEGION-208.
+		carry        string
+		carriedFirst bool
+		atClose      bool
+		want         []record.TaskPullRequestsClose
+	}{
+		{name: "carried into main", base: otherIssueBranch, carry: "main", want: closesOf42},
+		{name: "carrier recorded before the stacked merge", base: otherIssueBranch, carriedFirst: true, want: closesOf42},
+		{name: "carrier recorded with no event, found at the close", base: otherIssueBranch, atClose: true, want: closesOf42},
+		{name: "stranded on another issue's join branch", base: otherIssueBranch, carry: strandedOn, want: noCloses},
+		{name: "not carried yet", base: otherIssueBranch, want: noCloses},
+		{name: "control: into the issue's own base", base: "main", want: closesOf42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stacked := tc.base != "main"
+			pool, apply := mergedIntoBase(t, mergeCase{base: tc.base, otherPull: !tc.carriedFirst, carriedFirst: tc.carriedFirst, stacked: stacked})
+			if tc.carry != "" {
+				carry := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 50, HeadSHA: "head-50", MergeSHA: "merge-50",
+					Base: tc.carry, MergedAt: linkedAt.Add(2 * time.Minute)}
+				mustTake(t, "the merge of #50 into "+tc.carry, apply("merged-50", carry))
+				if pr := storedPullRequest(t, pool, "sjawhar/legion", 50); pr == nil || pr.State != record.PullRequestMerged || pr.Base != tc.carry {
+					t.Fatalf("premise: #50 after its merge into %s = %+v, want it merged there", tc.carry, pr)
+				}
+			}
+			if tc.atClose {
+				seedPR(t, pool, carrierOf50())
+				if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, noCloses) {
+					t.Fatalf("premise: with #50's merge recorded and no event applied, the rows that close pull requests = %+v, want none before the close", closes)
+				}
+				mustTake(t, "the close of LEGION-208", apply("closed-208", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion",
+					Seq: 2, Type: "issue.closed", Status: record.DoneStatus, Title: "root", Rank: "U"}))
+				if got := storedIssue(t, pool, "LEGION-208").Phase; got != phase.Done {
+					t.Fatalf("premise: LEGION-208 after its close stands at %s, want %s", got, phase.Done)
+				}
+			}
+			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.want) {
+				t.Fatalf("the rows that close pull requests after #42 merged into %s and #50 merged into %q = %+v, want %+v",
+					tc.base, tc.carry, closes, tc.want)
+			}
+			mustTake(t, "the close of #45", apply("closed-45", closeOf(45, 3)))
+			if reflect.DeepEqual(tc.want, noCloses) {
+				if told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open"); len(told) != 1 {
+					t.Fatalf("a person's close of #45 sent pr-closed-others-open %+v, want one: nothing carried #42's merge to main", told)
+				}
+				return
+			}
+			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
+		})
+	}
 }
