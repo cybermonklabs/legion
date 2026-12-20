@@ -87,8 +87,10 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
+		// Actions' run is in Actions' suite 800, as GitHub gives it: the listener settles no head
+		// whose GitHub Actions run names a suite its record lacks.
 		h.github.setCheckRuns(gitHubRepository, headSHA,
-			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
+			actionsRunIn(800, checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")),
 			checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:01:01Z"),
 			checkRun(3, "deploy-preview", "completed", "success", 901, "2026-11-29T03:01:02Z"),
 		)
