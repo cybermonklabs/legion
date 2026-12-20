@@ -296,12 +296,11 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 // session.ErrWriteConflict, store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved
 // stored nothing and took no consumer away, so writeNATSError, handed one, answers it as a 503 with
 // Retry-After: 1 whose error opens with that prefix and names the lost write. The subtests drive a
-// subscribe's entry write, an unsubscribe's removal, and a role set's claimant refresh, its claim's
-// interest merge and the removal that rolls that merge back, each into one of these errors, and
-// hand writeBusUnavailable one: writeBusUnavailable gives writeNATSError such an error with a
-// message of its own under the prefix, and that message is kept whole, the prefix said once. Each
-// subtest's pod runs on a clock that stands still (onStillClock), so a route's budget never ends
-// its writes before they have lost: on the wall clock a loaded runner spent the subscribe's 5 s
+// subscribe's entry write, an unsubscribe's removal, a role claim's interest merge and the
+// removal that rolls that merge back into these errors, and hand writeBusUnavailable one. It gives
+// writeNATSError an error with a message of its own under the prefix, kept whole with the prefix
+// said once. Each subtest's pod runs on a clock that stands still (onStillClock), so a route's
+// budget never ends its writes before they have lost: a loaded runner spent the subscribe's 5 s
 // budget first, and the answer named the deadline, not the lost write.
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()

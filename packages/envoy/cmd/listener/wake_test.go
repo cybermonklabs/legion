@@ -101,14 +101,8 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	requireEveryWakeReportCrossesTheBus(t, url)
-}
-
-// requireEveryWakeReportCrossesTheBus publishes a report of each kind and reads it on a core
-// subscriber, under its key as its stream message id and dedupe key.
-func requireEveryWakeReportCrossesTheBus(t *testing.T, url string) {
-	t.Helper()
-	// The client's timers and acknowledgement wait are held to the give-up.
+	// The client's timers and acknowledgement wait are held to the give-up, so the stream's ensure
+	// and the bucket opens of its start end when the server answers them.
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
@@ -233,13 +227,6 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, url string) {
 func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, url)
-}
-
-// requireAWakeReportIsRetriedUntilTheBusTakesIt checks the retried attempt's outcome in the log
-// before waiting for its goroutine. The client's and owner's timers are held to the give-up.
-func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, url string) {
-	t.Helper()
 	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -276,6 +263,8 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, url string) {
 	}
 	t.Cleanup(owner.Close)
 	reportClock.Advance(wakeReportRetry)
+	// Read the retried attempt's outcome before waiting for its goroutine, so a failed attempt
+	// fails the row by name.
 	if retried := testwait.Next(t, "the retried attempt's outcome in the report's log", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, "legion wake report") && strings.Contains(line, `"attempts":2`)
 	}); !strings.Contains(retried, "legion wake report published") {

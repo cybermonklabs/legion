@@ -79,21 +79,16 @@ func TestSessionEntryFromSubscribe_CarriesTmuxPlace(t *testing.T) {
 // An empty place would put a pane on the Agents page that no tmux server knows.
 func TestSessionEntryFromSubscribe_DefaultsTmuxPlaceNil(t *testing.T) {
 	t.Parallel()
-	for name, payload := range map[string]string{
-		"a session outside tmux": `{"session_id":"ses_plain","host":"example-host-a"}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var body listenerwire.SubscribeRequest
-			if err := json.Unmarshal([]byte(payload), &body); err != nil {
-				t.Fatalf("decode subscribe body: %v", err)
-			}
+	const payload = `{"session_id":"ses_plain","host":"example-host-a"}`
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
 
-			got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil)
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil)
 
-			if got.TmuxPlace != nil {
-				t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
-			}
-		})
+	if got.TmuxPlace != nil {
+		t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
 	}
 }
 

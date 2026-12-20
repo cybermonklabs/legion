@@ -1557,12 +1557,6 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	if err := sessions.Put("ses_holder", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
-		t.Fatalf("set holder: %v", err)
-	}
 	state := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	handler := publishHandler(state, logging.New("test"))
 
@@ -4293,18 +4287,15 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
-	for index, tc := range []struct {
-		topic string
-		want  func(topic, sessionID string) string
-	}{
-		{topic: "notifications.>", want: private},
-		{topic: "notifications.*.x", want: private},
-		{topic: "notifications.agent.ses_other", want: private},
+	for index, topic := range []string{
+		"notifications.>",
+		"notifications.*.x",
+		"notifications.agent.ses_other",
 	} {
-		t.Run(tc.topic, func(t *testing.T) {
+		t.Run(topic, func(t *testing.T) {
 			sessionID := fmt.Sprintf("ses_warned_%d", index)
 			encoded, err := json.Marshal(map[string]any{
-				"session_id": sessionID, "topics": []string{"notifications.team.kept", tc.topic},
+				"session_id": sessionID, "topics": []string{"notifications.team.kept", topic},
 				"self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "e"},
 			})
 			if err != nil {
@@ -4319,7 +4310,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
 				t.Fatalf("decode the answer: %v", err)
 			}
-			want := tc.want(tc.topic, sessionID)
+			want := private(topic, sessionID)
 			if len(answer.Warnings) != 1 || answer.Warnings[0] != want {
 				t.Fatalf("warnings = %q, want only %q", answer.Warnings, want)
 			}

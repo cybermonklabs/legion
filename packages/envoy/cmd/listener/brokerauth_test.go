@@ -874,8 +874,7 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 }
 
 // An unreadable Authorization header is no DPoP presentation: the scheme comparison is the
-// library's, and a bearer, an empty scheme and a DPoP header with no token all reach the
-// credential they always did.
+// library's, and a bearer and a DPoP header with no token reach the credential they always did.
 func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

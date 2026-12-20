@@ -24,7 +24,8 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 }
 
 // An edge or host listener makes no ClickHouse durable, and a shared listener does. A grant read
-// that gets no answer is logged at WARN rather than treated as a refusal.
+// that gets no answer is logged at WARN rather than treated as a refusal, since nothing asks again
+// until the next start.
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	errUnanswered := errors.New("read the session consumers' grant: nats: timeout")

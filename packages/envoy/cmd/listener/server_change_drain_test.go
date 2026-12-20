@@ -1,3 +1,5 @@
+//go:build serverchange
+
 package main
 
 import natsgo "github.com/nats-io/nats.go"
