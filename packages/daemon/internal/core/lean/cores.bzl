@@ -73,8 +73,11 @@ _FUZZ_TIMEOUT = 2100
 # Each step entry's fixed-seed test (<id>_fixed_seed_test): `count` seeds from `base`, which follow
 # the seeds its entry test compares (the Go tests' stepSeedBase and wfSeedBase, 6532, and their
 # counts, 1024 and 48), and `test`, the Go test whose seed comparison its control runs with one
-# difference planted (LEANCOMPARE_PLANT=1). The count keeps the test within its deadline,
-# _FIXED_SEED_DEADLINE, Bazel's moderate timeout.
+# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test near 60% of its deadline,
+# _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, where the seed
+# comparison runs about twice as slow as on a 16-CPU build pod: 1024 seeds of step-workflow took
+# 14.2 s there and 7.1 s on an amd64 pod and 5.3 s on an arm64 one, so each test takes about a
+# quarter of its deadline on such a pod.
 #
 # A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
 # `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
@@ -84,8 +87,8 @@ _FUZZ_TIMEOUT = 2100
 # without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
 # has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
 _FIXED_SEEDS = {
-    "step-daemon": struct(base = 6580, count = 480, test = "^TestWorkflowStepAgreesWithLean$"),
-    "step-workflow": struct(base = 7556, count = 6000, test = "^TestStepAgreesWithLean$/^seeds$"),
+    "step-daemon": struct(base = 6580, count = 1600, test = "^TestWorkflowStepAgreesWithLean$"),
+    "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
 }
 _FIXED_SEED_DEADLINE = 300
 
@@ -400,7 +403,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # which `bazel query` does not follow, so without it a change to a module only the archive
     # imports would select no test of the entry.
     data = [":" + module for module in modules] + [":%s_archive" % name]
-    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
+    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, deadline)
 
 def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
     """The args, env and data with which entry-test.sh runs: lean, lake, go (its test2json) and
@@ -429,7 +432,7 @@ _TOOLS = [
     "lean",
 ]
 
-def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline, size = None):
+def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, deadline):
     """A test that runs entry-test.sh under with-tools.sh (_runner_attributes)."""
     args, env, data = _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary)
     with_tools_test(
@@ -440,8 +443,6 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline,
         data = data,
         env = env,
         deadline = deadline,
-        size = size,
-        tags = tags,
     )
 
 def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
@@ -450,13 +451,12 @@ def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
     timeout here."""
     args, env, data = _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary)
     declared = tool_attributes(_TOOLS)
-    env = dict(env)
     env.update(declared.env)
-    env.update({
-        "LEANCOMPARE_TARGET": name,
-        "LEANCOMPARE_TIMEOUT": str(timeout),
-        "LEGION_WRAPPED_TEST": "$(rlocationpath :entry-test.sh)",
-    })
+    env.update(
+        LEANCOMPARE_TARGET = name,
+        LEANCOMPARE_TIMEOUT = str(timeout),
+        LEGION_WRAPPED_TEST = "$(rlocationpath :entry-test.sh)",
+    )
     sh_binary(
         name = name,
         testonly = True,
@@ -527,9 +527,7 @@ def lean_cores(go_tests):
             archive,
             name + "_go_tests",
             None,
-            [],
             _FIXED_SEED_DEADLINE,
-            size = "medium",
         )
         _compare(name + "_seeded_compare", ["seeded"], entry_file, archive, name + "_go_tests", None, _SEEDED_TIMEOUT)
         _compare(name + "_fuzz_compare", ["fuzz"], entry_file, archive, name + "_go_tests", name + "_fuzz_binary", _FUZZ_TIMEOUT)
@@ -548,4 +546,4 @@ def lean_cores(go_tests):
     )
 
     models = sorted({module: True for modules in MODELS.values() for module in modules}.keys())
-    _runner("models_test", ["models"] + models, None, [":" + module for module in models], None, None, [], None)
+    _runner("models_test", ["models"] + models, None, [":" + module for module in models], None, None, None)

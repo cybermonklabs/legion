@@ -975,7 +975,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
   # The daemon cores' Lean comparisons over fresh seeds and the fuzz target, on the scheduled run of
-  # main alone, never a group or train run, a dispatch with daily-comparison among them: each a run
+  # main alone (no group, train or dispatched run, one with daily-comparison included): each a run
   # target, not a test, since its seeds are new each run and no cached result stands for it. It
   # fails on a difference, naming the core, and keeps the failing seeds as its artifact.
   # why: .github/ci-notes/ci-job-targets.md#the-lean-comparisons-over-fresh-seeds
@@ -997,7 +997,10 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # Its own limit, under the job's, so a run cut at it ends `failure` and the step after it still
+      # keeps the logs and seeds; a job cut at its limit is `cancelled` and keeps nothing.
       - name: Compare each core with its Lean copy over fresh seeds and fuzzing
+        timeout-minutes: 95
         run: .github/scripts/lean-compare.sh "$RUNNER_TEMP/lean-compare"
       - name: Keep the comparisons' logs, failing seeds and inputs
         if: ${{ !cancelled() }}

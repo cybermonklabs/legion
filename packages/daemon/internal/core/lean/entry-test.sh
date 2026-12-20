@@ -153,17 +153,22 @@ case $mode in
     # step_daemon_test's checks took 279 s of their 300, from 191).
     [ "$mode" != entry ] || [ -z "$fuzz_index" ] || fuzz 60s 2 &
     ;;
-  fixed-seed)
-    export LEANCOPY_SEED=$fixed_base LEANCOPY_COUNT=$fixed_count LEANCOPY_FAILURES=$outputs/failures.txt
-    echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_COUNT=$LEANCOPY_COUNT"
-    for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
-    ;;
-  seeded)
-    # Seeds of this run's own: a failing seed is printed and kept, so it runs again by hand, and
-    # becomes a fixed seed as cores.bzl says. A count, where given, runs that many seeds instead of
-    # running for a time, which is how the leancompare line's range runs again.
-    export LEANCOPY_SEED=${LEANCOPY_SEED:-$(date +%s)} LEANCOPY_FAILURES=$outputs/failures.txt
-    if [ -z "${LEANCOPY_COUNT:-}" ]; then export LEANCOPY_DURATION=${LEANCOPY_DURATION:-20m}; fi
+  fixed-seed | seeded)
+    # The fixed seeds, or seeds of this run's own: a failing seed is printed and kept, so it runs
+    # again by hand, and becomes a fixed seed as cores.bzl says. A count, where given, runs that
+    # many seeds instead of running for a time, which is how the leancompare line's range runs again.
+    if [ "$mode" = fixed-seed ]; then
+      export LEANCOPY_SEED=$fixed_base LEANCOPY_COUNT=$fixed_count
+    else
+      export LEANCOPY_SEED=${LEANCOPY_SEED:-$(date +%s)}
+    fi
+    # The Go tests refuse LEANCOPY_COUNT beside LEANCOPY_DURATION, so a count unsets a duration the
+    # caller's environment holds.
+    if [ -n "${LEANCOPY_COUNT:-}" ]; then unset LEANCOPY_DURATION; else export LEANCOPY_DURATION=${LEANCOPY_DURATION:-20m}; fi
+    # The Go tests append to the file: one an earlier run left in the same outputs directory
+    # (LEANCOMPARE_OUTPUTS given twice) would count as this run's differences.
+    export LEANCOPY_FAILURES=$outputs/failures.txt
+    rm -f "$LEANCOPY_FAILURES"
     echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_COUNT=${LEANCOPY_COUNT:-} LEANCOPY_DURATION=${LEANCOPY_DURATION:-}"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
@@ -244,7 +249,9 @@ report() {
     echo "FAIL: $id: Go and its Lean copy differ at $differences seed(s), kept in $outputs" >&2
     failed=1
   fi
-  echo "leancompare: target=${LEANCOMPARE_TARGET:-$id} seeds=$seeds differences=$differences first_seed=$first last_seed=$last seconds=$(($(date +%s) - start))"
+  # The target: compare.sh names a run target's; Bazel names a test's in TEST_TARGET, its label.
+  local target=${LEANCOMPARE_TARGET:-${TEST_TARGET:-$id}}
+  echo "leancompare: target=${target##*:} seeds=$seeds differences=$differences first_seed=$first last_seed=$last seconds=$(($(date +%s) - start))"
   exit "$failed"
 }
 case $mode in
@@ -259,36 +266,44 @@ case $mode in
         failed=1
       fi
       # The control: the core's seed comparison over the first seed with one difference planted
-      # must report that seed, or this test could not fail on a difference.
+      # must report that seed, or this test could not fail on a difference. Its output is
+      # control-<index>.out beside the binaries'.
       control=$TEST_TMPDIR/control
       mkdir -p "$control"
-      for index in "${!binaries[@]}"; do
-        (cd "$root/_main/${packages[$index]}" &&
-          env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
-            GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 LEANCOMPARE_PLANT=1 LEANCOPY_SEED="$fixed_base" LEANCOPY_COUNT=1 \
-            LEANCOPY_FAILURES="$control/failures.txt" "$TEST_SRCDIR/${binaries[$index]}" -test.run "$fixed_test" \
-            > "$control/$index.out" 2>&1) || true
-      done
+      run_env=(LEANCOMPARE_PLANT=1 "LEANCOPY_SEED=$fixed_base" LEANCOPY_COUNT=1 "LEANCOPY_FAILURES=$control/failures.txt")
+      for index in "${!binaries[@]}"; do run "$index" "control-$index" -test.run "$fixed_test"; done
       planted=$(differences_in "$control/failures.txt")
       if [ "$planted" = "$fixed_base" ]; then
         echo "control: the planted difference at seed $fixed_base was reported ($fixed_test, LEANCOMPARE_PLANT=1)"
       else
         echo "FAIL: $id: with one difference planted at seed $fixed_base, $fixed_test reported [${planted//$'\n'/ }]: the comparison cannot fail on a difference" >&2
-        cat "$control"/*.out >&2
+        cat "$events"/control-*.out >&2
         failed=1
       fi
     fi
-    report "$count" "$(wc -w <<< "$found")" "$first" "$((first + (count > 0 ? count - 1 : 0)))"
+    # No arithmetic on a range of no seed: its first seed is LEANCOPY_SEED as given, which may be
+    # no number at all.
+    last=$first
+    ((count == 0)) || last=$((first + count - 1))
+    report "$count" "$(wc -w <<< "$found")" "$first" "$last"
     ;;
   fuzz)
     executions=$(grep -o 'execs: [0-9]*' "$events/fuzz.out" 2> /dev/null | tail -n 1 | grep -o '[0-9]*$' || true)
     read -r status < "$events/fuzz.status" || status=1
     seed=none differences=0
     if ((status != 0)); then
-      differences=1
-      seed=$(sed -n '/--- FAIL/,$p' "$events/fuzz.out" | grep -o -m 1 'seed [0-9]*' | grep -o '[0-9]*$' || true)
+      seed=$(sed -n '/--- FAIL/,$p' "$events/fuzz.out" | grep -E -o -m 1 'seed [0-9]+' | grep -o '[0-9]*$' || true)
       seed=${seed:-none}
-      echo "difference at seed $seed: its input is kept in $outputs/$fuzz_target; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$seed holding 'go test fuzz v1' and 'uint64($seed)'" >&2
+      # A difference is an input the engine kept or a seed a comparison named. A run that failed
+      # with neither (its timeout, a crash before it fuzzed) failed, and found no difference.
+      if [ "$seed" != none ] ||
+        grep -q -e 'Failing input written to ' -e 'failure while testing seed corpus entry: ' "$events/fuzz.out" 2> /dev/null; then
+        differences=1
+        n=${seed/#none/<n>}
+        echo "difference at seed $seed: its input is kept in $outputs/$fuzz_target; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$n holding 'go test fuzz v1' and 'uint64($n)'" >&2
+      else
+        echo "FAIL: $id: the fuzz run exited $status and kept no failing input, so it failed without finding a difference" >&2
+      fi
     fi
     report "${executions:-0}" "$differences" "$seed" "$seed"
     ;;

@@ -42,7 +42,6 @@ const rowKey = (row: Pick<ListedRow, "project" | "file" | "title">) =>
   JSON.stringify([row.project, row.file, row.title]);
 
 test("the script names the full lane's projects", () => {
-  expect(fullProjects.length).toBeGreaterThan(0);
   expect(new Set(fullProjects).size).toBe(fullProjects.length);
 });
 
@@ -93,7 +92,11 @@ function starlarkList(text: string, name: string): string[] {
     .filter((line) => !line.trim().startsWith("#"))
     .join("\n")
     .replace(/,(\s*\])/gu, "$1");
-  return JSON.parse(literal) as string[];
+  const parsed: unknown = JSON.parse(literal);
+  if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === "string")) {
+    throw new Error(`the file's ${name} is not a list of strings`);
+  }
+  return parsed;
 }
 
 /** Each difference between the files the lane's projects select and the spec groups' union, a

@@ -57,13 +57,19 @@ Each fuzz run names its workers: two beside the entry's tests, and four for `<id
 
 `<id>_fixed_seed_test` compares a fixed range of seeds after the entry test's own (`cores.bzl`'s `_FIXED_SEEDS`), with every fuzz target's corpus, and then plants one difference in the core's seed comparison (`LEANCOMPARE_PLANT=1`) and fails unless the comparison reports it. It is a test like any other: its result caches, and CI runs it wherever a change reaches it.
 
-`<id>_seeded_compare` (the comparison over seeds from the run's clock for `LEANCOPY_DURATION`, default `20m`) and `<id>_fuzz_compare` (the fuzz target for `LEANCOMPARE_FUZZTIME`, default `30m`), both Go durations, are run targets, not tests: their seeds are new each run, so no cached result could stand for one. With neither variable set they keep the coverage of the 20- and 30-minute deep tests they replace; `LEANCOPY_COUNT`, where set, runs that many seeds instead of a duration. CI's daily run runs them with the defaults (`.github/workflows/ci.yaml`, job `lean-compare`). A pull request that changes a core or its Lean copy runs them before it merges, off-box, on the build cluster rather than a shared box:
+`<id>_seeded_compare` (the comparison over seeds from the run's clock for `LEANCOPY_DURATION`, default `20m`) and `<id>_fuzz_compare` (the fuzz target for `LEANCOMPARE_FUZZTIME`, default `30m`), both Go durations, are run targets, not tests: their seeds are new each run, so no cached result could stand for one. With neither variable set they keep the coverage of the 20- and 30-minute deep tests they replace; `LEANCOPY_COUNT`, where set, runs that many seeds instead of a duration, and is an error beside `LEANCOPY_DURATION`. CI's daily run runs them with the defaults (`.github/workflows/ci.yaml`, job `lean-compare`).
+
+#### Before a pull request that changes a core merges
+
+A pull request that changes a core, its Go comparison or its Lean copy runs both run targets of each core it changes, at its head, with the defaults, and merges only when each exits 0. Run them off-box: on a machine of the build cluster, as a build Job (each run holds the cores' four test binaries and a fuzzer of four workers for up to 35 minutes, more than a shared box should carry), from a checkout of the head. INFRA-6532's off-box kit runs them that way and reads each one's exit status and its last line; by hand, the commands are:
 
 ```sh
-bazel run //packages/daemon/internal/core/lean:step_workflow_seeded_compare
-bazel run //packages/daemon/internal/core/lean:step_workflow_fuzz_compare
-LEANCOMPARE_OUTPUTS=$PWD/out bazel run //packages/daemon/internal/core/lean:step_daemon_seeded_compare   # keep the findings in ./out
-LEANCOPY_SEED=1766205000 LEANCOPY_COUNT=78000 bazel run //packages/daemon/internal/core/lean:step_workflow_seeded_compare   # one run's range again
+bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_fuzz_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_fuzz_compare
+LEANCOMPARE_OUTPUTS=$PWD/out bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare   # keep the findings in ./out
+LEANCOPY_SEED=1797747887 LEANCOPY_COUNT=19601 bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare   # one run's range again
 ```
 
 Each exits non-zero on a difference between Go and the copy, on a run of no seed or no fuzz execution, and on any other failure, and ends with one line, the last on stdout:
@@ -76,9 +82,9 @@ For a fresh-seed run, `first_seed` to `last_seed` is the range it compared, whic
 
 A failing seed becomes a fixed seed by a pull request that adds the file `<fuzz package>/testdata/fuzz/<fuzz target>/seed-<n>`, holding `go test fuzz v1` and `uint64(<n>)` (`cores.bzl` says why that is enough); the fixed-seed test and the entry test then compare it on every run.
 
-### By hand, with Lake and go
+### With Lake and go, without Bazel
 
-By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
+From the repository root, with the toolchain `lean-toolchain` names on PATH:
 
 ```sh
 cd packages/daemon/internal/core/lean

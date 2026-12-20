@@ -338,8 +338,8 @@ def mismatches(document, case):
         want.add("private-names")
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
         want.add("daily-report")
-    # The Lean comparisons over fresh seeds run on the scheduled run alone, never on a group or
-    # train run, a dispatch with daily-comparison among them.
+    # The Lean comparisons over fresh seeds run on the scheduled run alone: no group or train run
+    # starts them, nor any dispatch, one that asks for the daily comparison included.
     if case.event == "schedule":
         want.add("lean-compare")
     if begun != want:

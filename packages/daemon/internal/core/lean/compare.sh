@@ -14,14 +14,13 @@ runfiles=${RUNFILES_DIR:-$0.runfiles}
 runfiles=$(cd "$runfiles" && pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/leancompare.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-outputs=${LEANCOMPARE_OUTPUTS:-}
-if [ -z "$outputs" ]; then
-  outputs=$(mktemp -d "${TMPDIR:-/tmp}/leancompare-outputs.XXXXXX")
-fi
+outputs=${LEANCOMPARE_OUTPUTS:-$(mktemp -d "${TMPDIR:-/tmp}/leancompare-outputs.XXXXXX")}
+# bazel run starts this in the target's runfiles tree, which the next build of it replaces, so a
+# relative LEANCOMPARE_OUTPUTS names a directory below the one bazel run was called from.
+[[ $outputs == /* ]] || outputs=${BUILD_WORKING_DIRECTORY:-$PWD}/$outputs
 mkdir -p "$outputs"
 echo "compare.sh: ${LEANCOMPARE_TARGET:?cores.bzl names the target in LEANCOMPARE_TARGET} keeps what it finds in $outputs" >&2
-status=0
+# set -e ends the script with with-tools.sh's status, after the trap.
 TEST_SRCDIR=$runfiles RUNFILES_DIR=$runfiles TEST_TMPDIR=$scratch \
   TEST_TIMEOUT=${LEANCOMPARE_TIMEOUT:?cores.bzl sets LEANCOMPARE_TIMEOUT} TEST_UNDECLARED_OUTPUTS_DIR=$outputs \
-  "$runfiles/_main/bazel/tools/with-tools.sh" "$@" || status=$?
-exit "$status"
+  "$runfiles/_main/bazel/tools/with-tools.sh" "$@"

@@ -9,8 +9,11 @@
 #
 # It fails, naming each core and target, where a target exits non-zero: a difference between Go and
 # the copy, a run of no seed or no execution, or any other failure (entry-test.sh's leancompare
-# line, the last line of each log, says which). It fails as UNKNOWN where the graph holds no such
-# target, since a run of nothing compared nothing.
+# line, the last line of each log, says which); and where a target exits 0 with no leancompare
+# line, which shows no seed compared. It fails as UNKNOWN where the graph query fails, where it holds
+# no such target, and where a core has one of its two targets and not the other, since a run of
+# nothing compares nothing. It builds every target first, so neither of a core's two waits on the
+# other's build within the job's time.
 #
 # Usage: .github/scripts/lean-compare.sh <outputs directory>
 # BAZEL names the Bazel command (default: bazel).
@@ -19,14 +22,25 @@ set -euo pipefail
 out=${1:?usage: lean-compare.sh <outputs directory>}
 bazel=${BAZEL:-bazel}
 mkdir -p "$out"
-targets=$("$bazel" query --output=label \
-  'attr(name, "_(seeded|fuzz)_compare$", kind("sh_binary rule", //packages/daemon/internal/core/lean:all))')
+if ! targets=$("$bazel" query --output=label \
+  'attr(name, "_(seeded|fuzz)_compare$", kind("sh_binary rule", //packages/daemon/internal/core/lean:all))'); then
+  echo "::error::lean-compare: UNKNOWN: the query for the run targets failed, so nothing was compared"
+  exit 1
+fi
 if [ -z "$targets" ]; then
   echo "::error::lean-compare: UNKNOWN: the graph holds no <core>_seeded_compare or <core>_fuzz_compare target under //packages/daemon/internal/core/lean, so nothing was compared"
   exit 1
 fi
 cores=$(sed -E 's/.*:(.*)_(seeded|fuzz)_compare$/\1/' <<< "$targets" | sort -u)
+for core in $cores; do
+  if [ "$(grep -c -E ":${core}_(seeded|fuzz)_compare$" <<< "$targets")" != 2 ]; then
+    echo "::error::lean-compare: UNKNOWN: core $core has one of <core>_seeded_compare and <core>_fuzz_compare and not the other: $(grep -E ":${core}_" <<< "$targets" | paste -sd ' ')"
+    exit 1
+  fi
+done
 echo "lean-compare: the run targets of the cores $(paste -sd ' ' <<< "$cores")"
+# shellcheck disable=SC2086 # one label a line, none with a space
+"$bazel" build --config=ci $targets
 
 failed=()
 for core in $cores; do
@@ -45,9 +59,12 @@ for core in $cores; do
     cat "$out/$name.log"
     echo "::endgroup::"
     line=$(grep '^leancompare: ' "$out/$name.log" | tail -n 1 || true)
-    echo "lean-compare: $core: $name exited $status: ${line:-no leancompare line}"
-    if ((status != 0)); then
-      echo "::error::lean-compare: core $core: $name exited $status (${line:-no leancompare line}); its failing seeds and inputs are in this run's lean-compare artifact, under $name/"
+    passed=false
+    [ -z "$line" ] || ((status != 0)) || passed=true
+    line=${line:-no leancompare line}
+    echo "lean-compare: $core: $name exited $status: $line"
+    if [ "$passed" = false ]; then
+      echo "::error::lean-compare: core $core: $name exited $status ($line); its failing seeds and inputs are in this run's lean-compare artifact, under $name/"
       failed+=("$core:$name")
     fi
   done

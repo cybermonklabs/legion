@@ -122,8 +122,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA from the environment, as Actions sets them, and
+CI_DAILY_PAIR. A refusal prints an
 ::error:: line and exits 1.
 """
 

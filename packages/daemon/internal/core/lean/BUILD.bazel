@@ -56,3 +56,11 @@ harness_test(
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )
+
+# compare.sh, the run targets' launcher: the variables `bazel run` does not set, the outputs
+# directory, the exit status and last line passed on, and its scratch directory removed.
+harness_test(
+    name = "compare_test",
+    src = "compare.test.sh",
+    data = ["compare.sh"],
+)

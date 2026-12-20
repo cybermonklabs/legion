@@ -2775,10 +2775,14 @@ type stepSeedPlan struct {
 // seedPlan is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION
 // name: cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base
 // from its run's clock and a time to run for (a count, where one is given, reproduces such a run).
+// A run compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION
+// together are an error, as is a duration of zero or less: zero would read as no duration, and a
+// negative one would never end the run.
 // LEANCOMPARE_PLANT=1 compares the first seed against plantedCore, so a run that plants it must
 // report that seed.
 func seedPlan() (stepSeedPlan, error) {
-	plan := stepSeedPlan{base: stepSeedBase, count: stepSeedCount, fixed: true, plant: os.Getenv("LEANCOMPARE_PLANT") == "1"}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	plan := stepSeedPlan{base: stepSeedBase, count: stepSeedCount, fixed: !plant, plant: plant}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -2794,14 +2798,17 @@ func seedPlan() (stepSeedPlan, error) {
 		plan.count, plan.fixed = n, false
 	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if os.Getenv("LEANCOPY_COUNT") != "" {
+			return plan, fmt.Errorf("LEANCOPY_COUNT and LEANCOPY_DURATION are both set: give a count of seeds or a time to run for")
+		}
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
 		}
+		if d <= 0 {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %q is no time to run for", v)
+		}
 		plan.duration, plan.fixed = d, false
-	}
-	if plan.plant {
-		plan.fixed = false
 	}
 	return plan, nil
 }
@@ -4921,9 +4928,10 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
-// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
-// first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
-// shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
+// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too, beside
+// any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
+// each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
+// inputs, the fixed seeds being TestStepAgreesWithLean's.
 var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
 
 func FuzzStepAgreesWithLean(f *testing.F) {

@@ -684,7 +684,6 @@ export_prepared() {
 # shards run. The program reads the checkout from its working directory, which `bazel run` would
 # set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
-  local lane=full
   local root files program lines
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
@@ -692,13 +691,13 @@ browser_identities() {
   files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
     fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
   program=$root/$files
-  lines=$("$program" browser "$lane") ||
-    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
+  lines=$("$program" browser full) ||
+    fail "runtime-inputs browser full failed (its error is above), so the browser shards' runtime inputs are unknown"
   local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
   [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+    fail "runtime-inputs browser full printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
   sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
+  echo "ci-leg: $job leg $leg: the browser runtime inputs of the full lane are this leg's service identities"
 }
 
 cmd_service() {

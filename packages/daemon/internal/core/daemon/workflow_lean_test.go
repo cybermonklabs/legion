@@ -901,11 +901,15 @@ type wfSeedPlan struct {
 
 // wfSeeds is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION name:
 // cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base from its
-// run's clock and a time to run for (a count, where one is given, reproduces such a run).
+// run's clock and a time to run for (a count, where one is given, reproduces such a run). A run
+// compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION together are
+// an error, as is a duration of zero or less: zero would read as no duration, and a negative one
+// would never end the run.
 // LEANCOMPARE_PLANT=1 compares the first seed against wfPlantedStep, so a run that plants it must
 // report that seed.
 func wfSeeds() (wfSeedPlan, error) {
-	plan := wfSeedPlan{base: wfSeedBase, count: wfSeedCount, fixed: true, plant: os.Getenv("LEANCOMPARE_PLANT") == "1"}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	plan := wfSeedPlan{base: wfSeedBase, count: wfSeedCount, fixed: !plant, plant: plant}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -921,14 +925,17 @@ func wfSeeds() (wfSeedPlan, error) {
 		plan.count, plan.fixed = n, false
 	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if os.Getenv("LEANCOPY_COUNT") != "" {
+			return plan, fmt.Errorf("LEANCOPY_COUNT and LEANCOPY_DURATION are both set: give a count of seeds or a time to run for")
+		}
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
 		}
+		if d <= 0 {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %q is no time to run for", v)
+		}
 		plan.duration, plan.fixed = d, false
-	}
-	if plan.plant {
-		plan.fixed = false
 	}
 	return plan, nil
 }
