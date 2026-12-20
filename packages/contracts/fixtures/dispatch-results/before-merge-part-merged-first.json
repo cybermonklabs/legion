@@ -49,7 +49,7 @@
           "check_artifact_id": "00000000-0000-4000-8000-000000000001",
           "check_block_id": "part",
           "check_issue_key": "ACME-1",
-          "check_sha256": "8012acb0adf027f18956f84323bdc597773ba80eceaf4de67f3bf5db7f44f41c",
+          "check_sha256": "948a9d666c533fa3f37237ff77d054c7c2a387813a97b3751457b56f219b6026",
           "check_version": 2,
           "check_words_moved": false,
           "commit_sha": "0123456789abcdef0123456789abcdef01234567",
@@ -81,7 +81,7 @@
         }
       ],
       "run": "",
-      "sha256": "8012acb0adf027f18956f84323bdc597773ba80eceaf4de67f3bf5db7f44f41c",
+      "sha256": "948a9d666c533fa3f37237ff77d054c7c2a387813a97b3751457b56f219b6026",
       "surface": "",
       "text": "The server builds at the head.",
       "version": 2,
