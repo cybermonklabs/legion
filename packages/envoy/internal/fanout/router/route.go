@@ -329,7 +329,12 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// recoverRouter recovers only the router's private checkpointed view.
+// recoverRouter recovers only the router's private checkpointed view. Where its checkpoint lies
+// below the sequence before ENVOY_NOTIFICATIONS' first, read at the stream's leader, every source
+// between them left the stream before any router routed it, and the router routes on from that
+// sequence: each route of its term names it as the last source routed to a partition until a
+// source is (Route.After), and the window holds it as a source of every partition, so the router's
+// checkpoint passes it only once each owner's has (CommitStep).
 func (r *Router) recoverRouter(ctx context.Context) error {
 	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
@@ -342,6 +347,22 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 		r.committed = 0
 	}
 	r.seen, r.copied = r.committed, r.committed
+	r.window, r.last = nil, map[uint32]uint64{}
+	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
+	if err != nil {
+		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
+	}
+	if floor := max(status.FirstSequence, 1) - 1; r.committed < floor {
+		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from the sequence before that source",
+			"checkpoint", r.committed, "first", status.FirstSequence)
+		r.seen, r.copied = floor, floor
+		all := make([]uint32, r.cfg.Partitions)
+		for p := range all {
+			all[p] = uint32(p)
+			r.last[uint32(p)] = floor
+		}
+		r.window = []routedSource{{seq: floor, partitions: all}}
+	}
 	states, err := r.owner.RecoveredState()
 	if err != nil {
 		return err

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -730,4 +731,108 @@ func (r *routerGapRig) notifications(t *testing.T) jetstream.Stream {
 		t.Fatalf("open %s: %v", bus.Stream, err)
 	}
 	return stream
+}
+
+// A router whose checkpoint lies below ENVOY_NOTIFICATIONS' first sequence routes on from the
+// sequence before that first, and the live owner whose last source lies below it takes the gap
+// behind a retention marker, as an owner's activation does where retention passed its checkpoint.
+// Contexts 1 and 2 of a session follow alpha; router A routes s1, commits it and crashes. s2, s3
+// and s4 are stored on alpha while no router runs, and the operator purges the stream below s4, as
+// its age limit removes its oldest messages: the stream holds no source after router A's
+// checkpoint, nor after the last source the partition's live owner has, before s4. Router B takes
+// the router over, and neither it nor the owner stops: each mailbox holds its registration marker,
+// the copy of s1, one retention marker whose gap starts after s1 and no later than s2, and the
+// copies of s4 and of s5, stored after B took over, in that order, and the router's checkpoint
+// passes s5.
+func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_retention", 0)
+	contexts := []string{ctxN(1), ctxN(2)}
+	cfg := w.config("owners", unbounded)
+	// The purge takes the owner's copy fence with the stream's front, and a pass record is the one
+	// write of this test the fence guards.
+	cfg.Authority.PassEvery = time.Hour
+	_, owners := w.startOwners(t, 0, cfg)
+	_, routerA := w.startRouter(t, 1, w.config("router-a", unbounded))
+	for _, n := range contexts {
+		w.register(t, sid, n, alpha)
+		w.awaitMarker(t, sid, n)
+	}
+	s1 := w.topic(t, alpha)
+	for _, n := range contexts {
+		w.awaitCopies(t, "router A's route of s1", sid, n, s1)
+	}
+	w.awaitCheckpoint(t, store.RouterSlot, s1)
+	routerA.crash(t)
+
+	s2 := w.topic(t, alpha)
+	w.topic(t, alpha)
+	s4 := w.topic(t, alpha)
+	stream, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.Stream, err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s4)); err != nil {
+		t.Fatalf("take the stream's front to s4, at %d: %v", s4, err)
+	}
+
+	_, routerB := w.startRouter(t, 2, w.config("router-b", unbounded))
+	s5 := w.topic(t, alpha)
+	running := func() {
+		routerB.requireRunning(t)
+		owners.requireRunning(t)
+	}
+	want := []string{native.MarkerRegistration, "copy " + native.FormatSequence(s1), retentionInGap, "copy " + native.FormatSequence(s4), "copy " + native.FormatSequence(s5)}
+	for _, n := range contexts {
+		testwait.Until(t, fmt.Sprintf("router B's routes past the purged front into %s's context %s", sid, n), func() ([]string, bool) {
+			running()
+			got := w.mailboxLog(t, sid, n, s1+1, s2)
+			return got, slices.Equal(got, want)
+		})
+	}
+	testwait.Until(t, fmt.Sprintf("router B's checkpoint to pass s5, at %d", s5), func() (uint64, bool) {
+		running()
+		got := w.checkpointOf(t, store.RouterSlot)
+		return got, got >= s5
+	})
+}
+
+// retentionInGap and retentionOutsideGap are mailboxLog's lines of a retention marker whose gap
+// starts within the sequences it names, and of one whose gap starts outside them.
+const (
+	retentionInGap      = "retention gap from within the gone range"
+	retentionOutsideGap = "retention gap from outside the gone range"
+)
+
+// mailboxLog is what sid's mailbox in ctx holds but its term markers, in the mailbox's order: "copy
+// <seq>" for a copy of the source at seq, retentionInGap for a retention marker whose id names a gap
+// of ENVOY_NOTIFICATIONS' identity that starts at a sequence from first through last
+// (native.FanoutMarkerID), retentionOutsideGap for any other retention marker, and the kind of any
+// other marker.
+func (w *world) mailboxLog(t *testing.T, sid, ctx string, first, last uint64) []string {
+	t.Helper()
+	mailbox := mailboxOf(t, sid, ctx)
+	var out []string
+	for _, msg := range fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailbox)) {
+		header := natsgo.Header(msg.Header)
+		switch marker := header.Get(native.HeaderMarker); {
+		case marker == "":
+			out = append(out, "copy "+header.Get(native.HeaderSourceSeq))
+		case marker == native.MarkerGap && header.Get(native.HeaderGapKind) == native.GapKindRetention:
+			line := retentionOutsideGap
+			for seq := first; seq <= last; seq++ {
+				id, err := native.FanoutMarkerID(native.FanoutMarker{Kind: native.GapKindRetention, GapStreamID: w.notifications, GapFirstSeq: seq, MailboxSubject: mailbox})
+				if err != nil {
+					t.Fatalf("the id of a retention marker in %s from %d: %v", mailbox, seq, err)
+				}
+				if got := header.Get(jetstream.MsgIDHeader); got == native.FanoutMsgIDPrefix+id || strings.HasPrefix(got, native.FanoutMsgIDPrefix+id+":") {
+					line = retentionInGap
+				}
+			}
+			out = append(out, line)
+		default:
+			out = append(out, marker)
+		}
+	}
+	return out
 }

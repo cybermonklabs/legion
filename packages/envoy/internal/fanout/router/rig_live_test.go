@@ -189,6 +189,19 @@ func (r *running) stop(t *testing.T) {
 	}
 }
 
+// requireRunning fails the test at once where a loop of r has ended, naming why: a wait for what
+// only a running loop does then ends without waiting out its bound.
+func (r *running) requireRunning(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		// stop receives once for each loop.
+		r.done <- err
+		t.Fatalf("%s ended its run with %v", r.what, err)
+	default:
+	}
+}
+
 // crash ends each loop and closes the connection with no drain, as a replica that crashed leaves
 // them: it commits and acknowledges nothing more, and its liveness keys age out.
 func (r *running) crash(t *testing.T) {

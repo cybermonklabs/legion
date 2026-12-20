@@ -306,17 +306,17 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 }
 
 // copy serves a copy step of route.Seq: a source the owner has already is answered once it is
-// decided; a route naming a source the owner has not taken is answered behind; any other source is
-// read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided.
-// A source the stream no longer holds, which a read shows by answering a message above it, is
-// passed over. A read that fails, or that answers no message, is left unanswered, for the router to
-// send again.
+// decided; a route naming as After a source the owner has not taken is answered as taken says; any
+// other source is read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered
+// once decided. A source the stream no longer holds, which a read shows by answering a message
+// above it, is passed over. A read that fails, or that answers no message, is left unanswered, for
+// the router to send again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():
 		o.waiting = append(o.waiting, waiter{seq: route.Seq, msg: msg})
-	case route.After > o.p.Seen():
-		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+	case !o.taken(ctx, msg, route.After):
+		// taken answered the route, or left it for the router to send again.
 	default:
 		src, held, err := o.read(ctx, route.Seq)
 		switch {
@@ -338,11 +338,10 @@ func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 }
 
 // commit serves a commit step through route.Seq: an owner that has not taken route.After answers
-// behind; one with a source routed to it still undecided answers nothing yet; otherwise it commits
-// its checkpoint (scan.Partition.CommitThrough) and answers it.
+// as taken says; one with a source routed to it still undecided answers nothing yet; otherwise it
+// commits its checkpoint (scan.Partition.CommitThrough) and answers it.
 func (o *Owner) commit(ctx context.Context, msg *nats.Msg, route Route) {
-	if route.After > o.p.Seen() {
-		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+	if !o.taken(ctx, msg, route.After) {
 		return
 	}
 	if err := o.p.Turn(ctx); err != nil {
@@ -359,6 +358,23 @@ func (o *Owner) commit(ctx context.Context, msg *nats.Msg, route Route) {
 		return
 	}
 	o.respond(msg, o.confirmation(StatusCommitted, o.p.Committed(), ""))
+}
+
+// taken reports whether the owner has taken after, the last source routed to it before a route,
+// and answers the route behind where it has not. Where the stream no longer holds after, as the
+// first route of a router whose checkpoint lay below ENVOY_NOTIFICATIONS' first sequence names the
+// sequence before that first, the owner takes the sources after its last through after as gone,
+// behind a retention marker (scan.Partition.TakeRetentionGap); a gap it cannot take yet leaves the
+// route unanswered, for the router to send again.
+func (o *Owner) taken(ctx context.Context, msg *nats.Msg, after uint64) bool {
+	gone, err := o.p.TakeRetentionGap(ctx, after)
+	switch {
+	case err != nil:
+		o.log.Warn("the owner could not take the sources before a route as gone; it answers when the router routes it again", "after", after, "seen", o.p.Seen(), "error", err)
+	case !gone:
+		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+	}
+	return gone
 }
 
 // answer answers each waiting copy step whose source the owner has decided.

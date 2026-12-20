@@ -92,6 +92,33 @@ func (p *Partition) Skip(seq uint64) bool {
 	return true
 }
 
+// TakeRetentionGap reports whether the owner has taken after, a source the router names as the
+// last it routed to the owner before a route. Where the owner has not, and after lies below
+// ENVOY_NOTIFICATIONS' first sequence (store.CopyWriter.RetentionFloor), every source after Seen
+// through after left the stream before the owner took it, as where the router's checkpoint lay
+// below the stream's first at its activation: the owner stores the retention marker of that gap
+// (store.CopyWriter.StoreRetentionGap) and takes after, as Skip passes over a source. It answers
+// false where the stream still holds after. While a source handed before waits for its turn or its
+// stores, or a rebuild runs, it takes no gap and answers why, since the marker goes after every
+// write of each source before it.
+func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, error) {
+	if after <= p.seen {
+		return true, nil
+	}
+	floor, err := p.cw.RetentionFloor(ctx)
+	if err != nil || after > floor {
+		return false, err
+	}
+	if p.rebuild != nil || p.held != nil || len(p.incoming) > 0 || len(p.queue) > 0 {
+		return false, fmt.Errorf("scan: partition %d takes the gap after %d through %d only once each source it was handed is settled", p.partition, p.seen, after)
+	}
+	if err := p.cw.StoreRetentionGap(ctx, p, protocol.Position{StreamID: p.identity, Seq: p.seen + 1}); err != nil {
+		return false, err
+	}
+	p.seen = after
+	return true, nil
+}
+
 // Turn is the owner's work but a pull: a recovery in place, with every step of its rebuild, where
 // a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; a read
 // again for the source the core holds; each handed source in turn while the core holds none, each

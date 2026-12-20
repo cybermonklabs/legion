@@ -246,13 +246,9 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 // copies as it does any source.
 func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
 	checkpoint := read.value
-	tail, err := w.owner.h.status(ctx, bus.Stream, "")
+	floor, err := w.RetentionFloor(ctx)
 	if err != nil {
 		return nil, err
-	}
-	floor := tail.FirstSequence
-	if floor > 0 {
-		floor--
 	}
 	source := streams.notifications
 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}}
@@ -267,7 +263,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, r
 		rec.Restores = append(rec.Restores, link)
 	}
 	if rec.After.Seq < floor {
-		rec.Gaps = append(rec.Gaps, Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: source.Identity, Seq: rec.After.Seq + 1}})
+		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
 		rec.After.Seq = floor
 	}
 	rec.Through = rec.After.Seq
@@ -279,6 +275,29 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, r
 		rec.Through = max(mapBoundary(source, *boundary), rec.After.Seq)
 	}
 	return rec, nil
+}
+
+// RetentionFloor is the sequence before ENVOY_NOTIFICATIONS' first, read at the stream's leader:
+// every source at or below it has left the stream.
+func (w *CopyWriter) RetentionFloor(ctx context.Context) (uint64, error) {
+	tail, err := w.owner.h.status(ctx, bus.Stream, "")
+	if err != nil {
+		return 0, err
+	}
+	return max(tail.FirstSequence, 1) - 1, nil
+}
+
+// StoreRetentionGap stores, in each registered mailbox of the partition as arm's core holds it,
+// the retention marker recoverFrom owes where retention passed a checkpoint, for a live owner's gap
+// that starts at gap: every source from gap through one at or below RetentionFloor left the stream
+// before the owner took it.
+func (w *CopyWriter) StoreRetentionGap(ctx context.Context, arm RebuildArm, gap protocol.Position) error {
+	return w.storeInRegistered(ctx, arm, []Marker{retentionGap(gap.StreamID, gap.Seq)})
+}
+
+// retentionGap is the retention marker of a gap that starts at the source of identity at seq.
+func retentionGap(identity string, seq uint64) Marker {
+	return Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: identity, Seq: seq}}
 }
 
 // mapBoundary is boundary, a source position, under chain's identity: unchanged under that
