@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -72,6 +73,30 @@ func (f *fixture) load() Manifest {
 		f.t.Fatal(err)
 	}
 	return m
+}
+
+func (f *fixture) refused(field, reason string, model ...string) {
+	f.t.Helper()
+	f.save()
+	_, err := Load(f.t.Context(), f.root)
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		f.t.Fatalf("expected a manifest refusal, got %v", err)
+	}
+	name := "models[0] (fixture)"
+	if len(model) > 0 {
+		name = model[0]
+	}
+	prefix := "manifest: " + name + "." + field + ": "
+	if !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "\n") {
+		f.t.Fatalf("got %q, want prefix %q and reason %q", err, prefix, reason)
+	}
+}
+
+func TestMissingDirectoryNamesDir(t *testing.T) {
+	f := newFixture(t)
+	f.model["dir"] = "tests/models/missing"
+	f.refused("dir", "does not exist")
 }
 
 func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }

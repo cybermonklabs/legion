@@ -177,16 +177,14 @@ func TestRunAllOnEmptyManifest(t *testing.T) {
 }
 
 func TestCancellationDuringManifestLoad(t *testing.T) {
-	t.Run("run", func(t *testing.T) {
-		catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-		root := runRepo(t, catalog)
-		patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
-		if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		interruptGit(t, "apply")
-		assertInterruptedRun(t, root, []string{"run", "lock", "--depth", "ci"})
-	})
+	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+	root := runRepo(t, catalog)
+	patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
+	if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	interruptGit(t, "apply")
+	assertInterruptedRun(t, root, []string{"run", "lock", "--depth", "ci"})
 }
 
 func TestCancellationDuringChangedSince(t *testing.T) {

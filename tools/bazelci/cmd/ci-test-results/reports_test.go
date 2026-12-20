@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,7 +21,6 @@ const (
 	apiPackage    = "github.com/sjawhar/envoy/internal/dispatch/api"
 	apiTestLabel  = "//packages/envoy/internal/dispatch/api:api_test"
 	fixtureHead   = "1111111111111111111111111111111111111111"
-	fixtureBase   = "2222222222222222222222222222222222222222"
 	fixtureConfig = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
@@ -46,44 +44,36 @@ const plainGoTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"PASS\n"
 
 // goTestEvents is what the producer keeps as go-json events for goTestLog's result.
-func goTestEvents(pkg string) string {
-	return `{"Action":"start","Package":"` + pkg + `"}
-{"Action":"run","Package":"` + pkg + `","Test":"TestAlpha"}
-{"Action":"pass","Package":"` + pkg + `","Test":"TestAlpha","Elapsed":0.25}
-{"Action":"run","Package":"` + pkg + `","Test":"TestBeta"}
-{"Action":"pass","Package":"` + pkg + `","Test":"TestBeta","Elapsed":0.5}
-{"Action":"pass","Package":"` + pkg + `","Elapsed":1.5}
+const goTestEvents = `{"Action":"start","Package":"` + apiPackage + `"}
+{"Action":"run","Package":"` + apiPackage + `","Test":"TestAlpha"}
+{"Action":"pass","Package":"` + apiPackage + `","Test":"TestAlpha","Elapsed":0.25}
+{"Action":"run","Package":"` + apiPackage + `","Test":"TestBeta"}
+{"Action":"pass","Package":"` + apiPackage + `","Test":"TestBeta","Elapsed":0.5}
+{"Action":"pass","Package":"` + apiPackage + `","Elapsed":1.5}
 `
-}
 
 type object = map[string]any
 
 // bindingCase is one report bound to one executed BEP result, using the test-arm64 leg's
 // artifact and its ordinary/bep.json, testlogs and Go events layout. Both wrapper evidence and
-// current producer binding use this fixture; old envoy-go-race-api sources remain refusal cases.
+// current producer binding use this fixture.
 type bindingCase struct {
-	profile  string // race-api-976 when empty
-	pkg      string // apiPackage when empty
-	kind     string // no TargetConfigured event when empty
-	log      string
-	events   string // a go-json report when set, otherwise a test-log report
-	job      string // test-arm64 (2) when empty
-	artifact string // bazel-bep-test-arm64-2 when empty
+	kind   string // the target kind its TargetConfigured event names
+	log    string
+	events string // a go-json report when set, otherwise a test-log report
 }
 
 // prepare writes the source members and runs prepareReports on a manifest that validate accepts,
-// as diagnose does after extracting those members. The returned invocation lets refusal cases
-// also check that rejected evidence was not recorded as a successful observation.
+// as diagnose does after extracting those members.
 func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("the reader converts a test.log with go tool test2json, and no go is on PATH: %v", err)
 	}
-	profile, pkg := cmp.Or(c.profile, "race-api-976"), cmp.Or(c.pkg, apiPackage)
 	dir := t.TempDir()
 	source := sourceInput{Key: "head-tests", RunID: 1, Attempt: 1, HeadSHA: fixtureHead, JobID: 11,
-		JobName:  cmp.Or(c.job, "test-arm64 (2)"),
-		Artifact: &artifactInput{ID: 101, Name: cmp.Or(c.artifact, "bazel-bep-test-arm64-2"), SHA256: strings.Repeat("4", 64), Bytes: 1}}
+		JobName:  "test-arm64 (2)",
+		Artifact: &artifactInput{ID: 101, Name: "bazel-bep-test-arm64-2", SHA256: strings.Repeat("4", 64), Bytes: 1}}
 	files := &sourceFiles{paths: map[inputRef]string{}, specs: map[string]sourceInput{}}
 	write := func(member, content string) inputRef {
 		t.Helper()
@@ -107,10 +97,8 @@ func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	logSum := sha256.Sum256([]byte(c.log))
 	configuration := object{"id": id.Configuration}
 	resultID := object{"label": id.Label, "configuration": configuration, "run": id.Run, "shard": id.Shard, "attempt": id.Attempt}
-	events := []object{{"id": object{"started": object{}}, "started": object{"uuid": "fixture", "command": "test"}}}
-	if c.kind != "" {
-		events = append(events, object{"id": object{"targetConfigured": object{"label": id.Label}}, "configured": object{"targetKind": c.kind}})
-	}
+	events := []object{{"id": object{"started": object{}}, "started": object{"uuid": "fixture", "command": "test"}},
+		{"id": object{"targetConfigured": object{"label": id.Label}}, "configured": object{"targetKind": c.kind}}}
 	events = append(events,
 		object{"id": object{"targetCompleted": object{"label": id.Label, "configuration": configuration}}, "completed": object{"success": true},
 			"children": []object{{"testResult": resultID}}},
@@ -131,7 +119,7 @@ func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 		}
 		stream.Write(append(line, '\n'))
 	}
-	report := reportInput{Name: "api", Side: "head", Package: pkg, Format: "test-log", Data: logRef, Configuration: "race",
+	report := reportInput{Name: "api", Side: "head", Package: apiPackage, Format: "test-log", Data: logRef, Configuration: "race",
 		BEP: &bepBinding{Stream: write("ordinary/bep.json", stream.String()), Result: id, Log: logRef}}
 	if c.events != "" {
 		row, err := json.Marshal(object{"id": resultID, "events": "api_test.jsonl"})
@@ -142,13 +130,9 @@ func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 		report.Format, report.Data, report.BEP.Executed = "go-json", write("ordinary/go-test-events/api_test.jsonl", c.events), &executed
 	}
 
-	m := &proofManifest{Schema: 1, Repository: proofRepository, Profile: profile, HeadSHA: fixtureHead, Reports: []reportInput{report},
+	m := &proofManifest{Schema: 1, Repository: proofRepository, Profile: "race-api-976", HeadSHA: fixtureHead, Reports: []reportInput{report},
 		Binding: consumerBinding{Consumer: "fixture", Population: "one executed API result"}}
-	if profile == "race-api-976" {
-		m.Race = &raceInput{TestList: write("api-list.txt", "TestAlpha\nTestBeta\n"), ParallelTest: "TestAlpha", PassLog: logRef}
-	} else {
-		m.BaseSHA, m.Options.Packages = fixtureBase, []string{strings.TrimPrefix(pkg, "github.com/sjawhar/envoy/")}
-	}
+	m.Race = &raceInput{TestList: write("api-list.txt", "TestAlpha\nTestBeta\n"), ParallelTest: "TestAlpha", PassLog: logRef}
 	m.Sources = []sourceInput{source}
 	files.specs[source.Key] = source
 	if err := m.validate(); err != nil {
@@ -205,7 +189,7 @@ func TestGoTestResultBindsAsBefore(t *testing.T) {
 	})
 	t.Run("go-json", func(t *testing.T) {
 		t.Parallel()
-		requireAccepted(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents(apiPackage)})
+		requireAccepted(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents})
 	})
 }
 

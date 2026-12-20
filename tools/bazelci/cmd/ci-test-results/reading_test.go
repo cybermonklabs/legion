@@ -363,8 +363,7 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 }
 
 // windowGitHubStandIn answers a reading's GitHub calls: the rate limits, then three pages of the
-// window's merges into main. WINDOW_REMAINING sets the GraphQL points left at page 2, `block`
-// holds that page on WINDOW_FIFO and `split` fails it; WINDOW_PAGES counts the pages asked.
+// window's merges into main; WINDOW_PAGES counts the pages asked.
 const windowGitHubStandIn = `#!/bin/sh
 if [ "$1" != api ]; then exit 2; fi
 if [ "$2" = rate_limit ]; then
@@ -380,25 +379,14 @@ elif [ "$2" = graphql ]; then
   if [ -f "$WINDOW_PAGES" ]; then page=$(cat "$WINDOW_PAGES"); fi
   page=$((page + 1))
   printf %s "$page" > "$WINDOW_PAGES"
-  if [ "$WINDOW_REMAINING" = block ]; then
-    # A child of the call, as legion gh's helpers are, blocked on a FIFO nothing writes.
-    cat "$WINDOW_FIFO" >/dev/null 2>&1 &
-    printf %s "$!" > "$WINDOW_CALL_CHILD"
-    wait
-    exit 1
-  fi
-  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 2 ]; then exit 1; fi
   remaining=390
-  if [ "$page" -eq 2 ]; then remaining=$WINDOW_REMAINING; fi
   rate=''
   case "$4" in
     *rateLimit*) rate=$(printf '"rateLimit":{"remaining":%s,"cost":1},' "$remaining") ;;
   esac
-  count=3
-  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 1 ]; then count=1001; fi
   more=true
   if [ "$page" -eq 3 ]; then more=false; fi
-  printf '{"data":{%s"search":{"issueCount":%s,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$count" "$more" "$page" "$page"
+  printf '{"data":{%s"search":{"issueCount":3,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$more" "$page" "$page"
 else
   exit 2
 fi
@@ -471,7 +459,6 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("GITHUB_WORKSPACE", root)
 			t.Setenv("WINDOW_PAGES", filepath.Join(root, "pages"))
-			t.Setenv("WINDOW_REMAINING", "390")
 			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
 			status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
 			report, readErr := os.ReadFile(filepath.Join(output, "report.txt"))

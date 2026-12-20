@@ -10,9 +10,9 @@ import (
 const faultModuleSource = "module faults_ci {\n  val caught_no_guard = true\n}\n"
 
 // addFaultModule gives the fixture's ci depth a fault module in place of its exhaustive bounds.
-func (f *fixture) addFaultModule(source string) fields {
+func (f *fixture) addFaultModule() fields {
 	f.t.Helper()
-	f.write(f.model["dir"].(string)+"/faults_ci.qnt", source)
+	f.write(f.model["dir"].(string)+"/faults_ci.qnt", faultModuleSource)
 	delete(f.depth("ci"), "exhaustive")
 	module := fields{"main": "faults_ci.qnt", "module": "faults_ci"}
 	f.depth("ci")["faults"] = module
@@ -21,7 +21,7 @@ func (f *fixture) addFaultModule(source string) fields {
 
 func TestListingsShowTheFaultModule(t *testing.T) {
 	f := newFixture(t)
-	f.addFaultModule(faultModuleSource)["steps"] = 30
+	f.addFaultModule()["steps"] = 30
 	m := f.load()
 	text := depth(textSettings(t, m), "ci")["faults"]
 	if want := map[string]any{"main": "faults_ci.qnt", "module": "faults_ci", "steps": float64(30), "samples": float64(1)}; !reflect.DeepEqual(text, want) {
