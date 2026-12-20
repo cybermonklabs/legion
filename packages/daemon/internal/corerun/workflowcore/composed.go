@@ -198,9 +198,6 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		// The ended obligation's points that no lane has claimed go with it. A point a lane is
-		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
-		// its row with nothing done; a point this build cannot read stays on its lane.
 		if err := c.Core.store.DropEndedCorePoints(ctx, tx, project, Name,
 			record.ObligationRef{Kind: old.ID.Kind, Subject: old.ID.Subject, Episode: old.ID.Episode}); err != nil {
 			return fmt.Errorf("remove ended obligation points: %w", err)
