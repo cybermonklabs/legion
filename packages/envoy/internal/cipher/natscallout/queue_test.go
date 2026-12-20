@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -257,8 +258,8 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 // A request past the waiting bound is refused while the slot's holder still holds it and the
 // queue is full, naming the bound. The hub must read the replica's refusal before the release;
 // its own timeout would not prove that the replica refused the request. The test holds the
-// holder's and the waiters' requests across its own steps, so their hub and clients wait past the
-// test binary's deadline (startPatientDebugCalloutServer, patientTimeout).
+// holder's and the waiters' requests across its own steps, so their hub and clients wait until
+// just before the test binary's deadline (startPatientDebugCalloutServer, patientTimeout).
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -296,16 +297,31 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	fake.AwaitArmedCountAt(t, "the holder's and the waiters' decision budgets", budget, queued)
 
 	refused := connectSessionInBackground(t, url, extra)
-	// The wait ends on any refusal the hub reads, on its give-up, or on another decision budget,
-	// so a request that waited for the slot instead of being refused fails at once.
+	// The wait ends on any refusal the hub reads, on its give-up, on another decision budget, or on
+	// an extra client's result that is no refusal, so a request that waited for the slot, or that
+	// the replica admitted without queueing it, fails at once. A refusal can reach the client before
+	// the hub logs its read (hubReadRefusals), so on a refusal the wait goes on to the hub's read.
 	reason := waitingRefusal(2).Reason
-	read := testwait.Until(t, "the hub reads a refusal or gives up, or the replica queues the request", func() (int, bool) {
+	var extraResult error
+	extraEnded := false
+	read := testwait.Until(t, "the hub reads a refusal or gives up, the replica queues the request, or the extra client ends unrefused", func() (int, bool) {
+		if !extraEnded {
+			select {
+			case extraResult = <-refused:
+				extraEnded = true
+			default:
+			}
+		}
+		unrefused := extraEnded && !errors.Is(extraResult, nats.ErrAuthorization)
 		log := server.Log()
-		return hubReadRefusalsIn(log, reason), hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0 || armedAt(fake, budget) > queued
+		return hubReadRefusalsIn(log, reason), unrefused || hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0 || armedAt(fake, budget) > queued
 	})
 	armed := armedAt(fake, budget)
 	require.Equal(t, queued, armed, "the request past the waiting bound was queued for the slot instead of refused: %d decision budgets armed at %s, want %d", armed, budget.Format(time.RFC3339Nano), queued)
-	require.ErrorIs(t, testwait.Receive(t, "extra client's refusal", refused), nats.ErrAuthorization, "the request past the waiting bound was admitted")
+	if !extraEnded {
+		extraResult = testwait.Receive(t, "extra client's refusal", refused)
+	}
+	require.ErrorIs(t, extraResult, nats.ErrAuthorization, "the request past the waiting bound was not refused")
 	var readLines []string
 	for line := range strings.Lines(server.Log()) {
 		if strings.HasPrefix(line, hubReadLine) {
@@ -412,18 +428,39 @@ func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, time
 }
 
 // releaseHolderAtCleanup releases the held decision when t's cleanups run, before the replica
-// closes, and waits until the replica holds no request. Close ends the replica's connection once
-// its subscription has delivered every request, so a request still waiting for the slot would
-// answer on a closed connection, and the patient hub (startPatientDebugCalloutServer) would wait
-// out its authorization timeout before it could stop.
+// closes, and has the hub read every answer the replica writes before the hub stops: its stop waits
+// for each callout it has no answer to until its authorization timeout (nats-server v2.15.4
+// auth_callout.go:616-623), which the patient hub (startPatientDebugCalloutServer) ends only just
+// before the test binary's alarm. A replica that the test closed itself was closed after every
+// client had its result, so the hub had read every answer. Otherwise the cleanup drains the
+// replica's subscription, as Close does, and waits until its last delivery has returned
+// (delivered): no request is delivered after that, so none adds to service.wait while the cleanup
+// waits on it. Once every answer is written it flushes the replica's connection: the hub reads an
+// answer in that connection's read loop (processReply, auth_callout.go:399, :507), so when the
+// flush's PONG returns it has read every answer written before the PING. A request still on its
+// way after the drain gets no answer, and the hub waits for it until the patient timeout. Close
+// then finds the subscription already drained, and goes on as after a drain of its own.
 func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 	t.Helper()
 	t.Cleanup(func() {
 		release()
-		testwait.Until(t, "the replica to answer every request it holds", func() ([3]int64, bool) {
-			held := [3]int64{service.waiting.Load(), service.refusing.Load(), int64(len(service.slots))}
-			return held, held == [3]int64{}
-		})
+		if service.conn.IsClosed() {
+			return
+		}
+		if err := service.sub.Drain(); err != nil {
+			t.Errorf("the replica's subscription did not drain: %v", err)
+			return
+		}
+		testwait.Receive(t, "the replica's last delivery to return", service.delivered)
+		answered := make(chan struct{})
+		go func() {
+			service.wait.Wait()
+			close(answered)
+		}()
+		testwait.Receive(t, "the replica to write every answer it started", answered)
+		if err := service.conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Errorf("the replica's connection did not flush its answers to the hub: %v", err)
+		}
 	})
 }
 
@@ -440,14 +477,23 @@ func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*t
 	return server, url
 }
 
-// patientTimeout is a whole number of seconds past the test binary's deadline. Under -timeout 0
-// there is no deadline to pass, as testwait's doc says of its own waits, so it is a day.
+// patientTimeout is the time left before the test binary's deadline less 15 s, in whole seconds:
+// past testwait's give-up, 30 s before the deadline, so the hub times out no request that a wait of
+// the test still waits on, and before the binary's alarm, so a callout that no answer reaches ends
+// before it and the run ends at its own failure. It fails the test at once when that is not above
+// the deployed hub's timeout (testnats.CalloutAuthTimeout). Under -timeout 0 there is no deadline,
+// as testwait's doc says of its own waits, so it is a day.
 func patientTimeout(t *testing.T) time.Duration {
+	t.Helper()
 	deadline, ok := t.Deadline()
 	if !ok {
 		return 24 * time.Hour
 	}
-	return (time.Until(deadline) + time.Minute).Truncate(time.Second)
+	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
+	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
+		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
+	}
+	return timeout
 }
 
 // armedAt is how many of fake's pending timers are due at at.
