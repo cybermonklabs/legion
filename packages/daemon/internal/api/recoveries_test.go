@@ -12,9 +12,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -147,6 +152,60 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
 		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_ON_OMP")
 	})
+	t.Run("compact whose harness read fails", func(t *testing.T) {
+		h := newPauseHarness(t, pauseCapable())
+		opts := h.pauseOptions(h.svc)
+		opts.Backend = func(context.Context, string, claim.Role) (runtime.Backend, error) {
+			return "", errors.New("the plan of the claim's issue could not be read")
+		}
+		h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+		token := readyImplementer(t, h.harness)
+		conn := connected(h.harness, token)
+		before := h.stored(token)
+		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
+		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		check(t, response, refusal, http.StatusInternalServerError, "RECORD_UNAVAILABLE")
+		if want := "could not read the harness of " + string(token); refusal.Message != want {
+			t.Errorf("effect message = %q, want %q", refusal.Message, want)
+		}
+		if count := len(conn.Compactions()); count != 0 {
+			t.Errorf("session received %d compactions, want none from a refused compaction", count)
+		}
+		if after := h.stored(token); after.State != before.State || after.Session != before.Session {
+			t.Errorf("claim is %s on session %q after the refusals, want it as it was: %s on %q",
+				after.State, after.Session, before.State, before.Session)
+		}
+	})
+	t.Run("compact under any caller's context carries the deployment's roles", func(t *testing.T) {
+		h := newPauseHarness(t, pauseCapable())
+		opts := h.pauseOptions(h.svc)
+		opts.Deployment = deploymentWithChecker()
+		opts.Backend = func(ctx context.Context, _ string, _ claim.Role) (runtime.Backend, error) {
+			if !pods.ClaimNameReserved(ctx, "checker", claim.RoleImplementer) {
+				return "", errors.New("the read carried no claim-role catalogue of the deployment")
+			}
+			return runtime.BackendOmp, nil
+		}
+		h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+		token := readyImplementer(t, h.harness)
+		conn := connected(h.harness, token)
+		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
+		if answer := decodeCompaction(t, response); !answer.Compacted {
+			t.Fatalf("route did not compact: %+v", answer)
+		}
+		for name, ctx := range map[string]context.Context{
+			"a bare context":                   context.Background(),
+			"a context of Legion's roles only": pods.WithClaimRoles(context.Background(), claim.Roles),
+		} {
+			answer, refusal := mustRecoveries(t, opts).Compact(ctx, token, supervise.SuspendedByOperator)
+			if refusal != nil || !answer.Compacted {
+				t.Fatalf("effect under %s compacted = %+v, refusal = %+v; want the route's compaction", name, answer, refusal)
+			}
+		}
+		if count := len(conn.Compactions()); count != 3 {
+			t.Fatalf("session received %d compactions, want one from each of the three callers", count)
+		}
+	})
 	t.Run("compact a stopped claim", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		token := suspendedImplementer(t, h.harness, supervise.SuspendedByDaemon)
@@ -274,6 +333,51 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a start waiting for its slot", answer, started, refusal)
 		}
 	})
+	t.Run("fresh session under any caller's context carries the deployment's roles", func(t *testing.T) {
+		callers := map[string]context.Context{
+			"route":                       nil,
+			"effect under a bare context": context.Background(),
+			"effect under a context of Legion's roles only": pods.WithClaimRoles(context.Background(), claim.Roles),
+		}
+		notes := map[string]string{}
+		for caller, ctx := range callers {
+			facts := &catalogueRequired{}
+			h := newHarness(t)
+			opts := Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+				Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Decisions: h.decisions,
+				Handlers: []intake.Handler{facts}, Deployment: deploymentWithChecker(),
+			}
+			h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
+			h.ready(token, "ses_implementer", 1)
+			workingIssue(t, h, phase.Implementing)
+			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
+				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			if caller == "route" {
+				response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
+				if response.Code != http.StatusAccepted {
+					t.Fatalf("route answered %d: %s; want 202", response.Code, response.Body)
+				}
+				notes[caller] = freshSessionNote(t, response)
+			} else {
+				answer, _, refusal := mustRecoveries(t, opts).FreshSession(ctx, token, supervise.SuspendedByOperator)
+				if refusal != nil || answer.result == nil || answer.result.status != http.StatusAccepted {
+					t.Fatalf("%s = %+v, refusal %+v; want the route's 202", caller, answer, refusal)
+				}
+				notes[caller] = answer.PhaseNotRestarted
+			}
+			if got := len(facts.recorded()); got != 1 {
+				t.Fatalf("%s: the workflow took %d facts, want the one restart of the phase", caller, got)
+			}
+		}
+		for caller, note := range notes {
+			if note != notes["route"] || !strings.Contains(note, "waits for an admission slot") {
+				t.Errorf("%s says %q, the route says %q; want the route's restart waiting for its slot", caller, note, notes["route"])
+			}
+		}
+	})
 	t.Run("fresh session refused after stop", func(t *testing.T) {
 		h := compactHarness(t, nil)
 		token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
@@ -304,4 +408,27 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			}
 		}
 	})
+}
+
+// deploymentWithChecker is Legion's roles and checker, a role of the deployment's own, whose name
+// the claim-role catalogue reserves (pods.ClaimRolesOf) and Legion's built-in roles do not.
+func deploymentWithChecker() plan.Deployment {
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
+	return deployment
+}
+
+// catalogueRequired reads the context the recovery hands the workflow's handlers: it refuses a fact
+// applied under a context that does not reserve checker's name (pods.ClaimNameReserved), and
+// records every other fact. The production workflow sets its own catalogue when it opens a fact
+// (workflow.Engine.OpenFact), so this checks what the recovery passes on, for any handler that
+// reads it.
+type catalogueRequired struct{ factRecorder }
+
+func (c *catalogueRequired) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if !pods.ClaimNameReserved(ctx, "checker", claim.RoleTester) {
+		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusConflict,
+			Message: "the fact carried no claim-role catalogue of the deployment"}}, nil
+	}
+	return c.factRecorder.Apply(ctx, tx, fact)
 }

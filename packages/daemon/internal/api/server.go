@@ -171,7 +171,7 @@ type Options struct {
 	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
 	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
 	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
-	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
+	// compact (compactEffect). Nil answers Oh My Pi for every role, which is what a deployment that
 	// configures no `worker_backends` runs.
 	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
@@ -474,6 +474,9 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	// roleCatalogue is the claim-role catalogue of deployment (pods.ClaimRolesOf), which every
+	// request and both recovery effects carry, so a read reserves the same role names whoever calls.
+	roleCatalogue []claim.Role
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -575,7 +578,7 @@ type server struct {
 	beforeForgetSessionHandle func()
 	// beforeFreshSessionResume pauses a fresh session after its forget dropped the recorded
 	// session and before its resume, in the regression test of a suspension above the caller
-	// that takes the agent over in that window (freshSession, sessionLeftBehind).
+	// that takes the agent over in that window (freshSessionEffect, sessionLeftBehind).
 	beforeFreshSessionResume func()
 }
 
@@ -594,9 +597,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	handler := trackTransactions(noteRequesters(mux))
-	roles := pods.ClaimRolesOf(s.deployment)
 	// Served requests derive from base, so the handler finds the catalogue already there and keeps
 	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
+	roles := s.roleCatalogue
 	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
 		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
@@ -646,6 +649,7 @@ func newServer(opts Options) *server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		roleCatalogue:            roles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
@@ -1007,10 +1011,11 @@ func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string)
 }
 
 // stopRefusal is that refusal's sentence, and empty while the daemon runs: one caller writes it
-// as its own answer (stopped), and one hands it back for a caller that answers something else
-// around it (restartWorkedPhase, whose fresh session started the claim and reports only that
-// nothing restarted its phase). The log line is written here, so a request refused by the stop
-// is logged once whichever of the two gives it.
+// as its own answer (stopped), and the others hand it back for a caller that answers something
+// else around it: the recovery effects' refusal (compactEffect, suspendFreshEffect,
+// startUnderWayContext), and restartWorkedPhase, whose fresh session started the claim and reports
+// only that nothing restarted its phase. The log line is written here, so a request refused by the
+// stop is logged once whichever caller gives it.
 func (s *server) stopRefusal(request string) string {
 	if s.stopping.Err() == nil {
 		return ""

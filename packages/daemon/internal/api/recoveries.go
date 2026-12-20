@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -23,7 +24,8 @@ type Refusal struct {
 	sentenceOnly bool
 }
 
-// Recoveries runs claim recovery operations independently of the API routes.
+// Recoveries runs claim recovery operations for daemon code that holds no HTTP request; the routes
+// run them through it too.
 type Recoveries struct {
 	server  *server
 	machine *supervise.Machine
@@ -125,15 +127,26 @@ func (s *server) compactStateRefusal(ctx context.Context, m *supervise.Machine, 
 	}
 }
 
-// Compact compacts the named claim's session and returns the refusal, if any.
+// Compact compacts the named claim's session and returns the refusal, if any. ctx gets the
+// claim-role catalogue the server gives every request, so a caller's context need not carry it.
 func (r *Recoveries) Compact(ctx context.Context, token claim.Token, by supervise.SuspendSource) (CompactResponse, *Refusal) {
 	m, ok := r.machineFor(token)
 	if !ok {
 		return CompactResponse{}, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
 	}
-	return r.server.compactEffect(ctx, m, token, by)
+	return r.server.compactEffect(pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, token, by)
 }
 
+// compactEffect is the one compaction: the claim's Oh My Pi session is compacted, and then the
+// task the claim owes is sent to it again. The session, its workspace and everything the worker
+// knows of its issue stay where they are, and what goes is the length of the transcript the
+// provider is asked to read, where a fresh session keeps nothing at all. A claim whose role runs
+// on the Claude Code backend has no Oh My Pi session to compact at all, and this effect refuses it
+// itself, since no state of the claim says which harness it runs; a read of that harness that
+// fails is answered 500 RECORD_UNAVAILABLE, and nothing of the claim changes. Which harness a role
+// runs on is the daemon's configuration and the plan of the claim's issue rather than anything the
+// claim records, so it is handed to this server as Options.Backend (internal/daemon's
+// roleBackends says how it decides).
 func (s *server) compactEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) (CompactResponse, *Refusal) {
 	if c := m.Claim(); s.backend != nil {
 		backend, err := s.backend(ctx, c.Issue, c.Role)
@@ -329,13 +342,14 @@ type freshRecovery struct {
 	stopBy   supervise.SuspendSource
 }
 
-// FreshSession leaves the claim's recorded session and starts it again.
+// FreshSession leaves the claim's recorded session and starts it again. ctx gets the claim-role
+// catalogue the server gives every request, as Compact's does.
 func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
 	m, ok := r.machineFor(token)
 	if !ok {
 		return FreshSessionResponse{}, false, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
 	}
-	result := r.server.freshSessionEffect(ctx, m, token, by)
+	result := r.server.freshSessionEffect(pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, token, by)
 	response := FreshSessionResponse{PhaseNotRestarted: result.note, result: &result}
 	if result.refusal != nil {
 		return response, false, result.refusal
