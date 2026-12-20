@@ -36,7 +36,7 @@ func TestAClosedIssueThatGainsPhaseWorkOnNoIssueGetsItsRow(t *testing.T) {
 	run.pass(t)
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
-	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{gain}, nil, run.at)
+	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{gain}, nil, run.at, nil)
 	if err != nil {
 		t.Fatalf("compute %s on its own: %v", gain, err)
 	}

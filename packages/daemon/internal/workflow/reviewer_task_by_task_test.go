@@ -175,11 +175,11 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		start    record.SuperviseRequest
 		round    string
 	}{
-		{"a wake of a's reviewer, whose entry came first", 3, 3, own, reviewround.Sentences("head-a", 1)},
-		{"a wake of b's reviewer-2, whose entry came last", 3, 3, second, reviewround.Sentences("head-b", 2)},
-		{"a start for news of a's reviewer's step", 3, 3, news, reviewround.Sentences("head-a", 1)},
-		{"a wake of a's reviewer while b's tester stands first", 3, 2, own, reviewround.Sentences("head-a", 1)},
-		{"a wake of b's reviewer-2 while b stands at its tester's step", 3, 2, second, reviewround.Sentences("", 0)},
+		{"a wake of a's reviewer, whose entry came first", 3, 3, own, reviewround.RoundSentence("head-a")},
+		{"a wake of b's reviewer-2, whose entry came last", 3, 3, second, reviewround.RoundSentence("head-b")},
+		{"a start for news of a's reviewer's step", 3, 3, news, reviewround.RoundSentence("head-a")},
+		{"a wake of a's reviewer while b's tester stands first", 3, 2, own, reviewround.RoundSentence("head-a")},
+		{"a wake of b's reviewer-2 while b stands at its tester's step", 3, 2, second, reviewround.RoundSentence("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,9 +203,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		{"a plan of one task", &record.StoredPlan{
 			Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(3)}},
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
-		}, []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("a", 4, 2, "head-later")}, reviewround.Sentences("head-a", 1)},
+		}, []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("a", 4, 2, "head-later")}, reviewround.RoundSentence("head-a")},
 		{"a run with no plan rows", nil, []record.PhaseRow{reviewer(defaultTask, 5, 2, "head-x"), reviewer(defaultTask, 5, 1, "head-y")},
-			reviewround.Sentences("head-x", 2)},
+			reviewround.RoundSentence("head-x")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
