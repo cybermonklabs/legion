@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"maps"
 	"os"
@@ -76,8 +77,11 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 		"reads, and none of them runs: its panes run the OMP stand-in, which starts no program, and loopbackGitHub " +
 		"serves its Git fetches with no credential challenge. That tree has no variable for the origin to set",
 	"internal/daemon/live_agent_proof_test.go#buildProofLegion": "it builds the legion of the e2e build's live " +
-		"proofs, each of which runs under fixtureenv.Live and reaches the network on purpose: their panes and " +
-		"operator commands run the product's own binary, with no test seam linked into it",
+		"proofs, whose panes and operator commands run the product's own binary, with no test seam linked into it. " +
+		"Each proof whose entry point calls fixtureenv.Live reaches the network on purpose. TestStepModelsLive and " +
+		"TestRigDaemonLive call none and reach no guard read: their panes run under localRuntime, which names no " +
+		"LEGION_GH_OWNERS_DIR, so `legion gh` and `legion git-credential` stop before their guards, and their " +
+		"workspaces, whose one remote is a local bare repository, carry no pre-push hook to run `legion leak-check`",
 }
 
 // Every place a test of this module builds `legion` from ./cmd/legion either links
@@ -441,14 +445,89 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 		if !legionBuildCandidate(src) {
 			return nil
 		}
-		parsed, err := parser.ParseFile(fset, file, src, 0)
+		parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
 		if err != nil {
 			return fmt.Errorf("%s does not parse: %w", rel, err)
 		}
-		sites = append(sites, legionBuildsIn(parsed, filepath.ToSlash(rel))...)
+		sites = append(sites, legionBuildsIn(parsed, legionObjects(fset, parsed), filepath.ToSlash(rel))...)
 		return nil
 	})
 	return sites, err
+}
+
+// legionObjects resolves each identifier of file to the object it denotes, by a go/types check of
+// file alone in which each import is a package that declares nothing (legionNoImports), since the
+// walk runs no go command and builds nothing a file imports. So a name that another file of the
+// package or an import declares resolves to no object. The check's errors are dropped, and it
+// evaluates no expression past one it gives up on, such as a map literal's value after a key it
+// cannot resolve. A name it did not reach is looked up in the scope it stands in where it is a
+// use. Where it declares something, as a definition, a spec, a parameter, a field or a label does,
+// or is a selector's name, it resolves to nothing: the object it would denote is unknown.
+func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.Object {
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	config := types.Config{Importer: legionNoImports{}, Error: func(error) {}}
+	pkg, _ := config.Check(file.Name.Name, fset, []*ast.File{file}, info)
+	notUses := map[*ast.Ident]bool{}
+	mark := func(exprs ...ast.Expr) {
+		for _, expr := range exprs {
+			if id, ok := expr.(*ast.Ident); ok && id != nil {
+				notUses[id] = true
+			}
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.SelectorExpr:
+			mark(n.Sel)
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				mark(n.Lhs...)
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				mark(n.Key, n.Value)
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				mark(name)
+			}
+		case *ast.Field:
+			for _, name := range n.Names {
+				mark(name)
+			}
+		case *ast.TypeSpec:
+			mark(n.Name)
+		case *ast.LabeledStmt:
+			mark(n.Label)
+		case *ast.BranchStmt:
+			mark(n.Label)
+		}
+		return true
+	})
+	return func(id *ast.Ident) types.Object {
+		if obj, declared := info.Defs[id]; declared {
+			return obj
+		}
+		if obj := info.Uses[id]; obj != nil || notUses[id] {
+			return obj
+		}
+		scope := pkg.Scope().Innermost(id.Pos())
+		if scope == nil {
+			return nil
+		}
+		_, obj := scope.LookupParent(id.Name, id.Pos())
+		return obj
+	}
+}
+
+// legionNoImports imports each path as a complete package that declares nothing, named for the
+// path's last element.
+type legionNoImports struct{}
+
+func (legionNoImports) Import(importPath string) (*types.Package, error) {
+	imported := types.NewPackage(importPath, path.Base(importPath))
+	imported.MarkComplete()
+	return imported, nil
 }
 
 // legionBuildsIn are the declarations of file, at rel from the module root, that hold the string
@@ -457,8 +536,9 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 // It reads literals and scoped const references wherever they stand, since arguments can be
 // gathered before the call (standins). The package's own checkout is a call of testcheckout's Dir
 // or Find, or a variable of the file that such a call binds, by an assignment or a var
-// declaration, in a function or at the file's top.
-func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
+// declaration, in a function or at the file's top. A name is the object objectOf resolves it to
+// (legionObjects).
+func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel string) []legionBuildSite {
 	ofLegion := path.Dir(rel) == "cmd/legion"
 	leakguardtest := importName(file, leakguardtestPath)
 	testcheckout := importName(file, testcheckoutPath)
@@ -477,7 +557,7 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 		x, ok := sel.X.(*ast.Ident)
 		return ok && x.Name == testcheckout && (sel.Sel.Name == "Dir" || sel.Sel.Name == "Find")
 	}
-	ownDirs := map[*ast.Object]bool{}
+	ownDirs := map[types.Object]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		var bound ast.Expr
 		switch n := node.(type) {
@@ -490,16 +570,18 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 				bound = n.Names[0]
 			}
 		}
-		if id, ok := bound.(*ast.Ident); ok && id.Obj != nil {
-			ownDirs[id.Obj] = true
+		if id, ok := bound.(*ast.Ident); ok {
+			if obj := objectOf(id); obj != nil {
+				ownDirs[obj] = true
+			}
 		}
 		return true
 	})
 	isOwnCheckout := func(expr ast.Expr) bool {
 		id, named := expr.(*ast.Ident)
-		return isOwnCheckoutCall(expr) || named && id.Obj != nil && ownDirs[id.Obj]
+		return isOwnCheckoutCall(expr) || named && ownDirs[objectOf(id)]
 	}
-	stringValue := legionConstStrings(file)
+	stringValue := legionConstStrings(file, objectOf)
 	var sites []legionBuildSite
 	read := func(name string, decl ast.Node) {
 		var build, legion, dot, links bool
@@ -518,7 +600,7 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 			}
 			return true
 		})
-		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, stringValue, isOwnCheckout)) {
+		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, objectOf, stringValue, isOwnCheckout)) {
 			sites = append(sites, legionBuildSite{at: rel + "#" + name, links: links})
 		}
 	}
@@ -563,14 +645,14 @@ type legionReceiver struct {
 // other arguments name the build verb; one identifier receives the call's command by a plain
 // assignment or declaration, and is assigned nothing else; and that identifier's Dir, assigned
 // once, names a directory other than the package's own checkout (ownCheckout). The identifier is
-// the parser's lexical object, so a shadowed receiver is another one. Any other "." keeps the
-// declaration, and so does one with no such call: a gathered argument list, a helper's command, a
-// selector receiver, an alias, a reassigned receiver or a command or Dir that a branch assigns
-// leaves the build's directory unknown. An alias is a receiver bound to another name, put in a
-// composite literal, taken by &, passed to a call or returned, since the code it reaches can set
-// its Dir. A branch is the body of an if, else, for, range, switch or select; a call of the
+// the object objectOf resolves it to, so a shadowed receiver is another one. Any other "." keeps
+// the declaration, and so does one with no such call: a gathered argument list, a helper's
+// command, a selector receiver, an alias, a reassigned receiver or a command or Dir that a branch
+// assigns leaves the build's directory unknown. An alias is a receiver bound to another name, put
+// in a composite literal, taken by &, passed to a call or returned, since the code it reaches can
+// set its Dir. A branch is the body of an if, else, for, range, switch or select; a call of the
 // command in an if's condition is none.
-func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
+func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Object, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
 	candidate := func(expr ast.Expr) (*ast.CallExpr, bool) {
 		for paren, ok := expr.(*ast.ParenExpr); ok; paren, ok = expr.(*ast.ParenExpr) {
 			expr = paren.X
@@ -604,19 +686,21 @@ func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string
 		}
 		return call, verb && here
 	}
-	receivers := map[*ast.Object]*legionReceiver{}
-	receiver := func(obj *ast.Object) *legionReceiver {
+	receivers := map[types.Object]*legionReceiver{}
+	receiver := func(obj types.Object) *legionReceiver {
 		if receivers[obj] == nil {
 			receivers[obj] = &legionReceiver{}
 		}
 		return receivers[obj]
 	}
 	alias := func(expr ast.Expr) {
-		if id, ok := expr.(*ast.Ident); ok && id.Obj != nil {
-			receiver(id.Obj).aliased = true
+		if id, ok := expr.(*ast.Ident); ok {
+			if obj := objectOf(id); obj != nil {
+				receiver(obj).aliased = true
+			}
 		}
 	}
-	builds := map[*ast.CallExpr]*ast.Object{}
+	builds := map[*ast.CallExpr]types.Object{}
 	bind := func(lhs, rhs []ast.Expr, branch bool) {
 		for i, l := range lhs {
 			var r ast.Expr
@@ -627,21 +711,26 @@ func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string
 			}
 			switch l := l.(type) {
 			case *ast.Ident:
-				if l.Obj == nil {
+				obj := objectOf(l)
+				if obj == nil {
 					continue
 				}
-				got := receiver(l.Obj)
+				got := receiver(obj)
 				got.assigned++
 				got.branch = got.branch || branch
 				if call, ok := candidate(r); ok && len(rhs) == len(lhs) {
-					builds[call] = l.Obj
+					builds[call] = obj
 				}
 			case *ast.SelectorExpr:
 				x, ok := l.X.(*ast.Ident)
-				if !ok || x.Obj == nil || l.Sel.Name != "Dir" {
+				if !ok || l.Sel.Name != "Dir" {
 					continue
 				}
-				got := receiver(x.Obj)
+				obj := objectOf(x)
+				if obj == nil {
+					continue
+				}
+				got := receiver(obj)
 				got.dirs++
 				got.branch = got.branch || branch
 				got.ownDir = ownCheckout(r)
@@ -752,11 +841,11 @@ func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string
 	return foreign
 }
 
-// legionConstStrings resolves literals and file/local const references using the parser's lexical
-// bindings. An omitted const initializer repeats the preceding expression list, not just its first
-// value. Cycles in syntactically valid but ill-typed fixture code resolve to no string.
-func legionConstStrings(file *ast.File) func(ast.Expr) (string, bool) {
-	initializers := map[*ast.Object]ast.Expr{}
+// legionConstStrings resolves literals and file/local const references to the objects objectOf
+// resolves them to. An omitted const initializer repeats the preceding expression list, not just
+// its first value. Cycles in syntactically valid but ill-typed fixture code resolve to no string.
+func legionConstStrings(file *ast.File, objectOf func(*ast.Ident) types.Object) func(ast.Expr) (string, bool) {
+	initializers := map[types.Object]ast.Expr{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		decl, ok := node.(*ast.GenDecl)
 		if !ok || decl.Tok != token.CONST {
@@ -769,14 +858,14 @@ func legionConstStrings(file *ast.File) func(ast.Expr) (string, bool) {
 				values = value.Values
 			}
 			for i, name := range value.Names {
-				if name.Obj != nil && i < len(values) {
-					initializers[name.Obj] = values[i]
+				if obj := objectOf(name); obj != nil && i < len(values) {
+					initializers[obj] = values[i]
 				}
 			}
 		}
 		return false
 	})
-	resolving := map[*ast.Object]bool{}
+	resolving := map[types.Object]bool{}
 	var resolve func(ast.Expr) (string, bool)
 	resolve = func(expr ast.Expr) (string, bool) {
 		switch e := expr.(type) {
@@ -788,10 +877,11 @@ func legionConstStrings(file *ast.File) func(ast.Expr) (string, bool) {
 		case *ast.ParenExpr:
 			return resolve(e.X)
 		case *ast.Ident:
-			if init, ok := initializers[e.Obj]; ok && !resolving[e.Obj] {
-				resolving[e.Obj] = true
+			obj := objectOf(e)
+			if init, ok := initializers[obj]; ok && !resolving[obj] {
+				resolving[obj] = true
 				s, ok := resolve(init)
-				delete(resolving, e.Obj)
+				delete(resolving, obj)
 				return s, ok
 			}
 		}
