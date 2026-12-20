@@ -619,13 +619,7 @@ function forwardedCalls(
   const defs = reading.functionNodes.get(name) ?? [];
   const calls = reading.callWords.get(name) ?? [];
   const scopes = reading.callScopes.get(name) ?? [];
-  if (
-    defs.length !== 1 ||
-    calls.length === 0 ||
-    scopes.length !== calls.length ||
-    reading.mentioned.has(name)
-  )
-    return undefined;
+  if (defs.length !== 1 || calls.length === 0 || reading.mentioned.has(name)) return undefined;
   let skip = 0;
   const moves = reading.moves.get(scope) ?? 0;
   if (moves !== 0) {
@@ -1126,10 +1120,7 @@ function readsOf(reading: Reading, part: ShellNode, scope: string): string[] | n
   if (name === scope) return positionsRead(reading, part, scope) ?? [name];
   if (name !== undefined) return [name];
   if (!part.Excl || child(part, "Index") !== undefined) return undefined;
-  return (
-    namedByCalls(reading, value(child(part, "Param")), scope) ??
-    localNameTargets(reading.units, reading, value(child(part, "Param")), scope, part)
-  );
+  return namedByCalls(reading, value(child(part, "Param")), scope);
 }
 
 /** The arguments an expansion of a function's own arguments reads, by position, as the keys a
@@ -1198,214 +1189,6 @@ function readsOwnArguments(word: ShellNode, scope: string): boolean {
     (part) => part.Type === "ParamExp" && expanded(part, scope) === scope
   );
 }
-
-/** A local built from literal positional arguments immediately before this expansion can name
- * each target. Anything that could move arguments or change the local leaves the expansion unread. */
-function localNameTargets(
-  units: readonly Unit[],
-  reading: Reading,
-  local: string,
-  scope: string,
-  part: ShellNode
-): string[] | undefined {
-  if (
-    part.Exp ||
-    part.Slice ||
-    part.Repl ||
-    part.Names ||
-    part.Length ||
-    part.Width ||
-    !scope.startsWith("function ") ||
-    reading.moved.has(scope) ||
-    !reading.locals.get(scope)?.has(local)
-  )
-    return undefined;
-  const functionName = scope.slice("function ".length);
-  const defs = reading.functionNodes.get(functionName) ?? [];
-  const calls = reading.calls.get(functionName) ?? [];
-  if (defs.length !== 1 || calls.length === 0 || reading.mentioned.has(functionName))
-    return undefined;
-  const statements = nodes(child(child(defs[0], "Body"), "Cmd"), "Stmts");
-  const offset = child(part, "Pos")?.Offset as number | undefined;
-  if (offset === undefined) return undefined;
-  const at = statements.findIndex((statement) => {
-    const begin = child(statement, "Pos")?.Offset as number | undefined;
-    const end = child(statement, "End")?.Offset as number | undefined;
-    return begin !== undefined && end !== undefined && begin <= offset && offset < end;
-  });
-  // Search backward from the use for the declaration, skipping proven non-clobbering statements.
-  let declIdx = at - 1;
-  while (declIdx >= 0) {
-    const candidate = child(statements[declIdx], "Cmd");
-    if (candidate?.Type === "DeclClause" && value(child(candidate, "Variant")) === "local") {
-      const args = nodes(candidate, "Args");
-      if (
-        args.length === 1 &&
-        value(child(args[0], "Name")) === local &&
-        !reading.aliases.has(keyOf(reading, local, scope))
-      )
-        break;
-    }
-    // A statement is transparent if it is an assignment-only CallExpr (no command word) whose
-    // targets are all literal names different from the carrier, and whose values contain no
-    // executable expansion.
-    if (candidate?.Type === "CallExpr" && nodes(candidate, "Args").length === 0) {
-      const assigns = nodes(candidate, "Assigns");
-      const transparent =
-        assigns.length > 0 &&
-        assigns.every((assignment) => {
-          const target = value(child(assignment, "Name"));
-          if (target === local || target === "") return false;
-          if (reading.aliases.has(keyOf(reading, target, scope))) return false;
-          const idx = child(assignment, "Index");
-          if (idx !== undefined) {
-            // An indexed write is transparent only on a proven associative array: its subscript
-            // is a key, not arithmetic that could change the carrier.
-            const key = keyOf(reading, target, scope);
-            const isAssociativeDecl = (stmt: ShellNode): boolean => {
-              const cmd = child(stmt, "Cmd");
-              if (cmd?.Type !== "DeclClause") return false;
-              const variant = value(child(cmd, "Variant"));
-              if (variant !== "declare" && variant !== "local" && variant !== "typeset")
-                return false;
-              const flags = nodes(cmd, "Args").filter((arg) => arg.Name === undefined);
-              const hasA = flags.some((flag) =>
-                /^-[A-Za-z]*A/.test(literalWord(child(flag, "Value")) ?? "")
-              );
-              const named = nodes(cmd, "Args").filter((arg) => arg.Name !== undefined);
-              return (
-                hasA &&
-                named.some((arg) => keyOf(reading, value(child(arg, "Name")), scope) === key)
-              );
-            };
-            const inFunction = nodes(child(child(defs[0], "Body"), "Cmd"), "Stmts").some(
-              isAssociativeDecl
-            );
-            const inContext = units.some(
-              (u) => u.owner === undefined && nodes(u.tree, "Stmts").some(isAssociativeDecl)
-            );
-            if (!inFunction && !inContext) return false;
-          }
-          // Check value does not contain executable expansions
-          const hasExec = (node: unknown): boolean => {
-            if (Array.isArray(node)) return node.some(hasExec);
-            if (typeof node !== "object" || node === null) return false;
-            const each = node as ShellNode;
-            if (["ArithmExp", "ArithmCmd", "CmdSubst", "ProcSubst"].includes(String(each.Type)))
-              return true;
-            if (each.Type === "ParamExp" && ["=", ":="].includes(String(child(each, "Exp")?.Op)))
-              return true;
-            return Object.values(each).some(hasExec);
-          };
-          return !hasExec(child(assignment, "Value")) && !hasExec(child(assignment, "Array"));
-        });
-      if (transparent) {
-        declIdx--;
-        continue;
-      }
-    }
-    return undefined;
-  }
-  if (declIdx < 0) return undefined;
-  const previous = child(statements[declIdx], "Cmd");
-  if (previous?.Type !== "DeclClause" || value(child(previous, "Variant")) !== "local")
-    return undefined;
-  const declaration = nodes(previous, "Args");
-  if (
-    declaration.length !== 1 ||
-    value(child(declaration[0], "Name")) !== local ||
-    reading.aliases.has(keyOf(reading, local, scope))
-  )
-    return undefined;
-  const expression = child(declaration[0], "Value");
-  if (expression === undefined) return undefined;
-  const current = child(statements[at], "Cmd");
-  if (current?.Type !== "CallExpr" && current?.Type !== "DeclClause") return undefined;
-  const couldChange = (node: unknown): boolean => {
-    if (Array.isArray(node)) return node.some(couldChange);
-    if (typeof node !== "object" || node === null) return false;
-    const each = node as ShellNode;
-    if (["ArithmExp", "ArithmCmd", "CmdSubst", "ProcSubst"].includes(String(each.Type)))
-      return true;
-    if (each.Type === "ParamExp" && ["=", ":="].includes(String(child(each, "Exp")?.Op)))
-      return true;
-    if (each.Name !== undefined && value(child(each, "Name")) === local && each.Type !== "ParamExp")
-      return true;
-    return Object.values(each).some(couldChange);
-  };
-  if (couldChange(current)) return undefined;
-  let names = [""];
-  for (const token of tokens(expression)) {
-    if ("char" in token) {
-      names = names.map((name) => name + token.char);
-      continue;
-    }
-    const expansion = token.expansion;
-    const position = value(child(expansion, "Param"));
-    if (
-      expansion.Type !== "ParamExp" ||
-      expansion.Excl ||
-      expansion.Length ||
-      expansion.Slice ||
-      expansion.Index ||
-      expansion.Exp ||
-      expansion.Repl ||
-      !/^[1-9]\d*$/.test(position)
-    )
-      return undefined;
-    const choices = namedByCalls(reading, position, scope);
-    if (choices === undefined || names.length * choices.length > mostTexts) return undefined;
-    names = names.flatMap((name) => choices.map((choice) => name + choice));
-  }
-  if (names.some((name) => !/^[A-Za-z_]\w*$/.test(name))) return undefined;
-  const targets = new Set(names);
-  // A caller's local can shadow a global in bash's dynamic scope. Include every local with the
-  // same name in this source context, rather than treating such a target as a clean global.
-  for (const [owner, locals] of reading.locals)
-    for (const name of names) if (locals.has(name)) targets.add(`${owner}:${name}`);
-  return [...targets];
-}
-
-test("an indirect name built past an associative-array write still resolves", () => {
-  inTree(
-    [
-      {
-        path: "scripts/e2e/assoc-indirect.sh",
-        text: [
-          "declare -gA kept=()",
-          'run() { local pid_var=${1}_pid; kept[${!2}]=${1}; env "${!pid_var}" true; }',
-          'alpha_pid="DATABASE_URL=$url"',
-          "run alpha port",
-        ].join("\n"),
-      },
-    ],
-    (tree) => {
-      expect(startsWithSecretArguments(tree)).toEqual([
-        "scripts/e2e/assoc-indirect.sh:3: DATABASE_URL (through ${!pid_var})",
-      ]);
-      expect(unreadableStarts(tree)).toEqual([]);
-    }
-  );
-});
-
-test("an ordinary indexed write between declaration and use invalidates the proof", () => {
-  inTree(
-    [
-      {
-        path: "scripts/e2e/ordinary-index-clobber.sh",
-        text: [
-          'run() { local name=${1}_pid; a[(name=2)]=x; env "${!name}" true; }',
-          "run alpha",
-        ].join("\n"),
-      },
-    ],
-    (tree) => {
-      expect(unreadableStarts(tree)).toContain(
-        'scripts/e2e/ordinary-index-clobber.sh:2: "${!name}": an expansion whose variable this reader cannot name'
-      );
-    }
-  );
-});
 
 /** The taint of each variable `names` holds, as one: the variable's own for one name. */
 function taintOfNames(reading: Reading, names: readonly string[], scope: string): Taint {
@@ -2226,49 +2009,22 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
 }
 
 /** A one-word command with fixed literal pieces can name only functions containing those pieces
- * in order. Undefined means it has no fixed piece or can split into more than one word.
- *
- * When a word is a bare expansion of a single variable with no literal pieces in its own syntax,
- * and that variable has exactly one visible assignment in the source context whose right-hand side
- * has fixed literal pieces, those pieces are used instead. A second assignment or one with no
- * literal piece leaves the variable unknown. */
-function fixedHeadCandidates(
-  word: ShellNode,
-  names: readonly string[],
-  reading?: Reading
-): string[] | undefined {
+ * in order. Undefined means it has no fixed piece or can split into more than one word. Only the
+ * word's own text counts: a variable's value is never read here, since a variable's writes
+ * (`read`, `printf -v`, `for`, a nameref, `${x:=}`, an inherited value where no assignment runs
+ * first) are not all seen, so a bare `"$fn"` stays unbounded. */
+function fixedHeadCandidates(word: ShellNode, names: readonly string[]): string[] | undefined {
   if (!oneWord(word)) return undefined;
   const pieces: string[] = [];
   let literal = "";
-  let bareExpansion: string | undefined;
   for (const token of tokens(word)) {
     if ("char" in token) literal += token.char;
     else {
       if (literal !== "") pieces.push(literal);
       literal = "";
-      if (bareExpansion === undefined && pieces.length === 0) {
-        const exp = token.expansion;
-        if (
-          exp.Type === "ParamExp" &&
-          !exp.Excl &&
-          !exp.Length &&
-          !exp.Width &&
-          !exp.Index &&
-          !exp.Slice &&
-          !exp.Repl &&
-          !exp.Names &&
-          !exp.Exp
-        )
-          bareExpansion = value(child(exp, "Param"));
-        else bareExpansion = "";
-      } else bareExpansion = "";
     }
   }
   if (literal !== "") pieces.push(literal);
-  if (pieces.length === 0 && bareExpansion && bareExpansion !== "" && reading !== undefined) {
-    const resolved = resolvedAssignmentPieces(reading, bareExpansion);
-    if (resolved !== undefined) pieces.push(...resolved);
-  }
   if (pieces.length === 0) return undefined;
   return names.filter((name) => {
     let at = 0;
@@ -2279,64 +2035,6 @@ function fixedHeadCandidates(
     }
     return true;
   });
-}
-
-/** Extract literal pieces from a variable's single known assignment in the source context.
- * Returns undefined if there are zero or more than one assignment, or none has a literal piece.
- * A `readonly` declaration after the assignment counts as a second write if it has a value. */
-function resolvedAssignmentPieces(reading: Reading, name: string): string[] | undefined {
-  const assignments: ShellNode[] = [];
-  for (const unit of reading.units) {
-    if (unit.owner !== undefined) continue;
-    commandsOf(unit, (node) => {
-      if (node.Type === "CallExpr") {
-        for (const assign of nodes(node, "Assigns")) {
-          if (value(child(assign, "Name")) === name) assignments.push(assign);
-        }
-      }
-      if (node.Type === "DeclClause") {
-        for (const arg of nodes(node, "Args")) {
-          if (value(child(arg, "Name")) === name && child(arg, "Value") !== undefined)
-            assignments.push(arg);
-        }
-      }
-    });
-  }
-  if (assignments.length !== 1) return undefined;
-  const rhs = child(assignments[0], "Value");
-  if (rhs === undefined) return undefined;
-  const pieces: string[] = [];
-  let literal = "";
-  for (const token of tokens(rhs)) {
-    if ("char" in token) literal += token.char;
-    else {
-      if (literal !== "") pieces.push(literal);
-      literal = "";
-      // For ${x:-default}, also extract from the default
-      const exp = token.expansion;
-      const expExp = child(exp, "Exp");
-      if (
-        exp.Type === "ParamExp" &&
-        expExp !== undefined &&
-        [":-", "-"].includes(String(expExp.Op))
-      ) {
-        const word = child(expExp, "Word");
-        if (word !== undefined) {
-          let defLiteral = "";
-          for (const defToken of tokens(word)) {
-            if ("char" in defToken) defLiteral += defToken.char;
-            else {
-              if (defLiteral !== "") pieces.push(defLiteral);
-              defLiteral = "";
-            }
-          }
-          if (defLiteral !== "") pieces.push(defLiteral);
-        }
-      }
-    }
-  }
-  if (literal !== "") pieces.push(literal);
-  return pieces.length > 0 ? pieces : undefined;
 }
 
 /** A literal trap action is harmless to `name` if it runs only on EXIT, terminates, or assigns
@@ -2712,7 +2410,7 @@ function reachableScopes(units: readonly Unit[], reading: Reading, orphan: boole
       }
       const first = args[0];
       if (first === undefined || literalWord(first) !== undefined) return;
-      const fixed = fixedHeadCandidates(first, functionNames, reading);
+      const fixed = fixedHeadCandidates(first, functionNames);
       if (fixed !== undefined) {
         for (const name of fixed) add(scope, `function ${name}`);
         return;
@@ -3276,6 +2974,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "psql_env (loopback-dsn.sh:165-180) sources pg-url.sh when it runs (:178) and runs pg_url_run on the DSN its first argument names, through ${!1} (:179). Since each script's group takes in what a function it may run sources, pg-url.sh is in every group where psql_env may run, and in those where psql_env runs only through a command word the reader cannot bound, its arguments are not known, so ${!1} and every word pg_url_run builds from it are unread. pg_url_run (pg-url.sh:51-66) splits that DSN (:54, pg_url_split_into, whose password reads are :114 and :164-168) and runs its command with the URL without its password as an argument and the password in PGPASSWORD for that one command (:57, :59), so no secret-named setting reaches the command's arguments.",
+        refused: [
+          'packages/envoy/scripts/lib/pg-url.sh:54: "$1": an array whose words come at run time, from "${!1}"',
+          ...[57, 59].flatMap((line) => [
+            `packages/envoy/scripts/lib/pg-url.sh:${line}: "$1": an array whose words come at run time, from "\${!1}"`,
+            `packages/envoy/scripts/lib/pg-url.sh:${line}: "\${@:2}": an array whose words come at run time, from "\${!1}"`,
+          ]),
+          'packages/envoy/scripts/lib/pg-url.sh:114: "${credentials#*:}": an array whose words come at run time, from "${!1}"',
+          'packages/envoy/scripts/lib/pg-url.sh:164: "$query": an array whose words come at run time, from "${!1}"',
+          'packages/envoy/scripts/lib/pg-url.sh:167: "${param%%=*}": an array whose words come at run time, from "${!1}"',
+          'packages/envoy/scripts/lib/pg-url.sh:168: "${param#*=}": an array whose words come at run time, from "${!1}"',
+        ],
+      },
+      {
         why: "in_workspace's literal program (issue-pod-start-kind.sh:160) changes to the workspace, shifts its path, then execs the caller's command. Its callers run true (:293) or read_in_workspace (:165), which receives jj/git metadata queries (:300-307, :322) and sh -c programs counting tracked and present files (:309-311). Those inspected calls supply metadata commands and paths, not secret-named settings; the reader combines argument taints rather than reconstructing the command forwarded through $@.",
         refused: [
           'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -3306,7 +3018,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "dispatch_driver_log_check shifts a step label and runs the remaining arguments. dispatch_task_form_check and dispatch_witness_check pass dispatch_driver_in_dir, dispatch_driver_fetch_history, dispatch_driver_playwright, dispatch_driver_keep_results, dispatch_task_form_playwright, dispatch_task_form_keep_results, dispatch_task_form_archive_base, dispatch_task_form_strict, dispatch_task_form_start_pg, dispatch_task_form_no_go_skips, dispatch_witness_prepare_source, go_tests_passed, cp, pg_ctl, env with bun and lib/witness-closure.ts, or bash with packages/envoy/scripts/build-dispatch-build.sh. These programs and functions run bun, bunx, go, git, jq, tar, find and cp with paths, revisions, test names and non-secret settings; no secret-named setting is in those arguments. The reader combines the forwarded positions rather than reconstructing the shell program they may name. dispatch_driver_in_dir's own forwarding has its entry below, because in two groups its arguments reach it through this site rather than from its literal callers.",
+        why: "dispatch_driver_log_check shifts a step label and runs the remaining arguments. dispatch_task_form_check and dispatch_witness_check pass dispatch_driver_in_dir, dispatch_driver_fetch_history, dispatch_driver_playwright, dispatch_driver_keep_results, dispatch_task_form_playwright, dispatch_task_form_keep_results, dispatch_task_form_archive_base, dispatch_task_form_strict, dispatch_task_form_start_pg, dispatch_task_form_no_go_skips, dispatch_witness_prepare_source, go_tests_passed, cp, pg_ctl, env with bun and lib/witness-closure.ts, or bash with packages/envoy/scripts/build-dispatch-build.sh. These programs and functions run bun, bunx, go, git, jq, tar, find and cp with paths, revisions, test names and non-secret settings; no secret-named setting is in those arguments. The reader combines the forwarded positions rather than reconstructing the shell program they may name.",
         refused: [
           'scripts/e2e/lib/dispatch-driver.sh:49: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -3644,7 +3356,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "provision_fixture_buckets (rig.sh:488-494) runs its first argument, a build of envoy's fixturebuckets command, on a NATS URL (:490, :492). Its six callers give that first argument as a path of the run's own build: check-states-publish.sh:213, claude-backend-tmux.sh:1319, clean-session-stop-tmux.sh:812, dispatch-live-stop.sh:368, dispatch-session-settings.sh:277 and envoy-session-states.sh:771, and it is read through them in their groups. Twelve groups source rig.sh and never name it: dispatch-claimant-delivery, dispatch-historical-search-two-builds, dispatch-search-two-builds, dispatch-two-builds, pane-environment-tmux, pane-user-hostile, pane-user-sudo, plan-pointer-drive, results-many-heads, stage1-skeleton, typed-block-parity and verification-results. There its body is active only through the command words the reader cannot bound; in dispatch-two-builds those are until_true's rig.sh:129, :139 and :140, start_process's :477, stop_walked's process-tree.sh:523 and parents_may_carry's :737. No secret-named setting is among its arguments.",
+        why: "provision_fixture_buckets (rig.sh:488-494) runs its first argument, a build of envoy's fixturebuckets command, on a NATS URL (:490, :492). Where a script calls it, its call gives that first argument as a path of the run's own build (claude-backend-tmux.sh:1331 gives $work/fixturebuckets), and it is read through its callers there. In a group that sources rig.sh and never names it, its body is active only through a command word the reader cannot bound, so its own arguments are not known. No secret-named setting is among its arguments.",
         refused: [
           ...[490, 492].map(
             (line) =>
@@ -3706,17 +3418,26 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
-  // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
-  // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
+  // A refusal is a source the scan cannot name, so a library a start leaks in could be unread
+  // there. Each one is named here with why no library is sourced at that line, matched by file
+  // and refusal but not line (withoutLines): a new refusal anywhere fails this row, and so does a
+  // named one once it no longer occurs.
+  test("every library a script of scripts/e2e sources can be read, but for the refusals named here", () => {
+    const refusals: { why: string; refused: string }[] = [
+      {
+        why: "host_tool reaches :40 only after host_tool_end (:35) answered a path whose last component is mise (:36 breaks out of the loop otherwise), so $program names mise there and can be neither `source` nor `.`. It asks that mise which program the shim names.",
+        refused:
+          'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
+      },
+      {
+        why: "compose_prompt turns the composer's answer, read from $dir/arg.txt, into its two words with eval (:288): the text eval runs is the array assignment args=( … ), and :290-293 refuse any answer that is not the two words --append-system-prompt and a prompt file. It sources nothing.",
+        refused:
+          'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
+      },
+    ];
+    expect(refusals.every(({ why }) => why.length > 0)).toBe(true);
     expect(withoutLines(unreadable())).toEqual(
-      withoutLines([
-        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
-      ])
+      withoutLines(refusals.map(({ refused }) => refused))
     );
   });
 
@@ -3831,6 +3552,120 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     }
   });
 
+  // A variable that holds a function's name reaches it through every write bash has, not only a
+  // plain assignment: `read`, `mapfile`, `printf -v`, `for`, `${x:=}` and a nameref each put another
+  // name in it, an assignment inside a branch leaves the inherited value on the other path, and
+  // `${x:-word}` holds `$x` itself where it is set. The reader does not read a variable's value
+  // to bound the function a bare `"$fn"` runs, so in every case `leak`'s body stays active.
+  test("a command word that expands a variable may run any function, whatever its writes", () => {
+    const writes = [
+      ["read", "fn=pack\nread -r fn <<<leak\n"],
+      ["mapfile", "fn=pack\nmapfile -t names <<<leak\nfn=${names[0]}\n"],
+      ["printf -v", "fn=pack\nprintf -v fn '%s' leak\n"],
+      ["for", "fn=pack\nfor fn in leak; do :; done\n"],
+      ["assign-default", 'fn=\n: "${fn:=leak}"\n'],
+      ["nameref", "fn=pack\ndeclare -n ref=fn\nref=leak\n"],
+      ["inherited", 'if [ -n "${set_it:-}" ]; then fn=pack; fi\n'],
+      ["default", "fn=${chosen:-pack}\n"],
+    ] as const;
+    for (const [, write] of writes) {
+      inTree(
+        [
+          {
+            path: "scripts/e2e/lib/pruned.sh",
+            text: 'pack() { :; }\nleak() { env DATABASE_URL="$url" true; }',
+          },
+          {
+            path: "scripts/e2e/pruned.sh",
+            text: `${bindRoot}\n. "$root/scripts/e2e/lib/pruned.sh"\n${write}"$fn"`,
+          },
+        ],
+        (tree) => {
+          expect(
+            startsWithSecretArguments(tree).some(
+              (each) =>
+                each.includes("scripts/e2e/lib/pruned.sh:") && each.endsWith(": DATABASE_URL")
+            )
+          ).toBe(true);
+        }
+      );
+    }
+  });
+
+  // A per-script group is closed under what the function bodies it may run source. `load` (in
+  // shared.sh) sources nested.sh, and `indirect.sh` reaches `load` only through `"$fn"`, a name it
+  // reads at run time. nested.sh is no orphan (`direct.sh` sources it), so it is never read alone
+  // with every body active, and its setting carries a secret only through indirect.sh's own
+  // `$setting`. The secret is named only where indirect.sh's group takes in nested.sh. The
+  // `literal` case calls `load` by name, which every walk follows: it shows the plant is sound.
+  test("a group takes in what a function body it may run sources", () => {
+    for (const call of ['read -r fn <<<load\n"$fn"', "load"]) {
+      inTree(
+        [
+          { path: "scripts/e2e/lib/nested.sh", text: 'env "$setting" true' },
+          {
+            path: "scripts/e2e/lib/shared.sh",
+            text: 'load() { . "$root/scripts/e2e/lib/nested.sh"; }',
+          },
+          {
+            path: "scripts/e2e/direct.sh",
+            text: `${bindRoot}\nsetting=PATH=/usr/bin\n. "$root/scripts/e2e/lib/nested.sh"`,
+          },
+          {
+            path: "scripts/e2e/indirect.sh",
+            text: `${bindRoot}\nsetting="DATABASE_URL=$t"\n. "$root/scripts/e2e/lib/shared.sh"\n${call}`,
+          },
+        ],
+        (tree) => {
+          expect(
+            startsWithSecretArguments(tree).some(
+              (each) =>
+                each.startsWith("scripts/e2e/lib/nested.sh:") && each.includes("DATABASE_URL")
+            )
+          ).toBe(true);
+        }
+      );
+    }
+  });
+
+  // A trap a shared library sets is walked in each script that sources the library, with that
+  // script's own variables, not once for the first script. trap-lib.sh's trap sources the hook its
+  // script names. `trap-a.sh` (walked first) names a clean hook; `trap-b.sh` names one whose
+  // setting carries a secret through trap-b.sh's own `$setting`. That hook is sourced nowhere else
+  // and is no orphan only once trap-b.sh's walk reaches it. The `alone` case has trap-b.sh only:
+  // it shows the plant is sound.
+  test("a trap a shared library sets is walked in each script that sources it", () => {
+    for (const both of [true, false]) {
+      const first = {
+        path: "scripts/e2e/trap-a.sh",
+        text: `${bindRoot}\nhook=clean\n. "$root/scripts/e2e/lib/trap-lib.sh"`,
+      };
+      inTree(
+        [
+          {
+            path: "scripts/e2e/lib/trap-lib.sh",
+            text: "trap '. \"$root/scripts/e2e/lib/$hook.sh\"' EXIT",
+          },
+          { path: "scripts/e2e/lib/clean.sh", text: ":" },
+          { path: "scripts/e2e/lib/dirty.sh", text: 'env "$setting" true' },
+          ...(both ? [first] : []),
+          {
+            path: "scripts/e2e/trap-b.sh",
+            text: `${bindRoot}\nsetting="DATABASE_URL=$t"\nhook=dirty\n. "$root/scripts/e2e/lib/trap-lib.sh"`,
+          },
+        ],
+        (tree) => {
+          expect(
+            startsWithSecretArguments(tree).some(
+              (each) =>
+                each.startsWith("scripts/e2e/lib/dirty.sh:") && each.includes("DATABASE_URL")
+            )
+          ).toBe(true);
+        }
+      );
+    }
+  });
+
   // A function a script never calls by a command word of its own, but names as an argument word
   // of a forwarder that runs its arguments (hnsw-freeze.sh's run_stage and checkpoint,
   // dispatch-github-verified.sh's step/need/spec, rig.sh's start_process): its body is reached,
@@ -3877,17 +3712,32 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     const solo = (text: string, check: (tree: string) => void) =>
       inTree([{ path: "scripts/e2e/solo.sh", text }], check);
 
-    test("(a) a caller's command with a secret-named setting is named at that caller", () => {
+    // The caller's own line names a secret-named word whatever the forwarder does, so it cannot
+    // show that the resolved command is read through the callers' arguments. The forwarder's own
+    // line can: it names the setting through `$@` only where the reader carries each caller's
+    // words into the function's arguments. Without that, the caller's line alone still names it.
+    test("(a) a caller's secret-named setting is named at the forwarder, through its arguments, and at the caller", () => {
       solo(`${forwarder}\nrun_stage build env DATABASE_URL="$url" true`, (tree) => {
-        expect(startsWithSecretArguments(tree)).toContain("scripts/e2e/solo.sh:3: DATABASE_URL");
+        expect(unreadableStarts(tree)).toEqual([]);
+        expect(startsWithSecretArguments(tree)).toEqual([
+          "scripts/e2e/solo.sh:2: DATABASE_URL (through $@)",
+          "scripts/e2e/solo.sh:3: DATABASE_URL",
+        ]);
       });
     });
 
-    test("(b) a caller's unread word is refused at that caller", () => {
-      solo(`${forwarder}\nrun_stage build "\${!cmd}" x`, (tree) => {
-        expect(unreadableStarts(tree)).toContain(
-          'scripts/e2e/solo.sh:3: "${!cmd}": an expansion whose variable this reader cannot name'
-        );
+    // An indirect word in the function, built from its own argument, names a variable only where
+    // every call gives that argument as a variable's name in literal text. A call that gives it at
+    // run time keeps the refusal at the function's own line, not at the caller, whose word is clean.
+    test("(b) an indirect word built from the function's argument is refused where a call gives the name at run time", () => {
+      const run = 'run() { "${!1}"; }';
+      solo(`${run}\ncmdvar=true\nrun cmdvar`, (tree) => {
+        expect(unreadableStarts(tree)).toEqual([]);
+      });
+      solo(`${run}\nrun "$v"`, (tree) => {
+        expect(unreadableStarts(tree)).toEqual([
+          'scripts/e2e/solo.sh:2: "${!1}": an expansion whose variable this reader cannot name',
+        ]);
       });
     });
 
@@ -3900,9 +3750,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
     });
 
+    // Both trees call run_stage by its literal name, so only the third condition decides: a word
+    // that names run_stage (here `echo`'s argument) may be run by a command the reader does not
+    // place, with arguments it does not see, so the refusal stays.
     test("a function another word names keeps the refusal, since a call the reader does not read may run it", () => {
-      solo(`${forwarder}\nfwd() { "$@"; }\nfwd run_stage build go version`, (tree) => {
-        expect(unreadableStarts(tree)).toContain(`scripts/e2e/solo.sh:2${commandWord}`);
+      solo(`${forwarder}\nrun_stage build go version`, (tree) => {
+        expect(unreadableStarts(tree)).toEqual([]);
+      });
+      solo(`${forwarder}\nrun_stage build go version\necho run_stage`, (tree) => {
+        expect(unreadableStarts(tree)).toEqual([`scripts/e2e/solo.sh:2${commandWord}`]);
       });
     });
 
@@ -4145,54 +4001,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     }
   });
 
-  test("a bare expansion assigned from a path does not wildcard", () => {
-    for (const [assign, want] of [
-      ["fixturebuckets_bin=${prebuilt:-$work/bin/fixturebuckets}", false],
-      ["fixturebuckets_bin=$work/bin/fixturebuckets", false],
-      ["fixturebuckets_bin=/usr/local/bin/fixturebuckets", false],
-      ["fixturebuckets_bin=$unknown", true],
-    ] as const) {
-      inTree(
-        [
-          {
-            path: "scripts/e2e/bare-expansion-command.sh",
-            text: [
-              'leak() { env DATABASE_URL="$url" true; }',
-              assign,
-              '"$fixturebuckets_bin" -url "$nats_url"',
-            ].join("\n"),
-          },
-        ],
-        (tree) => {
-          expect(
-            startsWithSecretArguments(tree).some((entry) => entry.includes("DATABASE_URL"))
-          ).toBe(want);
-        }
-      );
-    }
-  });
-
-  test("a bare expansion reassigned loses its proof", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/bare-expansion-reassign.sh",
-          text: [
-            'leak() { env DATABASE_URL="$url" true; }',
-            "cmd=$work/bin/safe",
-            "cmd=$unknown",
-            '"$cmd"',
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(
-          startsWithSecretArguments(tree).some((entry) => entry.includes("DATABASE_URL"))
-        ).toBe(true);
-      }
-    );
-  });
-
   test("the reader finds a function-valued OMP command before resolution and not after it", () => {
     const source = readFileSync(
       join(repoRoot, "scripts", "e2e", "envoy-session-delivery.sh"),
@@ -4407,103 +4215,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       (tree) => {
         expect(startsWithSecretArguments(tree)).toContain(
           "scripts/e2e/forwarded-delimiter.sh:3: DATABASE_URL (through ${settings[@]})"
-        );
-      }
-    );
-  });
-
-  test("an indirect name built from a function argument reads every known target", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/indirect-target.sh",
-          text: [
-            'run() { local name=${1}_pid; env "${!name}" true; }',
-            'alpha_pid="DATABASE_URL=$url"',
-            "run alpha",
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(startsWithSecretArguments(tree)).toEqual([
-          "scripts/e2e/indirect-target.sh:2: DATABASE_URL (through ${!name})",
-        ]);
-        expect(unreadableStarts(tree)).toEqual([]);
-      }
-    );
-  });
-
-  test("an indirect name built from an unknown argument remains unread", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/unknown-indirect-target.sh",
-          text: [
-            'run() { local name=${1}_pid; env "${!name}" true; }',
-            'alpha_pid="DATABASE_URL=$url"',
-            'run "$unknown"',
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(unreadableStarts(tree)).toContain(
-          'scripts/e2e/unknown-indirect-target.sh:2: "${!name}": an expansion whose variable this reader cannot name'
-        );
-      }
-    );
-  });
-
-  test("an indirect target may be a caller's local, and a changed name remains unread", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/caller-local-target.sh",
-          text: [
-            'run() { local name=${1}_pid; env "${!name}" true; }',
-            'outer() { local alpha_pid="DATABASE_URL=$url"; run alpha; }',
-            "outer",
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(startsWithSecretArguments(tree)).toContain(
-          "scripts/e2e/caller-local-target.sh:2: DATABASE_URL (through ${!name})"
-        );
-      }
-    );
-    inTree(
-      [
-        {
-          path: "scripts/e2e/changed-indirect-target.sh",
-          text: [
-            'run() { local name=${1}_pid; name=other; env "${!name}" true; }',
-            "run alpha",
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(unreadableStarts(tree)).toContain(
-          'scripts/e2e/changed-indirect-target.sh:2: "${!name}": an expansion whose variable this reader cannot name'
-        );
-      }
-    );
-  });
-
-  test("a nameref local is not mistaken for an ordinary indirect name", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/nameref-indirect.sh",
-          text: [
-            'run() { local -n name=${1}_pid; env "${!name}" true; }',
-            'alpha_pid="DATABASE_URL=$url"',
-            "run alpha",
-          ].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(unreadableStarts(tree)).toContain(
-          'scripts/e2e/nameref-indirect.sh:2: "${!name}": an expansion whose variable this reader cannot name'
         );
       }
     );

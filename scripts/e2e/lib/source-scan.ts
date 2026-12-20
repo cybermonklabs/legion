@@ -21,7 +21,12 @@
  *    bash never runs it.
  *  - A command named by an expansion runs what the expansion holds. Known, it is that command.
  *    Unknown, it is refused where it may be `source` of a file: where its name may be `source` and
- *    a word follows that `source` would take for a file. Otherwise it is taken for a program.
+ *    a word follows that `source` would take for a file. Otherwise it may still be any function the
+ *    shell holds there, since bash runs a function before a program: each is walked at the end of
+ *    the script, with what held at such commands and their words as its arguments, so a library its
+ *    body names joins the script's group. That walk runs the function out of every caller the scan
+ *    sees, so a source there it cannot name is not refused, and what the function binds is not
+ *    applied where the command runs (both known limits).
  *  - `$0` is the script that runs, which in a library is its caller. `${BASH_SOURCE[0]}` is the file
  *    itself.
  *  - A path relative to the working directory holds only until a `cd`, and a relative literal is
@@ -30,7 +35,8 @@
  *    such as `printf -v "$name"`, leaves unknown every variable that name may be, and an `unset` of
  *    one leaves each such variable its value or empty.
  *  - A trap's text is parsed where the trap is set and walked at the end of its script, with what
- *    holds both where it was set and at that end.
+ *    holds both where it was set and at that end. A trap a shared library sets is walked once for
+ *    each script that sources the library, in that script's own shell, not once for the library.
  *  - An `eval`, a source whose file is not known, and a command whose name may be `source` of a file
  *    are refused by name, and nothing is known after them. A trap whose text is not known, a known
  *    path that names no regular file, and a `shopt -s expand_aliases` or `shopt -s lastpipe` are
@@ -486,6 +492,8 @@ interface Trap {
   /** The top-level script whose walk set it. */
   script: string;
   shell: Shell;
+  /** Whether a speculative walk set it (Walk.speculative), so it is walked as one too. */
+  speculative: boolean;
 }
 
 /** The state of one walk: the tree, what it read and refused, and what it has called. */
@@ -504,6 +512,15 @@ interface Walk {
   memo: Map<string, MemoEntry[]>;
   frames: Frame[];
   traps: Map<string, Trap>;
+  /** For each script, what the shell held at each of its commands whose name the scan does not
+   *  know and which may run a function (runUnknownHead), merged, with the words each gives as
+   *  arguments: the functions it held there are walked at the script's end with these bindings
+   *  and each of those argument lists, so what their bodies source joins the group. */
+  unknownCalls: Map<string, { shell: Shell; args: (readonly Word[])[] }>;
+  /** Whether the walk running now is one of those: a function walked out of every caller the
+   *  scan sees, for the libraries it sources. A library it names joins the group; a source it
+   *  cannot name is not refused (refuse), since it says nothing of a source that runs. */
+  speculative?: boolean;
 }
 
 /** Records a file both in the scan and in the running script's source closure. */
@@ -1451,8 +1468,11 @@ function callByName(walk: Walk, verb: string, shell: Shell, args: readonly Word[
 /** A command whose name the scan does not know. It is refused where it may be `source` of a file:
  *  where its name may be `source` and a word follows that `source` would take for a file, since
  *  `source` refuses any other word that starts with `-` as an invalid option. Where the name may be
- *  only a function `$(command -v NAME)` gave, that function runs; otherwise it is taken for a
- *  program, which binds nothing in this shell. */
+ *  only a function `$(command -v NAME)` gave, that function runs. Otherwise the name may still be
+ *  any function the shell holds here, since bash runs a function before a program: what the shell
+ *  holds here is kept (Walk.unknownCalls), and each of those functions is walked at the script's
+ *  end, so a library its body sources joins this script's group. What such a function binds is
+ *  not applied here (a known limit). */
 function runUnknownHead(
   walk: Walk,
   file: string,
@@ -1486,7 +1506,27 @@ function runUnknownHead(
       results.push(branch);
     }
     merge(shell, results);
+    return;
   }
+  // A name whose text has a known shape (a number, a program's path) runs a function only where
+  // one has a name of that shape; where none does, it is a program here.
+  if (head.kind === "unknown" && head.shape !== undefined) {
+    const shape = new RegExp(`^(?:${head.shape})$`);
+    if (![...shell.functions.keys()].some((name) => shape.test(name))) return;
+  }
+  // The bindings here go into what the end of the script walks those functions with, and this
+  // command's words are the arguments it gives them, as bash gives a function the words after its
+  // name. A call in progress that reaches this line is not kept in the memo: a later call taken
+  // from the memo would not add what the shell holds at its own unknown command.
+  noteOpen(walk);
+  const args = words.slice(1);
+  const calls = walk.unknownCalls.get(walk.script);
+  if (calls === undefined) {
+    walk.unknownCalls.set(walk.script, { shell: copy(shell), args: [args] });
+    return;
+  }
+  merge(calls.shell, [calls.shell, copy(shell)]);
+  if (!calls.args.some((each) => json(each) === json(args))) calls.args.push(args);
 }
 
 /** `trap TEXT SIGNAL...`: the text runs when the signal comes, so it is parsed now and walked at
@@ -1528,18 +1568,24 @@ function runTrap(
   for (const each of texts.filter(isTextValue)) {
     if (each.text === "" || each.text === "-") continue;
     const key = `${file}:${line(stmt)} (trap text)${texts.length > 1 ? ` ${json(each.text)}` : ""}`;
-    if (walk.traps.has(key)) continue;
-    const tree = parseText(key, each.text);
+    // A trap a shared library sets has one site, but each script that sources the library sets
+    // it in a shell of its own, with its own functions and variables: the trap is walked once per
+    // script, not once per site. Its text is parsed under the text too, since two scripts may give
+    // the same site different text.
+    const id = json([walk.script, key, each.text]);
+    if (walk.traps.has(id)) continue;
+    const tree = parseText(json([key, each.text]), each.text);
     if ("error" in tree) {
       refuse(walk, file, text, stmt, `a trap's text ${tree.error}`);
       continue;
     }
-    walk.traps.set(key, {
+    walk.traps.set(id, {
       key,
       tree: tree.tree,
       text: each.text,
       script: walk.script,
       shell: copy(shell),
+      speculative: walk.speculative === true,
     });
   }
 }
@@ -1561,6 +1607,7 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
     shell.cwdChanged,
     shell.forgotten ?? null,
     shell.zero,
+    walk.speculative === true,
   ]);
   const entries = walk.memo.get(key) ?? [];
   for (const entry of entries) {
@@ -1656,7 +1703,10 @@ function localNames(body: Node): Set<string> {
   return names;
 }
 
+/** Records a refusal, but not in a speculative walk (Walk.speculative): there a function runs out
+ *  of every caller the scan sees, so a source it cannot name says nothing of one that runs. */
 function refuse(walk: Walk, file: string, text: string, stmt: Node, why: string): void {
+  if (walk.speculative === true) return;
   const start = get(stmt, "Pos")?.Offset;
   const end = get(stmt, "End")?.Offset;
   const command =
@@ -1895,6 +1945,15 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
             notSource: true,
           }
         : { kind: "text", text: String(positional.length) };
+  } else if (name === "$" || name === "?" || name === "!") {
+    // The shell's pid and the last status are always a number, and the last background job's pid a
+    // number or nothing: never `source`, and no function's name unless one is named so.
+    base = {
+      ...unknown(`$${name} is a number this scan does not know`),
+      notSource: true,
+      ...(name === "!" ? {} : { foreign: true as const }),
+      shape: name === "!" ? "[0-9]*" : "[0-9]+",
+    };
   } else if (name === "@" || name === "*") {
     const positional = shell.positional;
     base =
@@ -2016,10 +2075,15 @@ function evaluateSubstitution(
       (head === "mise" && literal(args[1]) === "which")
     ) {
       const plain = named !== undefined && named !== "." && named !== "source";
+      // `which`, `type -P` and `mise which` print a program's path, which holds a slash, or
+      // nothing; `command -v` may print a function's or a builtin's name, which it names.
       return {
         ...unknown(`the output of \`${head} ${named ?? "…"}\` is not known here`),
         ...(plain
-          ? { notSource: true as const, ...(head === "command" ? { names: [named] } : {}) }
+          ? {
+              notSource: true as const,
+              ...(head === "command" ? { names: [named] } : { shape: "(?:.*/.*)?" }),
+            }
           : {}),
       };
     }
@@ -2062,8 +2126,8 @@ function evaluateSubstitution(
  *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
  *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
- *  walked only where something calls it: by name, through a value the scan knows, or from a
- *  trap's text. */
+ *  walked only where something may call it: by name, through a value the scan knows, from a
+ *  trap's text, or through a command whose name the scan does not know (`runUnknownHead`). */
 export function scanSources(
   tree: string,
   scripts: readonly string[],
@@ -2083,6 +2147,7 @@ export function scanSources(
     memo: new Map(),
     frames: [],
     traps: new Map(),
+    unknownCalls: new Map(),
   };
   const walked = new Set<string>();
   const start = (path: string, runs: boolean): void => {
@@ -2109,19 +2174,56 @@ export function scanSources(
     };
     run(walk, path, script.text, list(script.tree, "Stmts"), shell);
     // A trap runs when its signal comes: at any point after it is set, and at the latest when the
-    // script exits. Its text is walked with what holds both where it was set and at the end.
-    for (let more = true; more; ) {
+    // script exits. Its text is walked with what holds both where it was set and at the end. A
+    // function a command of unknown name may run (runUnknownHead) is walked once per argument list
+    // such a command gives, with what held at those commands. Either walk may set a trap, define
+    // a function or reach such a command again, so both repeat until nothing new is walked.
+    const speculated = new Set<string>();
+    let more = true;
+    // Each function is walked from the shell it was found in: what held at the unknown commands,
+    // or, for one a walk defined (as a library its body sources may), that walk's own shell. A
+    // walk's other bindings stay in its branch, so a recursion that forgets them in one function
+    // does not leave the next function's walk knowing nothing.
+    const defined: { func: Func; shell: Shell }[] = [];
+    const walkFrom = (func: Func, from: Shell, args: readonly Word[]): void => {
+      const key = json([func.id, args]);
+      if (speculated.has(key)) return;
+      speculated.add(key);
+      more = true;
+      const branch = copy(from);
+      walk.speculative = true;
+      callFunction(walk, func, branch, args);
+      walk.speculative = false;
+      for (const runs of branch.functions.values())
+        for (const made of runs)
+          if (
+            made !== null &&
+            !from.functions.get(made.name)?.some((each) => each?.id === made.id) &&
+            !defined.some((each) => each.func.id === made.id)
+          )
+            defined.push({ func: made, shell: branch });
+    };
+    while (more) {
       more = false;
-      for (const trap of walk.traps.values()) {
-        if (trap.script !== path || walked.has(trap.key)) continue;
-        walked.add(trap.key);
+      for (const [id, trap] of walk.traps) {
+        if (trap.script !== path || walked.has(id)) continue;
+        walked.add(id);
         more = true;
         const when = copy(trap.shell);
         merge(when, [trap.shell, shell]);
         when.positional = undefined;
         when.self = trap.shell.self;
         when.zero = trap.shell.zero;
+        walk.speculative = trap.speculative;
         run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
+        walk.speculative = false;
+      }
+      const calls = walk.unknownCalls.get(path);
+      if (calls === undefined) continue;
+      for (const args of [...calls.args]) {
+        for (const runs of [...calls.shell.functions.values()])
+          for (const func of runs) if (func !== null) walkFrom(func, calls.shell, args);
+        for (const each of [...defined]) walkFrom(each.func, each.shell, args);
       }
     }
   };

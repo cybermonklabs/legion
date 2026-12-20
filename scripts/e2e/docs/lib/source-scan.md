@@ -63,6 +63,9 @@ Their input includes their own and enclosing redirects, the left side of a pipe,
 Substitution output and input data are approximated by the words of their commands or redirects, not by executing them.
 Each script and the libraries its source walk reaches share one variable namespace.
 Independent scripts are read separately; a variable declared `local` is its function's own.
+A function's body is read only where that script's group may run it: where a command calls it by its literal name or a literal word names it (a forwarder may run its arguments), from a trap's or a command string's text, or wherever a command word the reader cannot bound may name any function.
+A command word is bounded by its own text (a fixed piece such as `/bin/claude` names only a function whose name holds it), by a local array's literal first word where nothing can write the array before the use, by a guard on its basename, or by the words a forwarder's callers place there; never by a variable's assignments alone, since the reader does not see every write of a variable (`read`, `printf -v`, `for`, a nameref, an inherited value).
+The source walk takes into each script's group what such a function's body sources.
 The same walk reads literal shell programs after `bash -c` or `sh -c`, after their `--`, in `trap` or `mapfile -C` text, and in quoted declaration assignments.
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
@@ -107,8 +110,6 @@ A secret-named name followed by an expansion that can supply its `=` is refused,
 An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in writes as well as arguments.
 A function's own arguments are known from its callers only where the script's source context holds exactly one definition of the function, the reader sees a call of it by its literal name, and its name is no other word there, where a forwarder, a trap or a variable command word could run it with arguments the reader does not see.
 An indirect expansion of a function's own argument, `${!N}`, is then the variable that argument names where every call gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, and the function moves no argument: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
-It also resolves an indirect local built from literal argument names immediately before its use, when every direct call supplies those names and the function does not move its arguments.
-It reads a target that may be a caller's local as well as the global of that name.
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
 A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.

@@ -105,8 +105,9 @@ test("an absolute path to a mise shim resolves the requested tool", () => {
   expect(ran.stdout.toString()).toBe(`resolved=${binary}\nbinary --version\n`);
 });
 
-test("an override that names no executable is refused", () => {
+test("an override that names no executable is refused, naming the value given", () => {
   const ran = select("no-such-session-delivery-omp");
   expect(ran.exitCode).toBe(42);
   expect(ran.stderr.toString()).toContain("no Oh My Pi");
+  expect(ran.stderr.toString()).toContain("SESSION_DELIVERY_OMP=no-such-session-delivery-omp");
 });

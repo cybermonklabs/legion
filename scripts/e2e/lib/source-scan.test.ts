@@ -757,6 +757,18 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
   });
 
+  // `$$` and `$?` are always a number, and `$!` a number or nothing: a command one names is
+  // neither `source` nor a function the script holds.
+  test("a command named by $$, $? or $! is neither source nor a function", () => {
+    for (const special of ["$$", "$?", "$!"]) {
+      const found = scan([
+        entry(bindRoot, 'load() { . "$root/scripts/e2e/lib/demo.sh"; }', `"${special}" file`),
+      ]);
+      expect(found.refused).toEqual([]);
+      expect(found.read).toEqual(["scripts/e2e/entry.sh"]);
+    }
+  });
+
   // A variable of the environment the scan is told names a program is that program as a command,
   // and never `source`; without that, a command it names may be `source` of a file.
   test("a command named by a program the environment names is that program", () => {
@@ -867,13 +879,52 @@ describe("every shape that hides a source from a line reader is read or refused"
       "scripts/e2e/lib/demo.sh",
     ]);
   });
+
+  // A library that a function sources joins the script's group where the script may run that
+  // function only through a name it does not know, as `"$fn"` read at run time is: each function
+  // the shell holds there is walked at the script's end, so load's source is read.
+  test("a library a function sources is read where an unknown command may run the function", () => {
+    const found = scan([
+      entry(bindDir, 'load() { . "$dir/demo.sh"; }', "read -r fn", '"$fn"'),
+      library("scripts/e2e/demo.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect([...found.read].sort()).toEqual(["scripts/e2e/demo.sh", "scripts/e2e/entry.sh"]);
+  });
 });
 
 // What the scan still does not see, each as it reads it today: these are the limits the pull
-// request names, not guarantees. Two are not refusals: a command whose name is not known is taken
-// for a program, and a source inside text another shell runs is not followed. A row here changes
-// when its limit is closed, and so does the line naming it.
+// request names, not guarantees. Three are not refusals: what a function a command of unknown name
+// may run binds is not applied where that command runs; a source such a function's body holds
+// that the scan cannot name is not refused; and a source inside text another shell runs is not
+// followed. A row here changes when its limit is closed, and so does the line naming it.
 describe("known limits, each shown as the scan reads it today", () => {
+  // A command whose name the scan does not know, where it may not be `source`, may be any
+  // function the script holds. Each is walked at the script's end, so what its body sources is
+  // read, but what it binds is not applied where the command runs. Bash here runs set_dir where
+  // $unknown_command holds "set_dir", and then reads /elsewhere/demo.sh; the scan reads
+  // scripts/e2e/demo.sh.
+  test("what a function a command of unknown name may run binds is not applied where it runs", () => {
+    const found = scan([
+      entry(bindDir, "set_dir() { dir=/elsewhere; }", '"$unknown_command"', '. "$dir/demo.sh"'),
+      library("scripts/e2e/demo.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toContain("scripts/e2e/demo.sh");
+  });
+
+  // A function a command of unknown name may run is walked at the script's end out of every caller
+  // the scan sees, with that command's words as its arguments. A library its body names joins the
+  // group, but a source it cannot name there is not refused: that walk does not know what a real
+  // caller binds. The command's first argument is an option, so the command itself may not be
+  // `source`; bash here may run load with "$x" as its second argument and read whatever $x names;
+  // the scan refuses nothing.
+  test("a source a function reached only through an unknown command cannot name is not refused", () => {
+    const found = scan([entry(bindDir, 'load() { . "$2"; }', "read -r fn x", '"$fn" -q "$x"')]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh"]);
+  });
+
   // A trap's text is walked with what holds both where it was set and at the script's end. A
   // binding the script changes and changes back in between is read as it was at both: bash here
   // reads /elsewhere/demo.sh where the signal comes while dir is /elsewhere; the scan reads only
@@ -891,19 +942,6 @@ describe("known limits, each shown as the scan reads it today", () => {
     ]);
     expect(found.refused).toEqual([]);
     expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/lib/demo.sh"]);
-  });
-
-  // A command whose name the scan does not know is refused where it may be `source` of a file. Where
-  // it is not, it is taken for a program: a function of the script it may name is not run through
-  // it, so what that function binds is not applied. Bash here runs set_dir where $unknown_command
-  // holds "set_dir", and then reads /elsewhere/demo.sh; the scan reads scripts/e2e/demo.sh.
-  test("a command whose name is not known is taken for a program, not for a function it may name", () => {
-    const found = scan([
-      entry(bindDir, "set_dir() { dir=/elsewhere; }", '"$unknown_command"', '. "$dir/demo.sh"'),
-      library("scripts/e2e/demo.sh"),
-    ]);
-    expect(found.refused).toEqual([]);
-    expect(found.read).toContain("scripts/e2e/demo.sh");
   });
 
   test("a branch that exits merges as one that goes on, so a binding bash keeps is refused", () => {

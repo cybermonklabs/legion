@@ -568,8 +568,11 @@ omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
 if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
   omp_path=$(host_tool /opt/omp/bin/omp 2>/dev/null || true)
 fi
-[[ -n "$omp_path" && -f "$omp_path" && -x "$omp_path" ]] ||
+[[ -n "$omp_path" && -f "$omp_path" && -x "$omp_path" ]] || {
+  [ -z "${SESSION_DELIVERY_OMP:-}" ] ||
+    refuse "no Oh My Pi: SESSION_DELIVERY_OMP=$SESSION_DELIVERY_OMP names no program the shell finds, or a mise shim that names none"
   refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
+}
 omp_dir=$(cd -- "$(dirname -- "$omp_path")" && pwd -P) ||
   refuse "cannot resolve the directory of the Oh My Pi executable"
 readonly omp="/${omp_dir#/}/${omp_path##*/}" || builtin exit 1
@@ -1064,8 +1067,9 @@ nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status
 await natsd "$work/logs/natsd.log" 30 nats_ready
 # No listener creates a bucket it copies: the run provisions its own server with them
 # before the listeners start. This script sources no rig (see above), so it runs the command
-# itself rather than lib/rig.sh's provision_fixture_buckets.
-"$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
+# itself rather than lib/rig.sh's provision_fixture_buckets. `command` runs the build, never a
+# shell function, as the Oh My Pi probe does: bash can define a function named by a path.
+command "$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision $nats_url; see $work/logs/fixturebuckets.log"
 
 # Dispatch's identity at listener `dispatch` (the header): the issuer runs for the whole run, since
