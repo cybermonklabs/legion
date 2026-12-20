@@ -1,8 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# The layout's live tests are layoutlive_test's alone (below), never core_test's.
+# gazelle:exclude layout_containment_live_test.go
+# gazelle:exclude layout_default_live_test.go
+# gazelle:exclude layout_fanout_live_test.go
+# gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude live_rig_test.go
+# gazelle:exclude snapshot_live_test.go
+
 go_library(
     name = "core",
     srcs = [
+        "accounts.go",
         "chart_domain.go",
         "consumer_names.go",
         "deny_render.go",
@@ -23,6 +32,8 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/verify",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -32,6 +43,7 @@ go_library(
 go_test(
     name = "core_test",
     srcs = [
+        "accounts_test.go",
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
         "chart_domain_test.go",
@@ -41,11 +53,14 @@ go_test(
         "deny_render_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
+        "export_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
         "lanes_test.go",
+        "layout_helpers_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "main_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
@@ -65,6 +80,7 @@ go_test(
         "pyfmt_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
+        "snapshot_comparison_test.go",
         "task_bucket_grants_test.go",
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
@@ -95,6 +111,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
@@ -103,6 +122,7 @@ go_test(
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
@@ -126,5 +146,62 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The layout's live tests: servers in the test process started from core's own render of each
+# step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
+# front of them from the calloutd Bazel built, so no package of this module imports a Cipher
+# package. Gazelle would write their files into core_test and core_natslive_test, so they are
+# excluded above and this rule is written by hand; main_test.go and export_test.go are both
+# targets', so each binary holds one TestMain and the seam.
+# keep
+go_test(
+    name = "layoutlive_test",
+    srcs = [
+        "export_test.go",
+        "layout_containment_live_test.go",
+        "layout_default_live_test.go",
+        "layout_fanout_live_test.go",
+        "layout_first_hold_live_test.go",
+        "layout_helpers_test.go",
+        "live_rig_test.go",
+        "main_test.go",
+        "snapshot_live_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    deadline = 1800,  # keep
+    embed = [":core"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "calloutd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        }],
+    })},  # keep
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
     ],
 )

@@ -1,0 +1,13 @@
+# nats-layout-legion-whole: CLIENTS imports notifications.legion.> whole, beside its lanes one by one.
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/undeclared-legion-lane
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -396,6 +396,7 @@
+ 				listenerwire.LegionHandoffSubject("*", ">"),
+ 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+ 			)
++			families = append(families, subject)
+ 		default:
+ 			families = append(families, subject)
+ 		}

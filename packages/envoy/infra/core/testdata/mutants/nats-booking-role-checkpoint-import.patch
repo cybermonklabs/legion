@@ -1,0 +1,16 @@
+# nats-booking-role-checkpoint-import: ROLE imports the direct get of envoy_fanout's checkpoint keys, which the loaded configuration carries through the render that skips the verifier.
+# package: ./infra/core/
+# must fail: TestTheBookingImportsAreGone/first-hold/role/checkpoint-get
+# must fail: TestTheBookingImportsAreGone/containment/role/checkpoint-get
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -289,6 +289,7 @@
+ 	// stored-message delete.
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
++	b.service(holder(fanoutStream), RoleAccount, jsAPI+"DIRECT.GET."+fanoutStream+"."+kvKeys+topology.FanoutStateBucket+"."+bus.FanoutCheckpointKeyPrefix+">", singleResponse)
+ 
+ 	var disjoint []DisjointPair
+ 	if step == StepContainment {

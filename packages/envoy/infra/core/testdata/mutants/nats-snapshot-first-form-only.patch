@@ -1,0 +1,22 @@
+# nats-snapshot-first-form-only: the snapshot comparison keeps the barriers and the first flow-control form of AdmittedRequiredDenySubjects' answer, never the form with the domain token _.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/missing-underscore-form
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"fmt"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 
+@@ -163,7 +164,7 @@
+ 		return []string{fmt.Sprintf("stacks[%d]: authConf: %v", index, err)}, nil
+ 	}
+ 	for k, u := range users {
+-		if admitted := core.AdmittedRequiredDenySubjects(u.Publish); len(admitted) > 0 {
++		if admitted := slices.DeleteFunc(core.AdmittedRequiredDenySubjects(u.Publish), func(s string) bool { return strings.Contains(s, "._.") }); len(admitted) > 0 {
+ 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
+ 		}
+ 		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {

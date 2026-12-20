@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // User is one nkey user of a NATS server's authorization block. Its JSON keys, and Rules' and
@@ -23,6 +24,62 @@ type User struct {
 	// Label, when set, is how a refusal names the user in place of users[<index>]: the input it
 	// came from, for a user a component adds itself. It is never rendered.
 	Label string `json:"-"`
+	// Kind is how a hub component built the user's grant, "" for a user no component built. It is
+	// never rendered: the held render and the snapshot comparison read it.
+	Kind UserKind `json:"-"`
+}
+
+// UserKind is how a hub builds a static user's grant: the schema input that selects one of its
+// builders, or a user the component adds itself. Each builder kind's value is that input's name.
+type UserKind string
+
+// The kinds of a hub's users: the five schema inputs of gcp:NatsHub's users, a host's set
+// (machineId), a listener's own user (listenerMachineId, the webhook listener's set with
+// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon) and an explicit set
+// (permissions); then the users a component adds itself, its own listener's and the session user.
+const (
+	KindHost         UserKind = "machineId"
+	KindListenerHost UserKind = "listenerMachineId"
+	KindDispatch     UserKind = "dispatchMachineId"
+	KindDaemon       UserKind = "daemon"
+	KindPermissions  UserKind = "permissions"
+	KindListener     UserKind = "listener"
+	KindSession      UserKind = "sessionUser"
+)
+
+// UserKindOfInput is the kind the schema input named input selects, and whether input is one of
+// the five that select a user's kind.
+func UserKindOfInput(input string) (UserKind, bool) {
+	switch kind := UserKind(input); kind {
+	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindPermissions:
+		return kind, true
+	}
+	return "", false
+}
+
+// KindGrant is the grant a hub builds for a user of kind on machine machineID, githubWebhook taking
+// the webhook listener's set for a listener's own user: the one map from a builder kind to its
+// grant. It is false for KindPermissions, whose grant is the user's own rules, and for a kind no
+// builder holds.
+func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
+	switch kind {
+	case KindHost:
+		return HostPermissions(machineID), true
+	case KindListenerHost:
+		if githubWebhook {
+			return WebhookListenerHostPermissions(machineID), true
+		}
+		return ListenerHostPermissions(machineID), true
+	case KindDispatch:
+		return DispatchPermissions(machineID), true
+	case KindDaemon:
+		return DaemonPermissions(), true
+	case KindListener:
+		return ListenerPermissions(machineID), true
+	case KindSession:
+		return SessionPermissions(), true
+	}
+	return Permissions{}, false
 }
 
 // label is how a refusal names the user at index i of an authorization's users.
@@ -50,6 +107,12 @@ type Authorization struct {
 	// PrivateProjects says the deployment may make a project private (R12 of
 	// dispatch://INFRA-3862): it needs Callout and no user but the auth service's.
 	PrivateProjects bool `json:"privateProjects"`
+	// Layout is the account layout step the render declares (natslayout.Step), StepNone for the
+	// single-account text. No aws:Authorization input and no start script sets it.
+	Layout natslayout.Step `json:"-"`
+	// EdgeMachines are the edge listeners' machine ids whose inbox prefixes the step's delivery
+	// exports name, refused without Layout.
+	EdgeMachines []string `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -268,6 +331,12 @@ func isSubjectPattern(s string) bool {
 // calloutParts; without one the text is exactly what it was before callouts existed. no_auth_user
 // is a top-level option, so it follows the block, naming the fallback user's key. The text ends
 // with one newline.
+//
+// With a Layout step, the text after the header is the step's accounts block in place of the
+// users' (renderStep), for the declaration's inputs from topology's rows and EdgeMachines
+// (natslayout.TopologyInputs), once the verifier and the render's check pass it; each refusal is an
+// InputError naming accountLayout, or accountLayoutEdgeMachines for the edge machines, which are
+// refused without a step. Validate stays the same for every render, since StartScript shares it.
 func (a Authorization) Render(header []string) (string, error) {
 	if err := a.Validate(); err != nil {
 		return "", err
@@ -275,7 +344,21 @@ func (a Authorization) Render(header []string) (string, error) {
 	if err := checkHeader(header); err != nil {
 		return "", err
 	}
-	return a.render(header), nil
+	if a.Layout == natslayout.StepNone {
+		if len(a.EdgeMachines) > 0 {
+			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
+		}
+		return a.render(header), nil
+	}
+	in, err := natslayout.TopologyInputs(a.EdgeMachines)
+	if err != nil {
+		return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines: %w", err)
+	}
+	text, err := renderStep(a, in)
+	if err != nil {
+		return "", err
+	}
+	return headerText(header) + text, nil
 }
 
 // checkHeader refuses a header line holding an nkey seed (bus.HoldsSeed), which the rendered text
@@ -294,13 +377,31 @@ func checkHeader(header []string) error {
 	return nil
 }
 
-// render is Render's text, for an authorization Validate accepts and a header checkHeader accepts.
+// render is Render's text with no layout step, for an authorization Validate accepts and a header
+// checkHeader accepts.
 func (a Authorization) render(header []string) string {
+	var b strings.Builder
+	b.WriteString(headerText(header))
+	b.WriteString("authorization {\n  users: [\n")
+	a.writeUsers(&b, "    ")
+	block, tail := a.calloutParts()
+	b.WriteString("  ]\n" + block + "}\n")
+	a.writeFallback(&b)
+	b.WriteString(tail)
+	return b.String()
+}
+
+// headerText is header's lines, each as "# <line>".
+func headerText(header []string) string {
 	var b strings.Builder
 	for _, line := range header {
 		b.WriteString("# " + line + "\n")
 	}
-	b.WriteString("authorization {\n  users: [\n")
+	return b.String()
+}
+
+// writeUsers writes each keyed user of a, at indent: a comment naming it, then one JSON object.
+func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 	for _, u := range a.Users {
 		if u.NKey == "" {
 			continue
@@ -309,18 +410,20 @@ func (a Authorization) render(header []string) string {
 			{"nkey", u.NKey},
 			{"permissions", Object{{"publish", u.Publish.object()}, {"subscribe", u.Subscribe.object()}}},
 		}
-		b.WriteString("    # " + u.Name + "\n")
-		b.WriteString("    " + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
+		b.WriteString(indent + "# " + u.Name + "\n")
+		b.WriteString(indent + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
 	}
-	block, tail := a.calloutParts()
-	b.WriteString("  ]\n" + block + "}\n")
-	if a.NoAuthUser != "" {
-		fallback, _ := a.user(a.NoAuthUser) // Validate has checked it names a keyed user
-		b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
-		b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
+}
+
+// writeFallback writes the top-level no_auth_user naming the fallback user's key, after a comment
+// naming the user, or nothing with no fallback user.
+func (a Authorization) writeFallback(b *strings.Builder) {
+	if a.NoAuthUser == "" {
+		return
 	}
-	b.WriteString(tail)
-	return b.String()
+	fallback, _ := a.user(a.NoAuthUser) // Validate has checked it names a keyed user
+	b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
+	b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
 }
 
 // object is the rules as the block writes them: deny only when it names an entry.

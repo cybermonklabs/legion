@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // AuthCallout is a NATS server's authorization callout: every client that is not one of the
@@ -106,8 +107,26 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 // reconnects through the callout (reload.go:2291-2299, :2349-2352, :2398-2432). Envoy's auth
 // service names each client it admits. An unnamed client that presented no user name or nkey goes
 // through the callout again on its live connection (reload.go:2354-2358).
-const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
-	"server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
+const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
+
+// privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
+// render writes before its one server_tags line too (stepTagLines).
+const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
+
+// stepTagLines are the lines a layout step's render ends with in place of privateProjectsTagLines:
+// the step's tag (natslayout.StepTag), which Cipher's placement reads from each authorization
+// request, in one server_tags line beside the private-projects tag when the hub has one, since
+// nats-server's parser keeps only the last of two server_tags keys (conf/parse.go at v2.15.4).
+// They are part of CalloutLines, so a change of step rolls the clustered hub's pods.
+func stepTagLines(step natslayout.Step, private bool) string {
+	comment := "# this hub renders the account layout step " + string(step) + ": nats-server names its tag in each authorization request it sends the auth service\n"
+	tags := []string{natslayout.StepTag(step)}
+	if private {
+		comment = privateProjectsTagComment + comment
+		tags = []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(step)}
+	}
+	return comment + "server_tags: " + PyJSON(tags, PyJSONOptions{EnsureASCII: true}) + "\n"
+}
 
 // The auth service's grant as NATS defines it: the service subscribes to the authorization
 // requests (server/auth_callout.go AuthCalloutSubject) and publishes only its answers, to the
@@ -240,27 +259,35 @@ func (a Authorization) CalloutLines() string {
 
 // calloutParts are the callout's lines of Render's text, both "" without a callout: block, the
 // auth_callout block inside the authorization block, after its users, and tail, the ping lines
-// and, beside PrivateProjects, the server tag's lines, which end the text. Render and CalloutLines
-// both write them from here, so a line one writes the other holds. Validate refuses PrivateProjects
-// without a callout, so no other text carries the tag.
+// and, beside PrivateProjects, the server tag's lines, which end the text, or with a layout step
+// the step's tag lines (stepTagLines). Render and CalloutLines both write them from here, so a line
+// one writes the other holds. Validate refuses PrivateProjects without a callout, so no other text
+// carries the tag; Render refuses a layout step without one.
 func (a Authorization) calloutParts() (block, tail string) {
 	if a.Callout == nil {
 		return "", ""
 	}
 	tail = calloutPingLines
-	if a.PrivateProjects {
+	account := ""
+	switch {
+	case a.Layout != natslayout.StepNone:
+		account = natslayout.ClientsAccount
+		tail += stepTagLines(a.Layout, a.PrivateProjects)
+	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users), tail
+	return a.Callout.block(a.Users, account), tail
 }
 
 // block is the callout's lines of the authorization block, which follow its users: auth_callout
-// naming the issuer, the key of every keyed user of users in their order, and the xkey. It writes no
-// authorization timeout (see the budget above). auth_users is derived from users and never given:
-// in config mode nats-server sends a keyed user it does not list to the callout, even one whose
-// nkey signature was valid (v2.15.1 server/auth.go:739-761), so a static user left out of it would
-// be sent to the auth service, which knows no such client.
-func (c AuthCallout) block(users []User) string {
+// naming the issuer, with a layout step the account its users and the auth service's sit in
+// (natslayout.ClientsAccount, every step's callout account), the key of every keyed user of users
+// in their order, and the xkey. It writes no authorization timeout (see the budget above).
+// auth_users is derived from users and never given: in config mode nats-server sends a keyed user
+// it does not list to the callout, even one whose nkey signature was valid (v2.15.1
+// server/auth.go:739-761), so a static user left out of it would be sent to the auth service,
+// which knows no such client.
+func (c AuthCallout) block(users []User, account string) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
@@ -268,8 +295,12 @@ func (c AuthCallout) block(users []User) string {
 		}
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
-	return "  auth_callout {\n" +
-		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n" +
+	text := "  auth_callout {\n" +
+		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n"
+	if account != "" {
+		text += "    account: " + PyJSON(account, ascii) + "\n"
+	}
+	return text +
 		"    auth_users: " + PyJSON(keys, ascii) + "\n" +
 		"    xkey: " + PyJSON(c.XKey, ascii) + "\n" +
 		"  }\n"

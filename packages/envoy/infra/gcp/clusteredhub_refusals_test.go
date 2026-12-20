@@ -385,6 +385,10 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
+		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
+			a.AccountLayoutEdgeMachines = []string{s}
+		}},
 		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))

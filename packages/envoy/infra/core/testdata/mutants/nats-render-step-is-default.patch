@@ -1,0 +1,16 @@
+# nats-render-step-is-default: a hub with a callout and no step renders the first hold, as if the first hold were the default.
+# package: ./infra/core/
+# must fail: TestTheDefaultRenderIsMainsButTheBarrierDeny
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -344,6 +344,9 @@
+ 	if err := checkHeader(header); err != nil {
+ 		return "", err
+ 	}
++	if a.Layout == natslayout.StepNone && a.Callout != nil {
++		a.Layout = natslayout.StepFirstHold
++	}
+ 	if a.Layout == natslayout.StepNone {
+ 		if len(a.EdgeMachines) > 0 {
+ 			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")

@@ -17,6 +17,13 @@
 // ready line, for a test of a client's wait for its admission. With -services, -introspect may be
 // left out, and every session is then refused.
 //
+// -hold-phase gives the service a writer hold row in that phase, which calloutd signs at its start
+// with a key of its own and serves at every read, so the operator entry's users are answered as
+// under a deployed hold; without it the service reads no row, as a broker whose
+// BROKER_NATS_HOLD_READ is false. The layout step of each request comes from the server tags the
+// request carries, as in production, and -account names the account a request with no step tag
+// places its clients in.
+//
 // It is a test fixture, not a product. It verifies no platform token, reads the three seeds natsd
 // -callout-keys writes from the -keys directory, and lives under internal/testnats so nothing
 // outside this module can import it.
@@ -24,6 +31,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -40,10 +49,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -67,10 +78,11 @@ func main() {
 
 // run starts the service on the servers -nats names with the keys in -keys, admitting the services
 // -services lists by the tokens of -service-tokens and ClickHouse's user JWTs -clickhouse-issuer
-// signed, placing every client in the account -account names, prints "calloutd: ready" once its
-// subscription has reached the server, and returns once a signal has stopped it. -clickhouse-grant
-// names a JSON file of a natsgrant.Permissions that ClickHouse's reader is answered with in place
-// of natsgrant.ClickHouse, for a negative control that gives the reader another identity's grant.
+// signed, placing every client of a request with no step tag in the account -account names, under
+// the hold row -hold-phase names, prints "calloutd: ready" once its subscription has reached the
+// server, and returns once a signal has stopped it. -clickhouse-grant names a JSON file of a
+// natsgrant.Permissions that ClickHouse's reader is answered with in place of
+// natsgrant.ClickHouse, for a negative control that gives the reader another identity's grant.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
@@ -82,6 +94,7 @@ func run(args []string) error {
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
+	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -111,6 +124,10 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	hold, err := holdView(*holdPhase)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	service, err := natscallout.StartDeciding(ctx, natscallout.Settings{
@@ -125,6 +142,7 @@ func run(args []string) error {
 		ServiceToken:     tokens.caller,
 		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
 		ClickHouseIssuer: clickHouseIssuer,
+		Hold:             hold,
 	}, decide)
 	if err != nil {
 		return err
@@ -138,6 +156,34 @@ func run(args []string) error {
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
+}
+
+// holdID is the hold id of the row -hold-phase gives the service.
+const holdID = "calloutd"
+
+// holdView is the service's view of a hold row in phase, signed now by a key calloutd makes and
+// lists as the one key rows verify against, and read back unchanged at every decision; nil, no
+// row read, for no phase. A phase the row cannot hold is refused, naming it.
+func holdView(phase string) (*natscallout.HoldView, error) {
+	switch natsgrant.OperatorPhase(phase) {
+	case "":
+		return nil, nil
+	case natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld:
+	default:
+		return nil, fmt.Errorf("-hold-phase %q is no phase of the hold row: released, prepare or held", phase)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("-hold-phase: make the row's key: %w", err)
+	}
+	signedAt := time.Now().UTC().Truncate(time.Microsecond)
+	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, phase, holdID, signedAt))
+	if err != nil {
+		return nil, fmt.Errorf("-hold-phase: sign the row: %w", err)
+	}
+	row := natshold.Reading{Gen: 1, Phase: phase, HoldID: holdID, SignedAt: signedAt, Sig: sig}
+	read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
+	return natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil), nil
 }
 
 // clickHouseDecision is natscallout.Decide, or, when path names a file, Decide with the grant that

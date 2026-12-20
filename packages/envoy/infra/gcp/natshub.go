@@ -557,13 +557,14 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 	})).(pulumi.StringOutput)
 }
 
-// userKind is one way a hub user names its grant. input is the schema input selecting the kind;
-// id is that input's machine id for a machine kind and nil for daemon and permissions; set says
-// whether the user selected it; fixed names the durables a machine kind binds beside its
-// listener-<id> one; and grant builds its permissions from the machine id, or ignores the empty
-// string passed to a non-machine kind.
+// userKind is one way a hub user names its grant. input is the schema input selecting the kind and
+// kind its core.UserKind; id is that input's machine id for a machine kind and nil for daemon and
+// permissions; set says whether the user selected it; fixed names the durables a machine kind
+// binds beside its listener-<id> one; and grant builds its permissions from the machine id, or
+// ignores the empty string passed to a non-machine kind.
 type userKind struct {
 	input string
+	kind  core.UserKind
 	id    *string
 	set   bool
 	fixed []string
@@ -571,20 +572,23 @@ type userKind struct {
 }
 
 // userKinds is the one table of every kind of hub user. The machine-id entries also drive the
-// hub's seed scan, shared machine-id check, and duplicate-durable check. A listenerMachineId user
-// with githubWebhook takes the webhook listener's set, the one listener grant that may publish
-// GitHub's lane.
+// hub's seed scan, shared machine-id check, and duplicate-durable check. A builder kind's grant is
+// core.KindGrant's, the one map from a kind to its grant, so a listenerMachineId user with
+// githubWebhook takes the webhook listener's set, the one listener grant that may publish GitHub's
+// lane; a permissions user's grant is its own rules.
 func userKinds(u NATSUserArgs) [5]userKind {
-	listenerHost := core.ListenerHostPermissions
-	if u.GitHubWebhook {
-		listenerHost = core.WebhookListenerHostPermissions
+	builder := func(input string, kind core.UserKind, id *string, set bool, fixed []string) userKind {
+		return userKind{input: input, kind: kind, id: id, set: set, fixed: fixed, grant: func(machineID string) core.Permissions {
+			grant, _ := core.KindGrant(kind, machineID, u.GitHubWebhook)
+			return grant
+		}}
 	}
 	return [5]userKind{
-		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
-		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
-		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchDurables(), grant: core.DispatchPermissions},
-		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
-		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
+		builder("machineId", core.KindHost, u.MachineID, u.MachineID != nil, nil),
+		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
+		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchDurables()),
+		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
+		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
 	}
@@ -631,9 +635,11 @@ type listenerUser struct {
 // that machine and a seed, unless the listener connects by token (byToken): the auth service then
 // admits it, so the hub renders no user for it and auth_users holds no key of it, while its
 // durable stays reserved for it all the same. The session user comes last, with the session's set
-// and no seed, as the authorization's noAuthUser. A hub needs users or a listener: with the session
-// user alone, no client could hold more than a session's grant, and no listener could run. core
-// validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
+// and no seed, as the authorization's noAuthUser. Every user carries the core.UserKind its grant
+// was built from (userKinds, core.KindListener, core.KindSession), which the held render and the
+// snapshot harness read. A hub needs users or a listener: with the session user alone, no client
+// could hold more than a session's grant, and no listener could run. core validates the rest when
+// it renders, a seed in a name or a rule entry first. Each machine id, of
 // any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
 // id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
 // token (bus.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
@@ -701,27 +707,27 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		}
 		perms := kind.grant(id)
 		auth.Users = append(auth.Users, core.User{
-			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
+			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true, Kind: kind.kind,
 		})
 	}
 	if l != nil && !l.byToken {
 		if l.nkey == "" {
 			return core.Authorization{}, core.InputErrorf(l.path+".nkey", "%s.nkey is required", l.path)
 		}
-		perms := core.ListenerPermissions(l.machineID)
+		perms, _ := core.KindGrant(core.KindListener, l.machineID, false)
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
-			Label: "listener",
+			Label: "listener", Kind: core.KindListener,
 		})
 	}
 	if session != nil {
 		if session.NKey == "" {
 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
 		}
-		perms := core.SessionPermissions()
+		perms, _ := core.KindGrant(core.KindSession, "", false)
 		auth.Users = append(auth.Users, core.User{
 			Name: session.Name, NKey: session.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe,
-			Label: "sessionUser",
+			Label: "sessionUser", Kind: core.KindSession,
 		})
 		auth.NoAuthUser = session.Name
 	}

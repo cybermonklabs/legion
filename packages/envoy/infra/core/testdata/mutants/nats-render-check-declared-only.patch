@@ -1,0 +1,14 @@
+# nats-render-check-declared-only: the render's check counts the declared imports alone, never the server's own $JS.API.> import of a JetStream-enabled account.
+# package: ./infra/core/
+# must fail: TestNoMessageReachesTwoServiceImports/server-import
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -207,7 +207,7 @@
+ 					return err
+ 				}
+ 			}
+-			if fields["jetstream"] != "enabled" {
++			if fields["jetstream"] != "enabled" || true {
+ 				continue
+ 			}
+ 			if meet, ok := natsgrant.SubjectsMeet(x, jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {

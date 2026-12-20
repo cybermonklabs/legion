@@ -192,7 +192,8 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"authCallout", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "routeAuthorization", "listener", "tailnet",
+		"tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -207,6 +208,11 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	// The layout step is a step's name and its edge machines machine ids, plain values a consumer's
+	// stack gives, both optional: unset renders the single-account text.
+	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
+	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
 	// Generated SDKs append Args to an object type's name for its input type, so the Go names
 	// ClusteredHubTailnetArgs and ClusteredHubListenerArgs would reach consumers doubled.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)

@@ -5,6 +5,8 @@ import (
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
@@ -64,6 +66,13 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	return s.vm.natsConf, nil
 }
 
+// HubAuthorization is the authorization both hubs build from users, a seeded listener of
+// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
+// test of each user's kind.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false)
+}
+
 // ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
 // assert. Tailnet is nil without tailnet, and Listener without a session listener.
 type ClusteredNatsHubSettings struct {
@@ -77,9 +86,11 @@ type ClusteredNatsHubSettings struct {
 	MonitorNamespaces                        []string
 	MetricsNamespaces                        []string
 	AuthConf                                 string
-	PodSelector                              map[string]string
-	Tailnet                                  *ClusteredHubTailnetSettings
-	Listener                                 *ClusteredHubListenerSettings
+	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	PodAnnotations map[string]string
+	PodSelector    map[string]string
+	Tailnet        *ClusteredHubTailnetSettings
+	Listener       *ClusteredHubListenerSettings
 	// RouteSecretName, RouteSecretKey and RouteStage are routeAuthorization's, all empty without
 	// it.
 	RouteSecretName, RouteSecretKey, RouteStage string
@@ -119,8 +130,9 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:    s.authConf,
-		PodSelector: clusteredHubSelector(s.name),
+		AuthConf:       s.authConf,
+		PodAnnotations: s.podAnnotations,
+		PodSelector:    clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{

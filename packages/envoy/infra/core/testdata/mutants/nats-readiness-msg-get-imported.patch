@@ -1,0 +1,16 @@
+# nats-readiness-msg-get-imported: ROLE also imports the stored-message get of envoy_fanout.
+# package: ./infra/core/
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role/msg-get
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/msg-get
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -289,6 +289,7 @@
+ 	// stored-message delete.
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
++	b.service(holder(fanoutStream), RoleAccount, jsAPI+"STREAM.MSG.GET."+fanoutStream, Response{})
+ 
+ 	var disjoint []DisjointPair
+ 	if step == StepContainment {

@@ -1,0 +1,18 @@
+# nats-render-check-accepts-either-mapping: the render passes a stream import's mapping whatever its form: it drops the verifier's refusals of a mapping onto a wildcard subject, which a $N placeholder and the wildcard function both write.
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-dollar-placeholder
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -39,7 +39,10 @@
+ // refusal is an InputError naming accountLayout, every rule and subject the verifier or the check
+ // refuses.
+ func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
+-	if refusals := verify.Check(verify.InputFor(l, staticGrants(a))); len(refusals) > 0 {
++	refusals := slices.DeleteFunc(verify.Check(verify.InputFor(l, staticGrants(a))), func(r verify.Refusal) bool {
++		return r.Rule == verify.RuleProtectedStreamImport && strings.Contains(r.Subject, "*")
++	})
++	if len(refusals) > 0 {
+ 		lines := make([]string, len(refusals))
+ 		for i, r := range refusals {
+ 			lines[i] = r.Error()

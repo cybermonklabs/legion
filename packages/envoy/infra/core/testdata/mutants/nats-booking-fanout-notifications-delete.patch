@@ -1,0 +1,16 @@
+# nats-booking-fanout-notifications-delete: FANOUT imports the stored-message delete of ENVOY_NOTIFICATIONS.
+# package: ./infra/core/
+# must fail: TestTheBookingImportsAreGone/first-hold/fanout/notifications-delete
+# must fail: TestTheBookingImportsAreGone/containment/fanout/notifications-delete
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -289,6 +289,7 @@
+ 	// stored-message delete.
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
++	b.service(holder(bus.Stream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+bus.Stream, Response{})
+ 
+ 	var disjoint []DisjointPair
+ 	if step == StepContainment {

@@ -1,0 +1,387 @@
+package core_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscensus"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+// The containment render's Dispatch grant keeps main's _INBOX.> subscribe, and a Dispatch client's
+// request through the cut's crossing gets its reply there.
+func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
+	t.Parallel()
+	l := natsLayout(t, natslayout.StepContainment)
+	sides, added := storeSides(t, l, bus.Stream)
+	r := startStepRig(t, natslayout.StepContainment, nil, nil, "", added...)
+	text := r.hub.text(t, r.l)
+	_, rendered, ok := strings.Cut(text, "# "+rigDispatch+"\n")
+	require.True(t, ok)
+	line, _, _ := strings.Cut(rendered, "\n")
+	require.Contains(t, line, `"subscribe": {"allow": ["_INBOX.>"`, "the containment render's Dispatch grant lost main's _INBOX.> subscribe")
+	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
+	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
+	require.Equal(t, natslayout.ClientsAccount, r.s.account(t, dispatch.Conn))
+	got := answers(t, dispatch.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	require.Len(t, got, 1, "Dispatch's request got no reply on its inbox")
+	require.Contains(t, string(got[0].Data), `"config"`)
+}
+
+// Each store account's operator user, admitted in a hold, completes its own account's held
+// operations and reaches no other account: in each store account a canary stream sits, the
+// account's operator user lists its own account's streams, and its delete of the next store
+// account's canary changes nothing there.
+func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
+	t.Parallel()
+	l := natsLayout(t, natslayout.StepContainment)
+	stores := l.StoreAccounts()
+	var added []*rigStatic
+	admins := map[string]*rigStatic{}
+	for _, a := range stores {
+		admins[a.Name] = &rigStatic{name: "layout-admin-" + strings.ToLower(a.Name), account: a.Name, grant: adminGrant}
+		added = append(added, admins[a.Name])
+	}
+	r := startStepRig(t, natslayout.StepContainment, nil, nil, "held", added...)
+	canaries := map[string]func() uint64{}
+	for _, a := range stores {
+		side := static(t, r.s.url, admins[a.Name].name, admins[a.Name].seed)
+		canary := createIn(t, side.Conn, "LAYOUT_CANARY_"+a.Name, "layout.canary."+strings.ToLower(a.Name))
+		storeOn(t, side.Conn, "layout.canary."+strings.ToLower(a.Name), "canary")
+		canaries[a.Name] = func() uint64 { return streamMsgs(t, canary) }
+	}
+	for i, a := range stores {
+		foreign := stores[(i+1)%len(stores)].Name
+		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
+			c, err := operatorUserIn(t, r.s.url, a.Name)
+			require.NoError(t, err)
+			require.Equal(t, a.Name, r.s.account(t, c.Conn))
+			names := answers(t, c.Conn, "$JS.API.STREAM.NAMES", nil)
+			require.Len(t, names, 1)
+			require.Contains(t, string(names[0].Data), "LAYOUT_CANARY_"+a.Name)
+			_ = answers(t, c.Conn, "$JS.API.STREAM.DELETE.LAYOUT_CANARY_"+foreign, nil)
+			require.EqualValues(t, 1, canaries[foreign](), "%s's operator user changed %s's canary", a.Name, foreign)
+		})
+	}
+}
+
+// rigCluster is three servers in this process, each started from the same render and routed to
+// the others, with JetStream clustered across them.
+type rigCluster struct {
+	names   []string
+	servers []*rigServer
+}
+
+// startRigCluster starts three servers from text, each with routes to all three, itself included,
+// which nats-server skips: clustered JetStream refuses to start a server with no configured route
+// (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too.
+func startRigCluster(t *testing.T, text string) *rigCluster {
+	t.Helper()
+	c := &rigCluster{}
+	host := testport.LoopbackIP().String()
+	var ports []int
+	var routes []string
+	for range 3 {
+		port := freePort(t, host)
+		ports = append(ports, port)
+		routes = append(routes, strconv.Quote("nats-route://"+net.JoinHostPort(host, strconv.Itoa(port))))
+	}
+	for i, port := range ports {
+		name := "layout-n" + strconv.Itoa(i+1)
+		block := fmt.Sprintf("cluster {\n  name: layout\n  listen: %q\n  no_advertise: true\n  routes: [%s]\n}\n", net.JoinHostPort(host, strconv.Itoa(port)), strings.Join(routes, ", "))
+		c.names = append(c.names, name)
+		c.servers = append(c.servers, startRigServer(t, name, block, text))
+	}
+	testwait.Until(t, "every server routed to both others", func() (string, bool) {
+		var counts []string
+		for _, s := range c.servers {
+			counts = append(counts, strconv.Itoa(s.srv.NumRoutes()))
+		}
+		for _, s := range c.servers {
+			if s.srv.NumRoutes() < 2 {
+				return strings.Join(counts, ","), false
+			}
+		}
+		return strings.Join(counts, ","), true
+	})
+	return c
+}
+
+// freePort is a port on host no listener holds now.
+func freePort(t *testing.T, host string) int {
+	t.Helper()
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func (c *rigCluster) urls() []string {
+	var urls []string
+	for _, s := range c.servers {
+		urls = append(urls, s.url)
+	}
+	return urls
+}
+
+// censusOf reads the census on census, a hold census connection, of c's servers and accounts.
+func censusOf(t *testing.T, census *rigClient, servers, accounts []string) natscensus.Census {
+	t.Helper()
+	got, err := natscensus.Read(rigContext(t), census.Conn, natscensus.Options{Servers: servers, Accounts: accounts, Wait: 250 * time.Millisecond})
+	require.NoError(t, err)
+	return got
+}
+
+// connectionOf is the census's record of the connection conn's server holds as cid.
+func connectionOf(t *testing.T, census natscensus.Census, server string, conn *rigClient) natscensus.Connection {
+	t.Helper()
+	cid, err := conn.GetClientID()
+	require.NoError(t, err)
+	for _, c := range census.Connections {
+		if c.Server == server && c.CID == cid {
+			return c
+		}
+	}
+	t.Fatalf("the census lists no connection %d on %s", cid, server)
+	return natscensus.Connection{}
+}
+
+// accountNames are l's declared accounts.
+func accountNames(l natslayout.Layout) []string {
+	var names []string
+	for _, a := range l.Accounts {
+		names = append(names, a.Name)
+	}
+	return names
+}
+
+// In a hold the census reads three servers started from the first hold's render: a connection in
+// CLIENTS, in CLICKHOUSE and in JETSTREAM, each on its own server, comes back in its account, and
+// each declared account's graph is read; a KICK of a sacrificial connection is answered and closes
+// it. kick-outside-hold: released, the census user is refused; held, its LDM is refused.
+func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
+	t.Parallel()
+	h := newRigHub(t, natslayout.StepFirstHold)
+	l := h.layout(t, nil)
+	c := startRigCluster(t, h.text(t, l))
+	callout := h.startCallout(t, c.urls(), "held")
+	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+	require.NoError(t, err)
+	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
+	clickHouse, err := callout.clickHouseClient(t, c.servers[2].url)
+	require.NoError(t, err)
+	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.JetStreamAccount)
+	require.NoError(t, err)
+	got := censusOf(t, census, c.names, accountNames(l))
+	require.Equal(t, natslayout.ClientsAccount, connectionOf(t, got, c.names[1], listener).Account)
+	require.Equal(t, natslayout.ClickHouseAccount, connectionOf(t, got, c.names[2], clickHouse).Account)
+	require.Equal(t, natslayout.JetStreamAccount, connectionOf(t, got, c.names[0], operator).Account)
+	for _, server := range c.names {
+		for _, account := range accountNames(l) {
+			require.True(t, slices.ContainsFunc(got.Accounts, func(g natscensus.AccountGraph) bool { return g.Server == server && g.Account == account }),
+				"the census read no graph of %s on %s", account, server)
+		}
+	}
+
+	sacrifice := static(t, c.servers[1].url, rigHost, h.seeds[rigHost])
+	cid, err := sacrifice.GetClientID()
+	require.NoError(t, err)
+	kick := strings.Replace(natsgrant.HoldCensusKick, "*", c.servers[1].srv.ID(), 1)
+	require.Len(t, answers(t, census.Conn, kick, []byte(`{"cid":`+strconv.FormatUint(cid, 10)+`}`)), 1, "the KICK was not answered")
+	testwait.Until(t, "the kicked connection closed", func() (bool, bool) { return sacrifice.IsClosed(), sacrifice.IsClosed() })
+
+	t.Run("kick-outside-hold", func(t *testing.T) {
+		ldm := strings.Replace(natsgrant.HoldCensusKick, ".KICK", ".LDM", 1)
+		ldm = strings.Replace(ldm, "*", c.servers[0].srv.ID(), 1)
+		require.NoError(t, census.Publish(ldm, nil))
+		census.errs.requireViolation(t, "Publish", ldm)
+		callout.stop(t)
+		released := h.startCallout(t, c.urls(), "released")
+		defer released.stop(t)
+		_, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+		require.Error(t, err, "the census user was admitted released")
+	})
+}
+
+// In a hold the census reads three servers started from the containment render: a connection in
+// CLIENTS and in each other declared account, each found in its account, and every declared
+// account read.
+func TestTheHoldCensusSeesEveryContainmentAccount(t *testing.T) {
+	t.Parallel()
+	h := newRigHub(t, natslayout.StepContainment)
+	l := h.layout(t, nil)
+	var added []*rigStatic
+	for _, name := range accountNames(l) {
+		added = append(added, &rigStatic{name: "layout-in-" + strings.ToLower(name), account: name, grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"layout.none"}}})
+	}
+	c := startRigCluster(t, withStatic(t, h.text(t, l), added...))
+	h.startCallout(t, c.urls(), "held")
+	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+	require.NoError(t, err)
+	conns := map[string]*rigClient{}
+	for i, u := range added {
+		conns[u.account] = static(t, c.servers[i%3].url, u.name, u.seed)
+	}
+	got := censusOf(t, census, c.names, accountNames(l))
+	for i, u := range added {
+		require.Equal(t, u.account, connectionOf(t, got, c.names[i%3], conns[u.account]).Account)
+	}
+	for _, account := range accountNames(l) {
+		require.True(t, slices.ContainsFunc(got.Accounts, func(g natscensus.AccountGraph) bool { return g.Account == account }), "the census read no graph of %s", account)
+	}
+}
+
+// The census reads the release's default render on three servers, held, with Cipher's real
+// decisions: a static listener connection and a callout-admitted service connection come back in
+// $G, the static one's authorized user its nkey public key and the service's its entry's name, and
+// a session admitted through calloutd's introspection comes back in its placed account as
+// session/<sid>; the census user in $SYS reads them.
+func TestTheCensusReadsTheDefaultRender(t *testing.T) {
+	t.Parallel()
+	h := newRigHub(t, natslayout.StepNone)
+	c := startRigCluster(t, h.text(t, natslayout.Layout{}))
+	callout := h.startCallout(t, c.urls(), "held")
+	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+	require.NoError(t, err)
+	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
+	jsread, err := service(t, c.servers[2].url, natsgrant.KindJSRead, "", "")
+	require.NoError(t, err)
+	session, err := callout.sessionClient(t, c.servers[0].url, "s1")
+	require.NoError(t, err)
+	got := censusOf(t, census, c.names, nil)
+	static := connectionOf(t, got, c.names[1], listener)
+	require.Equal(t, natslayout.SourceGlobal, static.Account)
+	require.Equal(t, keyOf(t, h, rigListener), static.AuthorizedUser)
+	svc := connectionOf(t, got, c.names[2], jsread)
+	require.Equal(t, natslayout.SourceGlobal, svc.Account)
+	require.Equal(t, natsgrant.KindJSRead+"/"+rigAccountOf(natsgrant.KindJSRead), svc.AuthorizedUser)
+	s := connectionOf(t, got, c.names[0], session)
+	require.Equal(t, natslayout.SourceGlobal, s.Account)
+	require.Equal(t, "session/s1", s.AuthorizedUser)
+}
+
+// keyOf is the public key of the rig's static user name.
+func keyOf(t *testing.T, h *rigHub, name string) string {
+	t.Helper()
+	for _, u := range h.auth.Users {
+		if u.Name == name {
+			return u.NKey
+		}
+	}
+	t.Fatalf("the rig renders no user %s", name)
+	return ""
+}
+
+// Each reader account reads its store account only, under natsgrant.JSRead and, in JETSTREAM's,
+// natsgrant.StepDown, one test user per reader account: each of the seven read patterns is
+// answered with its own store account's streams, the two step-down patterns are answered in
+// READER_JETSTREAM alone and get no answer from every other reader, an unexposed stored-message get
+// gets none, and a read's reply aimed at a captured store subject, at another operation (a stream
+// delete, a consumer create), at an imported read and at another reader's inbox creates nothing:
+// the stream keeps its one message and its one consumer, and the other reader receives nothing.
+// The census, at start and after a reload, finds no $JS.API.> import from $SYS in any reader
+// account.
+func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
+	t.Parallel()
+	h := newRigHub(t, natslayout.StepContainment)
+	l := h.layout(t, nil)
+	stores := l.StoreAccounts()
+	readers := map[string]*rigStatic{}
+	admins := map[string]*rigStatic{}
+	var added []*rigStatic
+	for _, a := range stores {
+		grant := natsgrant.JSRead()
+		grant.Publish = append(grant.Publish, natsgrant.StepDown().Publish...)
+		readers[a.Name] = &rigStatic{name: "layout-reader-" + strings.ToLower(a.Name), account: natslayout.ReaderAccount(a.Name), grant: natsgrant.Permissions{Publish: grant.Publish, Subscribe: []string{"_INBOX.>"}}}
+		admins[a.Name] = &rigStatic{name: "layout-admin-" + strings.ToLower(a.Name), account: a.Name, grant: adminGrant}
+		added = append(added, readers[a.Name], admins[a.Name])
+	}
+	text := withStatic(t, h.text(t, l), added...)
+	s := startRigServer(t, "layout-containment", "", text)
+	h.startCallout(t, []string{s.url}, "held")
+	streams := map[string]jetstream.Stream{}
+	for _, a := range stores {
+		side := static(t, s.url, admins[a.Name].name, admins[a.Name].seed)
+		stream := "LAYOUT_READ_" + a.Name
+		streams[a.Name] = createIn(t, side.Conn, stream, "layout.read."+strings.ToLower(a.Name))
+		storeOn(t, side.Conn, "layout.read."+strings.ToLower(a.Name), "read")
+		_, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), stream, jetstream.ConsumerConfig{Durable: "layout-reader", AckPolicy: jetstream.AckExplicitPolicy})
+		require.NoError(t, err)
+	}
+	for i, a := range stores {
+		stream := "LAYOUT_READ_" + a.Name
+		c := static(t, s.url, readers[a.Name].name, readers[a.Name].seed)
+		other := stores[(i+1)%len(stores)].Name
+		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
+			for _, pattern := range natsgrant.JSRead().Publish {
+				subject := strings.Replace(strings.Replace(pattern, "*", stream, 1), "*", "layout-reader", 1)
+				got := answers(t, c.Conn, subject, nil)
+				require.Len(t, got, 1, "%s's %s", a.Name, subject)
+				require.NotContains(t, string(got[0].Data), `"error"`, "%s's %s", a.Name, subject)
+			}
+			for _, pattern := range natsgrant.StepDown().Publish {
+				subject := strings.Replace(strings.Replace(pattern, "*", bus.Stream, 1), "*", "layout-reader", 1)
+				if a.Name == natslayout.JetStreamAccount {
+					require.NotEmpty(t, answers(t, c.Conn, subject, nil), "READER_JETSTREAM's %s", subject)
+					continue
+				}
+				requireNoAnswer(t, c.Conn, subject, nil)
+			}
+			requireNoAnswer(t, c.Conn, "$JS.API.STREAM.MSG.GET."+stream, []byte(`{"seq":1}`))
+
+			victim := static(t, s.url, readers[other].name, readers[other].seed)
+			victimInbox, err := victim.SubscribeSync("_INBOX.victim.>")
+			require.NoError(t, err)
+			require.NoError(t, victim.Flush())
+			for _, target := range []string{"layout.read." + strings.ToLower(a.Name), "$JS.API.STREAM.DELETE." + stream, "$JS.API.CONSUMER.CREATE." + stream + ".aimed", "$JS.API.STREAM.INFO." + stream, "_INBOX.victim.x"} {
+				require.NoError(t, c.PublishRequest("$JS.API.STREAM.INFO."+stream, target, nil))
+			}
+			require.NoError(t, c.Flush())
+			testwait.Span(t, noAnswer, "what an aimed reply creates comes with no answer, so the test listens for the wait before it reads the stream")
+			info, err := streams[a.Name].Info(rigContext(t))
+			require.NoError(t, err, "a reply aimed at a stream delete removed %s", stream)
+			require.EqualValues(t, 1, info.State.Msgs, "a reply aimed at a captured store subject was stored")
+			require.Equal(t, 1, info.State.Consumers, "a reply aimed at a consumer create made one")
+			_, err = victimInbox.NextMsg(time.Millisecond)
+			require.ErrorIs(t, err, natsgo.ErrTimeout, "another reader's inbox received a reply aimed at it")
+		})
+	}
+	census, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+	require.NoError(t, err)
+	readerImports := func(t *testing.T) {
+		t.Helper()
+		got := censusOf(t, census, []string{"layout-containment"}, accountNames(l))
+		for _, g := range got.Accounts {
+			if !strings.HasPrefix(g.Account, "READER_") {
+				continue
+			}
+			for _, raw := range g.Imports {
+				var imp struct {
+					Subject string `json:"subject"`
+					Account string `json:"account"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &imp))
+				require.False(t, imp.Account == natslayout.SystemAccount && imp.Subject == "$JS.API.>", "%s imports $JS.API.> from $SYS", g.Account)
+			}
+		}
+	}
+	readerImports(t)
+	s.reload(t, text)
+	readerImports(t)
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // privateProjectsTagLines are the two lines core renders after the callout's ping lines with
@@ -85,7 +86,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			tags := authorizationRequestTags(t, row.private)
+			tags := authorizationRequestTags(t, row.private, natslayout.StepNone)
 			if row.private {
 				require.Equal(t, jwt.TagList{natsgrant.PrivateProjectsServerTag}, tags,
 					"the authorization request of a hub rendered private does not carry the server tag")
@@ -99,10 +100,11 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 }
 
 // authorizationRequestTags starts nats-server in this process on the rendered text of an
-// authorization whose only user is the auth service's, with privateProjects as private, connects
-// a stub auth service (refuseEachClient) as that user, connects one client with a token, and
-// returns the server tags of the authorization request the server sent the service for it.
-func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
+// authorization whose only user is the auth service's, with privateProjects as private and the
+// layout step step, connects a stub auth service (refuseEachClient) as that user, connects one
+// client with a token, and returns the server tags of the authorization request the server sent
+// the service for it.
+func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnats.User(t)
 	issuer, err := nkeys.CreateAccount()
@@ -123,6 +125,7 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 		}},
 		Callout:         &core.AuthCallout{Issuer: issuerKey, XKey: curveKey, ServiceUser: "example-auth"},
 		PrivateProjects: private,
+		Layout:          step,
 	}
 	text, err := a.Render(header)
 	require.NoError(t, err)

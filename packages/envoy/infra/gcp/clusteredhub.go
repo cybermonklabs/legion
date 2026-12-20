@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // clusteredHubType is the component's token. pulumi-go-provider derives the same one from the
@@ -169,6 +170,15 @@ type ClusteredNatsHubArgs struct {
 	AuthCallout *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
 	// The deployment may make a Dispatch project private, as gcp:NatsHub's privateProjects.
 	PrivateProjects bool `pulumi:"privateProjects,optional"`
+	// The account layout step the hub's auth.conf declares, as natslayout.ParseStep reads it:
+	// unset or "", the single-account text, as before this input existed; first-hold or
+	// containment, that step's accounts block, its callout account and its server tag, which need
+	// authCallout. Any other value is refused. A change of step rolls the pods, since the step's
+	// tag sits in the callout lines the pod template's annotation hashes.
+	AccountLayout string `pulumi:"accountLayout,optional"`
+	// The machine ids of the edge listeners whose inbox prefixes the layout step's delivery exports
+	// name; refused without accountLayout.
+	AccountLayoutEdgeMachines []string `pulumi:"accountLayoutEdgeMachines,optional"`
 	// The credential the hub's servers present to one another on their routes, from a Kubernetes
 	// Secret the component names by reference and never reads, and how far the hub requires it
 	// (clusteredHubRoute). Unset, routes carry no credential and any server that reaches the route
@@ -429,6 +439,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
+	fields = append(fields, field{"accountLayout", args.AccountLayout})
+	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	for i, u := range args.Users {
 		for _, kind := range userKinds(u) {
 			if kind.id != nil {
@@ -581,6 +593,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
+		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
+	}
+	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

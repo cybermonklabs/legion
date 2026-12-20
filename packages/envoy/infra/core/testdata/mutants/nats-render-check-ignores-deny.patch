@@ -1,0 +1,14 @@
+# nats-render-check-ignores-deny: the render's check passes a listed pair whatever its client deny.
+# package: ./infra/core/
+# must fail: TestNoMessageReachesTwoServiceImports/deny-open
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -234,7 +234,7 @@
+ 		}
+ 	}
+ 	meet, _ := natsgrant.SubjectsMeet(d.First, d.Second)
+-	if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
++	if false && !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
+ 		return refuse("its client deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 	}
+ 	return nil
