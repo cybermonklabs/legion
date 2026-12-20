@@ -445,7 +445,7 @@ func rewriteTrouble(run askRewriteRun, rewritten reviewer.Rewritten, err error) 
 		slog.Warn("dispatch: rewrite an ask", "ask", run.askID, "error", err)
 		return "the rewrite could not be made", "failed"
 	case rewritten.NotApplied != nil && run.instructions != "":
-		return rewritten.NotApplied.Told(), "not_applied"
+		return "", ""
 	case rewritten.NotApplied != nil:
 		return rewritten.NotApplied.Reason, "not_applied"
 	}
