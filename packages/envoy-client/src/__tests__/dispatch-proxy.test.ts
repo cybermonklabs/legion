@@ -49,9 +49,9 @@ interface ProxyRun {
 
 /** Every run a row started, ended by the hook below whatever the row's outcome. */
 const running = new Set<ProxyRun>();
-// The call-through spy that records each queued response the proxy destroys (destroyedQueued),
-// made for each row and taken off once its proxy runs exited, so no other file's server meets it.
-let destroying: { mockRestore(): void } | undefined;
+// The call-through spies that record what the proxy does to each queued response (queued), made
+// for each row and taken off once its proxy runs exited, so no other file's server meets them.
+let spies: { mockRestore(): void }[] = [];
 
 // Registered before the directories' removal and the stand-ins' cleanup, so it runs first: each
 // run's command ends while the file it waits for can still be made, and the proxy exits before
@@ -69,7 +69,8 @@ afterEach(async () => {
     4_000,
     "every proxy run this row started exited"
   ).catch(() => undefined);
-  destroying?.mockRestore();
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
 });
 
 /** Each directory is `mkdtemp` under `os.tmpdir()`: a socket at `<it>/d.sock` is short of the
@@ -133,18 +134,25 @@ beforeEach(() => {
   stateDir = makeDirectory("state");
   toolRead.bytes = Buffer.alloc(0);
   toolRead.watchers.clear();
-  destroyedQueued.clear();
-  const destroy = ServerResponse.prototype.destroy;
-  destroying = spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
-    this: ServerResponse,
-    error?: Error
-  ) {
-    if (!this.socket) {
-      destroyedQueued.add(this.req?.url ?? "");
-      for (const watcher of [...toolRead.watchers]) watcher();
-    }
-    return destroy.call(this, error);
-  });
+  queued.headed.clear();
+  queued.destroyed.clear();
+  const { writeHead, destroy } = ServerResponse.prototype;
+  spies = [
+    spyOn(ServerResponse.prototype, "writeHead").mockImplementation(function (
+      this: ServerResponse,
+      ...args: unknown[]
+    ) {
+      noteQueued(this, queued.headed);
+      return Reflect.apply(writeHead, this, args);
+    }),
+    spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
+      this: ServerResponse,
+      error?: Error
+    ) {
+      noteQueued(this, queued.destroyed);
+      return destroy.call(this, error);
+    }),
+  ];
 });
 
 type Environment = Record<string, string | undefined>;
@@ -440,13 +448,22 @@ interface ToolSide {
 
 /** Everything the tools of the running row read from the proxy's socket ({@link untilClosed}), and
  *  the gates of the hand-written Dispatch ({@link Gate}) that watch it, each called once more bytes
- *  came, a Dispatch connection closed or the proxy destroyed a queued response. */
+ *  came, a Dispatch connection closed or the proxy acted on a queued response. */
 const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
 
-/** The request target of each response the proxy destroyed while it still waited behind an
- *  earlier answer on its connection for a socket: the act of the proxy's catch on a queued answer
- *  that broke off, which no byte on any connection shows. */
-const destroyedQueued = new Set<string>();
+/** What the proxy did to each response that still waited behind an earlier answer on its
+ *  connection for a socket, by request target: the heads it wrote once Dispatch answered, and the
+ *  responses it destroyed, its catch's act on a queued answer that broke off. No byte on any
+ *  connection shows either while the response waits. */
+const queued = { headed: new Set<string>(), destroyed: new Set<string>() };
+
+/** Adds the target of `response` to `into` while the response still waits for its socket, and
+ *  wakes the gates that watch it. */
+function noteQueued(response: ServerResponse, into: Set<string>): void {
+  if (response.socket) return;
+  into.add(response.req?.url ?? "");
+  for (const watcher of [...toolRead.watchers]) watcher();
+}
 
 /**
  * The bytes the proxy writes on one connection up to the connection's close, for `requests`
@@ -765,12 +782,13 @@ function onTheWire(
 /** A wait in a hand-written answer for a fact rather than for time: until the tools of the row
  *  have read `toolRead` from the proxy's socket ({@link untilClosed}), until Dispatch's request
  *  for the target `asked` has come and its answer's steps up to their first wait are written,
- *  until the proxy has destroyed its response to the target `destroyedQueued` while that response
- *  still waited for its socket ({@link destroyedQueued}), or until the proxy hangs up the
- *  connection it waits on. */
+ *  until the proxy has written the head of its response to the target `headedQueued`, or
+ *  destroyed its response to the target `destroyedQueued`, while that response still waited for
+ *  its socket ({@link queued}), or until the proxy hangs up the connection it waits on. */
 type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
+  | { readonly headedQueued: string }
   | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
 
@@ -805,7 +823,9 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "destroyedQueued" in gate && destroyedQueued.has(gate.destroyedQueued));
+            : "headedQueued" in gate
+              ? queued.headed.has(gate.headedQueued)
+              : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -1578,12 +1598,14 @@ const SLOW_STEPS: readonly Step[] = [
 ];
 
 /** An answer of 100000 bytes still on its way when the tool hangs up: 100 bytes, 100 more once the
- *  tool has read them, then nothing until the proxy hangs up Dispatch's connection. */
-function longSteps(fill: string): readonly Step[] {
+ *  tool has read them and `hold` holds, then nothing until the proxy hangs up Dispatch's
+ *  connection. */
+function longSteps(fill: string, hold?: Gate): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
     fill.repeat(100),
     { toolRead: fill.repeat(100) },
+    ...(hold === undefined ? [] : [hold]),
     fill.repeat(100),
     { hungUp: true },
   ];
@@ -1933,10 +1955,12 @@ function framingRows(): readonly FramingRow[] {
       cutShort: [FRAMED],
     },
     // The same for the queued response, which has no socket. The tool reads the first answer cut,
-    // then the close, and nothing of the queued one.
+    // then the close, and nothing of the queued one. The proxy counts a request once Dispatch has
+    // answered it, and the tool's hang-up stops the queued request's fetch, so the bytes that let
+    // the tool hang up wait until the proxy has written the queued answer's head.
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      dispatch: { [FRAMED]: longSteps("x"), [NEXT]: longSteps("y") },
+      dispatch: { [FRAMED]: longSteps("x", { headedQueued: NEXT }), [NEXT]: longSteps("y") },
       requests: [keptGet(FRAMED), keptGet(NEXT)],
       side: { pipelined: true, hangUpAfter: 150 },
       answers: [
