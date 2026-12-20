@@ -4,8 +4,9 @@
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
 # select: each route's population (a merge group or the train selects every required test, whatever
-# the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
-# .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
+# the change reaches; a change to a file a run of ci.yaml executes, to an option line of .bazelrc,
+# or to the program every test runs under (.bazelrc's --run_under), selects every test on
+# pull_request, and no other file widens what the graph reaches; every route leaves out
 # graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
@@ -651,6 +652,22 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertSelected(graph, ["//a:arm_test"], [], [])
             self.assertNotIn("every test is selected", graph.stderr, repr(text))
+
+    def test_a_change_to_the_program_every_test_runs_under_selects_every_test(self):
+        # .bazelrc runs every test under bazel/sh/test-path.sh (--run_under), and the query graph
+        # bazel-diff hashes holds no test's edge to it: a change to the program, or to the BUILD file
+        # that builds it, selects every test on a pull request.
+        for path in ("bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"):
+            graph = Graph()
+            (graph.root / "bazel" / "sh").mkdir(parents=True, exist_ok=True)
+            # A new file: change() commits with -a, which takes a tracked file alone.
+            (graph.root / path).touch()
+            git("add", path, cwd=graph.root)
+            graph.change(path)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertIn("tests(//...)", graph.queries()[0], path)
+            self.assertIn("the program every test runs under", graph.stderr, path)
+            self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()
