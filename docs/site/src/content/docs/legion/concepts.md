@@ -640,7 +640,8 @@ workflow then refuses the completion, the refusal names that record and says tha
 did not take it. The same completion sent again after a lost reply writes no second record and
 moves nothing a second time; sent again with another report, it is refused
 (`HANDOFF_RETRY_CHANGED`) where the workflow took it, and answered `HANDOFF_ALREADY_RECORDED`
-where the workflow refused it. When Dispatch does not take the record, the completion is refused
+where the workflow refused it and recorded that refusal; after a refusal it does not record, the
+completion is judged again. When Dispatch does not take the record, the completion is refused
 (`DISPATCH_WRITE_FAILED`), and the worker sends it again as it was. No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
