@@ -220,6 +220,25 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
   }
 });
 
+test("a waiting ask draws its issue and priority in one card head on both pages", () => {
+  const ask = { ...(asksOpenBody[0] as unknown as IssueAskRow), issue_key: ISSUE.key };
+  const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
+  for (const page of ["today", "new"] as const) {
+    const view = drawList([item], page);
+    try {
+      const row = screen.getByTestId(`dashboard-item-question-${ask.id}`);
+      const heads = row.querySelectorAll("[data-ask-card-head]");
+      expect(heads).toHaveLength(1);
+      expect(heads[0]?.textContent).toContain("ACME-1");
+      expect(heads[0]?.textContent).toContain("Dashboard on today's issue page");
+      expect(heads[0]?.querySelector("[data-ask-head-priority]")).not.toBeNull();
+      expect(row.querySelector("[data-ask-answer]")).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 // Another session withdraws the question the reader is answering on today's Dashboard: its item
 // leaves the list, and its answer form with it. The form's nearest focusable ancestor is the
 // shell's main content (`<main tabIndex={-1}>`, as `app.tsx` draws it), which holds more than the

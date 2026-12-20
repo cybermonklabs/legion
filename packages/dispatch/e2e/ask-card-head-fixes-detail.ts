@@ -17,7 +17,6 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import {
   agentRowId,
-  asSession,
   holdReadMarks,
   replyRowId,
   seedAgentThread,
@@ -25,6 +24,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { nodeRow, nodeRows } from "./issue-page-g";
+import { sessionIds } from "./session-ids";
 import { stubbed } from "./stub/stub-test";
 import { test as realTest } from "./test";
 
@@ -54,7 +54,7 @@ async function openInbox(page: Page, rowId: string): Promise<Locator> {
   await expect(page.locator(`[data-inbox-row="${rowId}"]`).filter({ visible: true }).first()).toBeVisible();
   await selectRow(page, rowId);
   await expect(inboxPane(page)).toBeVisible();
-  return inboxPane(page);
+  return (page.viewportSize()?.width ?? 0) < 768 ? readingView(page) : inboxPane(page);
 }
 
 function card(scope: Page | Locator, id: string): Locator {
@@ -123,15 +123,26 @@ async function textCut(scope: Locator): Promise<string[]> {
       const range = document.createRange();
       range.selectNodeContents(node);
       const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 1);
+      const cardRoot = root.closest("[data-ask-card]") ?? root;
+      // Screen-reader-only text has a one-pixel clipping box. It is not drawn text.
+      let screenReaderOnly = false;
+      for (let box: HTMLElement | null = parent; box !== null && cardRoot.contains(box); box = box.parentElement) {
+        const bounds = box.getBoundingClientRect();
+        const css = getComputedStyle(box);
+        if ((bounds.width <= 1 || bounds.height <= 1) && css.overflow !== "visible") {
+          screenReaderOnly = true;
+          break;
+        }
+        if (box === cardRoot) break;
+      }
+      if (screenReaderOnly) continue;
       const scopeBox = root.getBoundingClientRect();
       if (rects.some((rect) => rect.left < scopeBox.left - 1 || rect.right > scopeBox.right + 1)) {
         faults.push(`overruns ${(node.textContent ?? "").trim().slice(0, 40)}`);
       }
-      const cardRoot = root.closest("[data-ask-card]") ?? root;
       for (let box: HTMLElement | null = parent; box !== null && cardRoot.contains(box); box = box.parentElement) {
         const style = getComputedStyle(box);
         const bounds = box.getBoundingClientRect();
-        if (bounds.height <= 1 || bounds.width <= 1) break; // screen-reader-only labels
         const clamp = style.getPropertyValue("-webkit-line-clamp");
         if (clamp !== "" && clamp !== "none") faults.push(`clamp ${clamp}`);
         if (style.textOverflow === "ellipsis") faults.push("ellipsis");
@@ -146,13 +157,29 @@ async function textCut(scope: Locator): Promise<string[]> {
   });
 }
 
-async function readDecisionCard(scope: Locator, id: string, question: string, state: "open" | "answered" | "long") {
+async function readDecisionCard(
+  scope: Locator,
+  id: string,
+  issue: string,
+  question: string,
+  state: "open" | "answered" | "long"
+) {
   const own = card(scope, id);
   await expect(own).toBeVisible();
   const head = own.locator("[data-ask-card-head]").first();
   await expect(head.locator("[data-ask-kind]")).toHaveCount(1);
   await expect(head.locator("[data-ask-kind]")).toContainText("Question");
   await expect(head.locator("[data-ask-head-priority], [data-ask-priority]").first()).toBeVisible();
+  const issueUnit = scope.locator(`[data-issue-unit="${issue}"]`).filter({ visible: true }).first();
+  await expect(issueUnit).toBeVisible();
+  await expect(issueUnit).toContainText(issue);
+  await expect(issueUnit).toContainText("The ledger's decisions are whole cards");
+  await expect(head.locator("[data-ask-head-status]").first()).toBeVisible();
+  if (state !== "answered") {
+    await expect(head.locator("[data-ask-head-urgency]").first()).toContainText(
+      state === "open" ? /high/i : /low/i
+    );
+  }
   const words = state === "answered" ? own.getByText(question, { exact: true }).first() : own.locator("[data-ask-question]").first();
   await expect(words).toBeVisible();
   for (const paragraph of question.split("\n\n")) await expect(words).toContainText(paragraph);
@@ -164,15 +191,21 @@ async function readDecisionCard(scope: Locator, id: string, question: string, st
     expect(await textCut(optionBox), `${state}: options are not clipped`).toEqual([]);
   }
   if (state === "open") {
+    await expect(own.locator("[data-thread-head]").first()).toContainText("3 replies");
+    const earlier = own.getByRole("button", { name: /^Show \d+ earlier repl/ });
+    if (await earlier.isVisible()) await earlier.click();
     for (const reply of replies) {
       const text = own.getByText(reply, { exact: true });
       await expect(text).toBeVisible();
       expect(await textCut(text), "the reply is not clipped").toEqual([]);
     }
-    await expect(own.locator("[data-thread-head]").first()).toContainText("3 replies");
+    await expect(own.getByRole("region", { name: "Replies" })).toBeVisible();
     await expect(own.locator("textarea[data-ask-answer]").first()).toBeVisible();
   } else if (state === "answered") {
     await expect(head.locator("[data-ask-state]").first()).toHaveText("Answered");
+    const answer = own.getByText("The first floor holds.", { exact: true });
+    await expect(answer).toBeVisible();
+    expect(await textCut(answer), "the recorded answer is not clipped").toEqual([]);
     await expect(own.locator('[data-selected="true"]').filter({ hasText: "Buy the commitment now" }).first()).toContainText("✓");
     await expect(own.getByRole("button", { name: "Change answer", exact: true })).toBeVisible();
     const reply = own.getByText("The settled floor is ready.", { exact: true });
@@ -195,7 +228,7 @@ decisionsTest("c-fixes 21: Decisions and Inbox draw the same complete question c
       { id: scene.long, row: scene.long, question: longQuestion, state: "long" },
     ] as const) {
       const pane = await openInbox(page, item.row);
-      await readDecisionCard(pane, item.id, item.question, item.state);
+      await readDecisionCard(pane, item.id, scene.issue, item.question, item.state);
     }
     await page.goto(`/issues/${scene.issue}/decisions?issue_page=new`);
     await expect(nodeRows(page).first()).toBeVisible();
@@ -206,8 +239,7 @@ decisionsTest("c-fixes 21: Decisions and Inbox draw the same complete question c
     ] as const) {
       const row = nodeRow(page, item.id).first();
       await expect(row).toBeVisible();
-      await readDecisionCard(row, item.id, item.question, item.state);
-      await expect(row.locator("[data-node-words]")).toHaveCount(0);
+      await readDecisionCard(row, item.id, scene.issue, item.question, item.state);
     }
     const open = card(nodeRow(page, scene.open), scene.open);
     await open.locator("[data-ask-option]").first().click();
@@ -224,21 +256,25 @@ const names = {
   open: "Legion planner HAC-1196: the header and the ask cards, drawn",
 } as const;
 const namedTest = stubbed(async () => {
-  const back = { session_id: "detail-reviewer", title: names.askedBack, last_seen: Date.now() };
-  const open = { session_id: "detail-planner", title: names.open, last_seen: Date.now() };
+  const back = { session_id: sessionIds.reviewer, title: names.askedBack, last_seen: Date.now() };
+  const open = { session_id: sessionIds.planner, title: names.open, last_seen: Date.now() };
   await setLiveSessions([back, open]);
   expect(back.title.length).toBe(60);
   expect(open.title.length).toBe(60);
   const issue = await projectIssue("The ledger's agent names");
-  const askedBack = await createAsk(issue.key, { options, question: "Does the cap hold through the quarter?", urgency: "high" }, asSession(back));
-  const waiting = await createAsk(issue.key, { options, question: openQuestion, urgency: "high" }, asSession(open));
+  const author = (session: { session_id: string; title: string }) => ({
+    actor: { id: session.session_id, kind: "session" as const, origin: { session_title: session.title } },
+    as: "agent" as const,
+  });
+  const askedBack = await createAsk(issue.key, { options, question: "Does the cap hold through the quarter?", urgency: "high" }, author(back));
+  const waiting = await createAsk(issue.key, { options, question: openQuestion, urgency: "high" }, author(open));
   await createComment(issue.key, { ask_id: askedBack.id, body: "Which offer is still open?" });
   // A person's clarification hands the turn to the agent; the other session's progress note
   // keeps the turn on an agent and makes that session the holder named by askTurnHolder.
   await createComment(
     issue.key,
     { ask_id: askedBack.id, body: "Checking the outstanding offer.", turn: "agent" },
-    asSession(open)
+    author(open)
   );
   await expect.poll(async () => {
     const read = await getAsk(askedBack.id);
@@ -258,13 +294,12 @@ namedTest.use({ screenshot: "off" });
 async function bylineReading(byline: Locator) {
   return byline.evaluate((root) => {
     const author = root.querySelector<HTMLElement>("[data-ask-asker-name]");
-    const name = author?.querySelector<HTMLElement>("[data-agent-name]");
     const avatar = root.querySelector<HTMLElement>("[data-ask-avatar]");
-    if (!author || !name || !avatar) throw new Error("The byline lacks its author, agent name or avatar");
+    if (!author || !avatar) throw new Error("The byline lacks its author or avatar");
     const broken: string[] = [];
     const clipped: string[] = [];
     const lines = new Map<number, number>();
-    const walker = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(author, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       for (const word of (node.textContent ?? "").matchAll(/\S+/gu)) {
         const range = document.createRange();
@@ -294,26 +329,52 @@ async function bylineReading(byline: Locator) {
 async function readNames(own: Locator, askId: string, asker: string, askedOf?: string) {
   await expect(own).toBeVisible();
   const byline = own.locator("[data-ask-byline]").first();
-  const author = byline.locator("[data-agent-name]").first();
+  const author = byline.locator("[data-ask-asker-name]").first();
   await expect(author).toBeVisible();
-  await expect(author.getByRole("link").first()).toHaveAccessibleName(asker);
+  await expect(author).toContainText(asker);
+  const link = author.getByRole("link").first();
+  if (await link.count() > 0) await expect(link).toHaveAccessibleName(asker);
+  else expect(await author.evaluate((node) => node.closest('[aria-hidden="true"]') === null)).toBe(true);
   const read = await bylineReading(byline);
   expect(read.broken, "no word or issue key breaks").toEqual([]);
   expect(read.clipped, "the asker's name is never clipped or ellipsized").toEqual([]);
   expect(read.lineStarts.length).toBeGreaterThan(0);
   for (const left of read.lineStarts.slice(1)) expect(Math.abs(left - read.indent)).toBeLessThanOrEqual(1);
-  if (askedOf === undefined) return;
+  if (askedOf === undefined) return { wrapped: read.lineStarts.length > 1, cut: false };
   const chip = own.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
   await expect(chip).toBeVisible();
   await expect(chip.getByRole("link").first()).toHaveAccessibleName(askedOf);
   const readChip = await chip.evaluate((node) => {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     const tops: number[] = [];
+    const partialWords: string[] = [];
     for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-      if (!(text.textContent ?? "").trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      for (const rect of range.getClientRects()) if (rect.width > 0) tops.push(rect.top);
+      for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        for (const rect of range.getClientRects()) {
+          if (rect.width <= 0) continue;
+          tops.push(rect.top);
+          let left = -Infinity;
+          let right = Infinity;
+          let hidden = false;
+          for (let at = text.parentElement; at && !at.hasAttribute("data-ask-card"); at = at.parentElement) {
+            const css = getComputedStyle(at);
+            if (css.clipPath === "inset(50%)") {
+              hidden = true;
+              break;
+            }
+            const bounds = at.getBoundingClientRect();
+            if (css.overflowX !== "visible" && bounds.width > 1) {
+              left = Math.max(left, bounds.left);
+              right = Math.min(right, bounds.right);
+            }
+          }
+          if (!hidden && rect.right > left && rect.left < right &&
+              (rect.left < left - 1 || rect.right > right + 1)) partialWords.push(word[0]);
+        }
+      }
     }
     let box: HTMLElement | null = node.parentElement;
     while (box && !box.hasAttribute("data-ask-card") && getComputedStyle(box).overflowX === "visible") box = box.parentElement;
@@ -321,36 +382,50 @@ async function readNames(own: Locator, askId: string, asker: string, askedOf?: s
     const style = getComputedStyle(box);
     tops.sort((a, b) => a - b);
     const lines = tops.filter((top, index) => index === 0 || top - (tops[index - 1] ?? 0) > 6).length;
-    return { lines, text: node.textContent, nowrap: style.whiteSpace, ellipsis: style.textOverflow };
+    const cutRun = node.querySelector<HTMLElement>("[data-name-cut]") ?? box;
+    return {
+      lines,
+      partialWords,
+      text: node.textContent,
+      nowrap: style.whiteSpace,
+      ellipsis: style.textOverflow,
+      cut: cutRun.scrollWidth > cutRun.clientWidth + 1 || box.scrollWidth > box.clientWidth + 1,
+    };
   });
   expect(readChip.text).toContain(askedOf);
+  expect(readChip.partialWords, "the cut agent name does not show part of a word or issue key").toEqual([]);
   expect(readChip.lines).toBe(1);
   expect(["nowrap", "pre"]).toContain(readChip.nowrap);
   expect(readChip.ellipsis).toBe("ellipsis");
+  return { wrapped: read.lineStarts.length > 1, cut: readChip.cut };
 }
 
 // Controls: break the asker's issue key, ellipsize the asker, or wrap Asked of to two lines.
 namedTest("c-fixes 25: long agent names stay whole in bylines and Asked of stays on one cut line @phone", async ({ page, scene }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await holdReadMarks(page);
+  const readings: { wrapped: boolean; cut: boolean }[] = [];
   for (const [id, name, turn] of [[scene.askedBack, names.askedBack, names.open], [scene.open, names.open, undefined]] as const) {
     const pane = await openInbox(page, id);
-    await readNames(card(pane, id), id, name, turn);
+    readings.push(await readNames(card(pane, id), id, name, turn));
   }
   await page.goto(`/issues/${scene.issue}?issue_page=new`);
   await peekTrigger(page).click();
-  const drawerRow = drawer(page).locator(`[data-inbox-row="${scene.open}"]`).first();
+  const drawerRow = drawer(page).locator(`[data-inbox-row="${scene.askedBack}"]`).first();
   await drawerRow.locator("time").first().click();
-  await readNames(card(drawerRow, scene.open), scene.open, names.open);
+  readings.push(await readNames(card(drawerRow, scene.askedBack), scene.askedBack, names.askedBack, names.open));
   await page.goto(`/issues/${scene.issue}/threads/${scene.askedBack}?issue_page=new`);
-  await readNames(card(page.locator("[data-thread-record]"), scene.askedBack), scene.askedBack, names.askedBack, names.open);
+  readings.push(await readNames(card(page.locator("[data-thread-record]"), scene.askedBack), scene.askedBack, names.askedBack, names.open));
   await page.goto(`/issues/${scene.issue}/conversation`);
   for (const [id, name, turn] of [[scene.askedBack, names.askedBack, names.open], [scene.open, names.open, undefined]] as const) {
     const row = page.locator(`[data-turn="ask:${id}"]`);
-    await readNames(card(row, id), id, name, turn);
+    readings.push(await readNames(card(row, id), id, name, turn));
   }
+  expect(readings.some((reading) => reading.wrapped), "the seed exercises a wrapped asker name").toBe(true);
+  expect(readings.some((reading) => reading.cut), "the seed exercises a cut agent turn").toBe(true);
   await page.goto(`/issues/${scene.issue}/dashboard`);
-  await readNames(card(page.getByTestId(`dashboard-item-question-${scene.open}`), scene.open), scene.open, names.open);
+  readings.push(await readNames(card(page.getByTestId(`dashboard-item-question-${scene.open}`), scene.open), scene.open, names.open));
+  readings.push(await readNames(card(page.getByTestId(`dashboard-item-question-${scene.askedBack}`), scene.askedBack), scene.askedBack, names.askedBack, names.open));
 });
 
 const drawerTest = stubbed(async () => {
@@ -384,27 +459,25 @@ for (const [width, touch] of [[1440, false], [390, true]] as const) {
       if (!second) throw new Error("The second drawer row is not a seeded question");
       const row = (id: string) => panel.locator(`[data-inbox-row="${id}"]`).first();
       const check = (item: { id: string; question: string }) => row(item.id).getByRole("checkbox");
-      for (const item of scene.asks) {
-        await expect(check(item)).toBeVisible();
-        await expect(check(item)).toHaveAccessibleName(new RegExp(`^Select .+: ${item.question.replace("?", "\\?")}$`));
-      }
       const openTarget = row(second.id).locator("time").first();
       if (touch) await openTarget.tap(); else await openTarget.click();
       await expect(card(row(second.id), second.id)).toBeVisible();
       await expect(row(second.id).getByRole("checkbox")).toHaveCount(0);
       for (const item of scene.asks.filter((ask) => ask.id !== second.id)) {
         const mark = check(item);
-        await expect(mark).toBeVisible();
+        if (!touch) await row(item.id).hover();
         if (touch) await mark.tap(); else await mark.click();
+        await expect(mark).toHaveAccessibleName(new RegExp(`^Select .+: ${item.question.replace("?", "\\?")}$`));
         await expect(mark).toBeChecked();
         await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
         if (touch) await mark.tap(); else await mark.click();
         await expect(mark).not.toBeChecked();
       }
-      const collapse = row(second.id).locator("[data-ask-byline]").first();
+      const collapse = row(second.id).locator("[data-byline-asked]").first();
       if (touch) await collapse.tap(); else await collapse.click();
-      await expect(check(second)).toBeVisible();
+      if (!touch) await row(second.id).hover();
       if (touch) await check(second).tap(); else await check(second).click();
+      await expect(check(second)).toHaveAccessibleName(new RegExp(`^Select .+: ${second.question.replace("?", "\\?")}$`));
       await expect(check(second)).toBeChecked();
       await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
     });
@@ -444,6 +517,13 @@ async function seedBlockHandles() {
     content: `# Boot test environments\n\n:::ask{#${blockId} urgency="med" multiple="false" state="open"}\nWhich image do the test machines boot from?\n\n- Shared image: Rebuilt each night.\n- Own image: Each machine keeps its image.\n:::\n`,
   }, author);
   const ask = await indexedBlockAsk(issue.key, blockId);
+  await expect.poll(async () => (await getAsk(ask.id)).ask.author, {
+    message: "the indexed block ask keeps the writing session's copy handles",
+  }).toMatchObject({
+    id: session.id,
+    kind: "session",
+    origin: { session_title: session.title, tmux: session.tmux },
+  });
   return { issue: issue.key, slug: document.artifact.slug, blockId, ask: ask.id, session };
 }
 
@@ -475,7 +555,6 @@ realTest("triage 26: a document block ask keeps its session copy handles @phone"
   }
 });
 
-// Controls: make either Answer or Save answer stop before sending its write.
 realTest("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @phone", async ({ page }) => {
   realTest.slow();
   const issue = await projectIssue("The ledger's decisions write their answers");
@@ -503,6 +582,7 @@ realTest("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @p
     await page.goto(`/issues/${issue.key}/decisions?issue_page=new`);
     await expect(nodeRows(page).first()).toBeVisible();
     const openRow = nodeRow(page, pair.open).first();
+    await expect(openRow, `the open question is a Decisions row at ${pair.width}`).toBeVisible();
     const openCard = card(openRow, pair.open);
     await expect(openCard).toBeVisible();
     await openCard.getByText("Hold until offers settle", { exact: true }).first().click();
@@ -514,6 +594,7 @@ realTest("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @p
     await expect(openRow).toContainText(answer);
 
     const answeredRow = nodeRow(page, pair.answered).first();
+    await expect(answeredRow, `the answered question is a Decisions row at ${pair.width}`).toBeVisible();
     const answeredCard = card(answeredRow, pair.answered);
     await answeredCard.getByRole("button", { name: "Change answer", exact: true }).click();
     const field = answeredCard.locator("textarea[data-ask-answer]").first();

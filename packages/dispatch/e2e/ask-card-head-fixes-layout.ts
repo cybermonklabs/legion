@@ -23,6 +23,10 @@ const writer = {
   actor: { id: "e2e-card-head-layout", kind: "session" as const },
   as: "agent" as const,
 };
+const baselineWriter = {
+  actor: { id: "e2e-card-head-baseline", kind: "session" as const },
+  as: "agent" as const,
+};
 const loader = { actor: { id: "e2e-card-head-load", kind: "session" as const }, as: "agent" as const };
 const SHORT_TITLE = "Ledger cap";
 // Exactly 160 characters, all whole words.
@@ -52,15 +56,16 @@ export interface LayoutScene {
 }
 
 async function seedLayout(): Promise<LayoutScene> {
-  await createProject({ default_assignee: "alice", key: "LAYOUT", name: "Card layout" });
-  // Match the seed used for the merge-base height measurement, including its lack of replies.
-  const baselineIssue = await createIssue({ project: "LAYOUT", title: "Head measurement issue" });
+  // Use the same project, writer and issue as the merge-base measurement.
+  await createProject({ key: "HEAD", name: "Head measurement" });
+  const baselineIssue = await createIssue({ project: "HEAD", title: "Head measurement issue" });
   await patchIssue(baselineIssue.key, { priority: 1 });
   const baselineAsk = await createAsk(baselineIssue.key, {
     options: [{ label: "Yes" }, { label: "No" }],
     question: "Should this run?",
     urgency: "high",
-  }, writer);
+  }, baselineWriter);
+  await createProject({ default_assignee: "alice", key: "LAYOUT", name: "Card layout" });
   const issue = await createIssue({
     force: true,
     assignee: "alice",
@@ -100,7 +105,13 @@ async function seedLayout(): Promise<LayoutScene> {
   await createComment(issue.key, { body: "The load's reply.", reply_to: thread.id });
   expect(block.block_id).toBe(BLOCK);
   expect(block.block_artifact?.id).toBe(document.artifact.id);
-  expect((await getAsk(loaded.id)).ask.block_id ?? null).toBeNull();
+  const loadedAsk = (await getAsk(loaded.id)).ask;
+  expect(loadedAsk.block_id ?? null, "the load-shaped question has no block").toBeNull();
+  expect(loadedAsk.block_artifact ?? null, "the load-shaped question has no block document").toBeNull();
+  expect(loadedAsk.asked_of ?? null, "the load-shaped question names no asked-of person").toBeNull();
+  for (const id of [question.id, block.id, loaded.id]) {
+    expect((await getAsk(id)).ask.waiting_on, `${id} waits on the reader`).toBe("human");
+  }
 
   const review = await createIssue({
     assignee: "alice", force: true, project: "LAYOUT", spec: "# Review\n\nApprove this plan.\n",
@@ -180,7 +191,9 @@ async function openSurface(page: Page, seed: Seed, surface: Surface, width: numb
   // setSheet's project argument names the phone layout, not a stub project.
   if (surface === "margin" && width < 768) await setSheet(page, "iphone", true);
   if (surface === "block") {
-    const block = page.locator(`[data-dispatch-ask-block="${BLOCK}"]`).first();
+    const block = page.locator('[data-proof-block-type="ask"]').filter({
+      has: page.locator(`[data-ask-card="${seed.askId}"]`),
+    }).first();
     await expect(block.locator(`[data-ask-card="${seed.askId}"]`), `${surface} at ${width}: hosted card`).toBeVisible();
     return block;
   }
@@ -192,10 +205,6 @@ async function openSurface(page: Page, seed: Seed, surface: Surface, width: numb
 
 function head(card_: Locator): Locator {
   return card_.locator("[data-ask-card-head]").first();
-}
-
-function firstLine(card_: Locator): Locator {
-  return card_.locator("[data-ask-body] time").first().locator("xpath=ancestor::*[self::p or self::div][1]");
 }
 
 function issuePlace(page: Page, card_: Locator, width: number, surface: Surface): Locator {
@@ -211,7 +220,7 @@ function isBefore(a: Box, b: Box): boolean {
 async function controlLine(card_: Locator, named: string): Promise<number> {
   const parts = [
     "[data-ask-head-priority]", "[data-ask-head-urgency]", "[data-ask-head-status]",
-    "span:has(> [data-inbox-snooze])", "[data-ask-more]",
+    "[data-inbox-snooze]", "[data-ask-more]",
   ];
   const boxes = await Promise.all(parts.map((part) => box(head(card_).locator(part).first(), `${named}: ${part}`)));
   return Math.max(...boxes.map((part) => part.y + part.height)) - Math.min(...boxes.map((part) => part.y));
@@ -245,6 +254,72 @@ async function priorityAndUrgency(page: Page, scene: LayoutScene, surfaces: read
   }
 }
 
+async function contentEdges(current: Locator) {
+  return current.evaluate((frame) => {
+    const body = frame.querySelector("[data-ask-body]");
+    const question = frame.querySelector("[data-ask-question]");
+    if (!body || !question) throw new Error("card has no question body");
+    const style = getComputedStyle(frame);
+    const edge = frame.getBoundingClientRect().left + frame.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
+    const bullet = frame.querySelector("[data-ask-bullet]")?.getBoundingClientRect();
+    const walker = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const words: number[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      const parent = node.parentElement;
+      if (!parent || getComputedStyle(parent).visibility !== "visible") continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) if (rect.width > 1 && rect.height > 1) words.push(rect.left);
+    }
+    if (!words.length) throw new Error("the question draws no words");
+    return { edge, frame: frame.getBoundingClientRect().left, question: Math.min(...words),
+      bullet: bullet ? { left: bullet.left, right: bullet.right } : null };
+  });
+}
+
+async function readKindOnce(page: Page, scene: LayoutScene, surface: Surface, seed: Seed, word: string, width: number): Promise<void> {
+  const named = `row 13 ${word} on ${surface} at ${width}px`;
+  const current = await openSurface(page, seed, surface, width, scene.documentSlug);
+  const h = head(current);
+  const kind = h.locator("[data-ask-kind]");
+  await expect(kind, `${named}: one kind mark`).toHaveCount(1);
+  await expect(kind, `${named}: kind mark visible`).toBeVisible();
+  await expect(kind, `${named}: the ask's own kind`).toContainText(word);
+  const line = current.locator(surface === "block" ? "[data-dispatch-ask-asked]" : "[data-ask-card-asked]").first();
+  const firstRow = current.locator(surface === "block" ? "[data-dispatch-ask-header]" : "[data-ask-card-end]").first();
+  await expect(firstRow, `${named}: the first line`).toBeVisible();
+  await expect(line.locator("time"), `${named}: time`).toBeVisible();
+  const headText = await h.innerText();
+  const lineText = await firstRow.innerText();
+  const overlaps = await firstRow.evaluate((element) =>
+    element.matches("[data-ask-card-head]") ||
+    element.closest("[data-ask-card-head]") !== null ||
+    element.querySelector("[data-ask-card-head]") !== null
+  );
+  const allText = overlaps ? (surface === "block" ? lineText : headText) : `${headText} ${lineText}`;
+  const kindPattern = word === "Approval request" ? /\bApproval request(?:ed)?\b/gi : new RegExp(`\\b${word}\\b`, "gi");
+  expect((allText.match(kindPattern) ?? []).length, `${named}: kind word occurs once`).toBe(1);
+  if (!overlaps) {
+    expect(lineText.toLowerCase(), `${named}: kind not repeated in the byline`).not.toContain(word.toLowerCase());
+  }
+  await expect(line.locator(surface === "block" ? "[data-agent-name]" : "[data-ask-asker-name]").first(), `${named}: the asker`).toBeVisible();
+  if (word === "Approval request") {
+    expect(allText.toLowerCase(), `${named}: no extra question label`).not.toContain("question");
+  }
+  const first = await box(line, `${named}: byline`);
+  const question = await box(current.locator(surface === "block" ? "[data-proof-block-content]" : "[data-ask-question]").first(), `${named}: question`);
+  const mark = await box(kind, `${named}: kind`);
+  const hbox = await box(h, `${named}: head`);
+  const rightPadding = await h.evaluate((element) => Number.parseFloat(getComputedStyle(element).paddingRight) || 0);
+  expect(Math.abs(mark.x + mark.width - (hbox.x + hbox.width - rightPadding)), `${named}: top-right mark`).toBeLessThanOrEqual(1);
+  expect(mark.y, `${named}: mark starts inside the head`).toBeGreaterThanOrEqual(hbox.y - 1);
+  expect(mark.y + mark.height, `${named}: mark is on the top line`).toBeLessThanOrEqual(hbox.y + 44 + 1);
+  expect(first.y + first.height, `${named}: byline above question`).toBeLessThanOrEqual(question.y + 1);
+  if (surface !== "block") {
+    expect(Math.abs(first.x - (await contentEdges(current)).question), `${named}: byline and question start together`).toBeLessThanOrEqual(1);
+  }
+}
 export function registerCardHeadLayoutStub(): void {
 test.use({ screenshot: "off" });
 test.describe("card head layout", () => {
@@ -264,6 +339,7 @@ test("row 1: the card's head is lower than on main @phone", async ({ page, scene
     expect(space, `${named}: at least one control height`).toBeGreaterThanOrEqual(width < 768 ? 36 : 28);
     const inboxSpace = await cardHeadSpace(inboxCard, named);
     const inboxLine = await controlLine(inboxCard, named);
+    const inboxKind = await box(head(inboxCard).locator("[data-ask-kind]").first(), `${named}: Inbox kind`);
     const controls = await box(head(inboxCard).locator("[data-ask-head-priority]").first(), `${named}: priority`);
     const issue = await box(issuePlace(page, inboxCard, width, "inbox"), `${named}: issue`);
     // The phone issue is in the strip, outside the card; a shared wide line costs no extra line.
@@ -273,9 +349,12 @@ test("row 1: the card's head is lower than on main @phone", async ({ page, scene
     const record = page.locator(`[data-thread-record="${scene.baseline.askId}"]`).first();
     const threadBody = await box(threadCard.locator("[data-ask-body]").first(), `${named}: Threads body`);
     const recordBox = await box(record, `${named}: Threads record`);
-    const threadSpace = threadBody.y - recordBox.y;
-    if (width !== 390) expect(threadSpace, `${named}: Threads below Inbox base`).toBeLessThan(MAIN_HEAD[width]);
+    const threadRecordSpace = threadBody.y - recordBox.y;
+    if (width !== 390) expect(threadRecordSpace, `${named}: Threads below Inbox base`).toBeLessThan(MAIN_HEAD[width]);
     expect(Math.abs((await controlLine(threadCard, named)) - inboxLine), `${named}: matching controls line`).toBeLessThanOrEqual(1);
+    const threadKind = await box(head(threadCard).locator("[data-ask-kind]").first(), `${named}: Threads kind`);
+    expect(Math.abs(threadKind.height - inboxKind.height), `${named}: matching kind height`).toBeLessThanOrEqual(1);
+    const threadSpace = await cardHeadSpace(threadCard, named);
     expect(Math.abs(threadSpace - (inboxSpace - issueLine)), `${named}: Threads head equals Inbox head less issue line`).toBeLessThanOrEqual(1);
     await expect(head(threadCard).locator("[data-ask-head-issue]"), `${named}: Threads does not repeat the issue`).toHaveCount(0);
   }
@@ -332,63 +411,12 @@ test("row 11: every open question in the Inbox draws the new card @phone", async
 test("row 13: the card draws its kind once @phone", async ({ page, scene }) => {
   test.setTimeout(240_000);
   const kinds = [[scene.question, "Question"], [scene.approval, "Approval request"], [scene.block, "Decision"]] as const;
-  const surfaces: Surface[] = ["inbox", "drawer", "threads", "conversation", "dashboard"];
+  const surfaces: Surface[] = ["inbox", "drawer", "threads", "conversation", "dashboard", "decisions"];
   for (const width of WIDTHS) for (const surface of surfaces) for (const [seed, word] of kinds) {
-    const named = `row 13 ${word} on ${surface} at ${width}px`;
-    const current = await openSurface(page, seed, surface, width, scene.documentSlug);
-    const h = head(current);
-    const kind = h.locator("[data-ask-kind]");
-    await expect(kind, `${named}: one kind mark`).toHaveCount(1);
-    await expect(kind, `${named}: kind mark visible`).toBeVisible();
-    await expect(kind, `${named}: the ask's own kind`).toContainText(word);
-    const headText = await h.innerText();
-    const line = firstLine(current);
-    await expect(line.locator("time"), `${named}: time`).toBeVisible();
-    const lineText = await line.innerText();
-    const kindPattern = word === "Approval request" ? /\bApproval request(?:ed)?\b/gi : new RegExp(`\\b${word}\\b`, "gi");
-    expect((`${headText} ${lineText}`.match(kindPattern) ?? []).length, `${named}: kind word occurs once`).toBe(1);
-    expect(lineText.toLowerCase(), `${named}: kind not repeated in the byline`).not.toContain(word.toLowerCase());
-    await expect(line.locator("[data-ask-asker-name]").first(), `${named}: the asker`).toBeVisible();
-    if (word === "Approval request") {
-      expect(`${headText} ${lineText}`.toLowerCase(), `${named}: no extra question label`).not.toContain("question");
-    }
-    const first = await box(line, `${named}: byline`);
-    const question = await box(current.locator("[data-ask-question]").first(), `${named}: question`);
-    const mark = await box(kind, `${named}: kind`);
-    const hbox = await box(h, `${named}: head`);
-    const rightPadding = await h.evaluate((element) => Number.parseFloat(getComputedStyle(element).paddingRight) || 0);
-    expect(Math.abs(mark.x + mark.width - (hbox.x + hbox.width - rightPadding)), `${named}: top-right mark`).toBeLessThanOrEqual(1);
-    expect(mark.y, `${named}: mark starts inside the head`).toBeGreaterThanOrEqual(hbox.y - 1);
-    expect(mark.y + mark.height, `${named}: mark is on the top line`).toBeLessThanOrEqual(hbox.y + 44 + 1);
-    expect(first.y + first.height, `${named}: byline above question`).toBeLessThanOrEqual(question.y + 1);
-    expect(Math.abs(first.x - (await contentEdges(current)).question), `${named}: byline and question start together`).toBeLessThanOrEqual(1);
+    await readKindOnce(page, scene, surface, seed, word, width);
   }
 });
 
-async function contentEdges(current: Locator) {
-  return current.evaluate((frame) => {
-    const body = frame.querySelector("[data-ask-body]");
-    const question = frame.querySelector("[data-ask-question]");
-    const padded = body?.parentElement;
-    if (!body || !question || !padded) throw new Error("card has no padded question body");
-    const style = getComputedStyle(padded);
-    const edge = padded.getBoundingClientRect().left + padded.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
-    const bullet = frame.querySelector("[data-ask-bullet]")?.getBoundingClientRect();
-    const walker = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    const words: number[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent?.trim()) continue;
-      const parent = node.parentElement;
-      if (!parent || getComputedStyle(parent).visibility !== "visible") continue;
-      range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) if (rect.width > 1 && rect.height > 1) words.push(rect.left);
-    }
-    if (!words.length) throw new Error("the question draws no words");
-    return { edge, frame: frame.getBoundingClientRect().left, question: Math.min(...words),
-      bullet: bullet ? { left: bullet.left, right: bullet.right } : null };
-  });
-}
 
 // Control: restore the bullet gutter between the content edge and the words.
 test("row 14: the question's words start at the card's content edge @phone", async ({ page, scene }) => {
@@ -417,19 +445,19 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
     const current = await openSurface(page, scene.question, surface, width, scene.documentSlug);
     const h = head(current);
     const headBox = await box(h, `${named}: head`);
-    const first = await box(firstLine(current), `${named}: byline`);
+    const first = await box(current.locator("[data-ask-card-asked]").first(), `${named}: byline`);
     const question = await box(current.locator("[data-ask-question]").first(), `${named}: question`);
     for (const selector of ["[data-ask-head-priority]", "[data-inbox-snooze]"]) {
-      const face = selector === "[data-inbox-snooze]" ? "span:has(> [data-inbox-snooze])" : selector;
-      const control = await box(h.locator(face).first(), `${named}: ${selector}`);
+      const control = await box(current.locator(selector).filter({ visible: true }).first(), `${named}: ${selector}`);
+      expect(control.y, `${named}: ${selector} starts inside the head`).toBeGreaterThanOrEqual(headBox.y - 1);
+      expect(control.y + control.height, `${named}: ${selector} ends inside the head`).toBeLessThanOrEqual(headBox.y + headBox.height + 1);
       expect(control.y + control.height, `${named}: ${selector} before byline`).toBeLessThanOrEqual(first.y + 1);
       expect(control.y + control.height, `${named}: ${selector} before question`).toBeLessThanOrEqual(question.y + 1);
-      await expect(current.locator(`[data-ask-body] ${selector}`), `${named}: no control under question`).toHaveCount(0);
     }
     if (surface === "inbox" && width === 390) {
       expect(headBox.height, `${named}: one 36px card-head line`).toBeLessThanOrEqual(37);
       expect(headBox.height, `${named}: head is not smaller than one phone control`).toBeGreaterThanOrEqual(35);
-      const lineParts = ["[data-ask-head-priority]", "[data-ask-head-urgency]", "[data-ask-head-status]", "span:has(> [data-inbox-snooze])", "[data-ask-more]", "[data-ask-kind]"];
+      const lineParts = ["[data-ask-head-priority]", "[data-ask-head-urgency]", "[data-ask-head-status]", "[data-inbox-snooze]", "[data-ask-more]", "[data-ask-kind]"];
       for (const selector of lineParts) {
         const part = await box(h.locator(selector).first(), `${named}: ${selector}`);
         expect(part.y, `${named}: ${selector} starts on the only head line`).toBeGreaterThanOrEqual(headBox.y - 1);
@@ -483,14 +511,59 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
       const unit = issuePlace(page, current, width, surface);
       await expect(unit, `${named}: issue`).toBeVisible();
       const result = await unit.evaluate((element, wholeTitle) => {
-        const link = element.matches("a") ? element : element.querySelector("a") ?? element;
-        const title = link.lastElementChild ?? link;
-        const key = link.children.length >= 2 ? link.children[link.children.length - 2] : null;
-        if (!key) throw new Error("the issue link does not have separate key and title elements");
+        const link = element.matches("a") ? element : element.querySelector("a");
+        if (link === null) throw new Error("the issue has no link");
+        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.textContent?.trim() || node.parentElement === null) continue;
+          let visible = true;
+          for (let parent: Element | null = node.parentElement; parent !== null && link.contains(parent); parent = parent.parentElement) {
+            const bounds = parent.getBoundingClientRect();
+            const style = getComputedStyle(parent);
+            if (style.display === "none" || style.visibility !== "visible" ||
+                (bounds.width <= 1 && bounds.height <= 1 && style.overflow !== "visible")) {
+              visible = false;
+              break;
+            }
+          }
+          if (visible) nodes.push(node as Text);
+        }
+        const keyNode = nodes[0];
+        const titleNode = nodes[1];
+        if (keyNode === undefined || titleNode === undefined) {
+          throw new Error("the issue link does not draw separate key and title text");
+        }
+        const key = keyNode.parentElement;
+        const titleStart = titleNode.parentElement;
+        if (key === null || titleStart === null) {
+          throw new Error("the issue key or title has no element");
+        }
+        let title = titleStart;
+        while (title.parentElement !== null && title.parentElement !== link && !title.parentElement.contains(keyNode)) {
+          title = title.parentElement;
+        }
+        const range = document.createRange();
+        const rectsOf = (node: Text) => {
+          range.selectNodeContents(node);
+          return [...range.getClientRects()].filter((rect) => rect.width > 1 && rect.height > 1);
+        };
+        const clipped = (node: Text) => {
+          const rects = rectsOf(node);
+          for (let parent = node.parentElement; parent !== null && element.contains(parent); parent = parent.parentElement) {
+            const style = getComputedStyle(parent);
+            const bounds = parent.getBoundingClientRect();
+            if (rects.some((rect) =>
+              (style.overflowX !== "visible" && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)) ||
+              (style.overflowY !== "visible" && (rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1))
+            )) return true;
+          }
+          return false;
+        };
+        const titleNodes = nodes.slice(1).filter((node) => title.contains(node));
+        const titleRects = titleNodes.flatMap(rectsOf);
         const bounds = title.getBoundingClientRect();
-        const keyBox = key.getBoundingClientRect();
-        const linkBox = link.getBoundingClientRect();
-        const style = getComputedStyle(title);
+        const style = getComputedStyle(titleStart);
         const container = element.closest("[data-ask-card-head], [data-inbox-reading-bar]") ?? element;
         const canvas = document.createElement("canvas").getContext("2d");
         if (canvas === null) throw new Error("the browser could not measure the title");
@@ -498,14 +571,15 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
         const spacing = Number.parseFloat(style.letterSpacing) || 0;
         const naturalWidth = canvas.measureText(wholeTitle).width + Math.max(0, wholeTitle.length - 1) * spacing;
         return {
-          title: (title as HTMLElement).innerText.trim(),
+          title: titleNodes.map((node) => node.textContent ?? "").join("").trim(),
           tooltip: link.getAttribute("title") ?? title.getAttribute("title") ?? "",
           height: bounds.height, line: Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.5,
+          lines: new Set(titleRects.map((rect) => Math.round(rect.top))).size,
           width: bounds.width, naturalWidth,
           available: container.getBoundingClientRect().width,
-          overflow: title.scrollWidth > title.clientWidth + 1 || title.scrollHeight > title.clientHeight + 1,
-          key: (key.textContent ?? "").trim(),
-          keyCut: key.scrollWidth > key.clientWidth + 1 || keyBox.right > linkBox.right + 1 || keyBox.left < linkBox.left - 1,
+          overflow: titleNodes.some(clipped),
+          key: (keyNode.textContent ?? "").trim(),
+          keyCut: clipped(keyNode) || key.scrollWidth > key.clientWidth + 1,
         };
       }, seed.title);
       expect(result.key, `${named}: whole issue key`).toBe(seed.issueKey);
@@ -513,6 +587,7 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
       expect(result.tooltip, `${named}: whole key in tooltip`).toContain(seed.issueKey);
       expect(result.tooltip, `${named}: whole title in tooltip`).toContain(seed.title);
       expect(result.height, `${named}: one line`).toBeLessThanOrEqual(result.line + 1);
+      expect(result.lines, `${named}: title text occupies one line`).toBe(1);
       expect(result.width, `${named}: title is at least half the head`).toBeGreaterThanOrEqual(result.available / 2 - 1);
       expect(result.overflow, `${named}: drawn title is not clipped a second time`).toBe(false);
       if (result.naturalWidth <= result.width + 1) {
@@ -549,6 +624,15 @@ export function registerCardHeadLayoutReal(): void {
       realTest.setTimeout(240_000);
       const scene = await seedLayout();
       await priorityAndUrgency(page, scene, ["margin", "block"]);
+    });
+    // Controls: repeat the kind in the byline; add "question" beside an approval on Dashboard.
+    realTest("row 13: the document margin and ask block draw their kind once @phone", async ({ page }) => {
+      realTest.setTimeout(240_000);
+      const scene = await seedLayout();
+      for (const width of WIDTHS) {
+        await readKindOnce(page, scene, "margin", scene.question, "Question", width);
+        await readKindOnce(page, scene, "block", scene.block, "Decision", width);
+      }
     });
   });
 }

@@ -13,14 +13,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { StripTitle, stripTitleWidth } from "../../components/strip-text";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/shell-classes";
+import { canvasText, card, focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
+import { IssueUnit } from "./AskFrameHead";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";
-import { type InboxListRow, rowId } from "./list-row";
-import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+import { type InboxListRow, rowId, threadOwner } from "./list-row";
+import { PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -38,14 +40,35 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The phone strip's title shares one line with the question's urgency mark. An ask's title
- *  has the key's first three characters and an ellipsis ("INF…") as its flex basis, or a key
- *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
- *  strip cannot hold that does the key give way down to its first character and an ellipsis.
- *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
- *  `min-w-0`. Its text is the Inbox's first-screen target on a phone (`FIRST_SCREEN_TARGETS`):
- *  the view hides the list, and the pane's head stands in the hidden More panel. */
+/** The issue keeps its whole key on the strip; only its title gives way. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
+  const issue =
+    row.kind === "ask"
+      ? row.ask.issue_key === null
+        ? undefined
+        : { key: row.ask.issue_key, title: row.ask.issue?.title ?? row.ask.issue_key }
+      : row.kind === "answered"
+        ? row.answered.entries[0].owner.issue
+        : threadOwner(row.thread)?.issue;
+  if (issue !== undefined) {
+    return (
+      <div
+        className="flex min-w-0 shrink-0 grow items-center overflow-hidden"
+        data-ask-head-issue=""
+        data-inbox-reading-title=""
+      >
+        <StripTitle floor={issue.key}>
+          <IssueUnit
+            className={stripTitleWidth}
+            elementTiming="inbox-content"
+            issueKey={issue.key}
+            onStrip
+            title={issue.title}
+          />
+        </StripTitle>
+      </div>
+    );
+  }
   return (
     <div
       className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
@@ -94,6 +117,8 @@ function keepTypingInView(): KeyboardWrites {
 const STRIP_HEIGHT = 44;
 /** A scroll smaller than this moves the strip neither way: a finger's tremor is no intent. */
 const SCROLL_SLACK = 4;
+
+const readingControl = `bar-control ds-control inline-flex w-9 shrink-0 items-center justify-center rounded-md text-base outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * On a phone, the row the reader opened, in place of the list: its reading pane (`children`) in
@@ -245,7 +270,7 @@ export function PhoneReadingView({
     <>
       <button
         aria-label="Previous item"
-        className={phoneControl}
+        className={readingControl}
         data-inbox-previous=""
         disabled={previous === undefined}
         onClick={previous}
@@ -255,7 +280,7 @@ export function PhoneReadingView({
       </button>
       <button
         aria-label="Next item"
-        className={phoneControl}
+        className={readingControl}
         data-inbox-next=""
         disabled={next === undefined}
         onClick={next}
@@ -289,11 +314,19 @@ export function PhoneReadingView({
     >
       {selectionShown ? null : (
         <div
-          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
-          <PhoneBackButton onBack={onBack} />
+          <button
+            aria-label="Back to the Inbox list"
+            className={readingControl}
+            data-inbox-back=""
+            onClick={onBack}
+            type="button"
+          >
+            <PhoneShape shape="back" />
+          </button>
           <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}

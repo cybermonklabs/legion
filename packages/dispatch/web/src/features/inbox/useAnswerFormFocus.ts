@@ -34,7 +34,10 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
  *  suitable place (see `components/focus-place.ts`). */
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost)) return;
+  if (
+    lost === null ||
+    (!form.contains(lost) && !(lost instanceof HTMLInputElement && lost.form === form))
+  ) return;
   const place = byReader ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
   if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {

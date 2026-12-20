@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useLayoutEffect } from "react";
+import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -11,8 +11,16 @@ import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
+import { AskMoreMenu, sessionHandles } from "../inbox/AskFrameHead";
+import { useControlName } from "../inbox/useControlName";
 import { blockFragment } from "../refs/block-reference";
-import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import {
+  type DocumentOwner,
+  itemRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
@@ -53,20 +61,9 @@ export interface AskBlockCardProps {
   served?: ServedAsk;
 }
 
-/** The decision block's host for the one ask card every surface shares. It portals into the
- * node view's two slots (see `AskBlockView`): the header names the block type and urgency; the
- * footer is the Inbox's `AskCard` — who asked and when, the exchange, and the composer or the
- * recorded outcome — once the server has indexed the block into an ask row and the surface is
- * live. Until then, and on a read-only surface (closed issue, version view), the block reads its
- * own attributes: the options with the chosen ones ticked and the note, and the header names who
- * answered. The one exception is `rowResolution`: there a block whose attribute and ask row are
- * both resolved shows the row's resolution record (its badge and who resolved it), with no
- * composer. A block copied from another document's ask has no ask of its own: it shows its
- * source's state, and the header links to the document where that ask is answered. Under all of
- * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
- * text, and it must be opened as an ask before anyone can answer it. The question itself is the
- * editor's content, so no part of this card repeats it. It draws again only when its own props
- * change: its document draws again at each title of a reference that answers. */
+/** The editor owns the block's frame and question. A live indexed ask portals its shared head
+ * and byline above the question, and its answer or record below it. Read-only, copied and
+ * malformed blocks instead show the facts recorded on the block and its served answer. */
 export const AskBlockCard = memo(function AskBlockCard({
   ask,
   detached = false,
@@ -79,6 +76,8 @@ export const AskBlockCard = memo(function AskBlockCard({
   served,
 }: AskBlockCardProps): ReactNode {
   const facts = askBlockFacts(host.node, served);
+  const [headIn, setHeadIn] = useState<HTMLElement | null>(null);
+  const [bylineIn, setBylineIn] = useState<HTMLElement | null>(null);
   // The frame's state stamp (`data-dispatch-ask-state`) is what the document's styles read to keep
   // the source option list folded under the caret once the decision is no longer open. The node
   // view stamps the block's own `state` at every redraw of the shell (`applyAskBlockShell`), and
@@ -95,51 +94,56 @@ export const AskBlockCard = memo(function AskBlockCard({
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card draws its own header, which carries the provenance and the reference.
-  const carded = hosted || resolvedRow !== undefined;
   return (
     <>
       {createPortal(
         <>
-          <AskHeader
-            ask={ask}
-            block={{ malformed, state: facts.state, urgency: facts.urgency }}
-            carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
-            owner={owner}
-            place="block"
-            trailing={
-              <>
-                {!carded && answered ? (
-                  // From 36rem of header it follows the header's first line where it fits and
-                  // takes the next row where it does not; below 36rem it is a row of its own,
-                  // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
-                  // dot held to the words beside it (`RECORD_DOT`), so no line of it starts or
-                  // ends on a bare dot.
-                  <span
-                    className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
-                    data-dispatch-ask-answered=""
-                  >
-                    Answered by {facts.answeredBy}
-                    {facts.answeredAt === undefined ? null : (
-                      <>
-                        <span aria-hidden="true">{RECORD_DOT}</span>
-                        <Timestamp at={facts.answeredAt} />
-                      </>
-                    )}
-                  </span>
-                ) : null}
-                {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-                  <CopiedFromLink
-                    blockId={facts.blockId}
-                    copied={facts.copiedFrom}
-                    state={facts.state}
-                  />
-                ) : null}
-              </>
-            }
-          />
+          {hosted ? (
+            <header
+              data-ask-at={ask.created_at}
+              data-ask-header=""
+              data-ask-state={facts.state}
+              data-ask-urgency={facts.urgency}
+            >
+              <div className="-mx-4" ref={setHeadIn} />
+              <div data-ask-block-byline="" ref={setBylineIn} />
+            </header>
+          ) : (
+            <AskHeader
+              ask={ask}
+              block={{ malformed, state: facts.state, urgency: facts.urgency }}
+              leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
+              owner={owner}
+              place="block"
+              showCopy={false}
+              trailing={
+                <>
+                  {answered ? (
+                    <span
+                      className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
+                      data-dispatch-ask-answered=""
+                    >
+                      Answered by {facts.answeredBy}
+                      {facts.answeredAt === undefined ? null : (
+                        <>
+                          <span aria-hidden="true">{RECORD_DOT}</span>
+                          <Timestamp at={facts.answeredAt} />
+                        </>
+                      )}
+                    </span>
+                  ) : null}
+                  {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
+                    <CopiedFromLink
+                      blockId={facts.blockId}
+                      copied={facts.copiedFrom}
+                      state={facts.state}
+                    />
+                  ) : null}
+                  {ask === undefined ? null : <BlockAskMore ask={ask} owner={owner} />}
+                </>
+              }
+            />
+          )}
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -157,7 +161,14 @@ export const AskBlockCard = memo(function AskBlockCard({
           ) : hosted ? (
             <AskCard
               ask={ask}
+              bylineIn={bylineIn}
               frame="block"
+              head={{
+                issue: { placement: "head" },
+                kindMark: { kind: "decision" },
+                urgency: facts.urgency,
+              }}
+              headIn={headIn}
               markRead
               onAnswered={onAnswered}
               owner={owner}
@@ -172,6 +183,7 @@ export const AskBlockCard = memo(function AskBlockCard({
               edits={[]}
               frame="block"
               owner={owner}
+              showProvenance={false}
             />
           ) : (
             <AttributeRecord ask={ask} facts={facts} />
@@ -187,6 +199,23 @@ export const AskBlockCard = memo(function AskBlockCard({
     </>
   );
 });
+
+/** A read-only block with an indexed ask keeps the same reference and session copy handles. */
+function BlockAskMore({ ask, owner }: { ask: Ask; owner: DocumentOwner | undefined }): ReactNode {
+  const { name, reads } = useControlName(ask, undefined);
+  return (
+    <>
+      {reads}
+      <AskMoreMenu
+        label={name}
+        namesQuestion
+        openPage={undefined}
+        reference={itemRoute("ask", ask, owner)}
+        sessionAuthor={sessionHandles(ask.author)}
+      />
+    </>
+  );
+}
 
 /** The read-only card a body shows, for a decision block in a text body (a comment, ask or
  *  message): what the app provides as `TextAskCard`, so `useRenderedMarkdown` mounts it into

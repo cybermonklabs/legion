@@ -13,7 +13,7 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { Body } from "../ask-body/ask-body-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -621,7 +621,7 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
   const ask = openAsk();
   const { view } = renderCard(
     <KeymapProvider>
-      <DashboardAskBody ask={ask} />
+      <Body ask={ask} kindWords />
     </KeymapProvider>
   );
   try {

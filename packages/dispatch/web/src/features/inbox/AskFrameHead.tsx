@@ -1,0 +1,442 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Link } from "react-router-dom";
+
+import { issueQuery } from "../../api/queries";
+import type { Ask, InboxRow, InboxThreadType } from "../../api/types";
+import { CopyButton } from "../../components/CopyButton";
+import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { PriorityControl, type PriorityUrgentMark } from "../../components/list/priority";
+import { StatusGlyph } from "../../components/list/status";
+import { UrgencyWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
+import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
+import { StripText, stripTextLine } from "../../components/strip-text";
+import { usePageWords, useTooltips } from "../../components/tooltips";
+import { dsCardHead, dsRedText, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { projectArtifactQuery } from "../document/useProjectArtifact";
+import { issuePriority } from "../issue/issue-priority";
+import { askResolutionBadge } from "../refs/actor";
+import { CopyRefButton } from "../refs/CopyRefButton";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  type DocumentOwner,
+} from "../refs/routes";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
+import { AskAssignWritesContext, useAskAssign } from "./AssignToMe";
+import { approvalAnswer } from "./ask-approval-answer";
+import { isDecisionAsk } from "./ask-decision";
+import type { OwnedAsk } from "./ask-name";
+import { useInboxWrites } from "./ask-writes";
+import { MarkCheckbox } from "./MarkCheckbox";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { isUnassigned } from "./sections";
+import { isSnoozed } from "./snooze";
+import { SnoozeControl } from "./SnoozeControl";
+import { useControlName } from "./useControlName";
+
+/** Facts for the card's named places. The body consumes who, time and statusLine in its byline. */
+export interface AskCardHead {
+  issue?: {
+    key?: string;
+    title?: string;
+    status?: string;
+    elementTiming?: string;
+    /** The host already names the issue, or its phone reading strip supplies it. */
+    placement?: "head" | "phone-strip" | "host";
+  };
+  priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority"> & {
+    urgentMark?: PriorityUrgentMark;
+  };
+  urgency?: Ask["urgency"];
+  status?: { issue?: string; state?: string; word?: string; version?: number };
+  who?: { author: Ask["author"] };
+  time?: { createdAt: string };
+  kindMark?: { kind: AskKind };
+  statusLine?: {
+    state: "rewriting" | "rewritten" | "original" | "failed" | "pending";
+    message?: string;
+    onToggle?: () => void;
+    onRetry?: () => void;
+  };
+  actions?: {
+    viewer?: string;
+    assigns?: boolean;
+    unassigned?: boolean;
+    snoozes?: boolean;
+    openPage?: string;
+    oneQuestion?: boolean;
+  };
+  hostLead?: {
+    id: string;
+    marked: boolean;
+    name: string;
+    onMark: (id: string, range: boolean) => void;
+    pressSquare?: boolean;
+  };
+  hostTrail?: { pinned: boolean; onToggle: () => void };
+  replied?: { name: string };
+}
+
+export type AskKind = InboxThreadType;
+
+export function askKind(ask: OwnedAsk): AskKind {
+  if (ask.kind === "approval") return "approval";
+  return isDecisionAsk(ask) ? "decision" : "question";
+}
+
+const KIND_GLYPHS: Record<AskKind, string> = {
+  agent: "✦",
+  approval: "✓",
+  comment: "❝",
+  decision: "◆",
+  message: "✉\uFE0E",
+  question: "?",
+};
+const KIND_WORDS: Record<AskKind, string> = {
+  agent: "Agent message",
+  approval: "Approval request",
+  comment: "Comment",
+  decision: "Decision",
+  message: "Message",
+  question: "Question",
+};
+
+export function KindMark({ kind }: { kind: AskKind }): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
+      data-ask-glyph=""
+    >
+      {KIND_GLYPHS[kind]}
+    </span>
+  );
+}
+
+export function KindLabel({
+  kind,
+  compact = false,
+}: {
+  kind: AskKind;
+  compact?: boolean;
+}): ReactNode {
+  const page = usePageWords();
+  const tooltips = useTooltips();
+  return (
+    <span
+      className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold pointer-coarse:h-9 ${pageInkText}`}
+      data-ask-kind={kind}
+      title={compact && tooltips ? KIND_WORDS[kind] : undefined}
+      {...page?.pageChrome}
+    >
+      <KindMark kind={kind} />
+      <span className={compact ? "sr-only" : undefined} data-ask-kind-word="">
+        {KIND_WORDS[kind]}
+      </span>
+    </span>
+  );
+}
+
+export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | undefined {
+  if (ask.state === "open") return undefined;
+  return ask.resolution === undefined ? "Answered" : askResolutionBadge(ask.resolution);
+}
+
+/** Cut only at word boundaries, using the title's actual face and available width. */
+function IssueTitle({ title }: { title: string }): ReactNode {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [shown, setShown] = useState(title);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    const context = document.createElement("canvas").getContext("2d");
+    if (element === null || context === null) return;
+    const measure = () => {
+      const room = element.clientWidth;
+      if (room <= 0) return;
+      const style = getComputedStyle(element);
+      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const spacing = Number.parseFloat(style.letterSpacing) || 0;
+      const width = (text: string) => context.measureText(text).width + Math.max(0, [...text].length - 1) * spacing;
+      if (width(title) <= room) {
+        setShown(title);
+        return;
+      }
+      const ends = [...title.matchAll(/\s+/gu)].map((match) => match.index);
+      let low = 0;
+      let high = ends.length - 1;
+      let fit = "";
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const candidate = `${title.slice(0, ends[middle]).trimEnd()}…`;
+        if (width(candidate) <= room) {
+          fit = candidate;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      setShown(fit || "…");
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, [title]);
+  return (
+    <span className={`w-0 min-w-0 flex-1 whitespace-nowrap font-medium ${pageInkText}`} ref={ref}>
+      {shown}
+    </span>
+  );
+}
+
+/** The same issue link is used in the head and in the phone's reading strip. */
+export function IssueUnit({
+  className = "",
+  elementTiming,
+  issueKey,
+  onStrip = false,
+  status,
+  title,
+}: {
+  className?: string;
+  elementTiming?: string | undefined;
+  issueKey: string;
+  onStrip?: boolean;
+  status?: string | undefined;
+  title: string;
+}): ReactNode {
+  const fullName = `${issueKey} ${title}`.trim();
+  return (
+    <Link
+      aria-label={fullName}
+      className={`${onStrip ? `${stripTextLine} items-center` : "flex min-w-0 items-center overflow-hidden"} text-sm hover:underline ${className}`}
+      data-issue-unit={issueKey}
+      title={fullName}
+      to={buildIssuePath({ key: issueKey, kind: "issue" })}
+    >
+      {status === undefined ? null : (
+        <span className={onStrip ? "mr-2 flex min-w-0 shrink-[999] overflow-hidden" : "mr-2 shrink-0"}>
+          <StatusGlyph status={status} />
+        </span>
+      )}
+      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`} {...{ elementtiming: elementTiming }}>
+        {`${issueKey}\u00a0`}
+      </span>
+      {onStrip ? (
+        <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
+      ) : (
+        <IssueTitle title={title} />
+      )}
+    </Link>
+  );
+}
+
+export function sessionHandles(
+  author: Ask["author"]
+): { id: string; title?: string; tmux?: string } | undefined {
+  if (author.kind !== "session") return undefined;
+  return {
+    id: author.id,
+    title: author.origin?.session_title?.trim() || undefined,
+    tmux: author.origin?.tmux ?? undefined,
+  };
+}
+
+type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
+
+/** Uses the Inbox's shared per-ask write, including its pending and refusal states. */
+function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): ReactNode {
+  const writes = useInboxWrites(AskAssignWritesContext);
+  const { draw } = writes;
+  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
+  const write = useAskAssign(askId);
+  const held = useHeldThroughAnswer(write.pending);
+  if (!unassigned && !write.pending && !write.failed) return null;
+  return (
+    <span className="relative inline-flex shrink-0">
+      <button
+        aria-label="Assign to me"
+        className={dsGhostControl}
+        {...heldPress(held, () => write.submit(viewer))}
+        type="button"
+      >
+        {write.pending ? "Assigning…" : "Assign to me"}
+      </button>
+      {!write.failed ? null : (
+        <span className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}>
+          <QueryError
+            message={write.error ?? `Could not assign ${issueKey} to you.`}
+            onRetry={write.retry}
+            retrying={held}
+          />
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** More's menu accepts facts, never a host-rendered control. */
+export function AskMoreMenu({ assign, label, namesQuestion, openPage, reference, sessionAuthor }: {
+  assign?: AssignFacts;
+  label: string;
+  namesQuestion: boolean;
+  openPage: string | undefined;
+  reference: DispatchReferenceRoute | undefined;
+  sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const box = useRef<HTMLSpanElement>(null);
+  const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
+  const tooltips = useTooltips();
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !box.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); setOpen(false); }
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", escape, true);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape, true); };
+  }, [open]);
+  if (assign === undefined && openPage === undefined && reference === undefined && sessionAuthor === undefined) return null;
+  const name = namesQuestion ? `More for ${label}` : "More";
+  return (
+    <span className="relative inline-flex" ref={box}>
+      <button aria-controls={panelId} aria-expanded={open} aria-label={name} className={dsGhostControl} data-ask-more="" onClick={() => setOpen((was) => !was)} title={tooltips ? name : undefined} type="button"><MoreIcon /></button>
+      <span className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`} data-ask-more-menu="" hidden={!open} id={panelId}>
+        {assign === undefined ? null : <span className="flex px-2"><HeadAssign {...assign} /></span>}
+        {openPage === undefined ? null : <WorkspaceLink className="rounded-md px-2 py-1 hover:underline" data-inbox-owner="" to={openPage}>Open page</WorkspaceLink>}
+        {reference === undefined ? null : <span className="flex items-center justify-between gap-2 px-2">Copy reference<CopyRefButton route={reference} statusIn={open ? undefined : statusHost} /></span>}
+        {sessionAuthor === undefined ? null : <span className="flex flex-wrap items-center gap-2 px-2"><CopyButton look="row" value={sessionAuthor.id} what="session ID">Copy ID</CopyButton>{sessionAuthor.title === undefined ? null : <CopyButton look="row" value={sessionAuthor.title} what="session title">Copy title</CopyButton>}{sessionAuthor.tmux === undefined ? null : <CopyButton value={sessionAuthor.tmux} what="tmux target">{sessionAuthor.tmux}</CopyButton>}</span>}
+      </span>
+      <span aria-label="Reference copy status" className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`} data-ask-copy-status="" ref={setStatusHost} role="status" />
+    </span>
+  );
+}
+
+/** The issue-first card head. The byline below it is drawn by AskBody. */
+export function AskFrameHead({ ask, head, owner, reference }: { ask: OwnedAsk; head: AskCardHead; owner?: DocumentOwner; reference: DispatchReferenceRoute | undefined }): ReactNode {
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const frame = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLSpanElement>(null);
+  const assignSize = useRef<HTMLSpanElement>(null);
+  const [assignInMenu, setAssignInMenu] = useState(inReadingView);
+  const [compactKind, setCompactKind] = useState(false);
+  const row = ask as OwnedAsk & Partial<InboxRow>;
+  const issueKey = head.issue?.key ?? ask.issue_key ?? row.issue?.key ?? null;
+  const documentOwner = ask.document ?? owner;
+  const projectDocument = useQuery(projectArtifactQuery(
+    issueKey === null && ask.document === undefined && owner !== undefined
+      ? { kind: "document", project: owner.project, slug: owner.slug }
+      : undefined
+  )).data;
+  const documentName = ask.document?.name ?? projectDocument?.name;
+  const hasRowPriority = "priority" in row || "resolved_priority" in row;
+  const needsIssue = issueKey !== null && (head.priority === undefined && !hasRowPriority || (head.issue?.title === undefined && row.issue?.title === undefined) || (head.status?.issue === undefined && head.issue?.status === undefined && row.issue?.status === undefined));
+  const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
+  const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
+  const issueStatus = head.status?.issue ?? head.issue?.status ?? issue?.status ?? row.issue?.status;
+  const facts = head.priority ?? (hasRowPriority ? row : issue);
+  const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
+  const kind = head.kindMark?.kind ?? askKind(ask);
+  const { name: label, reads } = useControlName(ask, undefined);
+  const state = head.status?.state ?? ask.state;
+  const answer = approvalAnswer(ask);
+  const word = head.status?.word ?? (state === "open" ? undefined : answer === "approved" ? "Approved" : answer === "changes_requested" ? "Changes requested" : askStateWord(ask));
+  const version = head.status?.version ?? (answer === "approved" ? ask.approval?.version : undefined);
+  const actions = head.actions;
+  const assign: AssignFacts | undefined = issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
+    ? { askId: ask.id, issueKey, unassigned: actions.unassigned === true || isUnassigned({ ask: row as InboxRow, kind: "ask" }), viewer: actions.viewer }
+    : undefined;
+  const snoozedUntil = isSnoozed(row) ? row.snoozed_until ?? null : null;
+  const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
+  const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
+
+  // Measure the controls rather than a viewport breakpoint: a drawer can be narrow on desktop.
+  useLayoutEffect(() => {
+    const headElement = frame.current;
+    const line = controls.current;
+    if (headElement === null || line === null) return;
+    const measure = () => {
+      if (headElement.clientWidth === 0) return;
+      const style = getComputedStyle(headElement);
+      const width = headElement.clientWidth - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0);
+      const kindBox = headElement.querySelector("[data-ask-kind]")?.getBoundingClientRect();
+      const issueBox = headElement.querySelector("[data-ask-head-issue]")?.getBoundingClientRect();
+      const lineBox = line.getBoundingClientRect();
+      const sameLine = issueBox !== undefined && issueBox.top < lineBox.bottom && lineBox.top < issueBox.bottom;
+      const available = sameLine ? width / 2 - (kindBox?.width ?? 0) - 16 : showIssue ? width : width - (kindBox?.width ?? 0) - 8;
+      const parts = [...line.children].filter((child) => !child.hasAttribute("data-head-assign") && child.getBoundingClientRect().width > 0);
+      const gap = Number.parseFloat(getComputedStyle(line).columnGap) || 0;
+      const base = parts.reduce((width, child) => width + child.getBoundingClientRect().width, 0) + Math.max(0, parts.length - 1) * gap;
+      const requiredAssign = assignSize.current?.getBoundingClientRect().width ?? 0;
+      setAssignInMenu(inReadingView || (assign !== undefined && base + gap + requiredAssign > available + 0.5));
+      if (kind === "approval") {
+        const kindElement = headElement.querySelector("[data-ask-kind]");
+        const wordElement = kindElement?.querySelector("[data-ask-kind-word]");
+        const glyph = kindElement?.querySelector("[data-ask-glyph]");
+        if (kindElement !== null && kindElement !== undefined && wordElement !== null && wordElement !== undefined && glyph !== null && glyph !== undefined) {
+          const range = document.createRange();
+          range.selectNodeContents(wordElement);
+          const full = glyph.getBoundingClientRect().width + (Number.parseFloat(getComputedStyle(kindElement).columnGap) || 0) + range.getBoundingClientRect().width;
+          const room = showIssue ? headElement.clientWidth / 2 : Math.max(0, headElement.clientWidth - base - gap);
+          setCompactKind(full > room);
+        }
+      } else setCompactKind(false);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(headElement);
+    observer?.observe(line);
+    for (const part of line.children) observer?.observe(part);
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => { observer?.disconnect(); document.fonts?.removeEventListener("loadingdone", measure); };
+  }, [actions?.snoozes, assign !== undefined, head.hostTrail?.pinned, head.replied?.name, inReadingView, issueStatus, kind, priority?.from, priority?.level, showIssue, snoozedUntil, state, word]);
+
+  return (
+    <div className="@container/askhead">
+      <div className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`} data-ask-card-actions="" data-ask-card-head="" data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)} ref={frame}>
+        {showIssue ? <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
+          {head.hostLead === undefined ? null : <MarkCheckbox {...head.hostLead} />}
+          {issueKey !== null ? <IssueUnit className="min-w-0 flex-1" elementTiming={head.issue?.elementTiming} issueKey={issueKey} title={issueTitle ?? ""} /> : documentOwner === undefined ? null : <Link className={`min-w-0 flex-1 py-1 text-sm hover:underline ${pageInkText}`} to={buildProjectPath({ item: { id: ask.id, kind: "ask" }, kind: "document", project: documentOwner.project, slug: documentOwner.slug })} {...referenceTriggerProps({ kind: "document", project: documentOwner.project, slug: documentOwner.slug })}><span {...{ elementtiming: head.issue?.elementTiming }}><span className={pageMutedText}>{documentOwner.project}</span>{documentName === undefined ? null : ` ${documentName}`}<span className={pageMutedText}> · Project document</span></span></Link>}
+        </span> : null}
+        <span className={`flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`} data-ask-head-controls="" ref={controls}>
+          {!showIssue && head.hostLead !== undefined ? <MarkCheckbox {...head.hostLead} /> : null}
+          {priority === undefined || issueKey === null ? null : <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority=""><PriorityControl chevron={state === "open"} compact issueKey={issueKey} priority={priority} urgentMark={head.priority?.urgentMark} variant="design" /></span>}
+          {state !== "open" ? null : <UrgencyWord aria-label={`Urgency: ${askUrgency(head.urgency ?? ask.urgency)}`} className={`shrink-0 text-sm font-semibold ${askUrgency(head.urgency ?? ask.urgency) === "blocking" ? dsRedText : pageMutedText}`} data-ask-head-urgency="" urgency={askUrgency(head.urgency ?? ask.urgency)} />}
+          {issueStatus === undefined && word === undefined ? null : <span className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold" data-ask-head-status="">{issueStatus === undefined ? null : <StatusGlyph status={issueStatus} />}{word === undefined ? null : <span data-ask-state={state}>{word}{version === undefined ? null : ` v${version}`}</span>}</span>}
+          {head.replied === undefined ? null : <span className={`shrink-0 text-xs ${pageMutedText}`}>{head.replied.name} replied</span>}
+          <span className="ml-auto flex shrink-0 items-center gap-2" data-head-assign="">{assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}</span>
+          {actions?.snoozes === true && state === "open" ? <span className="relative inline-flex shrink-0 items-center"><SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} /></span> : null}
+          <AskMoreMenu assign={assignInMenu ? assign : undefined} label={label} namesQuestion={actions?.oneQuestion !== true} openPage={actions?.openPage} reference={reference} sessionAuthor={sessionHandles(head.who?.author ?? ask.author)} />
+          {head.hostTrail === undefined ? null : <PinButton label={head.hostTrail.pinned ? "Unpin" : "Pin"} onClick={head.hostTrail.onToggle} pinned={head.hostTrail.pinned} quiet />}
+        </span>
+        <span className={showIssue ? "justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1" : "justify-self-end"}><KindLabel compact={compactKind} kind={kind} /></span>
+        {assign === undefined ? null : <span aria-hidden="true" className={`pointer-events-none invisible absolute ${dsGhostControl}`} ref={assignSize}>Assigning…</span>}
+        {reads}
+      </div>
+    </div>
+  );
+}

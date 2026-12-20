@@ -234,6 +234,12 @@ export function MarginAskCard({
           ask={ask}
           artifactSlug={artifactSlug}
           documentLink={false}
+          head={{
+            issue: {
+              key: ask.issue_key ?? (owner.kind === "issue" ? owner.key : undefined),
+              placement: "head",
+            },
+          }}
           markRead
           owner={owner.kind === "document" ? owner : undefined}
           variant="compact"

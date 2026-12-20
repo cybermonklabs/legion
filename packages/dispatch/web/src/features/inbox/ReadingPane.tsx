@@ -42,7 +42,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowId } from "./list-row";
+import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -50,8 +50,9 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
+import { ApprovalLines, openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 import { useAskThreadRead } from "./useAskThreadRead";
 
@@ -91,15 +92,26 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-/** The question's own card, which the column draws for a question in no document and for one
- *  whose document it could not open. One card per question: the card holds the answer the
- *  reader gave in it, so the next question selected is a card of its own rather than this one
- *  showing that answer. Its hand-on, and the answer or decline it sent, are the Inbox's writes,
- *  by ask, so the card drawn for the question again shows any of them still out or refused. */
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+/** The Inbox supplies the facts and actions its selected row carries. */
+function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string) {
+  return {
+    issue: { elementTiming: "inbox-content" },
+    actions: {
+      assigns: true,
+      openPage: openPagePath(ask, sectionBlockId),
+      snoozes: true,
+      unassigned: isUnassigned({ ask, kind: "ask" }),
+      viewer,
+    },
+  };
+}
+
+function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
+      approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
+      head={columnHead({ ask, onAnswered, viewer })}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -108,25 +120,10 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-/** An anchored question, and a question in no document: the card the Inbox has always drawn,
- *  under the head's own controls. */
-function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame
-      head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-    >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+    <PaneFrame head={null}>
+      <QuestionCard {...flow} />
     </PaneFrame>
   );
 }
@@ -452,7 +449,7 @@ function ApprovalBody({
     // The card the column falls back to draws the whole question itself, and the question
     // belongs on screen once: a block above that card would say it twice.
     if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
+      return <QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />;
     }
     /** The question the request itself asks, which is the requester's own words about the
      *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
@@ -572,7 +569,7 @@ function DecisionBody({
       anchoredThread={undefined}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
+      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
       head={(document) => (
         <ReadingPaneHead
           artifact={document.artifact}
