@@ -130,10 +130,16 @@ const maxWaitingMemoryKills = 32
 //
 // Beside an issue pod's guard, under gVisor alone, it runs the process census
 // (memoryguard.Census, dispatch://INFRA-9324) on a goroutine of its own, with the guard's
-// classifier and lines: every 2 seconds the census lists the pod's processes with stat-level reads
-// and logs each role's new hourly highs of its process count and of its largest command tree. It
-// ends nothing, and the guard runs as it did without it. The controller's pod and a microVM pod run
-// none: the ceilings its lines are to size are an issue pod's roles'.
+// classifier and lines: 2 seconds after each census ends the census lists the pod's processes
+// again with stat-level reads, and logs each role's new hourly highs of its process count and of
+// its largest command tree. It ends nothing, and it changes none of the guard's decisions. It
+// shares two things with the guard: the log writer, roleLog.linef, which holds its lock while it
+// writes, so a census line being written can make a guard line wait for that one write, as a
+// role's output already can; and the classifier, which copies each role's running generation
+// and the launcher's held processes under their locks at each census as at each of the guard's
+// scans. The census's own loop waits for no line: it queues them for a writer of its own. The
+// controller's pod and a microVM pod run none: the ceilings its lines are to size are an issue
+// pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""

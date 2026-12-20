@@ -136,14 +136,16 @@ import (
 // its own prefix and its own trigger, window, at, reading and limit, from the same fields of its
 // processes (processesFieldsOf), so a reader reads either line by one rule.
 //
-// The scanLine comes right after each processesLine a scan wrote, from the loop (takeScan), with
-// that scan's trigger and at, so a reader joins the two by them: elapsed is how long the scan took
-// by the guard's clock, from its goroutine's start to its end, the listing, the classifier and
-// every process's smaps and descriptors among it, as a Go duration rounded to the millisecond. It
-// is a line of its own rather than a field of the processesLine so that a reader of that line,
-// which reads its fields in their order and its list to the line's end, reads it as before
+// The scanLine follows each processesLine a finished scan wrote, the loop's next line after it
+// (takeScan), with that scan's trigger and at, so a reader joins the two by them: elapsed is how
+// long the scan took by the guard's clock, from its goroutine's start to its end, the listing, the
+// classifier and every process's smaps and descriptors among it, protected processes included, as
+// a Go duration rounded to the millisecond. It follows the processesLine in the guard's own lines;
+// in the container's log another writer's line, the census's or a role's, can come between the
+// two. It is a line of its own rather than a field of the processesLine so that a reader of that
+// line, which reads its fields in their order and its list to the line's end, reads it as before
 // (dispatch://INFRA-9324). The processesLine no scan wrote, an hour's in which no hour scan
-// finished (closeWindow), has none.
+// finished (closeWindow), has none. The controller pod's guard writes it as an issue pod's does.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
@@ -164,19 +166,27 @@ const (
 
 // The census's lines (Census), each behind linePrefix with `key=value` fields as the guard's own
 // are, the root's name last and quoted. censusLine is one role at one census: window, the start of
-// the UTC hour of the census; at, the census's time by its clock; role, the classifier's, `none`
-// for no role (roleName); count, how many processes of the role the census listed, protected ones
-// among them; largest_tree, how many processes the role's largest command tree holds
-// (commandTrees), 0 where the role has none; previous_count and previous_largest_tree, the role's
-// highest count and largest tree at its censuses of the hour before this one, `-` at its first
-// census of the hour; and root_pid and root, the largest tree's root by its pid and its name
-// (processName), 0 and "" where the role has no tree. A census writes it for a role at the role's
-// first census of the hour and at each census where the role's count or its largest tree passes
-// the hour's high, so a role whose processes hold or fall writes nothing. censusUnreadLine is a
-// census that could not list the processes, written once until a listing reads again, and
-// censusOffLine a census that panicked, after which the census takes no other.
+// the UTC hour of the census; at, the census's start by its clock; role, the classifier's, and `-`
+// for the processes of no role, and no_role, `yes` for those and `no` for every role, so a role
+// named `none` or `-` and no role never share a series, as the processesLine's no_role and roles
+// keep them apart; count, how many processes of the role the census listed, protected ones among
+// them; largest_tree, how many processes the role's largest command tree holds (commandTrees), 0
+// where the role has none; previous_count and previous_largest_tree, the role's highest count and
+// largest tree at its censuses of the hour before this one, `-` at its first census of the hour;
+// elapsed, how long this census took, from its start to the end of its counting, and
+// hour_max_elapsed, the longest a census of the hour took, this one among them, each a Go duration
+// rounded to the millisecond; dropped, how many census lines the census dropped since the last one
+// it queued for its writer, because the queue was full (Census.queueLine); and root_pid and root,
+// the largest tree's root by its pid and its name (processName), 0 and "" where the role has no
+// tree. A census writes it for a role at the role's first census of the hour and at each census
+// where the role's count or its largest tree passes the hour's high, and for every role at a
+// census that took longer than its rest of censusEvery, so a role whose processes hold or fall
+// writes nothing while the censuses keep their time. censusUnreadLine is a census that could not
+// list the processes, written once until a listing reads again, and censusOffLine a census that
+// panicked, after which the census takes no other.
 const (
-	censusLine       = linePrefix + `census window=%s at=%s role=%s count=%d largest_tree=%d previous_count=%s previous_largest_tree=%s root_pid=%d root="%s"`
+	censusLine = linePrefix + `census window=%s at=%s role=%s no_role=%s count=%d largest_tree=%d previous_count=%s previous_largest_tree=%s` +
+		` elapsed=%s hour_max_elapsed=%s dropped=%d root_pid=%d root="%s"`
 	censusUnreadLine = linePrefix + "census unread reason=%v"
 	censusOffLine    = linePrefix + "census off reason=%s"
 )

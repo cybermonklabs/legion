@@ -3,17 +3,25 @@ package memoryguard
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
 	"time"
 )
 
-// censusEvery is how long the census waits after one census before it takes the next (Census.Run):
-// at the 3.6 new processes a second of INFRA-8499's fan-out (dispatch://INFRA-9324), a census in
-// each 2 seconds sees each step of about 7 processes, and its stat-level listing costs a fraction
-// of the guard's full pass, which also reads every process's smaps and descriptors.
+// censusEvery is how long the census rests after one census ends before it takes the next
+// (Census.Run): at the 3.6 new processes a second of INFRA-8499's fan-out (dispatch://INFRA-9324),
+// a census each 2 seconds sees each step of about 7 processes, and its stat-level listing costs a
+// fraction of the guard's full pass, which also reads every process's smaps and descriptors. A
+// census that takes longer than this rest writes every role's line (Census.take), so an overrun
+// shows in the log.
 const censusEvery = 2 * time.Second
+
+// censusQueue is how many lines the census queues for its writer (Census.Run) before it drops the
+// next: a census writes at most one line for each role, and a pod runs a few roles, so the queue
+// holds several censuses' lines while the launcher's log writer is held by another line.
+const censusQueue = 64
 
 // CensusConfig is what a census lists and whom it asks: the seams of Config that a census uses,
 // so the guard's fakes drive it. It holds no Signaler and no Sink, since a census ends nothing and
@@ -26,24 +34,31 @@ type CensusConfig struct {
 	Classify Classifier
 	// Clock is the time the census reads and waits on; nil is the wall clock.
 	Clock Clock
-	// Logf writes one line of the census's; nil discards them.
+	// Logf writes one line of the census's, on the census's writer (Run); nil discards them.
 	Logf func(format string, args ...any)
 }
 
-// Census is the launcher's process census (dispatch://INFRA-9324): every censusEvery it lists the
-// pod's processes with the guard's own Scan, stat-level reads alone (each process's stat, the first
-// 4 KiB of its cmdline, its exe and ns/pid links), with no smaps and no descriptor read, and
-// classifies them with the guard's classifier. For each role it counts the processes, protected
-// ones among them, and finds its largest command tree (commandTrees). It writes a censusLine for a
-// role at the role's first census of each UTC hour and at each census where the role's count or
-// its largest tree's count passes the highest of the hour, and nothing where neither rose. It ends
-// nothing: it holds no Signaler, and it changes nothing the guard reads or decides by. Its lines
-// are what the per-role and per-tree ceilings of a later bound will be sized from, since no other
-// line counts a command tree's processes, and the guard's processes lines count a role's only at
-// memory highs.
+// Census is the launcher's process census (dispatch://INFRA-9324): it lists the pod's processes
+// with the guard's own Scan, stat-level reads alone (each process's stat, the first 4 KiB of its
+// cmdline, its exe and ns/pid links), with no smaps and no descriptor read, and classifies them
+// with the guard's classifier, at once and then censusEvery after each census ends. For each role
+// it counts the processes, protected ones among them, and finds its largest command tree
+// (commandTrees). It writes a censusLine for a role at the role's first census of each UTC hour,
+// at each census where the role's count or its largest tree's count passes the highest of the
+// hour, and at a census that took longer than censusEvery, and nothing at any other census. It
+// ends nothing: it holds no Signaler, and it changes nothing the guard reads or decides by. Its
+// lines are what the per-role and per-tree ceilings of a later bound will be sized from, since no
+// other line counts a command tree's processes, and the guard's processes lines count a role's
+// only at memory highs.
 //
-// It runs on a goroutine of its own beside the guard's loop (Run), never on it, so a census that
-// takes long delays no reading of the guard's.
+// It runs on a goroutine of its own beside the guard's loop (Run), never on it, and its loop never
+// waits for a line: it queues each line for a writer goroutine of its own, and drops the line,
+// counting it, where the queue is full (queueLine). Two things are still shared with the guard.
+// The launcher gives both the same log writer, which holds its lock while it writes a line, so a
+// census line being written can make a guard line wait for that one write, as a role's output
+// already can. And the launcher's classifier takes, for each census as for each scan of the
+// guard's, the locks that guard each role's running generation and the launcher's held processes,
+// for as long as it takes to copy them.
 type Census struct {
 	proc     string
 	classify Classifier
@@ -52,19 +67,26 @@ type Census struct {
 	// self is the census's own process, the launcher, which it counts as protected whatever the
 	// classifier says, as the guard spares its own.
 	self int
-	// window is the start of the UTC hour of the last census, and highs each role's highest count
-	// and largest tree in that hour, by role ("" for no role).
-	window time.Time
-	highs  map[string]censusHigh
+	// lines is the queue of the lines the census has written and its writer has not (Run), and
+	// dropped how many census lines it dropped since the last one it queued, which the next one
+	// it queues carries. dropped is the census loop's alone.
+	lines   chan string
+	dropped int
+	// window is the start of the UTC hour of the last census, highs each role's highest count and
+	// largest tree in that hour, by role ("" for no role), and slowest the longest any census took
+	// in it.
+	window  time.Time
+	highs   map[string]censusHigh
+	slowest time.Duration
 	// unlisted is whether the last census could not list the processes, so a listing that keeps
 	// failing writes its censusUnreadLine once, until a listing reads again.
 	unlisted bool
-	// roles, names, seen, queue and trees are each census's own work, kept to be reused by the
+	// roles, names, seen, walk and trees are each census's own work, kept to be reused by the
 	// next, so a census every 2 seconds over a pod of thousands of processes makes no new maps.
 	roles map[string]roleCensus
 	names []string
 	seen  map[int]bool
-	queue []*Process
+	walk  []*Process
 	trees []commandTree
 }
 
@@ -95,6 +117,7 @@ func NewCensus(cfg CensusConfig) *Census {
 		clock:    cfg.Clock,
 		logf:     cfg.Logf,
 		self:     os.Getpid(),
+		lines:    make(chan string, censusQueue),
 		highs:    map[string]censusHigh{},
 		roles:    map[string]roleCensus{},
 		seen:     map[int]bool{},
@@ -108,10 +131,26 @@ func NewCensus(cfg CensusConfig) *Census {
 	return c
 }
 
-// Run takes a census at once and then one censusEvery after each, until ctx ends. A census that
-// panics writes one censusOffLine and turns the census off for good (step): the launcher runs it
-// on a goroutine of its own, and a panic that left it would end the launcher, PID 1 of the pod.
+// Run takes a census at once and then one censusEvery after each census ends, until ctx ends, and
+// returns once its writer has written every line it queued. It is called once. Its writer is a
+// goroutine of its own that writes each queued line through the census's Logf, so a write that
+// waits holds up no census. A census that panics queues one censusOffLine and turns the census off
+// for good (step): the launcher runs it on a goroutine of its own, and a panic that left it would
+// end the launcher, PID 1 of the pod. A panic in the writer ends the writer alone, and the census
+// drops its lines from then on.
 func (c *Census) Run(ctx context.Context) {
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		defer func() { _ = recover() }()
+		for line := range c.lines {
+			c.logf("%s", line)
+		}
+	}()
+	defer func() {
+		close(c.lines)
+		<-written
+	}()
 	for c.step() {
 		select {
 		case <-ctx.Done():
@@ -126,7 +165,7 @@ func (c *Census) Run(ctx context.Context) {
 func (c *Census) step() (on bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			c.logf(censusOffLine, panicReason("panic", p))
+			c.queueLine(fmt.Sprintf(censusOffLine, panicReason("panic", p)))
 			on = false
 		}
 	}()
@@ -134,28 +173,47 @@ func (c *Census) step() (on bool) {
 	return true
 }
 
-// take lists the processes, classifies them, and writes a censusLine for each role whose count or
-// largest tree passes the hour's high, or that this census is the role's first of the UTC hour in,
-// in the order of the roles' names. A role this census lists no process of writes nothing and
-// keeps its highs. A listing that fails writes its censusUnreadLine, once until one reads again,
-// and changes no high.
+// queueLine hands line to the census's writer without waiting (Run), and is false where the queue
+// is full: the census then drops the line and counts it in dropped.
+func (c *Census) queueLine(line string) bool {
+	select {
+	case c.lines <- line:
+		return true
+	default:
+		c.dropped++
+		return false
+	}
+}
+
+// take lists the processes, classifies them, and queues a censusLine for each role whose count or
+// largest tree passes the hour's high, or that this census is the role's first of the UTC hour
+// in, in the order of the roles' names, and for every role where this census took longer than
+// censusEvery. Each line carries how long this census took, from its start to the end of its
+// counting, the longest a census took in the hour, and how many census lines were dropped since
+// the last one queued. A role this census lists no process of writes nothing and keeps its highs.
+// A listing that fails queues its censusUnreadLine, once until one reads again, and changes no
+// high.
 func (c *Census) take() {
 	at := c.clock.Now()
 	t, err := Scan(c.proc)
 	if err != nil {
 		if !c.unlisted {
 			c.unlisted = true
-			c.logf(censusUnreadLine, err)
+			c.queueLine(fmt.Sprintf(censusUnreadLine, err))
 		}
 		return
 	}
 	c.unlisted = false
 	classes := c.classify.classes(t)
 	c.countRoles(t, classes)
+	elapsed := c.clock.Now().Sub(at)
 	if window := at.UTC().Truncate(time.Hour); !window.Equal(c.window) {
 		c.window = window
 		clear(c.highs)
+		c.slowest = 0
 	}
+	c.slowest = max(c.slowest, elapsed)
+	overran := elapsed > censusEvery
 	c.names = c.names[:0]
 	for role := range c.roles {
 		c.names = append(c.names, role)
@@ -164,7 +222,8 @@ func (c *Census) take() {
 	for _, role := range c.names {
 		rc := c.roles[role]
 		high, seen := c.highs[role]
-		if seen && rc.count <= high.count && rc.largest.size <= high.tree {
+		c.highs[role] = censusHigh{count: max(high.count, rc.count), tree: max(high.tree, rc.largest.size)}
+		if !overran && seen && rc.count <= high.count && rc.largest.size <= high.tree {
 			continue
 		}
 		previousCount, previousTree := "-", "-"
@@ -175,8 +234,15 @@ func (c *Census) take() {
 		if root := rc.largest.root; root != nil {
 			rootPID, rootName = root.PID, processName(root)
 		}
-		c.logf(censusLine, stamp(c.window), stamp(at), roleName(role), rc.count, rc.largest.size, previousCount, previousTree, rootPID, rootName)
-		c.highs[role] = censusHigh{count: max(high.count, rc.count), tree: max(high.tree, rc.largest.size)}
+		name, noRole := role, "no"
+		if role == "" {
+			name, noRole = "-", "yes"
+		}
+		line := fmt.Sprintf(censusLine, stamp(c.window), stamp(at), name, noRole, rc.count, rc.largest.size, previousCount, previousTree,
+			elapsed.Round(time.Millisecond), c.slowest.Round(time.Millisecond), c.dropped, rootPID, rootName)
+		if c.queueLine(line) {
+			c.dropped = 0
+		}
 	}
 }
 
@@ -202,7 +268,8 @@ func (c *Census) countRoles(t *Table, classes map[int]Class) {
 
 // commandTrees are the command trees of t, in no order: a tree's root is a process the census may
 // count as a command, one that is not protected (protected), whose parent is protected or not in t,
-// and the tree is the root and every process under it that is not protected. So a command an
+// and the tree is the root and its descendants that are not protected, the walk stopping at each
+// protected process, whose own unprotected children root trees of their own. So a command an
 // agent, an Oh My Pi helper, a shim or a role-init started roots a tree, gopls under Oh My Pi's
 // LSP multiplexer among them, and so does an orphan role-init adopted, whose tree holds what it
 // still runs rather than the tree of the command that left it; a protected process counts in its
@@ -227,21 +294,21 @@ func (c *Census) commandTrees(t *Table, classes map[int]Class) []commandTree {
 	return c.trees
 }
 
-// markTree marks root and every process under it that is not protected as seen, each pid once,
-// and answers how many it marked.
+// markTree marks root and its descendants that are not protected as seen, each pid once, stopping
+// at each protected process, and answers how many it marked.
 func (c *Census) markTree(t *Table, classes map[int]Class, root *Process) int {
 	size := 0
-	c.queue = append(c.queue[:0], root)
-	for next := 0; next < len(c.queue); next++ {
-		p := c.queue[next]
+	c.walk = append(c.walk[:0], root)
+	for next := 0; next < len(c.walk); next++ {
+		p := c.walk[next]
 		if c.seen[p.PID] || c.protected(p.PID, classes) {
 			continue
 		}
 		c.seen[p.PID] = true
 		size++
-		c.queue = append(c.queue, t.Children(p.PID)...)
+		c.walk = append(c.walk, t.Children(p.PID)...)
 	}
-	clear(c.queue)
+	clear(c.walk)
 	return size
 }
 

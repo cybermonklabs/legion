@@ -337,12 +337,13 @@
 // the guard writes a processes line that names each large process with its role, its size and its
 // executable (processesLine; lines.go): at the hour's scans, at a stay's first reading at or above
 // the band's start and then once in each bandScanEvery, after a rise's first kill and after each
-// stopped line it writes (startScans, takeScan), and right after it a scan line with how long that
-// scan took (scanLine).
+// stopped line it writes (startScans, takeScan), and as its own next line a scan line with how
+// long that scan took (scanLine).
 //
 // Beside the guard, an issue pod's launcher runs Census (census.go), which lists the processes
-// every 2 seconds with stat-level reads alone and logs each role's new hourly highs of its process
-// count and of its largest command tree. It ends nothing and changes nothing the guard does.
+// with stat-level reads alone 2 seconds after each census ends, and logs each role's new hourly
+// highs of its process count and of its largest command tree. It ends nothing and changes none of
+// the guard's decisions; it shares the launcher's log writer and the classifier with the guard.
 //
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
