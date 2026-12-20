@@ -109,9 +109,7 @@ func TestStagingCancelCooldownDoesNotResetWithAnotherGroupOrBase(t *testing.T) {
 func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	for _, run := range []int64{100, 200, 300} {
-		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-	}
+	r.g.everyRun([]mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}})
 	for n, delay := range []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour} {
 		for range 3 {
 			r.step(t)
@@ -130,9 +128,7 @@ func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.
 			t.Fatal("consecutive cancel cooldown did not expire")
 		}
 	}
-	for _, run := range []int64{100, 200, 300} {
-		r.g.jobs[run] = greenStagingJobs()
-	}
+	r.g.everyRun(greenStagingJobs())
 	r.step(t)
 	if stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
 		t.Fatal("healthy work remained held after repeated cancels")

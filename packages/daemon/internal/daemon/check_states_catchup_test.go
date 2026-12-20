@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json passedAt builds each state event of the catch-up's tests from the check form Envoy's golden writes
-
 import (
 	"context"
 	"encoding/json"
@@ -30,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The heads the state events of these tests name, each a full commit id, as a check.state_changed
@@ -127,7 +126,7 @@ func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflo
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "ACME", Repositories: testRepositories, Clock: catchUpClock}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "ACME", Repositories: testRepositories, Clock: catchUpClock}, log, workflowtest.Core)
 	return pool, &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "ACME"}, dispatch: client,
 		dispatchProject: "ACME", engine: engine, handlers: []intake.Handler{engine}, log: log, bootID: "boot-1",
 		catchUpRetryDelay: time.Millisecond}
