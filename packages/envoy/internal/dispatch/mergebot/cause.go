@@ -74,9 +74,11 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty
 //     where it is not: Bazel exited with none of 0, 1 and 3, so not every target ran to a result,
-//     or a target it holds failed to build for a cause of infrastructure. The writer sets it before
-//     it cuts the file to the reader's limit, so a cut that drops that target keeps it. The reader
-//     names no member from a file that has it: the cause is unknown.
+//     or a target of the leg's verdict failed to build with a failure that names no member
+//     (FailedTarget.UnknownBuildFailure). The writer reads every target of the verdict for it,
+//     before it leaves out a target whose inputs did not read whole and before it cuts the file to
+//     the reader's limit, so neither drops it. The reader names no member from a file that has it:
+//     the cause is unknown.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define

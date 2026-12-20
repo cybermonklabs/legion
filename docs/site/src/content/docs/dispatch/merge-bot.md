@@ -326,12 +326,14 @@ Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
 sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
 adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
-A leg whose Bazel exit is other than 0, 1 or 3 did not run every target to a result: its file is
-not complete and is marked infrastructure, so it names no member either, and the cause is unknown.
-The writer marks the file before it cuts it to the reader's limit, so a cut that drops an
-infrastructure target keeps the mark. In GitHub's merge queue, ci-ok reads the same file, so an
-infrastructure failure that no member reaches fails ci-ok, and the queue tests the group again
-rather than merge it on a run that did not test it.
+One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
+leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
+reads every target of the verdict for it, before it leaves out a target whose inputs did not read
+whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
+ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
+that did not test it.
 
 The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
 holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's

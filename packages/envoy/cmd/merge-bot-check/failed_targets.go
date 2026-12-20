@@ -56,25 +56,38 @@ var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 // legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
 // import: the tools module depends on envoy.
 type legVerdict struct {
-	Outcome  string   `json:"outcome"`
-	Complete bool     `json:"complete"`
-	Reasons  []string `json:"reasons"`
-	Targets  []struct {
-		Label    string   `json:"label"`
-		Outcome  string   `json:"outcome"`
-		Complete bool     `json:"complete"`
-		Reasons  []string `json:"reasons"`
-		Status   string   `json:"status"`
-		// Failure is the target's own failed build: its class and log line (nativeFailure).
-		Failure *struct {
-			Class string `json:"class"`
-			Log   string `json:"log"`
-		} `json:"failure"`
-	} `json:"targets"`
+	Outcome  string      `json:"outcome"`
+	Complete bool        `json:"complete"`
+	Reasons  []string    `json:"reasons"`
+	Targets  []legTarget `json:"targets"`
 	// DeletedPackages is null where the build events held no canonical command line.
 	DeletedPackages *[]string `json:"deleted_packages"`
 	// InfrastructureExit is Bazel's exit where it is none of 0, 1 and 3, else 0.
 	InfrastructureExit int32 `json:"infrastructure_exit"`
+}
+
+// legTarget mirrors nativeTargetVerdict: one target of a legVerdict.
+type legTarget struct {
+	Label    string   `json:"label"`
+	Outcome  string   `json:"outcome"`
+	Complete bool     `json:"complete"`
+	Reasons  []string `json:"reasons"`
+	Status   string   `json:"status"`
+	// Failure is the target's own failed build: its class and log line (nativeFailure).
+	Failure *struct {
+		Class string `json:"class"`
+		Log   string `json:"log"`
+	} `json:"failure"`
+}
+
+// failedTarget is the target's entry in the file, with the inputs given: its label and status, and
+// its own failed build's class and log line, with whether the class is infrastructure.
+func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
+	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
+	if f := t.Failure; f != nil {
+		target.Class, target.Log, target.Infrastructure = f.Class, f.Log, infrastructureClass(f.Class)
+	}
+	return target
 }
 
 // ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
@@ -222,11 +235,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
 			}
 		}
-		target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
-		if f := t.Failure; f != nil {
-			target.Class, target.Log, target.Infrastructure = f.Class, f.Log, infrastructureClass(f.Class)
-		}
-		file.Targets = append(file.Targets, target)
+		file.Targets = append(file.Targets, t.failedTarget(inputs))
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
@@ -251,15 +260,18 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 }
 
 // legInfrastructure is why the leg's failure may be infrastructure's (FailedTargetsFile's
-// infrastructure), empty where it is not: Bazel's exit was none of 0, 1 and 3, or a target failed to
-// build for a cause of infrastructure, kept in the file or not. limited keeps it on a file it cuts.
+// infrastructure), empty where it is not. It is the one rule of an unknown cause for the whole
+// verdict: Bazel's exit was none of 0, 1 and 3, or a target of the verdict failed to build with a
+// failure that names no member (FailedTarget.UnknownBuildFailure: an infrastructure class, no class
+// or no log line). It reads every target of the verdict, so a target that the file leaves out, for
+// inputs that did not read whole, or that limited cuts to the reader's size, still marks it.
 func legInfrastructure(verdict legVerdict) string {
 	if verdict.InfrastructureExit != 0 {
 		return fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", verdict.InfrastructureExit)
 	}
 	for _, t := range verdict.Targets {
-		if t.Failure != nil && infrastructureClass(t.Failure.Class) {
-			return fmt.Sprintf("%s failed to build for a cause of infrastructure (%s)", t.Label, t.Failure.Class)
+		if why := t.failedTarget(nil).UnknownBuildFailure(); why != "" {
+			return fmt.Sprintf("%s failed to build %s", t.Label, why)
 		}
 	}
 	return ""
