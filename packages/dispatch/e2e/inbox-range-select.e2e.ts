@@ -1585,12 +1585,67 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
         return { list: top, parts, row: rowTop, scroll: window.scrollY };
       }, landing);
     console.log(`LANDING-PROBE before: ${JSON.stringify(await probe())}`);
+    await page.evaluate((id) => {
+      const seen: string[] = [];
+      (window as unknown as { landingSeen: string[] }).landingSeen = seen;
+      const read = (why: string) => {
+        const row = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+        const floats = [...document.querySelectorAll("body *")]
+          .filter((e) => ["fixed", "sticky"].includes(getComputedStyle(e).position))
+          .map((e) => {
+            const r = e.getBoundingClientRect();
+            const name = e.getAttribute("aria-label") ?? e.getAttribute("data-testid") ?? e.tagName;
+            return `${name}:${r.top.toFixed(1)}-${r.bottom.toFixed(1)}`;
+          })
+          .filter((f) => !f.endsWith(":0.0-0.0"));
+        seen.push(
+          `${why} y=${window.scrollY} row=${row?.top.toFixed(1)}-${row?.bottom.toFixed(1)} floats=${floats.join(",")}`
+        );
+      };
+      read("armed");
+      window.addEventListener("scroll", () => read("scroll"));
+    }, landing);
     const before = await scrollPositions(page);
     await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
     await page.mouse.move(0, 0);
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
     console.log(`LANDING-PROBE after: ${JSON.stringify(await probe())}`);
+    console.log(
+      `LANDING-PROBE scrolls: ${JSON.stringify(await page.evaluate(() => Reflect.get(window, "landingSeen")))}`
+    );
+    console.log(
+      `LANDING-PROBE foot: ${JSON.stringify(
+        await page.evaluate((id) => {
+          const describe = (e: Element) => {
+            const r = e.getBoundingClientRect();
+            const marks = [...e.attributes]
+              .filter((a) => a.name.startsWith("data-") || a.name === "aria-label" || a.name === "class")
+              .map((a) => `${a.name}=${a.value.slice(0, 60)}`)
+              .join(" ");
+            return `${e.tagName} [${marks}] top=${r.top.toFixed(1)} bottom=${r.bottom.toFixed(1)} h=${r.height.toFixed(1)}`;
+          };
+          const row = document.querySelector(`[data-inbox-row="${id}"]`);
+          const active = document.activeElement;
+          const atFoot = document
+            .elementsFromPoint(195, window.innerHeight - 3)
+            .slice(0, 6)
+            .map(describe);
+          const fixed = [...document.querySelectorAll("body *")]
+            .filter((e) => ["fixed", "sticky"].includes(getComputedStyle(e).position))
+            .filter((e) => e.getBoundingClientRect().height > 0)
+            .map(describe);
+          return {
+            active: active === null ? null : describe(active),
+            atFoot,
+            fixed,
+            inner: window.innerHeight,
+            row: row === null ? null : describe(row),
+            rowChildren: row === null ? [] : [...row.querySelectorAll("*")].map(describe).filter((d) => !d.includes("h=0.0")).slice(0, 12),
+          };
+        }, landing)
+      )}`
+    );
 
     // Row 12's own row holds the focus, and is shown whole with its bottom edge at the window's:
     // the window scrolled down by the cut alone. A scroll that kept the foot padding would leave
