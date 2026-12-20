@@ -57,6 +57,43 @@ import (
 // tagged release merges on cybermonklabs/oh-my-pi, v18.18.6-sami.20261117-013345,
 // v18.18.6-sami.20261119-162325 and v18.18.6-sami.20261122-091943, have 51, 73 and 95 parents.
 func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []string, emit func(Record) error) error {
+	listed, err := g.mergeFiles(ctx, dir, merge, parents)
+	if err != nil {
+		return err
+	}
+	files := fileReader{g: g, ctx: ctx, dir: dir, kind: "merge", commit: merge, emit: emit}
+	for _, kept := range listed {
+		if kept.added {
+			if err = emit(pathRecord(kept.entry.path)); err != nil {
+				break
+			}
+		}
+		if kept.entry.ours == "" {
+			continue
+		}
+		if err = files.read(kept.entry); err != nil {
+			break
+		}
+	}
+	return files.end(err)
+}
+
+// mergeFile is a path the first diff of a merge's listing lists (Guard.mergeFiles): entry, the
+// merge's file there and the parents' files it is compared with, its ours empty where nothing of
+// the file is read; diffs, how many of the diffs read so far list the path, counted only while each
+// one has, since a path one diff leaves out is one the merge has as that parent has it; and added,
+// whether each of them lists it as one the merge adds, so whether no parent has anything at the
+// path.
+type mergeFile struct {
+	entry rawEntry
+	diffs int
+	added bool
+}
+
+// mergeFiles are the paths at which merge's tree differs from every parent's, in the order of the
+// diff against the first parent, each with the files Guard.mergeLines reads there, from the one
+// diff-tree its doc names. A listing of another shape fails, as Guard.mergeLines says.
+func (g *Guard) mergeFiles(ctx context.Context, dir, merge string, parents []string) ([]mergeFile, error) {
 	var asked strings.Builder
 	asked.Grow(len(parents) * (2*len(merge) + 2))
 	for _, parent := range parents {
@@ -65,18 +102,9 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 		asked.WriteString(parent)
 		asked.WriteByte('\n')
 	}
-	// listedPath is a path the first diff lists: entry, the merge's file there and the parents'
-	// files it is compared with; diffs, how many of the diffs read so far list the path, counted
-	// only while each one has, since a path one diff leaves out is one the merge has as that
-	// parent has it; and added, whether each of them lists it as one the merge adds.
-	type listedPath struct {
-		entry rawEntry
-		diffs int
-		added bool
-	}
 	// listed are the paths the first diff lists, in its order, each at its index.
 	index := map[string]int{}
-	var listed []listedPath
+	var listed []mergeFile
 	diffs := 0
 	// theirs, ours and status are the entry whose path comes next, where head is true.
 	var theirs, ours string
@@ -109,7 +137,7 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 				path := string(field)
 				at = len(listed)
 				index[path] = at
-				listed = append(listed, listedPath{entry: rawEntry{ours: ours, path: path, from: path}, added: true})
+				listed = append(listed, mergeFile{entry: rawEntry{ours: ours, path: path, from: path}, added: true})
 			case !seen || listed[at].diffs != diffs-1:
 				return nil
 			}
@@ -132,28 +160,11 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 	}, "diff-tree", "--stdin", "--always", "-r", "--no-renames", "-z")
 	switch {
 	case err != nil:
-		return err
+		return nil, err
 	case head:
-		return rawShape("merge", merge)
+		return nil, rawShape("merge", merge)
 	case diffs != len(parents):
-		return fmt.Errorf("git diff-tree of merge %s answered %d diffs for its %d parents", short(merge), diffs, len(parents))
+		return nil, fmt.Errorf("git diff-tree of merge %s answered %d diffs for its %d parents", short(merge), diffs, len(parents))
 	}
-	files := fileReader{g: g, ctx: ctx, dir: dir, kind: "merge", commit: merge, emit: emit}
-	for _, kept := range listed {
-		if kept.diffs != diffs {
-			continue
-		}
-		if kept.added {
-			if err = emit(pathRecord(kept.entry.path)); err != nil {
-				break
-			}
-		}
-		if kept.entry.ours == "" {
-			continue
-		}
-		if err = files.read(kept.entry); err != nil {
-			break
-		}
-	}
-	return files.end(err)
+	return slices.DeleteFunc(listed, func(file mergeFile) bool { return file.diffs != diffs }), nil
 }
