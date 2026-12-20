@@ -190,7 +190,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "DXiaHSIs0HMbsZJf2oOrYryh0sR9ZTiUSPpM3hHgR0M=",
+        "bzlTransitiveDigest": "rf3VpWPsfi9rLaewiVI8/y63b1i2LQTH/0KUhPgRKAY=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -200,9 +200,8 @@
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
               "postgresql_strip_prefix": "postgresql-18.7.0-aarch64-unknown-linux-gnu",
-              "pgvector_url": "https://conda.anaconda.org/conda-forge/linux-aarch64/pgvector-0.8.6-h5a35c78_0.conda",
-              "pgvector_sha256": "507d3ebfe2e04e20adb64d4d17281803d6fa6e5c3198893c6faed5cd434900dc",
-              "pgvector_package": "pgvector-0.8.6-h5a35c78_0",
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04%2B1_arm64.deb",
+              "pgvector_sha256": "4b5e5e332135fa2296e93fbbb4f11eb5f4c1d0acda6fd71c9c2b3918d02744ed",
               "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_arm64.deb",
               "pg_textsearch_sha256": "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014",
               "libc_bin_url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/glibc/libc-bin_2.39-0ubuntu8_arm64.deb",
@@ -237,9 +236,8 @@
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
               "postgresql_strip_prefix": "postgresql-18.7.0-x86_64-unknown-linux-gnu",
-              "pgvector_url": "https://conda.anaconda.org/conda-forge/linux-64/pgvector-0.8.6-h1b92c21_0.conda",
-              "pgvector_sha256": "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
-              "pgvector_package": "pgvector-0.8.6-h1b92c21_0",
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04%2B1_amd64.deb",
+              "pgvector_sha256": "6ea44b99e9fec7453638ea598f4cc9adc228f3de250700a523a9c716326f5a03",
               "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_amd64.deb",
               "pg_textsearch_sha256": "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33",
               "libc_bin_url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-bin_2.39-0ubuntu8_amd64.deb",
