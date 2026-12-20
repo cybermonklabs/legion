@@ -1,4 +1,5 @@
 -- 20261218032553_delivery_intents.up.sql
+-- replaces: 20261218032553_delivery_intents.up.sql sha256:4d20752fecd31534ee1394938f35040a458d87f99a246227b19c2267973f4e5a
 --
 -- delivery_intents holds one row per delivery of a post to an addressee, committed in the write's
 -- own transaction beside its event and attempt row, and relayed by the outbox after the commit
@@ -17,6 +18,9 @@
 -- message.delivery event the relay's settle appended for the attempt, null where it appended none;
 -- a request waiting for the relay's outcome names it among the events its write reached its
 -- audience through (write_recipients), as the base's request named the receipt its own send wrote.
+-- delivery_intents_event_id lets a batch read the intents of the events it holds, and
+-- delivery_intents_pending on next_attempt_at where state is pending lets the intent pass read
+-- the intents due now.
 --
 -- A statement trigger after insert notifies dispatch_delivery_intents so the outbox's holder wakes
 -- for an intent committed with no new event (a Retry, an adoption), as migration 0107 wakes it for
@@ -35,7 +39,8 @@
 -- Expand only: one new table with its indexes and trigger, and two nullable columns with no
 -- default, on comment_mentions and comment_deliveries. The release before this one neither reads
 -- nor writes delivery_intents, comment_mentions.added_at or comment_deliveries.requested_by
--- (cmd/dispatch/README.md, "Database migrations").
+-- (cmd/dispatch/README.md, "Database migrations"). The census answers zero: this migration
+-- refuses and rewrites no row.
 --
 -- The two alters take ACCESS EXCLUSIVE on comment_mentions and then on comment_deliveries in one
 -- transaction, so the second waits while the first is held, and every read of comment_mentions
