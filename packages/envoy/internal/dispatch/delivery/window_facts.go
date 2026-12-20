@@ -921,7 +921,8 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // settlement asks a read of a later change of run, so the window takes the stored read until a read
 // of the pull request reads run from GitHub, at the latest the next pass that reads the repository
 // whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and ends within windowPassTimeout (4 minutes), and a pass that a rate limit, its
+// minutes), its repository reads end within windowPassTimeout (4 minutes) and its file reads at
+// most windowFileChooseTimeout and windowFileReadsLeast later, and a pass that a rate limit, its
 // deadline or a failed read stops does not read the repository whole. Where no pass reads it whole,
 // the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
 // and then holds no head (mergewindow.BuildSnapshot).
