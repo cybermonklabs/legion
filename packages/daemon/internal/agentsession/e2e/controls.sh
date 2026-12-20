@@ -56,7 +56,7 @@ for control in "${controls[@]}"; do
 		IFS=,
 		printf '{"Replace":{%s}}\n' "${replace[*]}"
 	) >"$work/overlay.json"
-	# The executor starts each tool under the legion-toolwrap beside its own binary.
+	# The mutant's legion-toolwrap, from the same overlay, is the one the tests pass to --toolwrap.
 	if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion &&
 		go build -overlay "$work/overlay.json" -o "$work/legion-toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
 		echo "control $control: the mutant does not build ($work/build.log)"

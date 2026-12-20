@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -56,19 +55,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// buildDir is the directory this process builds and copies binaries into; builds.mu is held.
-func buildDir(t *testing.T) string {
-	t.Helper()
-	if builds.dir == "" {
-		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		builds.dir, builds.paths = dir, map[string]string{}
-	}
-	return builds.dir
-}
-
 // binary is the path of the named binary.
 func binary(t *testing.T, name string) string {
 	t.Helper()
@@ -84,43 +70,19 @@ func binary(t *testing.T, name string) string {
 	if path, ok := builds.paths[name]; ok {
 		return path
 	}
-	path := filepath.Join(buildDir(t), name)
+	if builds.dir == "" {
+		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds.dir, builds.paths = dir, map[string]string{}
+	}
+	path := filepath.Join(builds.dir, name)
 	if out, err := exec.Command("go", "build", "-o", path, b.pkg).CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
 	builds.paths[name] = path
 	return path
-}
-
-// harnessBinary is the legion the rig starts, in a directory that holds legion-toolwrap too: the
-// executor starts each tool under the legion-toolwrap beside its own binary. Binaries a variable
-// names (Bazel's runfiles, a control's mutant) are copied into one directory once.
-func harnessBinary(t *testing.T) string {
-	t.Helper()
-	legion, toolwrap := binary(t, "legion"), binary(t, "legion-toolwrap")
-	if filepath.Dir(legion) == filepath.Dir(toolwrap) && filepath.Base(toolwrap) == "legion-toolwrap" {
-		return legion
-	}
-	builds.mu.Lock()
-	defer builds.mu.Unlock()
-	if path, ok := builds.paths["harness"]; ok {
-		return path
-	}
-	dir := filepath.Join(buildDir(t), "harness")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for from, to := range map[string]string{legion: "legion", toolwrap: "legion-toolwrap"} {
-		body, err := os.ReadFile(from)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := execfile.Write(filepath.Join(dir, to), body, 0o755); err != nil {
-			t.Fatalf("copy %s beside legion: %v", from, err)
-		}
-	}
-	builds.paths["harness"] = filepath.Join(dir, "legion")
-	return builds.paths["harness"]
 }
 
 // mode is how the harness runs: every part in one `legion harness run`, or the gateway, the driver
@@ -195,7 +157,7 @@ func newRig(t *testing.T, m mode) *rig {
 	r.dbRead = dbRead
 	r.proxyDSNFile = r.file("proxy-dsn", proxyDSN+"\n")
 	// The schema comes from the binary under test, as a deployment brings it forward.
-	if out, err := exec.CommandContext(r.ctx, harnessBinary(t), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(r.ctx, binary(t, "legion"), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
 		t.Fatalf("legion harness migrate: %v\n%s", err, out)
 	}
 	log, err := sessionlog.Open(r.ctx, r.dsn, sessionlog.Config{})
@@ -288,7 +250,8 @@ func (r *rig) startAll() {
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
-	tools := []string{"--executor-dir", r.executorDir, "--workdir", r.workDir}
+	// The executor starts each tool under the legion-toolwrap the test names, wherever it lies.
+	tools := []string{"--executor-dir", r.executorDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--listen", r.gatewayAddr, "--token-file", r.tokenFile, "--agent", "worker", "--executor-id", executorID}
@@ -319,7 +282,7 @@ func (r *rig) start(role string) *proc {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(harnessBinary(r.t), r.args(role)...)
+	cmd := exec.Command(binary(r.t, "legion"), r.args(role)...)
 	cmd.Dir = r.workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
