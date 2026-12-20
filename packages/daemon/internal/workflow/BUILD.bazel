@@ -269,6 +269,7 @@ go_test(
         "gate_log_test.go",
         "gate_messages_test.go",
         "gate_steps_test.go",
+        "handoff_clear_test.go",
         "handoff_line_extract_test.go",
         "handoff_started_step_test.go",
         "handoff_tasks_test.go",
