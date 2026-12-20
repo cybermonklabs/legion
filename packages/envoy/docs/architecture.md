@@ -735,6 +735,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 1. The registration answer, `delivery.gap`.
    Where the registration sends a resume point on the current stream, the answer tells a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
    The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
+   As at `main`, the answer also tells a gap where the resume point names another stream than the current one or lies past the stream's end, and where the consumer's start was clamped; the registration records none of these as told, so each registration that sends such a point, a heartbeat among them, is told the gap again, and each such answer counts.
 
 2. A frame.
    The relay's start compares the next sequence the consumer owes, the acknowledgement floor its info reports plus 1, with the stream's first sequence, and where that is below, the next frame carries `Envoy-Gap: true`.
@@ -742,7 +743,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 
 3. The edge's repository mark: a frame with `Envoy-Gap-Reason: repository_withheld`.
 
-A resume-point gap is told once for each resume point.
+A gap for a resume point below the stream's first sequence is told once for each resume point.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
 A client shows its host a new notice for each answer that carries a gap, and a session owed nothing the stream still holds keeps its resume point until a frame arrives, so an answer at each registration would repeat the notice at each heartbeat.
