@@ -539,14 +539,11 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			t.Fatalf("round 3's task = %q, want it to name %s: round 2 decided nothing, so round 1's review is the last", task, headOne)
 		}
 	})
-	t.Run("the retry of a held reviewing phase", func(t *testing.T) {
+	t.Run("the restart of a reviewing phase", func(t *testing.T) {
 		pool, _, apply := reviewRoundTwo(t)
 		entry := reviewerEntry(t, pool)
-		held := issueRecord(t, pool, "LEGION-208")
-		held.Hold = &record.Hold{From: phase.Reviewing}
-		seedAt(t, pool, *held, phase.Held)
 		outboxRan(t, pool)
-		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
+		apply("restart", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewerRow(t, pool).Claim})
 		task := onlyReviewerStart(t, pool).Task
 		if want := reviewedPartOf(headOne); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
 			reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {

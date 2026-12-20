@@ -3707,7 +3707,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	// The phrase `legion state` puts before the claims a workflow start brings back
 	// (main.go's strandedPhrases), which names a retired claim beside a failed one and the acts
 	// that queue such a start (INFRA-1480).
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
+	const workflowStart = "failed or retired, needs a workflow start: the operator's or the controller's retry of the phase, a transition into the phase, or a tree close and re-admission"
 	for _, tc := range []struct {
 		name, stranded, want string
 		// claims is the record the case serves, which the operator claim list names too.

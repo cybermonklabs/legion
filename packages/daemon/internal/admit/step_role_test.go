@@ -58,7 +58,7 @@ func standInFinishingTree(t *testing.T, pool *pgxpool.Pool, key string, held boo
 	runAtCheckerStep(t, pool, key, member.Generation)
 	member.Phase, member.Hold, member.Status, member.DispatchStatus = phase.Step, nil, "in_progress", "in_progress"
 	if held {
-		member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Step}
+		member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
 	}
 	putIssue(t, pool, member)
 }
@@ -130,7 +130,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 				}
 				var hold *record.Hold
 				if c.heldFrom != "" {
-					hold = &record.Hold{From: c.heldFrom}
+					hold = &record.Hold{From: c.heldFrom, Reason: record.HoldTaskStopped}
 					if c.stopped {
 						hold.Reason = record.HoldTaskStopped
 					}
@@ -207,7 +207,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	t.Run("the stalled text gives the checker the turn", func(t *testing.T) {
 		members := []record.Issue{
 			standing(record.Issue{Key: "LEGION-730", Phase: phase.Step}, true),
-			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true),
+			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}}, true),
 			standing(record.Issue{Key: "LEGION-732", Phase: phase.Testing}, false),
 		}
 		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil)

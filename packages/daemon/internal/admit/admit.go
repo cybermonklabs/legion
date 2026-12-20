@@ -4089,9 +4089,9 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // (every other re-admission starts its root at admitted), starts no worker. The hold's first
 // notice was routed in the tree the root was handed over from, where it reached the root's own
 // architect only if that claim held its role then, and else an architect above it, so its
-// architect is told of the hold again as a root's (workflow.HeldNotice), whether or not it carried
-// a gate. Promotion already queued the root's branch; each other member queues its own before
-// starting.
+// architect is told of the hold again as a root's (workflow.PromotedRootHoldNotice), whether or
+// not it carried a gate. Promotion already queued the root's branch; each other member queues its
+// own before starting.
 // Each member stays in the phase it carried. A child of a re-admitted tree and a root a carry
 // created come back in merging where they stood in it. Their new tree's merger ends the phase:
 // the old tree's stop at its root's close suspended the merger that had not made the merge
@@ -4137,7 +4137,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		return err
 	}
 	if root.Phase == phase.Held && root.Hold != nil {
-		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
+		notice, err := workflow.PromotedRootHoldNotice(ctx, a.store, tx, root)
 		if err != nil {
 			return err
 		}

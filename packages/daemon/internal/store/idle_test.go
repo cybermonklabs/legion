@@ -1841,7 +1841,6 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 		{name: "an earlier generation", vary: "generation"},
 		{name: "another phase", vary: "phase"},
 		{name: "the selected run ended", vary: "ended"},
-		{name: "the selected task is held", vary: "held"},
 		{name: "the selected task is stopped", vary: "stopped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1908,10 +1907,6 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 						return err
 					}
 					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskDone); err != nil {
-						return err
-					}
-				case "held":
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
 						return err
 					}
 				case "stopped":

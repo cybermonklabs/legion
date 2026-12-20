@@ -738,10 +738,10 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //
 // An issue standing in held — held from a phase that keeps a slot, which gave its slot back
 // because it waits on work outside its tree as above — waits on that work like the three above,
-// and is answered true. What its tree can do (the architect's retry_or_escalate) ends the hold,
-// but the issue still waits on its blocker and still holds no slot, so a stall notice would name
-// a tree whose own act cannot move it. The hold reaches its architect and the controller through
-// its own held notice, and this measure reads the tree again once the blocker closes.
+// and is answered true. What its tree can do (a later version of its plan, or a person's todo on
+// its root) ends the hold, but the issue still waits on its blocker and still holds no slot, so a
+// stall notice would name a tree whose own act cannot move it, and this measure reads the tree
+// again once the blocker closes.
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	entry, stands := h.line[issue.Key]
 	return stands && entry.Kind == record.LineWaitingOnIssue && (len(entry.Waits) > 0 || entry.WaitingOn != "")

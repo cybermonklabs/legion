@@ -172,31 +172,31 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
 
-// A held phase's retry puts the issue back in the phase its worker's claim failed in, with the
-// work that phase entry already gave it. It raises no entry and writes no task, so the record
-// still names the entry the worker is on and the start carries that number: a completion still in
-// flight is never refused for an entry nothing ever delivered.
-func TestAHeldPhasesRetryRaisesNoEntry(t *testing.T) {
+// A restart of a phase's worker (intake.RestartPhase) starts it again with the work that phase
+// entry already gave it. It raises no entry and writes no task, so the record still names the entry
+// the worker is on and the start carries that number: a completion still in flight is never refused
+// for an entry nothing ever delivered.
+func TestARestartRaisesNoEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
-		Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1,
-		Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1,
+		Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedTreeLifecycle(t, pool, entryIssue)
 	seedEntryRow(t, pool, claim.RoleTester, "test-claim")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision})
+	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester})
 
 	assertPhase(t, pool, phase.Testing)
 	starts := superviseRowsOf(t, pool, entryIssue, "start")
 	if len(starts) != 1 {
-		t.Fatalf("the retry queued %+v, want the one start it writes", starts)
+		t.Fatalf("the restart queued %+v, want the one start it writes", starts)
 	}
 	if starts[0].Entry != seededEntry {
-		t.Fatalf("the retry's start is of entry %d, want the %d its worker is on: the retry hands back the work it has", starts[0].Entry, seededEntry)
+		t.Fatalf("the restart's start is of entry %d, want the %d its worker is on: the restart hands back the work it has", starts[0].Entry, seededEntry)
 	}
-	assertEntryUntouched(t, pool, claim.RoleTester, "the retry")
+	assertEntryUntouched(t, pool, claim.RoleTester, "the restart")
 }
 
 // A production check's look starts the role that works it after the close, on work that is no

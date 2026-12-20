@@ -252,7 +252,7 @@ func TestSlotPerPhase(t *testing.T) {
 		takeSlot(t, pool, member.key)
 	}
 	held := issue(t, pool, "LEGION-9")
-	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	putIssue(t, pool, held)
 
 	// Tree 2: a root at work of its own, whose close ends the whole tree in the second reading.

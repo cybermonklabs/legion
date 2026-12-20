@@ -889,11 +889,12 @@ type Issue struct {
 	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), or `task-stopped` once its owner stopped the
-	// task it ran (record.HoldTaskStopped). A later version of the plan starts a stopped task again.
-	// A caller below OwnerPlanContract is served no reason for a stopped task
-	// (withoutUnadmittedHoldReason).
+	// HoldReason is why a held issue is held, when its hold has one: `task-stopped` once its owner
+	// stopped the task it ran or a step of it names a role or model the deployment no longer has
+	// (record.HoldTaskStopped). A person's todo or a later version of the plan starts a stopped
+	// task again. A daemon below retryOrEscalateRemovedContract also serves `escalated`, a failed
+	// claim's hold its architect sent to the controller. A caller below OwnerPlanContract is served
+	// no reason for a stopped task (withoutUnadmittedHoldReason).
 	// Absent when the hold has no reason.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
@@ -2518,15 +2519,15 @@ func StrandedMoves() []StrandedMove {
 //   - StrandedRetry, a failed architect: the operator's retry (`legion claims retry`), which
 //     relaunches its session with fresh budgets, or a new one once supervise's
 //     Machine.forgetSession has dropped it, and a catch-up follows.
-//   - StrandedWorkflowStart, a failed phase worker: the retry of its held phase — its architect's
-//     retry_or_escalate, or the operator's retry (`legion claims retry`, which applies the same
-//     retry) — since a failed claim ignores resume and deliver.
+//   - StrandedWorkflowStart, a failed phase worker: the start of its phase — the operator's retry
+//     (`legion claims retry`) or the controller's retry or fresh session, which restart that phase
+//     — since a failed claim ignores resume and deliver.
 //   - StrandedWorkflowStart, a retired claim, whatever its role: its machine ignores resume and
 //     deliver, and the operator's retry (`legion claims retry`) reaches its agent as it reaches a
 //     failed one (supervise's askedRetry), but the move named is a workflow start. A start of
 //     its phase sends it the retry the daemon's own start executor makes of a retired claim, so
-//     the move is the act that queues such a start: the architect's retry_or_escalate of a held
-//     phase, a transition into the phase, or the tree's close and re-admission for an architect,
+//     the move is the act that queues such a start: the operator's or the controller's retry of
+//     the phase, a transition into the phase, or the tree's close and re-admission for an architect,
 //     whose tree's admission is the only workflow start of it.
 //
 // The retired case is read before every other, because a claim released and then retired keeps

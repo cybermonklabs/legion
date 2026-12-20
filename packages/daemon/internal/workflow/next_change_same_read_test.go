@@ -759,7 +759,7 @@ func sameReadLifecycle(t *testing.T) {
 				standAsRows(t, rig.pool, waitRoot)
 			default:
 				if row.at == phase.Held {
-					issue.Hold = &record.Hold{From: row.from}
+					issue.Hold = &record.Hold{From: row.from, Reason: record.HoldTaskStopped}
 				}
 				seedAt(t, rig.pool, issue, row.at)
 			}

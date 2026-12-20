@@ -95,9 +95,8 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // role of it that has run comes back with no task, as each held member's does today. Nor does its
 // step start again: the stopped task's step, task a's step 2, ended stopped when its owner stopped
 // it, and it stays so until a later version of the plan starts the task again. The twin is the same
-// tree on the default plan its seed writes: its member held from testing by a failed claim and its
-// member in retro each start their step again, and the one in retro gets its implementer's phase
-// work, as today.
+// tree on the default plan its seed writes: its member in testing and its member in retro each
+// start their step again, and the one in retro gets its implementer's phase work, as today.
 func TestAStoppedTaskGetsNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
 	t.Run("a stopped task", func(t *testing.T) {

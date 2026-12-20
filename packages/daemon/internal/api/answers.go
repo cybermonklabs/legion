@@ -197,15 +197,13 @@ var frozenAnswers = []Answer{
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
 	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The child route that childRouteRemovedContract removed
-	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// older than two of its routes. The removed child and phase-retry routes answer refusals
+	// rather than this body.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
 		"POST /legion/v1/tasks/stop",
 		"POST /legion/v1/phase/backward",
-		"POST /legion/v1/phase/retry",
 		"POST /legion/v1/signoff",
 		"POST /legion/v1/roots/close",
 		"POST /legion/v1/children/rerun",
@@ -693,13 +691,14 @@ var heldReasons = []EnumeratedValue{
 }
 
 // holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent waiting before its retro for the issues beneath it, and
-// `task-stopped`, a task its owner stopped, arrived at OwnerPlanContract. No hold carries
-// `children` since the children-holds-gone entry; it stays a literal, as a value once admitted
-// stays. Written out value by value, sorted by value, as waitAnswers is.
+// than the floor: no hold of this daemon carries it, and it stays in the domain because every
+// record below OwnerPlanContract admits it; `children`, a parent waiting before its retro for the
+// issues beneath it, and `task-stopped`, a task its owner stopped, arrived at OwnerPlanContract.
+// No hold carries `children` since the children-holds-gone entry; it stays a literal, as a value
+// once admitted stays. Written out value by value, sorted by value, as waitAnswers is.
 var holdReasons = []EnumeratedValue{
 	{Value: "children", Since: OwnerPlanContract},
-	{Value: string(record.HoldEscalated), Since: ServingFloor},
+	{Value: "escalated", Since: ServingFloor},
 	{Value: string(record.HoldTaskStopped), Since: OwnerPlanContract},
 }
 

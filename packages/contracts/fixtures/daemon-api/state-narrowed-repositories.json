@@ -380,7 +380,6 @@
       "tree": "LEGION-210",
       "repo": "zeta/tools",
       "defaultBranch": "release/v7.1",
-      "holdReason": "escalated",
       "heldFrom": "implementing",
       "workers": {
         "implementer": {
@@ -981,7 +980,6 @@
       "tree": "LEGION-241",
       "repo": "acme/widgets",
       "defaultBranch": "main",
-      "holdReason": "escalated",
       "heldFrom": "implementing",
       "workers": {},
       "designGate": {

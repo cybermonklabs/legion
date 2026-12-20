@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool no longer offers the architect `retry_or_escalate`, and `@legion/pi-shared`'s daemon client no longer has `phaseRetry`: a failed claim holds no task, so no task waits for that decision. To start a failed worker again, the architect asks the controller with `escalate`. An older plugin that still calls the operation gets the daemon's `410 ROUTE_REMOVED` refusal and its reason as the result.
+time: 2026-12-20T00:15:31Z
+custom:
+    Issue: failed-claim-holds-nothing

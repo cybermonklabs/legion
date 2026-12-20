@@ -21,7 +21,7 @@ import (
 // other field of it and both other rows read as before.
 //
 // The fault it catches is a task write keyed by the task's name alone, or by its issue and name
-// (its control: HoldTask's key taking generation <= $2, which holds generation 2 beside 3).
+// (its control: a store write whose key takes generation <= $2, which would touch generation 2 beside 3).
 func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -63,8 +63,13 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		}{
 			{"MoveTask", func(id record.TaskID) error { return records.MoveTask(ctx, tx, id, step2, record.TaskRunning) },
 				func(row *record.PlanTask) { row.State, row.Place = record.TaskRunning, step2 }},
-			{"HoldTask", func(id record.TaskID) error { return records.HoldTask(ctx, tx, id, record.HoldEscalated) },
-				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
+			{"hold (a legacy row, by SQL)", func(id record.TaskID) error {
+				_, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+					where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`,
+					id.Issue(), id.Generation(), id.String(), "children")
+				return err
+			},
+				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, "children" }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
 			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why, record.StopOwner) },
@@ -271,7 +276,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 			}
 		}
 		noRuns()
-		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
+		seedHeld(t, tx, issue.Key, issue.Generation, "a", record.HoldReason("children"))
 		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
 			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
 		}

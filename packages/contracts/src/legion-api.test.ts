@@ -62,7 +62,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -2343,10 +2342,10 @@ test("an operator's claim carries what the daemon last saw its agent do", () => 
 // Contract 75: a claim the daemon holds a cause for says why it failed — the one word of
 // `supervise.FailureCause`, the sentence beside it, the moment and the counts it failed with —
 // and a held issue says which phase its hold stopped, beside the reason the hold may have. The
-// state golden carries LEGION-210, held from implementing after its implementer failed, and the
-// forget-session golden carries the operator's shape of the same record. A claim that never
-// failed carries no `failure`, a backfilled one carries no `at`, and a word the seven do not
-// name is refused rather than read.
+// state golden carries LEGION-210, held from implementing for its stopped task with its
+// implementer failed, and the forget-session golden carries the operator's shape of the same
+// record. A claim that never failed carries no `failure`, a backfilled one carries no `at`, and a
+// word the seven do not name is refused rather than read.
 test("a failed claim carries its cause", () => {
   const state = fixture("state.json") as {
     issues: Record<
@@ -2364,7 +2363,7 @@ test("a failed claim carries its cause", () => {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
   expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
+    holdReason: "task-stopped",
     heldFrom: "implementing",
   });
   const record = {
@@ -2777,11 +2776,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     [
       "escalate",
@@ -5795,20 +5789,13 @@ test("both controller answers read repositorySkills, and an answer without it as
       .success
   ).toBeFalse();
 });
-// The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
-// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
-// no `task` is the request of the release before, and an empty string is refused.
-test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
+// sign_off and request_backward_move accept an optional non-empty task.
+test("sign_off and request_backward_move take an optional non-empty task", () => {
   const cases = [
     [
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
   ] as const;

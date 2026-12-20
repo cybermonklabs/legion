@@ -38,6 +38,21 @@ func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	putPlan(t, tx, v, tasks, steps)
 }
 
+// seedHeld writes task of issue's plan at generation held for reason by plain SQL, as store
+// migration 20261204000100_task_held leaves a held task of an earlier release: held, for its reason,
+// at the place the task stands. No writer holds a task now, so a test seeds a held row as the
+// deployed database holds it (record.TaskHeld), and the loader still reads it.
+func seedHeld(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) {
+	t.Helper()
+	tag, err := tx.Exec(context.Background(), `update plan_tasks set state = 'held', hold_reason = $4
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`,
+		issue, int64(generation), task, string(reason))
+	must(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("the seed of task %s of %s at generation %d held wrote %d rows, want 1", task, issue, generation, tag.RowsAffected())
+	}
+}
+
 // refusedEach fails unless each write is refused, each in a transaction of its own so a refusal by
 // the database leaves the next one a usable transaction. check names the constraint a write the
 // database refuses must break ("" for a write the store refuses before it writes), and the
@@ -65,15 +80,13 @@ type refusedWrite struct {
 	write             func(tx pgx.Tx) error
 }
 
-// A task is held where it stands, for the reason of its hold: a running task held as its owner
-// escalated it keeps its place and reads held with that reason, and its release writes it running
-// at the same place with no reason. A hold of a held task takes the new reason, as a failed claim
-// its owner then escalates does, a stop of a held task ends the hold with it, and a move of a held
-// task ends its hold's reason. A task that is not running or held, a hold for a stop's reason, a
-// release of a task that is not held and a move into held are refused before anything is written,
-// and the store itself refuses a hold reason on a task that is not held.
+// A held task, a legacy row store migrations leave, keeps its place and reads held for its reason,
+// and its release writes it running at the same place with no reason. A stop of a held task ends the
+// hold with it, and a move of a held task ends its hold's reason. A release of a task that is not
+// held and a move into held are refused before anything is written, and the store itself refuses a
+// hold reason on a task that is not held.
 //
-// The fault it catches is a hold or a release that moves the task (its control: a release that
+// The fault it catches is a release that moves the task (its control: a release that
 // writes the task at the first place of its line, which fails on the place).
 func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	ctx := context.Background()
@@ -81,15 +94,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
 	second := TaskPlace{Kind: PlaceStep, Position: 2}
 	refusedEach(t, st, []refusedWrite{
-		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
-		}},
-		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
-		}},
-		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")
-		}},
 		{name: "a release of a running task", task: "a", write: func(tx pgx.Tx) error {
 			return NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID)
 		}},
@@ -97,25 +101,21 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 			return NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, second, TaskHeld)
 		}},
 		{name: "a hold reason on a running task", check: "plan_tasks_hold_reason_held_check", write: func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'escalated' where issue = $1 and task = 'a'`, planIssue)
+			_, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'children' where issue = $1 and task = 'a'`, planIssue)
 			return err
 		}},
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.Place != second || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held as escalated reads %s at %+v for %q, want held at %+v for escalated", a.State, a.Place, a.HoldReason, second)
+		seedHeld(t, tx, planIssue, 1, "a", HoldReason("children"))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.Place != second || a.HoldReason != "children" {
+			t.Fatalf("task a held for its children reads %s at %+v for %q, want held at %+v for children", a.State, a.Place, a.HoldReason, second)
 		}
 		must(t, NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.Place != second || a.HoldReason != "" {
 			t.Fatalf("task a released reads %s at %+v for %q, want running at %+v for none", a.State, a.Place, a.HoldReason, second)
 		}
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, ""))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held for a failed claim, then escalated, reads %s for %q, want held for escalated", a.State, a.HoldReason)
-		}
+		seedHeld(t, tx, planIssue, 1, "a", HoldReason("children"))
 		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it", StopOwner))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" ||
 			a.StopCause != StopOwner {
@@ -136,7 +136,7 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 			t.Fatalf("the re-stop reads cause %q, want the explicit cause %q", a.StopCause, StopLostRole)
 		}
 
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
+		seedHeld(t, tx, planIssue, 1, "c", HoldReason("escalated"))
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
 			t.Fatalf("held task c moved reads %s at %+v for %q, want running at %+v with no hold reason", c.State, c.Place, c.HoldReason, second)
@@ -151,12 +151,12 @@ func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		seedHeld(t, tx, planIssue, 1, "a", HoldReason("children"))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
 
-		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
-			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
+		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != "children" || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
+			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for children", a.State, a.Place, a.HoldReason)
 		}
 		for _, task := range []string{"a", "b", "c"} {
 			if got := taskOf(t, tx, planIssue, 3, task); got.State != TaskWaiting || got.HoldReason != "" {
@@ -333,15 +333,15 @@ func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		seedHeld(t, tx, planIssue, 1, "a", HoldReason("children"))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
 		must(t, NewStore().KeepWaitedStart(ctx, tx, planIssue, 1, "c", WaitedStart{StepWaitFrom: "implementing", StartReason: "the owner sends it back",
 			AgentWaitEffect: 7}))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
 
-		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
-			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
+		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != "children" || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
+			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for children", a.State, a.Place, a.HoldReason)
 		}
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.StepWait != StepWaitAgent || c.StartReason != "the owner sends it back" {
 			t.Fatalf("task c at generation 1 waits for %q with the reason %q, want its agent with the reason it kept", c.StepWait, c.StartReason)

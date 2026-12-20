@@ -27,7 +27,7 @@ import (
 const (
 	finishedRoot = "LEGION-1"
 	planning     = "LEGION-2" // mid-run in its first phases
-	heldTesting  = "LEGION-3" // held from testing
+	heldTesting  = "LEGION-3" // in testing, its run open
 	inRetro      = "LEGION-4" // in retro, past an approved review
 	awaiting     = "LEGION-5" // in merging, not merged yet
 	inAccepting  = "LEGION-6" // waiting on its architect's acceptance
@@ -582,7 +582,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 		hold *record.Hold
 	}{
 		{name: "merging", at: phase.Merging},
-		{name: "held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
+		{name: "held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -628,7 +628,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 				}
 				return
 			}
-			want := record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}
+			want := record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldTaskStopped)}
 			if len(held) != 1 || !reflect.DeepEqual(held[0], want) {
 				t.Fatalf("held notices to the carried root = %+v, want %+v once", held, want)
 			}
@@ -781,8 +781,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	child := func(key string, at phase.Phase, status string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: finishedRoot, Project: testProject, Title: key, Parent: &parent, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 3}
 	}
-	held := child(heldTesting, phase.Held, "testing")
-	held.Hold = &record.Hold{From: phase.Testing}
+	held := child(heldTesting, phase.Testing, "testing")
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		root, err := records.Issue(ctx, tx, finishedRoot)

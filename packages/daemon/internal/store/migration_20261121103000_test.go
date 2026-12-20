@@ -23,10 +23,10 @@ const slotsReadingVersion = 20261121103000
 const slotsReadingRelease = "the release that reads the slots"
 
 // slotsReadingIssue is the slot holder every check of this file records: a root of its own tree,
-// held from implementing (recordtest.SeedAt at its Phase).
+// held from implementing for its stopped task (recordtest.SeedAt at its Phase).
 func slotsReadingIssue() record.Issue {
 	return record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: phase.Held,
-		Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "a", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 

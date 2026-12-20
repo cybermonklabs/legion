@@ -350,7 +350,7 @@ func TestARetryOfAnUnconvertedLegacyMergeIsRefusedNamingTheBoot(t *testing.T) {
 	const key = "LEGION-208"
 	mark := legacyMergeHeldOnTodaysLine(t, pool, engine, key)
 
-	result := applyFacts(t, pool, engine)("retry-legacy-merge", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"})
+	result := applyFacts(t, pool, engine)("retry-legacy-merge", intake.RestartPhase{Issue: key, Role: claim.RoleMerger})
 
 	want := "task default of LEGION-208 is a merge an earlier release held for its children; the daemon's next boot starts its merger again. This retry changed nothing."
 	if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || result.Refusal.Message != want {

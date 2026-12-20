@@ -83,7 +83,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
 			if tc.held {
-				root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Reviewing}
+				root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}
 				putOutboxIssue(t, r.pool, r.records, root)
 			}
 

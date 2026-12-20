@@ -31,7 +31,7 @@ func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 }
 
 // A run the release before started with no plan rows receives the default plan at the upgrade.
-// An architect's sign_off, request_backward_move and retry_or_escalate on that run are judged
+// An architect's sign_off and request_backward_move on that run are judged
 // again on the record their fact reads, as they are on an owner's plan
 // (TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads). Between the route's read and the fact,
 // the root can leave and be admitted again with its work back where it stood, and in accepting a
@@ -53,7 +53,6 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 	codes := map[string]struct{ generation, entry string }{
 		"sign_off":              {"SIGNOFF_STALE_GENERATION", "SIGNOFF_STALE_ENTRY"},
 		"request_backward_move": {"BACKWARD_STALE_GENERATION", "BACKWARD_STALE_ENTRY"},
-		"retry_or_escalate":     {generation: "RETRY_STALE_GENERATION"},
 	}
 	for _, request := range architectsRequests {
 		windows := []window{

@@ -73,12 +73,10 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	}{
 		{phase.Testing, TaskRunning, "", false, phase.Testing, nil, phase.Testing},
 		{phase.Testing, TaskHeld, "", false, phase.Held, &Hold{From: phase.Testing}, phase.Testing},
-		{phase.Testing, TaskHeld, HoldEscalated, false, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}, phase.Testing},
 		{phase.Testing, TaskStopped, "", false, phase.Held, &Hold{From: phase.Testing, Reason: HoldTaskStopped}, phase.Testing},
 		{phase.Testing, TaskWaiting, "", false, phase.Testing, nil, phase.Testing},
 		{phase.Admitted, TaskHeld, "", false, phase.Held, &Hold{From: phase.Admitted}, phase.Admitted},
 		{phase.Admitted, TaskHeld, "", true, phase.Held, &Hold{}, phase.Held},
-		{phase.Admitted, TaskHeld, HoldEscalated, true, phase.Held, &Hold{Reason: HoldEscalated}, phase.Held},
 		{phase.Admitted, TaskStopped, "", true, phase.Held, &Hold{Reason: HoldTaskStopped}, phase.Held},
 		{phase.Admitted, TaskWaiting, "", true, phase.Admitted, nil, phase.Admitted},
 	} {

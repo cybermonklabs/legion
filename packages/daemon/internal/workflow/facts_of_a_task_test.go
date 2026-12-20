@@ -71,8 +71,8 @@ type factOfB struct {
 // stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
-// of a join, each fact of a pull request, and a stop.
+// sign-off, a failed claim, the operator's restart of a claim, the end of a join, each fact of a
+// pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands
@@ -89,8 +89,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	bImplementing := running("b", []string{"implementer", "reviewer"}, []claim.Agent{"implementer-2", "reviewer-2"}, 1)
 	bReviewing := running("b", []string{"implementer", "reviewer"}, []claim.Agent{"implementer-2", "reviewer-2"}, 2)
 	bAccepting := running("b", []string{"implementer", "acceptance:owner", "reviewer"}, []claim.Agent{"implementer-2", "", "reviewer-2"}, 2)
-	bHeld := bReviewing
-	bHeld.state = record.TaskHeld
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"
 	given := func(fact intake.Fact) func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
@@ -118,24 +116,18 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				signOff.Task = "b"
 				return signOff
 			}, state: record.TaskRunning, place: stepPlace(3)},
-		{name: "a retry", at: phase.Testing, a: aTesting, b: bHeld,
-			fact:  given(intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Task: "b", Reason: "try b again"}),
-			state: record.TaskRunning, place: stepPlace(2)},
-		{name: "an escalation", at: phase.Testing, a: aTesting, b: bHeld,
-			fact:  given(intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Task: "b", Reason: "b keeps failing"}),
-			state: record.TaskHeld, place: stepPlace(2)},
 		{name: "a failed claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
 			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
-			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
-			// checkWorker), so the failure names that claim.
+			// and only the failure of the claim that runs the step is its worker-died
+			// (Engine.claimFailed's claimWorksOn), so the failure names that claim. It holds nothing.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
 				return failed
-			}, state: record.TaskHeld, place: stepPlace(2)},
+			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
@@ -266,29 +258,5 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
-// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
-// holds no task (heldScope).
-func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedAt(t, pool, root, phase.Admitted)
-	if stood := planStandingOf(t, pool, engine, root.Key, root.Generation); stood.plan != nil || stood.issue == nil || stood.issue.Phase != phase.Admitted {
-		t.Fatalf("%s stands %+v with the plan %+v at generation %d, want it at admitted with no plan rows: the case's own premise",
-			root.Key, stood.issue, stood.plan, root.Generation)
-	}
-	before := standingOf(t, pool, engine, root.Key, false)
-
-	result := applyFacts(t, pool, engine)("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: "try a again"})
-	if want := intake.TaskOfNoPlan(root.Key, "a"); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the retry naming a = %+v, want %+v", result.Refusal, want)
-	}
-	if after := standingOf(t, pool, engine, root.Key, false); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the refused retry changed %s:\n before %+v\n after  %+v", root.Key, before, after)
 	}
 }

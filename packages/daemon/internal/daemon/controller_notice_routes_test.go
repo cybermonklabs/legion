@@ -81,7 +81,7 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 	}{
 		{"controller-wake.json", "LEGION", record.ControllerNotice{Kind: record.TickNotice}, "wake"},
 		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
-			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
+			Reason: "escalated", Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
 		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
 			Role: claim.RoleArchitect, Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, "escalation"},
 	} {
@@ -248,7 +248,7 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
-		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
+		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: "escalated",
 			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
 		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
 			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},

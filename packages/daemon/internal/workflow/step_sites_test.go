@@ -121,12 +121,12 @@ func mergingChild(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 }
 
-// holdFrom holds key from the phase from, where the death of that phase's worker's claim leaves it
-// (seedAt: its task held at the place it stands, the run of that place going on).
+// holdFrom holds key from the phase from for its task, which its owner stopped there (seedAt: its
+// task stopped at the place it stands, the run of that place ended).
 func holdFrom(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase) {
 	t.Helper()
 	held := issueRecord(t, pool, key)
-	held.Hold = &record.Hold{From: from}
+	held.Hold = &record.Hold{From: from, Reason: record.HoldTaskStopped}
 	seedAt(t, pool, *held, phase.Held)
 }
 

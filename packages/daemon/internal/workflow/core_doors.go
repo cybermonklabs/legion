@@ -205,7 +205,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}

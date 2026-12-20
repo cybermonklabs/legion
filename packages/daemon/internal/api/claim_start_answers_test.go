@@ -308,7 +308,7 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &heldRetrier{staysHeld: true}
+			facts := &heldRetrier{}
 			h, token := stoppedImplementer(t, facts)
 			heldIssue(t, h, phase.Implementing)
 
@@ -475,7 +475,7 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				facts := &heldRetrier{staysHeld: true}
+				facts := &heldRetrier{}
 				h, token := stoppedImplementer(t, facts)
 				heldIssue(t, h, phase.Implementing)
 

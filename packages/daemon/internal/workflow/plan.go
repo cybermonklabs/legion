@@ -441,12 +441,11 @@ func planHold(s TaskScope) bool {
 	return record.HeldForOf(at, hold, record.HoldTaskStopped) || legacyHeldMerge(s.walk.planTask())
 }
 
-// planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
-// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
-// (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
-// from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: a later version of its plan (RetryOfStoppedTask), or, for a merge an earlier release held
-// for its children, the boot's conversion (convertLegacyMerges).
+// planHoldRefusal is the answer to the operator's restart (restartPhase) of the step of s's task
+// where its plan holds it (planHold), and nil for any other task. A restart would start the role of
+// the phase the hold is from, so it is refused with what starts the work again: a later version of
+// its plan (RetryOfStoppedTask), or, for a merge an earlier release held for its children, the
+// boot's conversion (convertLegacyMerges).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	if !planHold(s) {
 		return nil, nil

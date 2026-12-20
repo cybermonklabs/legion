@@ -289,7 +289,7 @@ func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
 	// the phase it stood in before, which the fence repair ends.
 	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Implementing, "in_progress", "A1")
 	held := issue(t, pool, "LEGION-101")
-	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	putIssue(t, pool, held)
 	oweMemberStart(t, pool, "LEGION-100", "LEGION-101", phase.Implementing)
 	if owed := owedStarts(t, pool, "LEGION-101"); len(owed) != 1 {

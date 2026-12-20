@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A phase worker whose claim fails no longer holds its task or its issue. The task stays at its step, the issue stays in its phase, and the architect is told in the worker-died notice, which carries the failure. The controller's retry or fresh session, or an operator's `legion claims retry`, starts the worker again. The architect's `retry_or_escalate` is gone: `POST /legion/v1/phase/retry` now answers `410 ROUTE_REMOVED` with a reason that says what to do instead (contract entry 20261219215452). Migration 20261219212515 releases every task an earlier release held for a failed claim or an escalation, running at its place, and sets its issue where its tasks put it. A queued `held` notice from an earlier release is delivered as historical, with its original words kept, and says it may no longer apply. A failed step with no implementation step before it now runs again itself, as one return, instead of stopping its task. A task stopped at a step whose role the deployment no longer defines now also tells the controller, once. A stop whose cause is unknown, such as a stop an older release wrote, tells the controller once for each stop episode and never restarts by itself; a person's todo or a later plan version still restarts it.
+time: 2026-12-20T00:15:31Z
+custom:
+    Issue: failed-claim-holds-nothing

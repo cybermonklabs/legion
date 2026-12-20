@@ -25,8 +25,36 @@ func noticeSummary(kind record.NoticeKind, issue string) string {
 	return string(kind) + noticeSummarySeparator + issue
 }
 
-// parseNoticeSummary is the kind and issue noticeSummary wrote into summary, and whether it did.
+const historicalHoldText = "This notice describes the state when it was queued and may no longer apply. Read the current issue and task state."
+
+// historicalHoldNotice preserves the original text while making obsolete hold causes historical.
+func historicalHoldNotice(notice record.Notice) record.Notice {
+	if notice.Kind != "held" || (notice.Reason != "" && notice.Reason != "escalated") {
+		return notice
+	}
+	if !strings.HasPrefix(notice.Summary, historicalHoldText) {
+		if notice.Summary == "" {
+			notice.Summary = historicalHoldText
+		} else {
+			notice.Summary = historicalHoldText + "\n" + notice.Summary
+		}
+	}
+	return notice
+}
+
+func deliveryNoticeSummary(notice record.Notice, issue string) string {
+	if notice.Kind == "held" && (notice.Reason == "" || notice.Reason == "escalated") {
+		return "earlier hold on " + issue + " (historical)"
+	}
+	return noticeSummary(notice.Kind, issue)
+}
+
+// parseNoticeSummary accepts both ordinary summaries and historical held notices.
 func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
+	if issue, ok := strings.CutPrefix(summary, "earlier hold on "); ok {
+		issue, ok = strings.CutSuffix(issue, " (historical)")
+		return "held", issue, ok && issue != ""
+	}
 	kind, issue, found := strings.Cut(summary, noticeSummarySeparator)
 	return record.NoticeKind(kind), issue, found && kind != "" && issue != ""
 }

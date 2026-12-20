@@ -830,44 +830,6 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 	return *pr
 }
 
-// A hold keeps the phase's work where it stood, so its worker still needs the CI result.
-// In merging that worker is the merger, and the implementer is not a substitute for it. A parent
-// held for its children stands at its retro (record.StandsAt), whether its hold is from merging or
-// from retro, so the implementer, whose code the checks ran on, is told, and no merger.
-func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		hold  record.Hold
-		roles []claim.Role
-	}{
-		{"testing", record.Hold{From: phase.Testing}, []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &tc.hold,
-				Generation: 1, Status: PhaseStatus(tc.hold.From), Rank: "U"}, phase.Held)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
-
-			want := make([]record.RoleMessage, 0, len(tc.roles))
-			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
-			if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != tc.hold {
-				t.Fatalf("the settlement changed the held issue to %+v", issue)
-			}
-			assertOutboxCount(t, pool, "supervise", 0)
-		})
-	}
-}
-
 // CI still tells the implementer whose run ended when testing began. A legal plan-key revision
 // numbered that agent; resolving only active workers instead addresses the unsuffixed role.
 // Negative control: insert `to.worker = ""` just before tellChecks appends each role recipient.

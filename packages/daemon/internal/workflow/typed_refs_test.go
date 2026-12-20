@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"maps"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -41,15 +40,13 @@ func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task 
 // first run, and only a start issues a run's reference. Tasks x and y each have one step of the
 // implementer keyed k, and z, a reviewer's, needs both. The gate's opening (startReady) is x's first
 // start: it inserts one run, x's run 1, which the scope of x then holds. y's step waits for k, so y
-// stands at its first step with no run. y is held and released there, in one fact, with no run:
-// held for the escalation and then running again with no hold reason, its step still waiting for
-// its agent, and its pull request read through its task before any run. x's pass hands k on, and
-// that start is y's first: it inserts y's run 1, whose reference reads the pull request that run
-// names, and ends. z is stopped before its first run: stopped at no act for its reason.
-// No hold, release or stop adds a run.
+// stands at its first step with no run, and its pull request is read through its task before any
+// run. x's pass hands k on, and that start is y's first: it inserts y's run 1, whose reference
+// reads the pull request that run names, and ends. z is stopped before its first run: stopped at
+// no act for its reason. No stop adds a run.
 //
 // The fault it catches is a task operation that needs a run's reference, which refuses or skips a
-// task that has not run yet (its control: holdTask returning at once for a scope with no run).
+// task that has not run yet (its control: stopTask returning at once for a scope with no run).
 func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -100,7 +97,6 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 43,
 		Branch: yBranch, HeadSHA: "head-y", Failing: []string{}})
 
-	beforeHold := runs()
 	onTask(t, pool, engine, root.Key, "y", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		if s.run != (record.StepRef{}) || s.taskID != storedTaskID(t, tx, engine.store, root.Key, root.Generation, "y") {
 			t.Fatalf("the scope of y before its first run holds the run %+v and the task %+v, want no run and y's stored identity", s.run, s.taskID)
@@ -111,40 +107,8 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 		if got, err := engine.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil || got == nil || got.Number != 43 {
 			t.Fatalf("PullRequestRowOfTask of y before a run = %+v, %v; want #43", got, err)
 		}
-		before, err := engine.store.Runs(ctx, tx, []string{root.Key})
-		if err != nil {
-			return err
-		}
-		stands := func(op string, state record.TaskState, reason record.HoldReason) {
-			t.Helper()
-			stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
-			if err != nil {
-				t.Fatalf("read the plan of %s after %s: %v", root.Key, op, err)
-			}
-			row, ok := stored.TaskOf("y")
-			if !ok || row.State != state || row.Place != step1 || row.HoldReason != reason || row.StepWait != record.StepWaitAgent || s.run != (record.StepRef{}) {
-				t.Fatalf("after %s y reads %+v (its scope's run %+v), want %s at step 1 for %q, its step waiting for its agent, with no run", op, row, s.run, state, reason)
-			}
-			if after, err := engine.store.Runs(ctx, tx, []string{root.Key}); err != nil || !reflect.DeepEqual(after, before) {
-				t.Fatalf("%s left the runs %+v (%v), want %+v: it creates no run", op, after, err, before)
-			}
-		}
-		if err := engine.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
-			return err
-		}
-		stands("the hold of y", record.TaskHeld, record.HoldEscalated)
-		if err := engine.releaseTask(ctx, tx, &s); err != nil {
-			return err
-		}
-		stands("the release of y", record.TaskRunning, "")
 		return nil
 	})
-	unchanged("the hold and the release of y", beforeHold)
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "y", step1, record.StepWaitAgent)
-	if reason := tasks["y"].HoldReason; reason != "" {
-		t.Fatalf("y after its release is held for %q, want no hold reason", reason)
-	}
 
 	taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 

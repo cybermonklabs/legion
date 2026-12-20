@@ -306,10 +306,6 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
-// TreeLingers answers false: no tree lingers after its root's close. The workflow core's loader
-// still reads it.
-func TreeLingers(context.Context, Store, pgx.Tx, string) (bool, error) { return false, nil }
-
 // ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
 // tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
 // the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
@@ -360,7 +356,7 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 // request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
 // OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
 // stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
+// (ArchitectAbove), for sign_off, request_backward_move, close_root and
 // register_gate.
 type OwnerRule int
 

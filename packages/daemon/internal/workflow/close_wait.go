@@ -512,7 +512,7 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, ""); err != nil {
+	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, handoff, pr, ""); err != nil {
 		return err
 	}
 	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
@@ -1457,7 +1457,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
+	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
 	}

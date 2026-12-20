@@ -924,7 +924,7 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 // own key, as the Notice it is.
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
+	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, time.Now())
 	row.ID = 57
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
@@ -940,7 +940,7 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
 		t.Fatalf("controller notice keys = %v, want the row's own key", got)
 	}
-	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
+	if got, want := publisher.payloads()[0], (record.Notice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
 	}
 }
@@ -1609,7 +1609,7 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	records := record.NewStore()
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), controllerRoleTopic
@@ -3122,9 +3122,9 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase writes a start carrying the retry task. The relaunched
-// claim still holds the task it was started with, so the retry task waits behind it and its row
-// is retried until that task's turn is over. That turn can finish the phase: the implementer
+// The operator's restart of a failed worker writes a start carrying the restart's task. The
+// relaunched claim still holds the task it was started with, so the restart's task waits behind it
+// and its row is retried until that task's turn is over. That turn can finish the phase: the implementer
 // completes, the transition starts the tester, and the implementer stays live, idle once its turn
 // ends. The waiting start was written for a phase the issue has left, and it neither relaunches the
 // implementer nor hands it that phase, which would have it push to the pull request its tester is
@@ -3134,7 +3134,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
@@ -3146,7 +3146,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	// The held implementer: its launch budget spent, its session kept, and the task it was started
+	// The failed implementer: its launch budget spent, its session kept, and the task it was started
 	// with still pending.
 	machine, _, err := sup.Create(ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
@@ -3154,7 +3154,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
 	}, "")
 	if err != nil {
-		t.Fatalf("create the held implementer: %v", err)
+		t.Fatalf("create the failed implementer: %v", err)
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -3171,12 +3171,12 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 
-	// The architect retries the held phase, and the outbox relaunches the implementer's session.
-	// The retry puts the issue back at work, so admission's own pass gives it the slot its worker
-	// needs (holdSlot); without it the start carrying the retry task would wait in the outbox for
-	// one and never be the row this test watches being retried.
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208", intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.RetryDecision}, engine); err != nil {
-		t.Fatalf("apply the retry: %v", err)
+	// The operator restarts the failed implementer, and the outbox relaunches its session. The
+	// issue is at work, so admission's own pass gives it the slot its worker needs (holdSlot);
+	// without it the start carrying the restart's task would wait in the outbox for one and never
+	// be the row this test watches being retried.
+	if _, err := intake.ApplyFact(ctx, pool, "api", "restart:LEGION-208", intake.RestartPhase{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}, engine); err != nil {
+		t.Fatalf("apply the restart: %v", err)
 	}
 	holdSlot(t, pool, issue.Key)
 	if err := runner.RunOnce(ctx); err != nil {
@@ -3492,7 +3492,7 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	}
 }
 
-func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice(t *testing.T) {
+func TestTerminalReplayAfterPersistedFailureHoldsNothingAndEmitsOneWorkerDiedNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -3528,7 +3528,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("repeat replay persisted failure: %v", err)
 	}
 
-	var held string
+	var at string
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(context.Background(), tx, issue.Key)
 		if err != nil {
@@ -3537,13 +3537,13 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		if stored == nil {
 			return errors.New("workflow issue missing")
 		}
-		held = string(stored.Phase)
+		at = string(stored.Phase)
 		return nil
 	}); err != nil {
-		t.Fatalf("read held workflow issue: %v", err)
+		t.Fatalf("read the workflow issue: %v", err)
 	}
-	if held != string(phase.Held) {
-		t.Fatalf("workflow phase after replay = %s, want held", held)
+	if at != string(phase.Planning) {
+		t.Fatalf("workflow phase after replay = %s, want planning: a failed claim holds nothing", at)
 	}
 	rows, err := pool.Query(context.Background(), `select payload->>'kind' || case when kind = $2 then ' (controller)' else '' end
 		from outbox where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
@@ -3562,8 +3562,8 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate failure notices: %v", err)
 	}
-	if fmt.Sprint(notices) != "[held worker-died]" {
-		t.Fatalf("failure notices = %v, want held and worker-died to the issue, each once, and no copy to the controller (#4065)", notices)
+	if fmt.Sprint(notices) != "[worker-died]" {
+		t.Fatalf("failure notices = %v, want one worker-died to the issue and no copy to the controller (#4065)", notices)
 	}
 }
 

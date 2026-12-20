@@ -282,15 +282,9 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 	}
 }
 
-// A worker that starts again while another role's merge forward of the head is open is held as a
-// worker that a move starts is: the architect's retry of a held phase and the operator's restart of
-// a phase's worker each start the worker of the phase again (retryPhase), and the hold the ask
-// sent earlier may never have reached it - a hold to a claim that failed ends undelivered - or may
-// be in a session the restart does not keep. On the default steps, a daemon before this one asked
-// the implementer in testing and held the tester (legacyRoundAsk); the tester's claim fails, which
-// holds the issue; the retry, or the restart, starts the tester again, and it is held again: the
-// issue goes back to the phase its hold is from, which is no move into the round, so nothing
-// withdraws the ask.
+// A worker started again while another role's merge forward of the head is open is held as a
+// worker that a move starts is. A failed tester's task remains in testing, and the operator's
+// restart starts the tester again while the implementer's merge is open.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -298,7 +292,6 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 		name  string
 		start intake.Fact
 	}{
-		{name: "the architect's retry of the held phase", start: intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"}},
 		{name: "the operator's restart of the phase's worker", start: intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,8 +299,8 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester})
-			if got := issuePhase(t, pool); got != phase.Held {
-				t.Fatalf("after the tester's claim failed the issue is in %s, want held", got)
+			if got := issuePhase(t, pool); got != phase.Testing {
+				t.Fatalf("after the tester's claim failed the issue is in %s, want testing", got)
 			}
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), tc.start)
 			if got := issuePhase(t, pool); got != phase.Testing {

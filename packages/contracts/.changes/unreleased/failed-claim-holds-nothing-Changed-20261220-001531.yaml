@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `LegionPhaseRetryRequest` is removed, and `POST /legion/v1/phase/retry` leaves the empty-object answer table: from contract entry 20261219215452 the daemon answers that route `410 ROUTE_REMOVED`. `issues.*.holdReason` keeps `escalated`, which a daemon below that entry may still serve. A controller `held` notice from an earlier release is delivered with a historical summary that says it may no longer apply, and keeps its original `escalation` words.
+time: 2026-12-20T00:15:31Z
+custom:
+    Issue: failed-claim-holds-nothing

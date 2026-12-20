@@ -196,11 +196,11 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		t.Fatal("the reported tester's start was dropped after its plan role changed, although its run still names testing")
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 2, planwords.DefaultTask), "")
+		return records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 2, planwords.DefaultTask), "its owner stopped it", record.StopOwner)
 	}); err != nil {
-		t.Fatalf("hold the joined task: %v", err)
+		t.Fatalf("stop the joined task: %v", err)
 	}
 	if ask(claim.RoleTester, "") {
-		t.Fatal("a start of the reported tester holds while its task is held")
+		t.Fatal("a start of the reported tester holds while its task is stopped")
 	}
 }

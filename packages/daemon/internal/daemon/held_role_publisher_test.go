@@ -189,7 +189,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	ctx := context.Background()
 	controller := claim.ControllerToken("legion")
 	notice := func(t *testing.T) record.OutboxRow {
-		row := mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
+		row := mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, time.Now())
 		row.ID = 99
 		return row
 	}

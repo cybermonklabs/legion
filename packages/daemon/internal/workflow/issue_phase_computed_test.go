@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -199,25 +198,16 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
-		apply := applyFacts(t, pool, engine)
-		for _, fact := range []struct {
-			id   string
-			fact intake.Fact
-		}{
-			{"tester-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester}},
-			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}},
-		} {
-			if result := apply(fact.id, fact.fact); result.Refusal != nil {
-				t.Fatalf("%s of %s was refused: %+v", fact.id, root.Key, result.Refusal)
-			}
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "default")); result.Refusal != nil {
+			t.Fatalf("the stop of %s was refused: %+v", root.Key, result.Refusal)
 		}
-		if task := soleTask(t, pool, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated {
-			t.Fatalf("the task of %s after the escalation = %+v, want it held, escalated", root.Key, task)
+		if task := soleTask(t, pool, root.Key); task.State != record.TaskStopped {
+			t.Fatalf("the task of %s after the stop = %+v, want stopped", root.Key, task)
 		}
 
 		leaveStale(t, pool, `update issues set held_from = 'implementing', hold_reason = null where key = $1`, root.Key)
 
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldEscalated})
+		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()
@@ -297,18 +287,12 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
-// task runs, a hold for the children as a hold from step, or the owner of the wait on open children
-// as a task that stands where its row puts it (each its own case's control: the case reads checker
+// task runs (each its own case's control: the case reads checker
 // where the function puts the issue at another phase, or none where it puts the issue at step).
 func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	t.Parallel()
 	checker, implementer := stepPlace(2), stepPlace(1)
 	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
-	hold := func(reason record.HoldReason) taskOf {
-		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-			return records.HoldTask(ctx, tx, task, reason)
-		}
-	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
 		return records.StopTask(ctx, tx, task, "the owner stopped it", record.StopOwner)
 	}
@@ -348,7 +332,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			at: phase.Implementing},
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
-		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
+
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a at its retro beside b at its checker's step", a: record.TaskPlace{Kind: record.PlaceRetro}, needs: []string{"b"}, b: checker,

@@ -58,7 +58,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	approvedGate(t, pool, "ACME-1")
 	// A holder its architect held from implementing: stopped, at a time the record does not hold.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "c", phase.Held, func(issue *record.Issue) {
-		issue.Hold = &record.Hold{From: phase.Implementing}
+		issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	})
 	approvedGate(t, pool, "ACME-2")
 	// A root waiting on a person's answer to an ask since two hours before fixedNow. Its design

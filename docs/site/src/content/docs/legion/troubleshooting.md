@@ -870,8 +870,8 @@ migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, 
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
 start, the starts a re-admission gives the tree's members, a production check's look, the
-architect's `retry_or_escalate` of the held phase, the operator's `legion claims retry`, and the
-keeper of the daemon's own controller. Its `worker-died` notices promise the same start as any
+operator's `legion claims retry`, and the keeper of the daemon's own controller. Its
+`worker-died` notices promise the same start as any
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
 someone decided, off each queued start, since this release refuses a row that carries it.
 
@@ -1077,14 +1077,14 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdReason, heldFrom, architect, workers}'
 ```
 
-`phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
-claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
-its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) is no failure, and a retry of it is refused with `TASK_STOPPED`. Neither is `children`, which
-only a merge an earlier release held for its children can still show, and which the daemon's next
-boot converts into the merger's start; a retry of it is refused with `TASK_STOPPED` too. A root's
+The failed claim's `state` is `failed`, with its `failure` beside it. A failed claim does not hold
+its task: the task stays at its step. Ask the controller with `escalate` to retry the worker, or
+use `legion claims retry --claim <token>`. A `task-stopped` hold means the owner stopped the task
+or a required role or model is no longer available, and a restart of it is refused with
+`TASK_STOPPED`. Only a merge an earlier release held for its children can still show `children`;
+the daemon's next boot converts it into the merger's start, and a restart of it is refused with
+`TASK_STOPPED` too. A failed step with no earlier implementation step runs again itself, as one
+return. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -1122,12 +1122,10 @@ What brings a root's architect back depends on where its tree stands:
   controller's agent holds the operator token too.
 
 `legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
-budgets, or on a new one once supervise's `forgetSession` has dropped that, and retries a failed
-phase worker whose issue is held for that worker's own role by applying the held phase's retry,
-as its architect's `retry_or_escalate` would. It reaches a retired claim as well as a failed one,
-whatever retired it (`legion claims stop` retires the claim it stops), and how it starts a stopped
-phase worker is api's `retryStart` to decide (through the issue's phase by `restartWorkedPhase`
-where that phase is the worker's). Every other state is refused and named: a queued claim is
+budgets, or on a new one once supervise's `forgetSession` has dropped that. For a phase worker it
+restarts the worker's phase when the worker owns it. It reaches a retired claim as well as a failed
+one, whatever retired it (`legion claims stop` retires the claim it stops). Every other state is
+refused and named: a queued claim is
 spawned rather than
 retried, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry,
 which the refusal says. A retry that leaves the issue held, as a lingering tree's does, is
@@ -1555,15 +1553,12 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   workers are its to retry once it runs.
 
 - **`needsWorkflowStart`** (a failed phase worker, or a claim a close or a stop retired
-  while its tree runs, whatever its role): a failed worker's issue is held ([An issue is
-  held](#an-issue-is-held)), and the architect that owns the issue retries the phase or escalates
-  it to the controller; `legion claims retry` applies the same retry when the architect cannot, and
-  a `todo` on a held root releases the hold without either of them. A failed claim ignores `legion
-  claims resume` and `legion claims deliver`. A retired claim ignores those two as well. `legion
-  claims retry --claim <token>` reaches it as it reaches a failed one, and `legion claims retry
-  --failed` passes over it. A workflow start also relaunches it, for example a start of the phase
-  it owns — its architect's `retry_or_escalate` of a held phase, a transition into that phase, or a
-  tree close and re-admission — or, for an architect, a start of its issue's run: its tree's
+  while its tree runs, whatever its role): a failed claim holds no task. Ask the controller to
+  retry the worker, or run `legion claims retry --claim <token>`. A failed or retired claim ignores
+  `legion claims resume` and `legion claims deliver`. `legion claims retry --failed` passes over a
+  retired claim, so name it with `--claim`. A workflow start also relaunches it, for example a
+  transition into its phase or a tree close and re-admission — or, for an architect, a start of
+  its issue's run: its tree's
   admission for a root's, its child's first phase start for a child's own. Each relaunches the
   session it kept, or a new one once supervise's `forgetSession` has dropped that.
 

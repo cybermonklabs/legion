@@ -108,7 +108,7 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Phase: rec.phase,
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
 	if rec.phase == phase.Held {
-		issue.Hold = &record.Hold{From: phase.Testing}
+		issue.Hold = &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 	}
 	if rec.unrecorded {
 		return issue

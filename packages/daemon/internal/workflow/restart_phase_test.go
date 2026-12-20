@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The operator's retry starts the worker of the phase the issue stands in, or the phase it is
-// held from, and releases that hold. A role that works neither is refused, and a closed issue
-// starts nothing; each refusal keeps the issue's phase unchanged.
+// The operator's retry starts the worker of the phase the issue stands in. An issue held for its
+// stopped task is refused as a retry of a stopped task is, a role that works no phase of the issue
+// is refused, and a closed issue starts nothing; each refusal keeps the issue's phase unchanged.
 func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -36,10 +36,11 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			wantPhase: phase.Implementing,
 		},
 		{
-			name:      "the issue is held from the phase",
-			issue:     record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}},
+			name:      "the issue is held from the phase for its stopped task",
+			issue:     record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 			role:      claim.RoleTester,
-			wantPhase: phase.Testing,
+			wantPhase: phase.Held,
+			wantCode:  "TASK_STOPPED",
 		},
 		{
 			name:      "another role's phase",
@@ -116,10 +117,9 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 	}
 }
 
-// The operator's restart of a phase its issue stands in releases no hold, since none was there,
-// so the line it logs says the phase was restarted and never that a held phase was released
-// (dispatch://INFRA-5649 R2). The same restart of an issue held from that phase is the control:
-// it releases the hold, and says so.
+// The operator's restart of a phase its issue stands in releases no hold, since a restart releases
+// none, so the line it logs says the phase was restarted and never that a held phase was released
+// (dispatch://INFRA-5649 R2).
 func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -134,8 +134,6 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 		mustMiss string
 	}{
 		{name: "the issue stands in the phase", issue: record.Issue{Phase: phase.Implementing}, want: restarted, mustMiss: released},
-		{name: "the issue is held from the phase", issue: record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}},
-			want: released, mustMiss: restarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

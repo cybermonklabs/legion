@@ -99,8 +99,8 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	}{
 		{name: "the rating and no commit"},
 		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
-		{name: "held from merging after the merger's claim failed: the rating and no commit", held: true},
-		{name: "held from merging after the merger's claim failed: the rating, the commit and a report, refused",
+		{name: "held from merging for its stopped task: the rating and no commit", held: true},
+		{name: "held from merging for its stopped task: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
 		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
@@ -110,13 +110,14 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{Issue: key, Role: claim.RoleMerger, Reason: "the merger's process died"})
+				applyEntryFact(t, h, engine, "stop", intake.TaskStopped{Issue: key, Task: "a",
+					By: claim.Token("legion-legion-legion-208-architect"), Generation: 1})
 				issue := readIssue(t, h, key)
 				if issue == nil {
-					t.Fatalf("the record holds no issue %s after its merger's claim failed", key)
+					t.Fatalf("the record holds no issue %s after its task's stop", key)
 				}
 				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
-					t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging", key, issue.Phase, issue.Hold)
+					t.Fatalf("%s after its task's stop stands in %s with hold %+v, want held from merging", key, issue.Phase, issue.Hold)
 				}
 				stands = phase.Held
 			}

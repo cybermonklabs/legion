@@ -446,11 +446,12 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // the deployment does not list. The deployment the engine was given dropped the role or the model
 // while a task still had a step of it to run. The task stops where it stands as stop_task stops it
 // (stopTask), its step ending as end says, with the reason that names the step and the role, and
-// the model where the model is what was lost, and the task's owner is told once, in a task-stopped
-// notice that names the role. The owner's next version of the plan, or a person who defines the
-// role or lists the model again and sets the root back to todo, starts the task again. s's copy
-// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
+// the model where the model is what was lost; the task's owner and the project's controller are
+// each told once, in a task-stopped notice that names the role (design row 3: the controller is
+// told of a step whose role or model is gone; noticeWithController). The owner's next version of
+// the plan, or a person who defines the role or lists the model again and sets the root back to
+// todo, starts the task again. s's copy stands where a hold can stand (stopRefusal answers nothing
+// for it), so a refusal of the stop is an error.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, record.StopLostRole, end)
@@ -460,7 +461,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s at its lost role: %s", s.walk.Task, s.issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, s.issue.Key, told)
+	return e.noticeWithController(ctx, tx, s.issue.Key, told)
 }
 
 // keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of
@@ -472,13 +473,20 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
 // where its tasks put it (putScope), held for the stop, with the observation the todo brought,
 // which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
-// movement is marked and no process is stopped: the stop that held the issue stopped it.
+// stop's reason; and the owner is told again, in the task-stopped notice that names the role. The
+// controller is told only when the recorded cause changes to lost role. Nothing moved, so no
+// movement is marked and no process is stopped.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
-	if err := e.store.StopTask(ctx, tx, s.taskID, why, record.StopLostRole); err != nil {
-		return err
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
+		return fmt.Errorf("keep stop of task %s of %s: no task in plan", s.walk.Task, s.issue.Key)
+	}
+	changed := task.StopCause != record.StopLostRole
+	if changed || task.StoppedReason != why {
+		if err := e.store.StopTask(ctx, tx, s.taskID, why, record.StopLostRole); err != nil {
+			return err
+		}
 	}
 	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
@@ -489,6 +497,9 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
 	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
 		return err
+	}
+	if changed {
+		return e.noticeWithController(ctx, tx, s.issue.Key, told)
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
@@ -519,6 +530,9 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
 // deployment's. The boot logs one line for each such name, naming the issues whose plan keeps it.
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
+	if err := e.tellUnknownStops(ctx, tx); err != nil {
+		return err
+	}
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
 		return err

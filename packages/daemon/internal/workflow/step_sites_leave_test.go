@@ -66,39 +66,6 @@ func TestAClosedTreesMergeEndsTheMergeStep(t *testing.T) {
 	}
 }
 
-// A merge event closes a held merging phase too, both in a live tree and after its root parks.
-// Calling closeMerged directly would miss the event handler's choice of which phases it closes.
-func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
-	t.Parallel()
-	for _, parked := range []bool{false, true} {
-		name := "live tree"
-		if parked {
-			name = "parked tree"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-			engine := stepEngine(nil)
-			mergingChild(t, pool, engine)
-			holdFrom(t, pool, "LEGION-209", phase.Merging)
-			apply := applyFacts(t, pool, engine)
-			if parked {
-				apply("park-root", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "root", Rank: "U"})
-			}
-			apply("merge-held", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
-			writes := stepWrites(t, pool, "LEGION-209")
-			if len(writes) != 3 || !isStart(writes[1]) || writes[1].Kind != "merge" || writes[2].ID != writes[1].ID {
-				t.Fatalf("held merge writes = %+v, want the retro's end, the merge's start and its matching end", writes)
-			}
-			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
-			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
-				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
-			}
-		})
-	}
-}
-
 // A root's close stops every member's running step, each keyed on the phase that member stands in,
 // and the root's own: a member's run is over once its tree's root has left the workflow, unless it
 // is a merge (runOverByStanding).
@@ -107,37 +74,19 @@ func TestARootsCloseEndsEachMembersStep(t *testing.T) {
 	pool := migratedPool(t)
 	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Testing, nil)
-	stepChild(t, pool, "LEGION-210", phase.Held, &record.Hold{From: phase.Reviewing})
 	applyFacts(t, pool, stepEngine(nil))("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "done", Title: "root", Rank: "U"})
 	for _, want := range []struct {
 		issue      string
 		step       int
 		generation uint64
-	}{{"LEGION-208", 4, 1}, {"LEGION-209", 3, 3}, {"LEGION-210", 4, 3}} {
+	}{{"LEGION-208", 4, 1}, {"LEGION-209", 3, 3}} {
 		writes := stepWrites(t, pool, want.issue)
 		if len(writes) != 1 {
 			t.Fatalf("step rows of %s = %+v, want one end", want.issue, writes)
 		}
 		assertEnd(t, writes[0], "step", want.step, want.generation, "stopped", nil)
 	}
-}
-
-// A held issue's step runs through its hold, so the issue's leave ends the step of the phase the
-// hold is from.
-func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Held)
-	root.Hold = &record.Hold{From: phase.Testing}
-	seedAt(t, pool, root, phase.Held)
-	applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
-	writes := stepWrites(t, pool, "LEGION-208")
-	if len(writes) != 1 {
-		t.Fatalf("step rows = %+v, want one end", writes)
-	}
-	assertEnd(t, writes[0], "step", 3, 1, "stopped", nil)
 }
 
 // A person's move of a running issue out of the workflow stops its step, once.

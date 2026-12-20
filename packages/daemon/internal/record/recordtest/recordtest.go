@@ -78,10 +78,10 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //   - A plan the test wrote first is left as it is, and SeedAt places the issue in it. A plan of
 //     one task, the test's own or the default, has its task put where at stands: waiting at no act
 //     for admitted and awaiting_person; running at the place of at on the task's line
-//     (record.PlaceOn); at the place of the hold's phase for held
-//     (issue.Hold, which it requires), held there for the hold's reason, or stopped there for a
-//     stop (record.HoldTaskStopped); stopped at no act for a stop held from admitted, the stop of
-//     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
+//     (record.PlaceOn); at the place of the hold's phase for held (issue.Hold, which it
+//     requires), stopped there for a stop (record.HoldTaskStopped); stopped at no act for a stop
+//     held from admitted, the stop of a task its owner stopped before its first act (workflow's
+//     stop of a waiting task); and done
 //     at its merge for verifying and done. A task it puts at a place takes its branch as its first
 //     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
 //     tasks standing where the test put them, but for verifying and done, where each task that is
@@ -99,11 +99,9 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     where it has no run at the generation; the task's own place has an ended run for a stop,
 //     since the stop ended its running step, and a task stopped at no act has no run, since none
 //     of its steps ran; and it has an open run at a working phase, as the entry into the phase
-//     opens it (workflow's enter and startStep), and under a hold of the task for a failed claim
-//     or its escalation, since a hold keeps the step's one run going and its retry starts none,
-//     where no open run of that place stands. A key that is no issue key (claim.IsIssueKey) names
-//     no claim, and so its task has no runs, as the workflow records none for it (workflow's
-//     recordsSteps).
+//     opens it (workflow's enter and startStep), where no open run of that place stands. A key
+//     that is no issue key (claim.IsIssueKey) names no claim, and so its task has no runs, as the
+//     workflow records none for it (workflow's recordsSteps).
 //   - A task that already stands at the place in the state and for the reason the seed names is
 //     left as it stands, its runs included, but for each open run of the generation the standing
 //     keeps none of, which ends: an issue seeded at testing and then at reviewing ends its open
@@ -114,10 +112,11 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     the one write of that copy: at, with issue.Hold where at is held and no hold elsewhere.
 //
 // It refuses, naming why, a phase and a hold the rows cannot put an issue at: held with no hold,
-// awaiting_person with no wait on a person, a wait on a person at any other phase (the record
-// holds it only in its own phase: issues_awaiting_shape), a phase no place of the task's line
-// stands in (a hold from admitted for any reason but a stop among them), and a phase that stands
-// on plan rows at generation 0 (ErrUnadmittedGeneration). It writes
+// or with a hold whose reason is no stop (a failed claim holds nothing), awaiting_person with no
+// wait on a person, a wait on a person at any other phase (the record holds it only in its own
+// phase: issues_awaiting_shape), a phase no place of the task's line stands in (a hold from
+// admitted for any reason but a stop among them), and a phase that stands on plan rows at
+// generation 0 (ErrUnadmittedGeneration). It writes
 // no other check of its own: a caller that also holds the workflow to computing at from these rows
 // (workflow's derivedStanding, the workflow's one writer) calls that check after it.
 func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
@@ -424,7 +423,12 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	switch s.state {
 	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		// No writer holds a task now; a held row is a legacy input store migration
+		// 20261204000100_task_held leaves, which the loader still reads. Seed it as that migration wrote
+		// it: held, for its reason, at the place the task stands (record.TaskHeld).
+		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+			where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`,
+			task.ID.Issue(), task.ID.Generation(), task.ID.String(), string(s.reason)); err != nil {
 			return err
 		}
 	case record.TaskStopped:

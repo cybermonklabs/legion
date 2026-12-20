@@ -357,17 +357,15 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		readsOnce(t, "tester's pass", reads, lastStart(t, pool, root.Key, claim.RoleReviewer), 42)
 	})
 
-	t.Run("the retry of a held phase of an issue with no plan rows", func(t *testing.T) {
+	t.Run("the restart of a phase of an issue with no plan rows", func(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Implementing)
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-		seedAt(t, pool, root, phase.Held)
+		seedAt(t, pool, root, phase.Implementing)
 		reads := countsPullReads(engine, root.Key)
 
-		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision,
-			Reason: "the claim failed"}))
+		mustTake(t, "the restart", applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer}))
 
-		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
+		readsOnce(t, "restart", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
 	})
 
 	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {

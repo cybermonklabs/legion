@@ -59,7 +59,7 @@ const (
 // stopped, and nothing starts it again, since a todo opens a new run with rows of its own. A held
 // task stands where it stood, for the reason its hold reads (PlanTask.HoldReason), until its
 // release writes it running at the same place, or waiting at no act where it stood at no act
-// (HoldTask, ReleaseTask), a move writes its state and place (MoveTask), or a stop writes it
+// (ReleaseTask), a move writes its state and place (MoveTask), or a stop writes it
 // stopped (StopTask), each of which ends the hold: each reader of a running task reads a held task
 // as it reads a running task of a held issue.
 type TaskState string
@@ -334,7 +334,7 @@ type PlanTask struct {
 	// rather than reading into it the admitted its place at no act derives. Such a task stands held
 	// from no phase (TaskStanding, Hold.From ""), so its issue stands at held itself (StandsAt). It
 	// is false for every other task, a task held from admitted among them, whose origin the record
-	// knows. A new reason of the hold keeps it (HoldTask), and so does a stop, which keeps the
+	// knows. A stop keeps it, which keeps the
 	// task's place (StopTask); the end of the hold ends it (ReleaseTask, MoveTask); a carry that
 	// carries its run copies it (CarryPlan); a new task, and a copy that starts its plan from its
 	// start, holds none. The table holds it to a held or stopped task at no act whose hold is not
@@ -1793,7 +1793,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // MoveTask writes where task stands in the plan of issue at generation, and its state: the one
-// write of the walk's moveTask. A stop is StopTask's, which records why, and a hold HoldTask's, so
+// write of the walk's moveTask. A stop is StopTask's, which records why, and no writer holds a task,
 // the states stopped and held are refused here. A move takes a stop's reason away, but a move to
 // left (TaskLeft): a stopped task whose issue leaves the workflow keeps why it was stopped, the one
 // record of why it was not done. A move ends a hold's reason, since only a held task holds one, and
@@ -1813,7 +1813,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	case TaskStopped:
 		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	case TaskHeld:
-		return fmt.Errorf("%s: a hold is HoldTask's, which records why", describe)
+		return fmt.Errorf("%s: no writer holds a task", describe)
 	default:
 		return fmt.Errorf("%s: no task has that state", describe)
 	}

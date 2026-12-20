@@ -270,7 +270,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 	}{
 		{"LEGION-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: "children"}},
-		{"LEGION-210", record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
+		{"LEGION-210", record.Hold{From: phase.Testing, Reason: "escalated"}},
 		{"OTHER-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: "children"}},
 	}
@@ -292,19 +292,20 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
-				forChildren := hold.Reason == "children"
-				if forChildren {
-					// The release that wrote a hold for children is the one before
-					// 20261219223719_children_holds; this release's writer seeds the plain hold
-					// and the reason is written as that release stored it.
+				legacy := hold.Reason == "children" || hold.Reason == "escalated"
+				if legacy {
+					// No writer of this release holds a task for its children or escalated: the
+					// release before 20261219223719_children_holds wrote the one and the release
+					// before 20261219212515_failed_claim_holds the other. This release's writer
+					// seeds the plain hold, and the reason is written as that release stored it.
 					hold.Reason = ""
 				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
-				if forChildren {
-					execAll(t, store, `update issues set hold_reason = 'children' where key = '`+h.key+`'`,
-						`update plan_tasks set hold_reason = 'children' where issue = '`+h.key+`' and state = 'held'`)
+				if legacy {
+					execAll(t, store, `update issues set hold_reason = '`+string(h.reason.Reason)+`' where key = '`+h.key+`'`,
+						`update plan_tasks set hold_reason = '`+string(h.reason.Reason)+`' where issue = '`+h.key+`' and state = 'held'`)
 				}
 			}
 			undoTaskAttestations(t, store)
@@ -317,7 +318,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				if err := store.Pool().QueryRow(ctx, "select hold_reason, held_from from issues where key = $1", h.key).Scan(&reason, &from); err != nil {
 					t.Fatalf("read %s: %v", h.key, err)
 				}
-				cleared := h.reason.Reason != record.HoldEscalated && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
+				cleared := h.reason.Reason != "escalated" && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
 				switch {
 				case from == nil || *from != string(h.reason.From):
 					t.Errorf("%s is held from %v after the way back, want it still held from %s", h.key, from, h.reason.From)

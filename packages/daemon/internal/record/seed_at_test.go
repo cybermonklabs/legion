@@ -284,6 +284,22 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	return issue, err
 }
 
+// holdTaskBySQL writes task of issue's plan at generation held for reason, as store migration
+// 20261204000100_task_held leaves a held task of an earlier release (TaskHeld). No writer holds a
+// task now, so the seed writes the held row the deployed database holds, which the loader reads.
+func holdTaskBySQL(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`,
+		issue, int64(generation), task, string(reason))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("the seed of task %s of %s at generation %d held wrote %d rows, want 1", task, issue, generation, tag.RowsAffected())
+	}
+	return nil
+}
+
 // seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's
 // placeTask).
 func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored *StoredPlan, s seedStanding) error {
@@ -331,7 +347,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	}
 	switch s.state {
 	case TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		if err := holdTaskBySQL(ctx, tx, task.Issue, task.Generation, task.Task, s.reason); err != nil {
 			return err
 		}
 	case TaskStopped:

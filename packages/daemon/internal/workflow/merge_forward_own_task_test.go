@@ -255,15 +255,15 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
 // the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
 // a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
-// starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
-// holds it for the merge: one hold, to test-c, naming #45.
+// own agent, so its entry names no claim. The failure of test-c holds nothing; restarting that
+// claim starts test-c again, at the entry b's row names, and holds it for the merge: one hold, to
+// test-c, naming #45.
 //
 // The fault it catches is the worker selected for the issue's role instead of the task's. The
 // first control is holdOf calling RoleWorker over the same runs instead of
 // mergeForwardAskedWorker(s, worker, runs): a's tester claim receives b's hold instead of test-c.
 // The second is claimWorksOn reading the role's worker over the issue's open runs instead of e.taskWorkerOf:
-// test-c's failure is then not recognized as b's worker's, so b is not held.
+// test-c's failure is then not recognized as b's worker's.
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -274,8 +274,8 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))
-	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
+	assertRuns(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2))
+	mustTake(t, "the restart of b's tester", apply("restart-b", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "test-c")}))
 
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
 	if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {

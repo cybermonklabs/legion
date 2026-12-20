@@ -300,7 +300,7 @@ func wantLaunchedAfresh(t *testing.T, machine *supervise.Machine) {
 
 func heldRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+		Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 }
 
 // The re-admission's start of the root's architect is attempted three times
@@ -413,105 +413,6 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	}
 	wantLaunchedAfresh(t, architect)
 	wantLaunchedAfresh(t, planner)
-}
-
-// A person's move back to todo of a held root whose tree does not linger releases the hold in the
-// root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
-func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
-	t.Parallel()
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	refused := errors.New("the cluster refused the Sandbox again")
-	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-
-	r.moved(r.root.Key, "", "todo")
-	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want planning released at generation 1", released.Phase, released.Hold, released.Generation)
-	}
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
-		t.Fatalf("the planner was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the launch the todo made at once", got)
-	}
-	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
-	}
-
-	r.shown(r.root.Key, "in_progress")
-	r.failed(machine)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	r.moved(r.root.Key, "", "todo")
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
-		t.Fatalf("the second todo left the planner at %d launches, want 5", got)
-	}
-	wantLaunchedAfresh(t, machine)
-}
-
-// A held root moved back to todo while an open Dispatch child stands under it releases its hold and
-// queues its held phase's start, as with no child: an open child holds none of its parent's phases.
-// That start is the todo's own: the planner whose failed launches held the root is launched at once,
-// without waiting out the hour.
-func TestAHeldRootMovedBackToTodoUnderAnOpenChildLaunchesItsWorkerAtOnce(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	r.mirrored(child, r.root.Key, "backlog")
-
-	r.moved(r.root.Key, "", "todo")
-	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s at generation %d, want planning at generation 1", released.Phase, released.Generation)
-	}
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's start made at once", got)
-	}
-	wantLaunchedAfresh(t, machine)
-}
-
-// A held root moved back to todo with no open child queues its held phase's start, and a Dispatch
-// child that opens under it before the outbox runs that start holds nothing of it: the start runs,
-// and it is the todo's own, so the planner whose failed launches held the root is launched at once.
-func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtOnce(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-
-	r.moved(r.root.Key, "", "todo")
-	released := r.startRow(r.root.Key, claim.RolePlanner)
-	r.mirrored(child, r.root.Key, "backlog")
-	if stands := readIssue(t, r.pool, r.root.Key); stands.Phase != phase.Planning {
-		t.Fatalf("the root after its child opened stands %s, want planning still", stands.Phase)
-	}
-	if again := r.startRow(r.root.Key, claim.RolePlanner); again.ID != released.ID {
-		t.Fatalf("the child's opening replaced the planner's start %d with %d, want it standing", released.ID, again.ID)
-	}
-	r.run(released, 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's start made at once", got)
-	}
-	wantLaunchedAfresh(t, machine)
 }
 
 // A held root whose task was stopped before its first step went out, moved back to todo, waits for

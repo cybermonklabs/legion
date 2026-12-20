@@ -172,7 +172,7 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 	} {
 		issue := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Phase: tc.at, Status: "in_progress", DispatchStatus: "in_progress"}
 		if tc.from != "" {
-			issue.Hold = &record.Hold{From: tc.from, Reason: record.HoldEscalated}
+			issue.Hold = &record.Hold{From: tc.from, Reason: record.HoldTaskStopped}
 		}
 		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
 		if got := waitsOf(rows, issue, record.LineFacts{}).Issues; !reflect.DeepEqual(got, tc.want) {

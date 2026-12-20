@@ -2621,6 +2621,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
 // its notice out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	payload = historicalHoldNotice(payload)
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
 	}
@@ -2904,7 +2905,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if payload.OwnerStep != nil {
 		told = r.supervisedClaim(architect).Claim
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), deliveryNoticeSummary(notice, row.Issue), notice, key)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
@@ -3457,8 +3458,10 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
-// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
+// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold an
+// earlier release's architect escalated, still queued (`held` with reason `escalated`), delivered
+// as historical (historicalHoldNotice); a task stopped at a step whose role or model is gone, or
+// whose stop cause is unknown (`task-stopped`, workflow's stopLostRole and tellUnknownStops); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
@@ -3556,6 +3559,7 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // delivery on the controller's half of the store's record of that read once the listener takes it
 // (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	payload = record.ControllerNotice(historicalHoldNotice(record.Notice(payload)))
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
@@ -3604,7 +3608,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	err = r.publish(ctx, topic, deliveryNoticeSummary(record.Notice(payload), row.Issue), marked, key)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

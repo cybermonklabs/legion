@@ -362,8 +362,8 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 // which needs a and so is the task that merges, running at its implementer's step, a version that
 // adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
 // refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
-// and c stand as they stood. The same holds while c is held at its step, which is read as a running
-// task. The twin: while a runs and c waits, the same version is taken, and d waits for c.
+// and c stand as they stood. The twin: while a runs and c waits, the same version is taken, and d
+// waits for c.
 //
 // The fault it catches is a version that gives the merge of a running task to another task (its
 // control: compareVersion comparing only the blocks of the running tasks, under which the version
@@ -372,36 +372,28 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
 		keyed(t, "d", "", []string{"tester:d"}, "c")}
-	for _, held := range []bool{false, true} {
-		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			if held {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
-				})
-			}
-			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	t.Run("c runs", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
-			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
+		result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
 
-			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
-				"which moves the merge away from it."}})
-			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
-			}
-			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
-				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
-				t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
-			}
-		})
-	}
+		want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
+			"which moves the merge away from it."}})
+		if !reflect.DeepEqual(result.Refusal, want) {
+			t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+		}
+		if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
+			!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
+			t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
+				after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+		}
+	})
 	t.Run("the twin: c waits", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()

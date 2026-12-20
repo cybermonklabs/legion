@@ -111,8 +111,8 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // Two shapes of retired worker reach the report through record.StandsAt. One is a
 // retired claim of the issue's own phase: the worker that left the phase it still owns. The
 // other is a retired claim of the phase a hold took the issue from, which is why a held issue's
-// retired worker is reported until its architect's retry_or_escalate queues that phase's start;
-// that start is what relaunches it, and the claim leaves the report with the hold. A retired
+// retired worker is reported until a later version of the plan or a person's todo starts its task
+// again; that start is what relaunches it, and the claim leaves the report with the hold. A retired
 // tree architect is reported by the same widening, since the architect branch stands above the
 // role switch: a running tree whose architect a close retired has nothing but its own tree's
 // admission to start it, so it is stranded while no admission start is queued.

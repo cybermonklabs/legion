@@ -426,9 +426,9 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	// line are read, while the test holds the lock every pass applies under (holdFacts), and the
 	// passes have it back only after the reads.
 	hold := holdFacts(t, pool)
-	heldAndRetried(t, hold.pool, d, startedAgainEngine(cfg), member, claim.RoleTester)
+	failedAndRestarted(t, hold.pool, d, startedAgainEngine(cfg), member, claim.RoleTester)
 	if owed := startRowsOf(t, pool, member); len(owed) == 0 {
-		t.Fatalf("after the retry of the held phase %s owes the start rows %v, want the one row the retry writes: the retry is the way back the repair leaves",
+		t.Fatalf("after the restart of its failed tester %s owes the start rows %v, want the one row the restart writes: the restart is the way back the repair leaves",
 			member, owed)
 	}
 	if line := d.state().Admission.Waiting; !slices.Contains(line, member) {
@@ -640,23 +640,24 @@ func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.Co
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 
-// heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop
-// fails no claim, so the hold is applied here as the daemon applies it when the worker of a live
-// phase is gone (workflow's claimFailed), the issue is read standing at held, and the architect's
-// retry of that held phase is applied. The failure carries what the daemon's own carries beside
-// its sentence (applyTerminal): the cause of a process that died until its deaths ran out, those
-// counters, and the limits they ran out against. What the retry then writes is each caller's own
-// read: the phase it put the issue back in, the start rows it wrote, or the launch they reach.
-func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
+// failedAndRestarted is the restart of a failed worker, one of the workflow's ways back from a
+// stop: the stop fails no claim, so the failure is applied here as the daemon applies it when the
+// worker of a live phase is gone (workflow's claimFailed), which holds nothing, the issue is read
+// standing in its phase still, and the operator's restart of that worker is applied (restartPhase).
+// The failure carries what the daemon's own carries beside its sentence (applyTerminal): the cause
+// of a process that died until its deaths ran out, those counters, and the limits they ran out
+// against. What the restart then writes is each caller's own read: the phase the issue stands in,
+// the start rows it wrote, or the launch they reach.
+func failedAndRestarted(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
 	t.Helper()
+	before := d.state().Issues[issue].Phase
 	applyFact(t, pool, "api", "worker-died:"+issue, intake.ClaimFailed{Issue: issue, Role: role,
 		Reason: "the operator stopped it", Cause: supervise.CauseDied, Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 3},
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}}, engine)
-	if held := d.state().Issues[issue].Phase; held != phase.Held {
-		t.Fatalf("%s stands at %s, want %s: the worker of its phase is gone, so the phase is held for its architect to decide",
-			issue, held, phase.Held)
+	if stands := d.state().Issues[issue].Phase; stands != before {
+		t.Fatalf("%s stands at %s after its worker's failure, want %s: a failed claim holds nothing", issue, stands, before)
 	}
-	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
+	applyFact(t, pool, "api", "restart:"+issue, intake.RestartPhase{Issue: issue, Role: role}, engine)
 }
 
 // factHold is the lock every fact applies under (intake.SerializeFacts), which every admission

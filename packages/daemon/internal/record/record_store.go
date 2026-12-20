@@ -101,9 +101,8 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
-	// (claimFailed), the stop of a task (stopTask) and the move of a task that leaves the issue
-	// held for another task's hold
+	// are the engine's moves into held (workflow's holdBegan): the stop of a task (stopTask) and the
+	// move of a task that leaves the issue held for another task's hold
 	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
@@ -1162,16 +1161,13 @@ type Store interface {
 	// rows as a running step is read; for task "" the step of the first stopped task while a stop
 	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and cause and ends a hold's reason, its step's wait and what
-	// its start kept for after that wait, and clears the hold's unknown-origin mark.
+	// MoveTask writes where task stands and its state, which is not stopped (StopTask), clears a
+	// stop's reason and cause and ends a hold's reason, its step's wait and what its start kept for
+	// after that wait, and clears the hold's unknown-origin mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, by cause (StopOwner or StopLostRole), at the place it
 	// stands, ending a hold's reason, its step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string, cause StopCause) error
-	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
-	// failed claim, or HoldEscalated.
-	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
 	// ReleaseTask releases a held task at its place: waiting at no act, running at an act. It
 	// clears the hold reason and unknown-origin mark.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error

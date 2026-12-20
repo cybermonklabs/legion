@@ -2258,7 +2258,8 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 }
 
 // A backward move gives the workspace to the earlier phase's worker. A queued message must not
-// wake the merger to write or merge there, but the same ask still reaches a hold from merging.
+// wake the merger to write or merge there, but the same ask still reaches an issue held from
+// merging for its task's stop.
 func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	t.Parallel()
 	for _, target := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro} {
@@ -2271,7 +2272,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				if why := leftMergeForwardAt(s.issue, s.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in merging is undelivered: %s", why)
 				}
-				if err := engine.store.HoldTask(ctx, tx, s.taskID, ""); err != nil {
+				if err := engine.store.StopTask(ctx, tx, s.taskID, "the owner stopped the merge", record.StopOwner); err != nil {
 					return err
 				}
 				held, err := engine.standingScope(ctx, tx, s.issue)
@@ -2279,9 +2280,9 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 					return err
 				}
 				if why := leftMergeForwardAt(held.issue, held.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
-					t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
+					t.Fatalf("the merger's ask in a hold from merging for the task's stop is undelivered: %s", why)
 				}
-				return engine.store.ReleaseTask(ctx, tx, s.taskID)
+				return engine.store.MoveTask(ctx, tx, s.taskID, s.walk.Place, record.TaskRunning)
 			})
 
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,

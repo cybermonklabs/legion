@@ -182,13 +182,12 @@ var errLegacyMergeNotConverted = errors.New("the workflow core converted nothing
 
 // convertLegacyMerges converts each task an earlier release held for its children at its merge, a
 // row store migration 20261219223719_children_holds leaves for the boot: held, for that reason, at
-// its merge. A row of an issue in the workflow, at the issue's current generation, whose tree does
-// not linger, is converted in a savepoint of its own (convertLegacyMerge). One the core declines,
-// or whose conversion fails, is rolled back whole and logged at ERROR once the boot commits; it
-// stays held, which the loader reads as a stop of unknown cause, never restarted on its own, and the
-// boot goes on with the other rows, since a boot fact that failed would retry without end. A row of
-// a generation the issue left, of an issue out of the workflow, or of a tree that lingers, as a tree
-// whose root a person parked does, is left held: the re-admission of that tree releases it
+// its merge. A row of an issue in the workflow, at the issue's current generation, is converted in a
+// savepoint of its own (convertLegacyMerge). One the core declines, or whose conversion fails, is
+// rolled back whole and logged at ERROR once the boot commits; it stays held, which the loader reads
+// as a stop of unknown cause, never restarted on its own, and the boot goes on with the other rows,
+// since a boot fact that failed would retry without end. A row of a generation the issue left, or of
+// an issue out of the workflow, is left held: the re-admission of that tree releases it
 // (ReleaseHeldTasks). A converted row is held no more, so a later boot converts nothing twice.
 func (e *Engine) convertLegacyMerges(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
@@ -213,13 +212,6 @@ func (e *Engine) convertLegacyMerges(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if len(legacy) == 0 {
-			continue
-		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		if lingers {
 			continue
 		}
 		for _, task := range legacy {

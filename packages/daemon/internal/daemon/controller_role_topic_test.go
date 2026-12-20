@@ -51,7 +51,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
+	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, clock)
 	enqueueOutbox(t, pool, records, row)
 	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
@@ -91,13 +91,13 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	if len(published) != 1 {
 		t.Fatalf("published %+v once the registered session holds the role live, want the notice once", published)
 	}
-	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != record.OutboxKey(row.ID) ||
+	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "task-stopped on LEGION-2" || p.DedupeKey != record.OutboxKey(row.ID) ||
 		p.Keep == nil || *p.Keep {
 		keep := "absent"
 		if p.Keep != nil {
 			keep = fmt.Sprint(*p.Keep)
 		}
-		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, record.OutboxKey(row.ID))
+		t.Fatalf("published %+v (keep %s), want task-stopped on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, record.OutboxKey(row.ID))
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
@@ -141,7 +141,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -238,7 +238,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -275,7 +275,7 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "task-stopped", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the deployment no longer defines the role planner"}, clock))
 	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
 		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
 	}

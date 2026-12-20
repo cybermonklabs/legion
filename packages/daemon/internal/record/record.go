@@ -599,10 +599,6 @@ type RepositoryChange struct {
 	Reason  string
 }
 
-// Lingers answers false: no tree lingers after its root's close, which closes the tree once its
-// retros have ended. The workflow core's loader and doors still read it.
-func (i Issue) Lingers() bool { return false }
-
 // ParkedRoot says whether root, the record of a tree's root, has its tree parked: the root stands
 // in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work without finishing
 // it, so nothing of the tree runs and nothing will before the root is re-admitted. The held list
