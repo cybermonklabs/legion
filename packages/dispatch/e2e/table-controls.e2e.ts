@@ -3938,21 +3938,21 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
- *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
- *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
- *  below 1280 px (`badgeSelectTrigger`). */
-const ASSIGNEE_BADGE = 32;
+/** Today's issue page's Assignee from `md`: since INFRA-6758's header and sidebar it stands in the
+ *  sidebar's People row, a design control of the one control height, 28 px with a mouse (the
+ *  design's Part 5, 21.2 rule 3; plan PR 5 row 9's design audits), where the header's badge was
+ *  32 px (`badgeSelectWrapper`'s `md:min-h-8`) at the base. Its wrapper is the control's own
+ *  box, so the wrapper is 28 px too. */
+const ASSIGNEE_BADGE = 28;
 
-/** The Repository row's value in the Details of today's issue header from `md`: the line around
- *  the shared list trigger's wrapper, which is that wrapper's 32 px (`badgeSelectPageWrapper`'s
- *  `md:min-h-8`), since the trigger overhangs the wrapper below 1280 px (`badgeSelectPageTrigger`).
- *  The reference is still the head's own shared trigger box, not a reading at the base: R3's
- *  intended difference from main's visible text box, which this change replaces with the shared
- *  list's trigger. At 6ef60ff0, the merge base when that line was read, the line holds that text
- *  box, and the same read of that line, this row's run over that commit's build, measured 44 px at
- *  1024x768. */
-const REPOSITORY_LINE = 32;
+/** The Repository row's value in today's issue page from `md`: the line around the shared list
+ *  trigger's wrapper. Since INFRA-6758's header and sidebar the trigger is a design control of the
+ *  one control height, 28 px with a mouse (the design's Part 5, 21.2 rule 3; plan PR 5 row 9's
+ *  design audits), and the line is that control's height, where Details' line was the wrapper's
+ *  32 px (`badgeSelectPageWrapper`'s `md:min-h-8`). The reference is still the head's own shared
+ *  trigger box, not a reading at the base: R3's intended difference from main's visible text box,
+ *  which measured 44 px at 1024x768 at 6ef60ff0. */
+const REPOSITORY_LINE = 28;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
