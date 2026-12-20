@@ -16,6 +16,7 @@
 --     (start_moved_back) and the move's reason (start_reason). A position below 1 and a mark below
 --     1 are refused (plan_member_waits_position_check, plan_member_waits_agent_wait_effect_check).
 --     A row goes with its task (on delete cascade).
+--
 -- The record writes a row at the step's wait (record's KeepMemberWait), deletes it when the step's
 -- start begins and when the core withdraws the wait (EndMemberWaits), and deletes every row of a
 -- task when the task moves or stops (MoveTask, StopTask). A carry carries none, as it carries no
