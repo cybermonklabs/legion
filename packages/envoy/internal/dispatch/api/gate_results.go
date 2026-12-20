@@ -50,23 +50,19 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // check's words moved does not stand. Where a check names branches, the gate also uses the
 // ordinary read to place checks and fails a branch check if the requested head is not known
 // (gateResultsOf).
-// A check CI proves is answered at head from the listener's CI record of each of the issue's pull
-// requests there, through the reader the check-state settler reads (readCIRecordedHead), by the one
-// selection the results routes and the settler apply (readCIRecordsAt), and no check run is listed
-// at GitHub for it: a run of another App than the one the CI checks map gives the name proves
-// nothing, and a name the map renames is read through its entry. A record that is missing, not
-// whole, or lacks a needed suite's facts reads no pass (record_undecided), and the results stay
-// read: a record gap is never read_failed at the gate, while a failed read of the bucket and the
-// ordinary read's other failed reads (of the pull requests of a commit and of branches) stay
-// read_failed. The read at head writes one line with the number of watches of the record's keys
-// and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head. The
-// ordinary read, which names no commit, reads the record only at the asked pull request's head, in
-// the same way and listing no check run, and where it holds that pull request as a subject of a
-// check, its answer there decides the check (gateResultsOf); a record gap reads record_undecided
-// there too. The gate takes no other head's subject, so no other head's record is read.
-// CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
-// a listing read lists once. A read that fails after the read at head answers them alone with its
-// error, since the read at head had selected them by then.
+// A check CI proves is answered at head from Dispatch's CI record of the head, through the reader
+// the check-state settler reads (Deps.CIEvidence), by the one selection the results routes and the
+// settler apply (readCIRecordAt, ciSelect), and no check run is listed at GitHub for it: a run of
+// another App than the one the CI checks map gives the name proves nothing, and a name the map
+// renames is read through its entry. A name a gap of the record touches, and every name at a head
+// the record holds no row of, reads no pass (record_undecided), and the results stay read: a record
+// gap is never read_failed at the gate, while a failed read of the record or of the CI checks maps
+// and the ordinary read's other failed reads (of the pull requests of a commit and of branches) stay
+// read_failed. The ordinary read, which names no commit, reads the record only at the asked pull
+// request's head, in the same way and listing no check run, and where it holds that pull request as
+// a subject of a check, its answer there decides the check (gateResultsOf); a record gap reads
+// record_undecided there too. The gate takes no other head's subject, so no other head's record is
+// read.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
@@ -83,32 +79,19 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	counted, reads := ciRecordReadsCounted(ctx)
-	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
+	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	if ciHeads > 0 {
-		watches, gets := reads()
-		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
-			"number", number, "head", head, "ci_heads", ciHeads, "watches", watches, "gets", gets)
-	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
-	if err != nil {
-		return mergebot.IssueResults{CIHeads: ciHeads}, err
-	}
-	results.CIHeads = ciHeads
-	return results, nil
+	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
 }
 
-// resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
-// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
+// resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
+		read, reader, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}

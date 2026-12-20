@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -42,8 +43,8 @@ import (
 // The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
 // issue runs under the issue's own lease, so one settle at a time computes its states: it reads
 // the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
+// their results and retractions, the stored pull request heads and former heads) and from
+// Dispatch's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
 // with the one it published last (check_states), and in one transaction under the issue's owner
 // lock appends one event for each difference, stores what it published and deletes the marks it
 // read. Changes that land between two computes count as one change, and the event carries the
@@ -67,18 +68,14 @@ import (
 // check at a head is the results route's rule for one subject (subjectState, passAndFailCommits),
 // over results placed by stored data alone (checkStatesPlacement).
 // The results route (GET /api/v1/issues/{key}/results, which `dispatch results` reads) reads a
-// check CI proves from GitHub (readCIRuns), where a settle reads the listener's record: so where
-// GitHub and the record differ at a head, `dispatch results` and the stored state can name two
-// states of one check there, and the stored state follows the record.
-// Both decide by the one selection (cichecks.Select), which reads a run of ci-ok's (ci-ok, or
-// ci-ok (<why>)) that started at or after contracts.CIOKEvidenceEnd as no run, the case absent,
-// since from then a pull request's run of ci.yaml runs no test job, and decides among the runs of
-// ci-ok's that started before then, whatever later run of the name the head holds. The route
-// compares GitHub's started_at, and a settle the run's start as the listener's record holds it
-// (cistore.Check.StartedAt, from the webhook's and the CI reconcile's started_at), or where the
-// record holds none, the time it last observed the run, its completion for a completed run, which
-// is never before its start (recordedStart). The record keeps every run of the name
-// (cistore.State.Runs), so a later run does not hide the one from before the instant.
+// check CI proves from the same record by the same selection (cichecks.Select), so `dispatch
+// results` and the stored state name one state of a check at a head once the settle that the
+// record's last change marked has run. The selection reads a run of ci-ok's (ci-ok, or ci-ok
+// (<why>)) that started at or after contracts.CIOKEvidenceEnd, or that holds no start, as no run,
+// the case absent, since from then a pull request's run of ci.yaml runs no test job, and decides
+// among the runs of ci-ok's that started before then, whatever later run of the name the head
+// holds. The record keeps every run of the name, so a later run does not hide the one from before
+// the instant.
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
@@ -118,21 +115,18 @@ type checkStatesHooks struct {
 	waiting func(at time.Time, ok bool)
 }
 
-// checkStatesSettler settles the issues whose check states are owed. ciRecords is the read
-// interface of the listener's CI record and nothing that writes it; heads reads the stored pull
-// request heads alone (Attributor.HeadsAttributedTo with no answers). currentHeadExpiry is on in a
-// process that runs no CI reconcile pass (Deps.CheckStatesCurrentHeadExpiry), where the settler
-// itself wakes when the record of a current head leaves the bucket.
+// checkStatesSettler settles the issues whose check states are owed. evidence reads Dispatch's CI
+// record and nothing that writes it; heads reads the stored pull request heads alone
+// (Attributor.HeadsAttributedTo with no answers).
 type checkStatesSettler struct {
-	pool              *store.Pool
-	events            *events.Broker
-	docs              docs.API
-	ciRecords         delivery.CIRecords
-	heads             *delivery.Attributor
-	currentHeadExpiry bool
-	leases            duty.Leases
-	schedule          checkStatesSchedule
-	hooks             checkStatesHooks
+	pool     *store.Pool
+	events   *events.Broker
+	docs     docs.API
+	evidence cievents.Reader
+	heads    *delivery.Attributor
+	leases   duty.Leases
+	schedule checkStatesSchedule
+	hooks    checkStatesHooks
 	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
 	backlog *checkStatesBacklog
 	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
@@ -144,8 +138,7 @@ type checkStatesSettler struct {
 // of the lease pool. It takes from deps what a settle reads and nothing else.
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
+		events: deps.Events, docs: deps.Docs, evidence: deps.CIEvidence, heads: deps.Attributor, leases: leases,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
@@ -495,12 +488,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
-		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
-			return false, err
-		}
 		if published, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
 			return false, err
 		}
@@ -518,7 +505,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 // dueMarksOf is the ids of issue's due marks (due_at <= now() on the database's own clock, so the
 // snapshot of the read alone decides which marks are due) and the most failures any of them
 // counts. A settle deletes exactly the marks it read here. A mark due later, such as the one a
-// settle leaves to read a record again once it leaves the bucket, is not read until it falls due.
+// settle leaves to try a failed read again, is not read until it falls due.
 func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
 	var marks []int64
 	var failures int64
@@ -571,32 +558,12 @@ type checkStateAt struct {
 }
 
 // checkStatesComputed is one compute of an issue: the Verification document's id (nil where the
-// issue has none), the states at each head, whether a read of the CI record failed in a way a
-// later read may mend (ciReadSettles), the expiry of every record a read of it found (subjects),
-// and what each read asks of the CI reconcile (wholeReads). expiresAt is the earliest expiry after
-// which a settle must read a record again with no write to mark it (recordCIExpiry), zero for
-// none.
+// issue has none), the states at each head, and whether a read of the CI record or of the CI checks
+// maps failed, which a later read may mend.
 type checkStatesComputed struct {
-	artifact   *string
-	heads      []headStates
-	retry      bool
-	expiries   []checkStateExpiry
-	wholeReads []checkStateWholeReads
-	expiresAt  time.Time
-}
-
-// checkStateWholeReads is what one read of a subject asks of the CI reconcile: the subject's
-// repository and commit, and each pull request's (ciWholeReads).
-type checkStateWholeReads struct {
-	repo, head string
-	reads      ciWholeReads
-}
-
-// checkStateExpiry is the expiry of the records one read of a subject found: the subject's
-// repository and commit, and each pull request's (ciExpiry).
-type checkStateExpiry struct {
-	repo, head string
-	byPR       map[int]prExpiry
+	artifact *string
+	heads    []headStates
+	retry    bool
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -663,18 +630,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		cis, expiry, whole, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head,
+		cis, err := checkStatesCIAt(ctx, c.evidence, checkStateHead{repo: subject.repo, sha: subject.head,
 			checks: reads[index].checks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
-		if err != nil && !ciReadSettles(err) {
+		if err != nil {
 			computed.retry = true
 		}
 		reads[index].cis = cis
-		if len(expiry.byPR) > 0 {
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
-		}
-		if len(whole.ask) > 0 || len(whole.clear) > 0 {
-			computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
-		}
 		for block, read := range cis {
 			if read.result == nil {
 				continue
@@ -849,15 +810,14 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 // row's repository (check_states_repo_spellings) and kept only where it is of the pull request's
 // open lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
-// head now and at the same head before (a force push back) is at it once, as its open head, which
-// carries the commit its row's request for a whole read names. The subjects are in order of
-// repository and commit.
+// head now and at the same head before (a force push back) is at it once, as its open head. The
+// subjects are in order of repository and commit.
 //
-// A subject is keyed by the repository of its commit (delivery.AttributedHead.Repo), and each pull
-// request at it carries the repository its row is keyed under (checkStatePullRequest.rowRepo): the
-// two differ for a pull request of a fork's parent, whose row is the parent's (PullRepo) while its
-// head and its former heads are the fork's commits. The former heads and the lifetime are read by
-// the row's key, and the CI record at the subject by the commit's repository (checkStatesCIAt).
+// A subject is keyed by the repository of its commit (delivery.AttributedHead.Repo), while the
+// former heads and the lifetime of each pull request at it are read by the repository its row is
+// keyed under (delivery.AttributedHead.RowRepo): the two differ for a pull request of a fork's
+// parent, whose row is the parent's (PullRepo) while its head and its former heads are the fork's
+// commits. The CI record at the subject is read by the commit's repository (checkStatesCIAt).
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
@@ -880,18 +840,17 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			rowRepo := head.RowRepo()
-			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, wholeRead: head.CIReadWholeSHA, rowRepo: rowRepo})
-			repos, numbers, rowRepos = append(repos, head.Repo), append(numbers, head.Number), append(rowRepos, rowRepo)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number})
+			repos, numbers, rowRepos = append(repos, head.Repo), append(numbers, head.Number), append(rowRepos, head.RowRepo())
 		}
 	}
 	if len(repos) > 0 {
 		rows, err := c.pool.Query(ctx, `
 			with pulls as (
-				select p.repo, p.number, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+				select p.repo, p.number, check_states_repo_spellings(p.row_repo) as spellings
 				from unnest($1::text[], $2::int[], $3::text[]) as p (repo, number, row_repo)
 			)
-			select p.repo, p.number, p.row_repo, f.head_sha
+			select p.repo, p.number, f.head_sha
 			from pulls p
 			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
 			cross join lateral (
@@ -904,18 +863,18 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		type former struct {
-			repo, rowRepo, head string
-			number              int
+			repo, head string
+			number     int
 		}
 		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
 			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.rowRepo, &f.head)
+			return f, row.Scan(&f.repo, &f.number, &f.head)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, checkStatePullRequest{number: f.number, isFormer: true, rowRepo: f.rowRepo})
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -1024,82 +983,6 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 	return at
 }
 
-// recordCIExpiry stores, before the settle's transaction opens, when the records of each current
-// head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// row's repository: pull_request_heads.ci_record_expires_at, which the CI reconcile pass reads to
-// read a current head again once its record expires. The row is the one the pull request is keyed
-// under (prExpiry.rowRepo), which for a pull request of a fork's parent is the parent's while the
-// record is the fork's, the subject's; for every other pull request it is the subject's repository.
-// It sets a row's first expiry and moves one that has not passed later (greatest), and leaves one
-// that has passed as it is, for the reconcile pass to read the head whole (cireconcile's
-// checkExpired): the record may be one a webhook made again after the bucket dropped the one
-// before, holding only the runs written since, and a settle reads when the newest key expires but
-// not when it was put, so it cannot tell. It then sets
-// computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
-// record of a former head, which no reconcile pass reads again; one of a pull request whose
-// record is under more than one key, of which one can go while another stays; one of a pull
-// request whose read GitHub refused for good (ci_gave_up_sha at its head), which the reconcile
-// pass reads no more; and, in a process that runs no reconcile pass (currentHeadExpiry), every
-// one. A settle at that time reads the record again, with no call to GitHub.
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
-	for _, subject := range computed.expiries {
-		for number, pr := range subject.byPR {
-			givenUp := false
-			if !pr.isFormer && !pr.latest.IsZero() {
-				rowRepo := pr.rowRepo
-				rows, err := c.pool.Query(ctx, `
-					update pull_request_heads
-					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
-						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, rowRepo, number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
-				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
-				}
-				givenUp = slices.Contains(answers, true)
-			}
-			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
-				continue
-			}
-			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
-				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
-}
-
-// askWholeReads writes what each read of a subject asks of the CI reconcile, before the settle's
-// transaction opens, as recordCIExpiry does: a request for a whole read of the subject's commit on
-// each pull request's row that asks one, every one of them in one statement
-// (delivery.RequestCIWholeReads), and a clear of it on each that clears one
-// (delivery.ClearCIWholeRead). Each is a conditional statement, so a row whose head moved since the
-// compute keeps what it holds. A process with no GitHub App key writes them too, for the reconcile
-// of a process that holds one.
-func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
-	var asks []delivery.CIWholeRead
-	for _, subject := range wholeReads {
-		for _, number := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: subject.repo, Number: number, SHA: subject.head})
-		}
-	}
-	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
-		return err
-	}
-	for _, subject := range wholeReads {
-		for _, number := range subject.reads.clear {
-			if err := delivery.ClearCIWholeRead(ctx, c.pool, subject.repo, number, subject.head); err != nil {
-				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", subject.repo, number, subject.head, err)
-			}
-		}
-	}
-	return nil
-}
-
 // checkStateKey is one row of check_states: a check at a head of a repository.
 type checkStateKey struct {
 	repo, head, check string
@@ -1150,9 +1033,7 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the
 // states it read publish unknown for read_failed, the marks read are deleted all the same, and one
 // new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
-// Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
-// mark is left due a second after it goes, unless one is already due by then. Each of those marks
-// notifies CheckStatesOwedChannel at the commit, through the trigger
+// That mark notifies CheckStatesOwedChannel at the commit, through the trigger
 // check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
 // and holds a timer for it, and the mark is settled when it falls due though this process stops
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
@@ -1277,18 +1158,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
-		}
-	}
-	if !computed.expiresAt.IsZero() {
-		if _, err := tx.Exec(ctx, `
-			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
-			insert into check_states_owed (issue_key, due_at)
-			select $1, due.at from due
-			where not exists (
-				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
-			issue, computed.expiresAt); err != nil {
-			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
