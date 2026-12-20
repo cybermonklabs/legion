@@ -637,8 +637,8 @@ type sessionRelays struct {
 	beforeProbe func(sessionID string)
 	// afterProbeLost, when not nil, runs on a relay run's goroutine once a probe or the settle
 	// before a rewind found the run's session no longer this listener's (probeNATS,
-	// settleProbeBeforeRewind), with the reason that lookup gave, before relay returns it to the
-	// finisher (runExited). Nothing outside a test sets it.
+	// settleProbeBeforeRewind), with the cause that decided the run's end (relayRun.decideEnd),
+	// before relay returns it to the finisher (runExited). Nothing outside a test sets it.
 	afterProbeLost func(sessionID string, why relayCancelReason)
 }
 
@@ -945,8 +945,9 @@ func (m *sessionRelays) pruneRefusals(run *relayRun, start bus.SessionConsumerSt
 // it handed over (handOver): a run whose session left this listener's relay ends those it owns, or
 // that a returned run owns (takeOwnedRefusalsLocked), naming why, and one that returned with the
 // session still this listener's leaves them for the session's next run. The session left when the
-// run was cancelled for any reason but a new epoch (relayCancelledFor), or when the run's own lookup
-// found it no longer this listener's, which lost reports with that lookup's reason. A new epoch
+// run was cancelled for any reason but a new epoch (relayRun.endCause), or when the run's own lookup
+// found it no longer this listener's and the cause that decided the run's end ends its relay
+// (relayRun.decideEnd, relayEndedBy), which lost reports with that cause. A new epoch
 // replaces the run with one of the same session, which the message the run hands back goes to, so
 // it ends nothing. A refused message ends on every path the session leaves by, a paused run's among
 // them, which holds no pull and hands nothing over. It marks the run returned under the same lock,
@@ -955,7 +956,7 @@ func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost 
 	m.framesMu.Lock()
 	run.returned = true
 	if !lost && ctx.Err() != nil {
-		reason = relayCancelledFor(ctx)
+		reason = run.endCause(ctx)
 		lost = reason != relayCancelNewEpoch
 	}
 	var refusals map[relayRefusal]relayRefused
@@ -1019,15 +1020,15 @@ func (m *sessionRelays) logRefusedFrameEnd(sessionID string, key relayRefusal, r
 		slog.String("classes", relayRefusalClassNames(refused.classes)))
 }
 
-// relayCancelReason is why the loop cancelled a run. It is the cause the cancellation carries
+// relayCancelReason is why a run ends: the cause that first decided its end, a stop of the run by
+// the loop or the listener's stop, or the run's own lookup of its session (sessionRelays.wanted),
+// whichever came first (relayRun.decideEnd). A stop cancels the run's context with it
 // (context.WithCancelCause), which sets it atomically with the cancellation and propagates the
-// set's own cause to every run under it, so the run's goroutine reads the reason from its context
-// once it has returned, the line it writes then names it, and a person reading that line needs no
-// source to hand. A run that finds its session no longer this listener's before the loop cancels
-// it takes the reason from that lookup instead (sessionRelays.wanted, sessionRelays.relay). It is
-// an unsigned integer over named constants rather than a distinct error per reason because this
-// file already names its small sets that way (relayEvent, relayOutcome) and the zero value is a
-// constant of the set.
+// set's own cause to every run under it, so the line the run writes on its way out names it
+// (relayRun.endCause), and a person reading that line needs no source to hand. It is an unsigned
+// integer over named constants rather than a distinct error per reason because this file already
+// names its small sets that way (relayEvent, relayOutcome) and the zero value is a constant of the
+// set.
 type relayCancelReason uint32
 
 const (
@@ -1114,10 +1115,10 @@ func relayHandOverLines(reason relayCancelReason) (whole, failed string) {
 		"session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
 }
 
-// relayCancelledFor is why the run on ctx was cancelled, as the line a stopped run writes names
-// it. A stop cancels the whole set's context (sessionRelays.stop), whose cause every run's
-// context carries, so a run that returned before the loop reached stopAll still says that the
-// listener is stopping.
+// relayCancelledFor is why the run on ctx was cancelled, the cause the run's first look at that
+// cancel decides where nothing decided its end first (relayRun.endCause). A stop cancels the whole
+// set's context (sessionRelays.stop), whose cause every run's context carries, so a run that
+// returned before the loop reached stopAll still says that the listener is stopping.
 func relayCancelledFor(ctx context.Context) relayCancelReason {
 	reason, ok := context.Cause(ctx).(relayCancelReason)
 	if !ok {
@@ -1134,6 +1135,11 @@ type relayRun struct {
 	// id, to its pulls (bus.WithPullOrigin).
 	id     string
 	cancel context.CancelCauseFunc
+	// endedFor is the cause the run's end was decided for (decideEnd), relayCancelUnknown until the
+	// first of the run's own lookup of its session, a stop of the run and the run's first look at
+	// the listener's cancel (endCause) decides it. A later one does not replace it, so the run's
+	// exit, its lines and its relay's end name the cause that decided first.
+	endedFor atomic.Uint32
 	// relay is the identity record of the relay the run belongs to (sessionRelays.relayFor), nil
 	// for a run a test drives by hand. returned is set once the run's goroutine has returned: by
 	// settleRefusals, as the run settles its session's refused messages on its way out, and again
@@ -1232,6 +1238,45 @@ type relayRun struct {
 	// loop for that run. A registration heard while the run was returning is never lost.
 	exitMu  sync.Mutex
 	exiting bool
+}
+
+// decideEnd decides run's end for cause, unless a stop or the run's own lookup decided it first,
+// and answers the cause that decided. A cancel of ctx for a relay cause that the decision reads
+// came first too: the listener's stop cancels every run's context at once, before its loop stops
+// each run (stopAll), so a lookup or a stop that reads that cancel decides for the listener's
+// stop, and so does the run's own first look at it (endCause).
+func (r *relayRun) decideEnd(ctx context.Context, cause relayCancelReason) relayCancelReason {
+	if cancelled := relayCancelledFor(ctx); cancelled != relayCancelUnknown {
+		cause = cancelled
+	}
+	if r.endedFor.CompareAndSwap(uint32(relayCancelUnknown), uint32(cause)) {
+		return cause
+	}
+	return relayCancelReason(r.endedFor.Load())
+}
+
+// stop is the relay loop's stop of run for cause, with ctx the relay set's context: it cancels the
+// run for the cause that decided its end (decideEnd), and answers that cause.
+func (r *relayRun) stop(ctx context.Context, cause relayCancelReason) relayCancelReason {
+	cause = r.decideEnd(ctx, cause)
+	r.cancel(cause)
+	return cause
+}
+
+// endCause is the cause run ended for, as its exit, its hand-overs and its refusals name it: the
+// one that decided its end (decideEnd), or else the one ctx, its context, was cancelled for, which
+// this first look at it decides, and relayCancelUnknown for a run that returned on its own. Every
+// line of the run then names the cause that decided its end, though the listener's stop cancels ctx
+// after a lookup decided, or between a loop's stop's read of the relay set's context and its
+// decision.
+func (r *relayRun) endCause(ctx context.Context) relayCancelReason {
+	if decided := relayCancelReason(r.endedFor.Load()); decided != relayCancelUnknown {
+		return decided
+	}
+	if cancelled := relayCancelledFor(ctx); cancelled != relayCancelUnknown {
+		return r.decideEnd(ctx, cancelled)
+	}
+	return relayCancelUnknown
 }
 
 // wake has a run waiting to retry restart at once, and one paused on a frame sent before heard
@@ -1763,12 +1808,12 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	run := m.relays[sessionID]
 	if ours, why, revision := m.wanted(sessionID); !ours {
 		if run != nil {
-			run.cancel(why)
+			ended := run.stop(m.ctx, why)
 			delete(m.relays, sessionID)
-			m.endReturnedRefusals(run, why)
+			m.endReturnedRefusals(run, ended)
 			// The session is no longer this listener's to relay, so its relay ends: at once where
 			// its run returned already, and at the run's exit otherwise (endRelayOf).
-			m.endRelayOf(run, why)
+			m.endRelayOf(run, ended)
 		}
 		m.consumerCounts().left(sessionID)
 		m.forgetRepositoryGap(sessionID)
@@ -1799,7 +1844,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
 		}
 	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
-		run.cancel(relayCancelNewEpoch)
+		run.stop(m.ctx, relayCancelNewEpoch)
 		m.start(sessionID, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		// A run that goes on takes the floor a registration read of its consumer: its record
@@ -1824,17 +1869,18 @@ func (m *sessionRelays) pruneAdmissions(now time.Time) {
 	})
 }
 
-// stopAll stops every relay, each cancelled for reason: the listener is stopping, or the machine's
-// durable binding went. Each caller names its own, so the line a stopped run writes says which
-// happened. Each relay ends once (endRelayOf): at once where its run returned already, and at its
-// run's exit otherwise.
+// stopAll stops every relay for reason: the listener is stopping, or the machine's durable binding
+// went. Each caller names its own, so the line a stopped run writes says which happened, unless
+// the run's own lookup, or the listener's stop that cancelled every run, decided its end first
+// (relayRun.stop). Each relay ends once (endRelayOf): at once where its run returned already, and
+// at its run's exit otherwise.
 func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	for sessionID, run := range m.relays {
-		run.cancel(reason)
+		ended := run.stop(m.ctx, reason)
 		delete(m.relays, sessionID)
-		m.endReturnedRefusals(run, reason)
+		m.endReturnedRefusals(run, ended)
 		m.consumerCounts().left(sessionID)
-		m.endRelayOf(run, reason)
+		m.endRelayOf(run, ended)
 	}
 	observeStopAll(reason)
 }
@@ -1906,15 +1952,16 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 // started by the burst of gaining the durable binding takes the session's listed consumer and the
 // evidence of the bind that gain came with (sessionRelays.gain).
 //
-// The run joins previous's relay, unless the finisher ended that relay or is about to, and writes
-// its run_replaced record for replaced; otherwise, and where there is no previous run, it starts a
-// new relay with a new id and identity record, which cause made and whose first successful start
-// writes its relay_start record (relayFor, relayStarted). Each run has an id of its own, and its
-// context carries both ids, and the id of the bind whose gain made the relay, to its pulls
-// (bus.WithPullOrigin), which the observation build's pull observer reports. When the run returns,
-// its exit calls the relay finisher with the cause it returned for (runExited), before it takes a
-// wake the loop sent meanwhile, so a registration that starts a run in its place finds the relay
-// ended where that cause ended it.
+// The run joins previous's relay, unless the finisher ended that relay or is about to, or
+// previous's end was decided for a cause that ends it, and writes its run_replaced record for
+// replaced; otherwise, and where there is no previous run, it starts a new relay with a new id and
+// identity record, which cause made and whose first successful start writes its relay_start record
+// (relayFor, relayStarted). Each run has an id of its own, and its context carries both ids, and
+// the id of the bind whose gain made the relay, to its pulls (bus.WithPullOrigin), which the
+// observation build's pull observer reports. When the run returns, its exit calls the relay
+// finisher with the cause it returned for (runExited), before it takes a wake the loop sent
+// meanwhile, so a registration that starts a run in its place finds the relay ended where that
+// cause ended it.
 func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
@@ -1940,8 +1987,8 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 			<-previous.done
 		}
 		cause := m.relay(ctx, run)
-		if ctx.Err() != nil {
-			cause = relayCancelledFor(ctx)
+		if ended := run.endCause(ctx); ended != relayCancelUnknown {
+			cause = ended
 		}
 		m.runExited(run, cause)
 		if heard, woken := run.exit(); woken && ctx.Err() == nil {
@@ -2006,13 +2053,14 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 // cut short is logged once an episode too, with the backoff it cut short. Each time a paused run
 // leaves its probe for the full restart it writes one line naming why (logRewind).
 //
-// It answers why the run found its session no longer this listener's when its own check of the
-// session (wanted) ended it, and relayCancelUnknown for every other return: the cause of a
-// cancelled run is its context's.
+// It answers the cause that decided the run's end when its own check of the session (wanted) ended
+// it (relayRun.decideEnd), and relayCancelUnknown for every other return: the cause of a cancelled
+// run is its end's (relayRun.endCause).
 func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelReason {
 	// sessionLost is set, with the reason, once the run's own lookup finds its session no longer
-	// this listener's (wanted, below). The deferred settle runs after the hand-over deferred below
-	// it.
+	// this listener's (wanted, below) and the cause that decided the run's end ends its relay
+	// (relayEndedBy): a new epoch that came first replaces the run, and the session stays. The
+	// deferred settle runs after the hand-over deferred below it.
 	sessionLost, sessionLostFor := false, relayCancelUnknown
 	defer func() { m.settleRefusals(ctx, run, sessionLost, sessionLostFor) }()
 	defer func() {
@@ -2021,7 +2069,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			return
 		}
 		if ctx.Err() != nil {
-			m.handOver(run, run.lost, relayCancelledFor(ctx))
+			m.handOver(run, run.lost, run.endCause(ctx))
 		} else {
 			m.forget(run, relayForgetPullEnd)
 			run.lost.Stop()
@@ -2037,8 +2085,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 	for {
 		run.heardAt = time.Time{}
 		var outcome relayOutcome
-		// lostFor is why a probe or the settle before a rewind found the session no longer this
-		// listener's, relayCancelUnknown where its check did not end the run.
+		// lostFor is the cause that decided the run's end where a probe or the settle before a
+		// rewind found the session no longer this listener's (relayRun.decideEnd),
+		// relayCancelUnknown where its check did not end the run.
 		lostFor := relayCancelUnknown
 		if probeNext {
 			outcome, lostFor = m.probeNATS(ctx, run, probeWoken)
@@ -2066,10 +2115,10 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 		switch outcome {
 		case relayEnded:
 			// A probe and the settle before a rewind end the run where their own check finds the
-			// session no longer this listener's, and the run answers that check's reason, as the
-			// check below does.
+			// session no longer this listener's, and the run answers the cause that decided its end
+			// (relayRun.decideEnd), as the check below does.
 			if lostFor != relayCancelUnknown {
-				sessionLost, sessionLostFor = true, lostFor
+				sessionLost, sessionLostFor = relayEndedBy(lostFor), lostFor
 				if m.afterProbeLost != nil {
 					m.afterProbeLost(run.sessionID, lostFor)
 				}
@@ -2133,11 +2182,11 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 		}
 		afterLoss = reconnected
 		if ours, why, _ := m.wanted(run.sessionID); !ours {
-			sessionLost, sessionLostFor = true, why
-			// A run that holds a lost pull here has lost its session as surely as a cancelled
-			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
-			// run that returned with no hand-over would leave every message it holds to its ack
-			// wait. So it hands them over now, naming the reason the lookup gave.
+			why = run.decideEnd(ctx, why)
+			sessionLost, sessionLostFor = relayEndedBy(why), why
+			// A run that holds a lost pull here is ending as surely as a cancelled one, and a run
+			// that returned with no hand-over would leave every message it holds to its ack wait.
+			// So it hands them over now, naming the cause that decided the run's end.
 			if run.lost != nil && ctx.Err() == nil {
 				m.handOver(run, run.lost, why)
 				run.lost = nil
@@ -2838,7 +2887,8 @@ func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
 // the probe token, honors any recorded NAK backpressure delay on the relay clock, and sends Ack
 // for a recorded done reply only when the consumer, stream and stored message incarnation still match.
 // It reports whether the run goes on, and, where its own check finds the session no longer this
-// listener's (wanted), why, relayCancelUnknown otherwise.
+// listener's (wanted), the cause that decided the run's end (relayRun.decideEnd),
+// relayCancelUnknown otherwise.
 func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayRun) (bool, relayCancelReason) {
 	frame, reply, nakUntil := m.retireProbe(run)
 	if frame == nil {
@@ -2859,7 +2909,7 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 		return false, relayCancelUnknown
 	}
 	if ours, why, _ := m.wanted(run.sessionID); !ours {
-		return false, why
+		return false, run.decideEnd(ctx, why)
 	}
 	if reply != bus.RelayReplyDone {
 		return true, relayCancelUnknown
@@ -2898,8 +2948,8 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 // its frame cannot be published. A read that fails without answering (probeUnknown), and a stored
 // filter that cannot be read, send nothing and pause again: the backoff, or the next
 // registration, probes again. Where its own check finds the session no longer this listener's
-// (wanted), it ends the run with relayEnded and answers why beside it, relayCancelUnknown
-// otherwise.
+// (wanted), it ends the run with relayEnded and answers the cause that decided the run's end
+// beside it (relayRun.decideEnd), relayCancelUnknown otherwise.
 func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool) (relayOutcome, relayCancelReason) {
 	rewind := func(cause relayRewindCause) (relayOutcome, relayCancelReason) {
 		m.logRewind(run.sessionID, cause)
@@ -2912,6 +2962,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.beforeProbe(run.sessionID)
 	}
 	if ours, why, _ := m.wanted(run.sessionID); !ours {
+		why = run.decideEnd(ctx, why)
 		m.forget(run, relayForgetPause)
 		return relayEnded, why
 	}
@@ -2980,6 +3031,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		return relayEnded, relayCancelUnknown
 	}
 	if ours, why, _ := m.wanted(run.sessionID); !ours {
+		why = run.decideEnd(ctx, why)
 		m.forget(run, relayForgetPause)
 		return relayEnded, why
 	}
@@ -3154,7 +3206,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			pull.Stop()
 			return
 		}
-		m.handOver(run, pull, relayCancelledFor(ctx))
+		m.handOver(run, pull, run.endCause(ctx))
 	}()
 	if start.StreamID == "" {
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))

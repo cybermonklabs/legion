@@ -210,15 +210,19 @@ func relayEndedBy(cause relayCancelReason) bool {
 }
 
 // relayFor makes run the owner of sessionID's relay: the relay of previous, the run it replaces,
-// unless the finisher ended that relay or is about to, and a new relay with a new id and record,
-// made for cause, otherwise. It reports whether run joined a relay that had started, so that it
-// replaced a run of that relay (run_replaced); a run that joins a relay no start of which
-// succeeded replaces none that relayed anything, and writes no record.
+// unless the finisher ended that relay or is about to, or previous's end was decided for a cause
+// that ends it (relayRun.decideEnd, relayEndedBy), and a new relay with a new id and record, made
+// for cause, otherwise. A relay whose end previous's own lookup, or a stop that read the
+// listener's stop, decided is that run's to finish at its exit (runExited), for that cause, even
+// where a registration of a new epoch is heard before that exit. It reports whether run joined a
+// relay that had started, so that it replaced a run of that relay (run_replaced); a run that joins
+// a relay no start of which succeeded replaces none that relayed anything, and writes no record.
 func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, cause relayStartCause) (*relayRecord, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	var record *relayRecord
-	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending {
+	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending &&
+		!relayEndedBy(relayCancelReason(previous.endedFor.Load())) {
 		record = previous.relay
 	} else {
 		record = &relayRecord{id: nuid.Next(), sessionID: sessionID, gain: run.gain, cause: cause}
@@ -619,10 +623,10 @@ func (m *sessionRelays) endRelayOf(run *relayRun, cause relayCancelReason) {
 }
 
 // runExited is the relay finisher's call from run's exit: run has returned for cause, the cause
-// its context carries or that its own check of the session gave. It finishes run's relay when run
-// still holds it and the relay was marked ending, for the cause it was marked for, or cause ends
-// it; a run a new run replaced leaves the relay to that run, and a relay already finished counts
-// nothing more.
+// that decided its end (relayRun.endedFor), or else the one its context carries. It finishes
+// run's relay when run still holds it and the relay was marked ending, for the cause it was marked
+// for, or cause ends it; a run a new run replaced leaves the relay to that run, and a relay
+// already finished counts nothing more.
 func (m *sessionRelays) runExited(run *relayRun, cause relayCancelReason) {
 	m.framesMu.Lock()
 	run.returned = true

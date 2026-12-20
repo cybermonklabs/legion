@@ -947,6 +947,8 @@ So the records of sessions whose events interleave split by listener, process, r
 
 A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a recreation it makes, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
+A relay end's `cause` is the one that first decided the end of the relay's run: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, whichever came first, so a stop that comes after that lookup does not change it.
+A run that replaces one whose end was decided for a cause that ends its relay, as a registration of a new epoch heard after that decision does, starts a relay of its own, which writes `relay_start` rather than `run_replaced`.
 
 A bind's branch is `holder` where the bind's read found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.

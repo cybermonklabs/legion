@@ -807,7 +807,9 @@ func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 }
 
 // unheard runs change while the relay set reads no ownership, so the session cache's change
-// callback, which enqueues only for an owner (onChange), tells the loop nothing.
+// callback, which enqueues only for an owner (onChange), tells the loop nothing of the change the
+// write makes at once. The cache's watcher delivers the same write again later, and that change
+// can reach the loop: a row that must keep the loop from hearing a write holds it (loopGate).
 func unheard(rig *outcomeRig, change func()) {
 	rig.relays.owned.Store(false)
 	change()
@@ -1298,15 +1300,16 @@ func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
 }
 
 // A probe exit ends its relay for the reason its own lookup gave, though the session's entry
-// changes before the finisher runs. Each row moves the session to another machine, unheard by the
-// loop, just before the exit's lookup, so that lookup alone finds the session not this listener's:
-// the settle before a rewind's (settleProbeBeforeRewind's wanted), once the session naked its
-// probe and the settle waits out the nak's delay on the relay's clock; and the probe's own first
-// lookup (probeNATS's wanted), once the pause backoff ended and the relay's check at the end of
-// the pause found the session this listener's (beforeProbe). Where the relay has that reason and
-// has not returned it (afterProbeLost), the session's entry names this machine again, so a lookup
-// made then would find the session this listener's. The relay answers the finisher the deciding
-// reason: the relay ends, its open receipt counted once, and its relay_end record names not_ours.
+// changes before the finisher runs. Each row holds the relay loop (loopGate), so the loop hears
+// none of the moves below, and moves the session to another machine just before the exit's
+// lookup, so that lookup alone finds the session not this listener's: the settle before a
+// rewind's (settleProbeBeforeRewind's wanted), once the session naked its probe and the settle
+// waits out the nak's delay on the relay's clock; and the probe's own first lookup (probeNATS's
+// wanted), once the pause backoff ended and the relay's check at the end of the pause found the
+// session this listener's (beforeProbe). Where the relay has that reason and has not returned it
+// (afterProbeLost), the session's entry names this machine again, so a lookup made then would
+// find the session this listener's. The relay answers the finisher the deciding reason: the relay
+// ends, its open receipt counted once, and its relay_end record names not_ours.
 func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1339,6 +1342,7 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 					<-probeGoes
 				}
 			}
+			gate := newLoopGate(t, rig.relays)
 			rig.relays.setOwned(true)
 			const sessionID = "ses_outcome_probe_exit"
 			standIn, open := rig.openReceipt(t, sessionID)
@@ -1348,32 +1352,32 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 			unanswered, backoff := rig.pauseOn(t, standIn, sessionID)
 
 			naks := 0.0
+			gate.holdLoop(t, rig.relays)
 			if row.probeLookup {
 				rig.fake.Set(backoff)
 				testwait.Receive(t, "the probe to begin", probing)
-				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				moveElsewhere(t, rig, sessionID)
 				probeGoesOnce()
 			} else {
 				standIn.reply(unanswered, bus.RelayReplyNak)
 				naks = 1
 				nakUntil := rig.fake.Now().Add(rig.relays.nakDelay)
 				rig.fake.AwaitArmedAt(t, "the settle's wait for the probe's nak delay", nakUntil)
-				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				moveElsewhere(t, rig, sessionID)
 				rig.fake.Set(nakUntil)
 			}
 			if why := testwait.Receive(t, "the exit's lookup to find the session moved", lost); why != relayCancelNotOurs {
 				t.Fatalf("the exit's lookup answered %s, want %s", why, relayCancelNotOurs)
 			}
-			unheard(rig, func() {
-				if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
-					t.Fatalf("move %s back to this machine: %v", sessionID, err)
-				}
-			})
+			if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+				t.Fatalf("move %s back to this machine: %v", sessionID, err)
+			}
 			if ours, why, _ := rig.relays.wanted(sessionID); !ours {
 				t.Fatalf("a lookup of %s after its move back answers %s, want it this listener's", sessionID, why)
 			}
 			releaseOnce()
 			awaitEnded(t, run)
+			gate.release()
 			requireRelayEnd(t, rig, sessionID, before.id, true)
 			end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": before.id}, 1)[0]
 			requireRecordIdentity(t, log, end)
@@ -1381,6 +1385,218 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 				t.Fatalf("the relay end %v, want cause %s and the one open receipt", end, relayEndCause(relayCancelNotOurs))
 			}
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): naks, outcomeSeries(outcomeReceived): 1})
+		})
+	}
+}
+
+// endOrder is a row's hold on one session's paused run, whose end a lookup of the run's own and a
+// stop of it decide in the order the row makes.
+type endOrder struct {
+	rig        *outcomeRig
+	gate       *loopGate
+	sessionID  string
+	relayID    string
+	run        *relayRun
+	standIn    *sessionStandIn
+	unanswered relayedFrame
+	backoff    time.Time
+	probing    chan struct{}
+	probeGoes  func()
+	lost       chan relayCancelReason
+	// stopping is closed once the listener's stop the row started returns, nil where it started
+	// none.
+	stopping chan struct{}
+}
+
+// replaced waits for a run other than the row's to hold a relay of the session, and answers that
+// relay's id: a new one, or the row's own where the new run joined it.
+func (o *endOrder) replaced(t *testing.T) string {
+	t.Helper()
+	return testwait.Until(t, "a new run to hold a relay of "+o.sessionID, func() (string, bool) {
+		o.rig.relays.framesMu.Lock()
+		defer o.rig.relays.framesMu.Unlock()
+		for record := range o.rig.relays.records {
+			if record.sessionID == o.sessionID && record.owner != nil && record.owner != o.run {
+				return record.id, true
+			}
+		}
+		return "", false
+	})
+}
+
+// beginProbe ends the pause's backoff and returns once the probe has begun, before its lookup.
+func (o *endOrder) beginProbe(t *testing.T) {
+	t.Helper()
+	o.rig.fake.Set(o.backoff)
+	testwait.Receive(t, "the probe to begin", o.probing)
+}
+
+// stopped waits for the loop to stop the run, which marks its relay ending (endRelayOf).
+func (o *endOrder) stopped(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the loop to stop the run of "+o.sessionID, func() bool {
+		_, live := o.rig.relayOf(o.sessionID)
+		return !live
+	})
+}
+
+// requireLookup requires a lookup of the session made now to find it no longer this listener's
+// for want.
+func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
+	t.Helper()
+	if ours, why, _ := o.rig.relays.wanted(o.sessionID); ours || why != want {
+		t.Fatalf("a lookup of %s answers ours %t for %s, want %s", o.sessionID, ours, why, want)
+	}
+}
+
+// requireAnswer requires the run's own lookup to end it and the run to answer want.
+func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
+	t.Helper()
+	if why := testwait.Receive(t, "the run's own lookup to end it", o.lost); why != want {
+		t.Fatalf("the run answered %s, want %s", why, want)
+	}
+}
+
+// stopListener starts the listener's stop and returns once its cancel has reached every run's
+// context (sessionRelays.stop): context.Cause reads the set's cause under the lock its cancel holds
+// until each run's context is cancelled, which a bare Err does not wait for.
+func (o *endOrder) stopListener(t *testing.T) {
+	t.Helper()
+	o.stopping = make(chan struct{})
+	go func() {
+		defer close(o.stopping)
+		o.rig.relays.stop(context.Background())
+	}()
+	testwait.Eventually(t, "the listener's stop to cancel its relays", func() bool { return context.Cause(o.rig.relays.ctx) != nil })
+}
+
+// A run's end is decided once, by the first of the run's own lookup of its session and a stop of
+// the run, and the run and its relay end for that cause, whatever cause the other finds after it.
+// Each lookup finds the session moved to another machine, not_ours, unless the binding is lost
+// by then. The loop, held where a row must keep it from hearing the move (loopGate), stops the run
+// for the cause its own pass finds. Where the loop stops first, for not_ours, the probe's lookup
+// then finds the binding lost. Where the probe's lookup or the settle's before a rewind comes
+// first, the loop then stops the run for the binding's loss while the run has not returned that
+// lookup's reason (afterProbeLost). Where the listener's stop comes first, it has cancelled every
+// run before its loop stops each (stopAll), and the probe's lookup made after that cancel finds
+// not_ours; where the probe's lookup comes first, the listener's stop then cancels the run before
+// it returns. Where the probe's lookup comes first and a registration of a new epoch then brings
+// the session back, the new epoch's run starts a relay of its own rather than joining the one that
+// lookup ended. In each row the relay ends once, its open receipt counted, with a relay_end record
+// that names the cause that came first.
+func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		want  relayCancelReason
+		naks  float64
+		order func(t *testing.T, o *endOrder)
+	}{
+		{name: "the loop's stop before the probe's lookup", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.stopped(t)
+			o.rig.relays.owned.Store(false)
+			o.requireLookup(t, relayCancelBindingLost)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+		}},
+		{name: "the probe's lookup before the loop's stop", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.relays.setOwned(false)
+			o.gate.release()
+			o.stopped(t)
+		}},
+		{name: "the settle's lookup before the loop's stop", want: relayCancelNotOurs, naks: 1, order: func(t *testing.T, o *endOrder) {
+			o.gate.holdLoop(t, o.rig.relays)
+			o.standIn.reply(o.unanswered, bus.RelayReplyNak)
+			nakUntil := o.rig.fake.Now().Add(o.rig.relays.nakDelay)
+			o.rig.fake.AwaitArmedAt(t, "the settle's wait for the probe's nak delay", nakUntil)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.rig.fake.Set(nakUntil)
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.relays.setOwned(false)
+			o.gate.release()
+			o.stopped(t)
+		}},
+		{name: "the listener's stop before the probe's lookup", want: relayCancelListenerStopping, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.stopListener(t)
+			o.requireLookup(t, relayCancelNotOurs)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelListenerStopping)
+		}},
+		{name: "the probe's lookup before the listener's stop", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.stopListener(t)
+		}},
+		{name: "the probe's lookup before a new epoch's run", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.subscribe(t, consumerRegistration(o.sessionID, "epoch-2"))
+			o.gate.release()
+			if id := o.replaced(t); id == o.relayID {
+				t.Fatalf("the new epoch's run joined relay %s, which the probe's lookup ended", id)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutcomeRig(t)
+			log, lines := withRelayLog(t, rig)
+			rig.relays.nakDelay = time.Second
+			o := &endOrder{rig: rig, gate: newLoopGate(t, rig.relays), sessionID: "ses_outcome_end_decided",
+				probing: make(chan struct{}, 1), lost: make(chan relayCancelReason, 1)}
+			release := make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseOnce)
+			rig.relays.afterProbeLost = func(_ string, why relayCancelReason) {
+				o.lost <- why
+				<-release
+			}
+			probeGoes := make(chan struct{})
+			o.probeGoes = sync.OnceFunc(func() { close(probeGoes) })
+			t.Cleanup(o.probeGoes)
+			rig.relays.beforeProbe = func(string) {
+				o.probing <- struct{}{}
+				<-probeGoes
+			}
+			rig.relays.setOwned(true)
+			standIn, open := rig.openReceipt(t, o.sessionID)
+			o.standIn = standIn
+			before, _ := rig.relayOf(o.sessionID)
+			o.relayID = before.id
+			run := rig.runOf(t, open)
+			o.run = run
+			o.unanswered, o.backoff = rig.pauseOn(t, standIn, o.sessionID)
+
+			row.order(t, o)
+			releaseOnce()
+			awaitEnded(t, run)
+			o.gate.release()
+			if o.stopping != nil {
+				testwait.Receive(t, "the listener's stop to return", o.stopping)
+			}
+			requireRelayEnd(t, rig, o.sessionID, before.id, true)
+			end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": before.id}, 1)[0]
+			requireRecordIdentity(t, log, end)
+			if end["cause"] != relayEndCause(row.want) || recordNumber(t, end, "open_receipts") != 1 {
+				t.Fatalf("the relay end %v, want cause %s and the one open receipt", end, relayEndCause(row.want))
+			}
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): row.naks, outcomeSeries(outcomeReceived): 1})
 		})
 	}
 }
