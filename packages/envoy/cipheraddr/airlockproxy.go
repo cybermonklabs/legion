@@ -72,7 +72,9 @@ func AirlockProxyCaller(user string) (session, machine, invocation string, ok bo
 	if !found {
 		return "", "", "", false
 	}
-	parts := strings.Split(rest, "+")
+	// At most four parts: a fourth is the rest of the user, refused below, so a user of many "+"
+	// costs no string header for each.
+	parts := strings.SplitN(rest, "+", 4)
 	if len(parts) != 3 {
 		return "", "", "", false
 	}
