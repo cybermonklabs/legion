@@ -24,6 +24,7 @@ import (
 // in a database no Oh My Pi has opened yet, and even with a file at its path — before anything is
 // written or tmux runs; a session the table holds resumes, with no file at its path at all.
 func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	_, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_test")
 	ctx := context.Background()
 	stateDir := t.TempDir()
@@ -103,6 +104,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 // its id, and the file on this host is still never read. A table that cannot be asked is a launch
 // failure naming the id, not the session found nowhere, and opens no pane.
 func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	_, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_by_id_test")
 	ctx := context.Background()
 	var logs strings.Builder

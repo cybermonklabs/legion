@@ -102,6 +102,16 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
 		require.Contains(t, invalid.stderr, `"Fresh"`)
 	})
+	// The apply's three-copy creates come right after n2's route pools register again on its
+	// peers, while each holds n2's record with no statistics (internal/topology's IsPeerOffline).
+	// Each peer holds the larger of the two pool sizes (effectivePoolSize, server/route.go:2196 of
+	// v2.15.4), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
+	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
+		const n2, poolSize = 1, 4
+		h := newHub(t, bin, false)
+		h.reloadPoolSize(t, n2, poolSize)
+		h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
+	})
 
 	for _, control := range []struct {
 		name string

@@ -452,8 +452,10 @@ func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 }
 
 // The start of a next change's working copy at its branch goes over the claim's connection, to the
-// recorded process only, within the runtime's budget, and answers what the shim answered. A shim's
-// refusal comes back as that refusal, and a stale locator asks nothing.
+// recorded process only, within the runtime's slow-command budget (Options.SlowCommandTimeout),
+// the adoption's, since its `jj new` writes the working copy as slowly as a snapshot reads it, and
+// answers what the shim answered. A shim's refusal comes back as that refusal, and a stale locator
+// asks nothing.
 func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -467,8 +469,8 @@ func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
 	if err != nil || started != answer {
 		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)
 	}
-	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != runtime.StartAtBranchTimeout {
-		t.Fatalf("starts asked %+v, want one of %+v within the runtime's budget", asked, at)
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != testSlowCommandTimeout {
+		t.Fatalf("starts asked %+v, want one of %+v within the runtime's slow-command budget %v", asked, at, testSlowCommandTimeout)
 	}
 	conn.FailStartAtBranch(fmt.Errorf("worker-stream: refused start-at-branch: %w", runtime.ErrStartAtRefused))
 	if _, err := g.r.StartAtBranch(g.ctx, loc, at); !errors.Is(err, runtime.ErrStartAtRefused) {

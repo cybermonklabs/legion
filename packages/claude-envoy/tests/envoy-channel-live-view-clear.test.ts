@@ -8,10 +8,10 @@
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
-  PROCESS_WAIT_MS,
   ROW_TIMEOUT_MS,
   type SessionBroker,
   sessionBroker,
@@ -50,7 +50,6 @@ async function startWithEarlyClear(broker?: SessionBroker) {
       async () => run.broker.subscribed.includes(agentStreamControlSubject(BEFORE)),
       "the live view started on the id the server had",
       run.state,
-      PROCESS_WAIT_MS,
     )
     return { run, mod }
   } catch (error) {
@@ -63,6 +62,7 @@ async function startWithEarlyClear(broker?: SessionBroker) {
 test(
   "a /clear the mod reported before the live view listened moves the view once the server adopts it",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const { run, mod } = await startWithEarlyClear()
     try {
       await writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER)
@@ -70,13 +70,11 @@ test(
         async () => run.sessions.includes(AFTER),
         "the server to adopt the /clear and register the new id",
         run.state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => run.broker.subscribed.includes(agentStreamControlSubject(AFTER)),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       expect(run.broker.unsubscribed).toContain(agentStreamControlSubject(BEFORE))
       expect(
@@ -93,6 +91,7 @@ test(
 test(
   "under the session's broker token, that view takes the new id's control subject once the connection presents the new id's token",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const tokens = await sessionBroker()
     const started = await startWithEarlyClear(tokens).catch(async (error: unknown) => {
       await tokens.stop()
@@ -107,7 +106,6 @@ test(
         async () => run.broker.subscribed.includes(control),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       // Taken once, on a connection whose CONNECT presented a token traded for the new id: not on
       // the old id's credential, which the auth service would refuse it.
