@@ -5167,8 +5167,8 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // spec vector pass to mark each issue version that a version the keyword fill wrote replaced
 // (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction the stack's serving process will make
-// (identifierCompactionOwed, over compactionReading) and the lapse of a hook stack's relay viewer's
-// sign-in confirmation (agentRelayConfirmationOwed) due within readyLead, which its caller takes
+// (identifierCompactionOwed, over compactionReading) and the lapse of the sign-in confirmation of
+// the person the stack signed in as (signInConfirmationBusy) due within readyLead, which its caller takes
 // from its place (identifierSettleReadyLead); a readyLead of 0, a settle's inside an open window,
 // waits for none of these three. A compaction it waits for has bounds of its own
 // (identifierCompactionWait), which fail the settle naming the document, so the time it waits on
@@ -5373,15 +5373,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
 		}
 		if readyLead > 0 {
-			lapse, owed, err := s.agentRelayConfirmationOwed(ctx, readyLead)
+			reason, lapse, err := s.signInConfirmationBusy(ctx, readyLead)
 			if err != nil {
-				return fmt.Errorf("%s quiesce (%s) read the agent relay viewer's sign-in confirmation: %w", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) read the person's sign-in confirmation: %w", s.Role, label, err)
 			}
-			if owed {
-				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRefreshGrace); lapseDeadline.After(deadline) {
+			if reason != "" {
+				if lapseDeadline := time.Now().Add(max(lapse, 0) + identifierAgentRelayRefreshGrace); lapseDeadline.After(deadline) {
 					deadline = lapseDeadline
 				}
-				mark("relay_confirmation", fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
+				mark("sign_in_confirmation", reason)
 			}
 		}
 		if compactions != nil {
