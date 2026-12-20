@@ -259,7 +259,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(origin, request.Project, request.Author, caller),
+		Search: s.goingSearch(origin, request.Project, request.Words, request.Author, caller),
 		Bodies: s.goingBodies(request.ID),
 		OnOutcome: func(outcome going.Outcome) error {
 			used := outcome.Usage
@@ -295,8 +295,23 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
 // a statement its bound ended is the bare errSearchTimedOut here, and the record names it
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
+//
+// On a test process given production's frozen answers (Deps.GoingFrozenSearch), the seeding
+// search, the one with the question's own words, takes the question's next frozen answer once
+// production's search time for it has passed, and a question the frozen answers do not hold fails
+// the run rather than being searched here; every search with other words is this store's.
+func (s *server) goingSearch(origin searchorigin.Origin, project, words string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
+		if frozen := s.deps.GoingFrozenSearch; frozen != nil && q == words {
+			found, took, held := frozen.next(project, words)
+			if !held {
+				return nil, errGoingQuestionNotFrozen
+			}
+			if err := s.clock().Sleep(ctx, took); err != nil {
+				return nil, err
+			}
+			return goingHits(found), nil
+		}
 		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err
@@ -309,12 +324,17 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		hits := make([]going.Hit, 0, len(found.Results))
-		for _, result := range found.Results {
-			hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
-		}
-		return hits, nil
+		return goingHits(found), nil
 	}
+}
+
+// goingHits is a search answer's hits as the answerer is given them.
+func goingHits(found displaymodel.SearchResponse) []going.Hit {
+	hits := make([]going.Hit, 0, len(found.Results))
+	for _, result := range found.Results {
+		hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+	}
+	return hits
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the
