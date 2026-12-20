@@ -5215,13 +5215,32 @@ theorem finishPass_first_tasks {st : Stepping} {f : Task → Stepping → Id (Fo
   obtain ⟨y, hy, ht⟩ := hf t x
   exact ⟨y, hy, ht.trans hx⟩
 
+/-- A finish pass's two loops: the first writes no task, so the second starts at `st`'s tasks, and each of its passes
+writes the task at the place it counts. The two are given as `f` and `g`, which the pass itself fills in. -/
+theorem finishPass_two {st : Stepping} {f : Task → Stepping → Id (ForInStep Stepping)}
+    {g : Task → Stepping × Nat → Id (ForInStep (Stepping × Nat))}
+    (hf : ∀ t x, ∃ y, f t x = pure (ForInStep.yield y) ∧ y.s.tasks = x.s.tasks)
+    (hg : ∀ (n : Nat) (x : Stepping × Nat), n < st.s.tasks.length →
+      (x.2 = n ∧ DoneEvery st.s.tasks x.1.s.tasks ∧
+        ∀ i, n ≤ i → x.1.s.tasks.getD i default = st.s.tasks.getD i default) →
+      ∃ y, g (st.s.tasks.getD n default) x = pure (ForInStep.yield y) ∧
+        (y.2 = n + 1 ∧ DoneEvery st.s.tasks y.1.s.tasks ∧
+          ∀ i, n + 1 ≤ i → y.1.s.tasks.getD i default = st.s.tasks.getD i default)) :
+    DoneEvery st.s.tasks
+      (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st f), 0) g)).1.s.tasks := by
+  have hfirst := finishPass_first_tasks hf
+  exact (forIn_yields_at st.s.tasks
+    (fun n (p : Stepping × Nat) => p.2 = n ∧ DoneEvery st.s.tasks p.1.s.tasks ∧
+      ∀ i, n ≤ i → p.1.s.tasks.getD i default = st.s.tasks.getD i default)
+    g hg (Id.run (forIn (m := Id) st.s.tasks st f), 0)
+    ⟨rfl, DoneEvery.of_eq hfirst, fun i _ => by rw [hfirst]⟩).2.1
+
 theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).s.tasks := by
   unfold finishPass
   show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1.s.tasks
-  -- the first loop writes no task
-  have hfirst : (Id.run (forIn (m := Id) st.s.tasks st _)).s.tasks = st.s.tasks := by
-    refine finishPass_first_tasks fun t x => ?_
-    dsimp only
+  refine finishPass_two (fun t x => ?_) ?_
+  -- the first loop tells the input heads and writes no task
+  · dsimp only
     split
     · exact ⟨x, rfl, rfl⟩
     · refine ⟨_, rfl, ?_⟩
@@ -5232,10 +5251,6 @@ theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).
       · exact ⟨_, rfl, by rw [tellInputHead_tasks]; exact hy⟩
       · exact ⟨_, rfl, hy⟩
   -- the second loop, which writes the task at the place it counts, and only where that task passed
-  refine (forIn_yields_at st.s.tasks (fun n (p : Stepping × Nat) => p.2 = n ∧
-    DoneEvery st.s.tasks p.1.s.tasks ∧
-    ∀ i, n ≤ i → p.1.s.tasks.getD i default = st.s.tasks.getD i default) _ ?_ _
-    ⟨rfl, DoneEvery.of_eq hfirst, fun i _ => by rw [hfirst]⟩).2.1
   intro n x hn hx
   obtain ⟨hcount, hdone, hkeep⟩ := hx
   subst hcount
