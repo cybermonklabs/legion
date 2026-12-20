@@ -120,8 +120,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // the resume lane alone, the CI lane denied in Host's subscribe alone, and no deny in a session's,
 // the daemon's, the measurement job's, the JetStream reader's, the leader step-down service's, the
 // OSS Verify find-index runner's or the grant of the Job that makes its durable. The webhook
-// listener's grants differ from the listener's in that deny and in the CI events stream's calls
-// after the listener's publish list (webhook_ci_stream_test.go holds those).
+// listener's grants differ from the listener's in that deny, in its repairs durable's calls after
+// the listener's publish list (ci_repairs_test.go), and in the CI events stream's calls after them
+// (webhook_ci_stream_test.go holds those).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -145,7 +146,10 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, append(slices.Clone(pair[0].Publish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+			require.Equal(t, append(slices.Clone(pair[0].Publish),
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
+				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
 				pair[1].Publish, "%s(%q) publish", name, id)
 			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)

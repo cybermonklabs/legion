@@ -17,14 +17,19 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// The webhook listener's two grants end their publish list with the CI events stream's info and
-// create, after Listener's and ListenerHost's lists, since the webhook listener creates that
-// stream when it is absent. No entry admits the stream's update, which would let the listener
-// change a stream the topology table owns, nor its stored-message get, delete or purge. The
-// control is a grant of every stream call, which admits each of them.
+// The webhook listener's two grants follow Listener's and ListenerHost's lists with the calls of
+// the listener's repairs durable (bus.ListenerCIRepairsDurable, ci_repairs_test.go) and then the CI
+// events stream's info and create, since the webhook listener creates that stream when it is
+// absent. No entry admits the stream's update, which would let the listener change a stream the
+// topology table owns, nor its stored-message get, delete or purge. The control is a grant of every
+// stream call, which admits each of them.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
+	repairs := []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
+	}
 	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
@@ -37,9 +42,11 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
 	} {
 		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
+		after := len(base.Publish) + len(repairs)
+		require.GreaterOrEqual(t, len(grant.Publish), after+len(created), "%s publish adds nothing to its listener set's", name)
 		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
-		require.Equal(t, created, grant.Publish[len(base.Publish):len(base.Publish)+len(created)], "%s publish after its listener set's", name)
+		require.Equal(t, repairs, grant.Publish[len(base.Publish):after], "%s publish after its listener set's", name)
+		require.Equal(t, created, grant.Publish[after:after+len(created)], "%s publish after its repairs durable's", name)
 		for _, subject := range forbidden {
 			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
 		}

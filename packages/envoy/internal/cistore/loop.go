@@ -646,9 +646,12 @@ func (line owedLine) headFields() []slog.Attr {
 // and running_count); each suite that holds it (suiteHolds), sorted by id, as `<id> app=<app id>
 // status=<status>`, with ` conclusion=<conclusion>` after every one that has a conclusion, whatever
 // its status, so a workflow run waiting for approval reads `status=waiting
-// conclusion=action_required` (approvalWaitStatus); and whether no check has a run id (no_run_id).
-// It is WARN where the record holds a check and every one is terminal (every_check_finished, as
-// terminal reads it), and INFO otherwise, which a long job and a lost completion both give.
+// conclusion=action_required` (approvalWaitStatus); each suite that can hold it and is not whole
+// (suiteGaps), sorted by id, as `<id> <reason>`, the reason one of run's suite missing, suite short
+// of its runs and suite's newest attempt running (held); and whether no check has a run id
+// (no_run_id). It is WARN where the record holds a check and every one is terminal
+// (every_check_finished, as terminal reads it), and INFO otherwise, which a long job and a lost
+// completion both give.
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
@@ -685,12 +688,18 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
+	gaps := suiteGaps(st)
+	held := make([]string, len(gaps))
+	for i, gap := range gaps {
+		held[i] = gap.suite + " " + gap.reason
+	}
 	logger.LogEvent(level, "checks held a head", append(line.headFields(),
 		slog.Int("checks", len(st.Checks)),
 		slog.Bool("every_check_finished", everyCheckFinished),
 		slog.Any("running", running),
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
+		slog.Any("held", held),
 		slog.Bool("no_run_id", !hasCheckRunID(st)),
 	)...)
 }

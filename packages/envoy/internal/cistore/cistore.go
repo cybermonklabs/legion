@@ -121,6 +121,12 @@ type Check struct {
 	SuiteID     string `json:"suite_id,omitempty"`
 	StartedAt   string `json:"started_at,omitempty"`
 	CompletedAt string `json:"completed_at,omitempty"`
+	// RunAttempt is the attempt of its suite's workflow run the run is placed in by a repair answer
+	// of Dispatch's read of the suite's newest-attempt runs (contracts.CIObservation.RunAttempt),
+	// and 0 where no such answer placed it. A later write of the run that places it nowhere keeps
+	// it. It moves neither the settlement nor the quiet period, and only decides whether a re-run
+	// suite is whole (suitesWhole).
+	RunAttempt int `json:"run_attempt,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
 	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
 	// App matches that setting. The snapshot (Hash) leaves a marked run out.
@@ -217,6 +223,13 @@ type Suite struct {
 	// earlier writer wrote completed holds no head on it (suiteHolds); one written waiting holds by
 	// its status, with the field or without it. The snapshot (Hash) leaves it out.
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
+	// LatestRuns is the suite's latest_check_runs_count as its newest observation gave it, how many
+	// check runs its newest attempt holds, and 0 where none gave one. CompletedAttempt is the newest
+	// attempt of the suite the record held when it took that observation completed (newestAttempt),
+	// 0 for an observation that is not completed. Both decide only whether the suite is whole
+	// (suitesWhole), and the snapshot (Hash) leaves them out.
+	LatestRuns       int `json:"latest_runs,omitempty"`
+	CompletedAttempt int `json:"completed_attempt,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
@@ -342,9 +355,18 @@ type State struct {
 	// rewrote reads as not whole, and the runs this build writes after it do not make it whole.
 	RunsWhole bool `json:"runs_whole,omitempty"`
 	// SuiteFacts holds what the record knows of each GitHub Actions check suite, keyed by decimal
-	// suite id (SuiteFacts). It moves neither the settlement nor the quiet period, and an earlier
-	// release drops it at its next write.
+	// suite id (SuiteFacts). It moves no quiet period, and an earlier release drops it at its next
+	// write. The attempts it holds decide whether a re-run suite is whole (suitesWhole).
 	SuiteFacts map[string]SuiteFacts `json:"suite_facts,omitempty"`
+	// JobAttempts holds, under each workflow job's id, which is its check run's id, the attempt of
+	// its suite's workflow run the job ran in, from every workflow_job delivery the listener took
+	// while it held this record (Store.NoteJobAttempt). DroppedRuns holds, under each suite's
+	// decimal id, the sorted ids of the suite's check runs the webhook route did not record by the
+	// verdict rule (Store.NoteDroppedRun). Both decide only whether a suite is whole (suitesWhole):
+	// they move neither the snapshot (Hash) nor the quiet period, and an earlier release drops them
+	// at its next write, which holds such a suite back until a repair answer places its runs.
+	JobAttempts map[int64]int      `json:"job_attempts,omitempty"`
+	DroppedRuns map[string][]int64 `json:"dropped_runs,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -2016,12 +2038,13 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 //
 // A change of Checks stamps the record's LastEventAt on the store's clock; a change of Runs alone
 // is written and moves neither the settlement nor the quiet period, which the listener takes from
-// Checks. The record keeps the App that posted each run (Check.AppID), and its suite, start and
-// end. An observation that differs from the held run only in those is written and moves neither
-// the settlement nor the quiet period, as a suite's listing alone does (recordSuite): none is a
-// new fact of the head's CI. A record written before the record kept them holds none, and a
-// writer of an earlier release drops them at each write, so a read writes the same run back with
-// them, which must take no claim away.
+// Checks. The record keeps the App that posted each run (Check.AppID), its suite, start and end,
+// and the attempt a repair answer placed it in (Check.RunAttempt), which a write that places it
+// nowhere keeps. An observation that differs from the held run only in those is written and moves
+// neither the settlement nor the quiet period, as a suite's listing alone does (recordSuite):
+// none is a new fact of the head's CI. A record written before the record kept them holds none,
+// and a writer of an earlier release drops them at each write, so a read writes the same run back
+// with them, which must take no claim away.
 //
 // A check of ci-ok's keeps the newest run of its name the record observed completed and started
 // before contracts.CIOKEvidenceEnd, beside a later own run (Check.BeforeCIOKEnd,
@@ -2076,10 +2099,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		SuiteID:     observation.SuiteID,
 		StartedAt:   observation.StartedAt,
 		CompletedAt: observation.CompletedAt,
+		RunAttempt:  observation.RunAttempt,
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
 		next.StartedAt = cmp.Or(next.StartedAt, current.StartedAt)
+		next.RunAttempt = cmp.Or(next.RunAttempt, current.RunAttempt)
 	} else {
 		next.MergeWindow, next.MergeBot = s.mergeWindowRun(observation), s.mergeBotRun(observation)
 	}
@@ -2130,7 +2155,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 			return kept
 		}
 		named := current
-		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt
+		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
 		if named == next {
 			st.Checks[key] = next
 			return true
@@ -2165,6 +2190,7 @@ func (st *State) keepRun(key string, run Check) bool {
 	if found {
 		held := runs[i]
 		run.MergeWindow = held.MergeWindow
+		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}
@@ -2312,6 +2338,13 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
+//
+// A suite keeps the runs its newest attempt holds (Suite.LatestRuns), and a completed one the
+// newest attempt the record held as it took it (Suite.CompletedAttempt, newestAttempt), which
+// suitesWhole reads. The same observation taken again, at the same updated_at, keeps the larger
+// attempt and the count it held where it gives none, and is written with neither the settlement
+// nor the quiet period moved, as a change of the listing alone is: it states no new fact of the
+// suite, only that the record now knows a later attempt of it.
 func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
 	if st.Suites == nil {
 		st.Suites = map[string]Suite{}
@@ -2323,16 +2356,27 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		Conclusion:    observation.Conclusion,
 		ObservedAt:    observation.ObservedAt,
 		NoPullRequest: observation.SuiteListsNoPullRequest,
+		LatestRuns:    observation.SuiteLatestRuns,
 	}
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
 	}
+	if next.Status == "completed" {
+		next.CompletedAttempt = newestAttempt(*st, next.ID)
+	}
 	if current, ok := st.Suites[observation.SuiteID]; ok {
-		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
+		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
+			return false
+		}
+		if current.ObservedAt == next.ObservedAt {
+			next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
+			next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
+		}
+		if current == next {
 			return false
 		}
 		relisted := current
-		relisted.NoPullRequest = next.NoPullRequest
+		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
 			return true
@@ -2361,8 +2405,9 @@ func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.Suit
 // holds none: GitHub gives one of each for a workflow run. The attempt is added where the record
 // lacks it, the newest maxSuiteAttempts kept, and keeps the first start any write gave it, so a
 // later action of the attempt or a listing that gives another start changes nothing. Facts take
-// the listed mark away. The facts move neither the settlement nor the quiet period, which the
-// listener takes from Checks alone.
+// the listed mark away. The facts move neither the snapshot nor the quiet period, which the
+// listener takes from Checks alone; a new attempt can hold a completed suite back as not whole
+// (suitesWhole).
 func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) bool {
 	if observation.SuiteID == "" || observation.Event == "" {
 		return false
@@ -2562,8 +2607,9 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // Each check, suite and commit status is the one the records rank highest (checkOrder,
 // suiteOrder, statusOrder). Runs holds every other run of each name any record holds, in Checks or
 // in Runs, each run once in the copy checkOrder ranks highest, sorted by id; the facts of each
-// suite are every record's together (mergeFacts); and the runs are whole only where each record's
-// are, since a record that is not whole may lack a run no other record holds. The webhook mark and
+// suite are every record's together (mergeFacts), as are their job attempts (the greater where two
+// differ) and their dropped runs; and the runs are whole only where each record's are, since a
+// record that is not whole may lack a run no other record holds. The webhook mark and
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
 // any holds. The identity is that of the record whose key sorts first. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
@@ -2607,6 +2653,20 @@ func MergeStates(states ...State) State {
 				merged.SuiteFacts = map[string]SuiteFacts{}
 			}
 			merged.SuiteFacts[id] = mergeFacts(merged.SuiteFacts[id], facts)
+		}
+		for job, attempt := range st.JobAttempts {
+			if merged.JobAttempts == nil {
+				merged.JobAttempts = map[int64]int{}
+			}
+			merged.JobAttempts[job] = max(merged.JobAttempts[job], attempt)
+		}
+		for suite, ids := range st.DroppedRuns {
+			if merged.DroppedRuns == nil {
+				merged.DroppedRuns = map[string][]int64{}
+			}
+			all := append(slices.Clone(merged.DroppedRuns[suite]), ids...)
+			slices.Sort(all)
+			merged.DroppedRuns[suite] = slices.Compact(all)
 		}
 		merged.RunsWhole = merged.RunsWhole && st.RunsWhole
 		merged.Webhook = merged.Webhook || st.Webhook
@@ -2756,7 +2816,8 @@ func checkOrder(a, b Check) int {
 		strings.Compare(a.SuiteID, b.SuiteID),
 		strings.Compare(a.StartedAt, b.StartedAt),
 		strings.Compare(a.CompletedAt, b.CompletedAt),
-		boolOrder(a.MergeWindow, b.MergeWindow))
+		boolOrder(a.MergeWindow, b.MergeWindow),
+		cmp.Compare(a.RunAttempt, b.RunAttempt))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:
@@ -2771,7 +2832,9 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.AppID, b.AppID),
-		boolOrder(a.NoPullRequest, b.NoPullRequest))
+		boolOrder(a.NoPullRequest, b.NoPullRequest),
+		cmp.Compare(a.LatestRuns, b.LatestRuns),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
 }
 
 // statusOrder ranks two records' copies of one context's commit status for MergeStates: the one
@@ -3280,9 +3343,10 @@ func reportedStatus(s Suite) string {
 }
 
 // SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
-// an overflowed one does not. It is exported for a reader of the bucket in another package, which
-// tells a record the listener will settle from one it will not by the listener's own rule.
+// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
+// and the record holds every check of its commit, which an overflowed one does not. It is exported
+// for a reader of the bucket in another package, which tells a record the listener will settle
+// from one it will not by the listener's own rule.
 func SettlementReady(st State) bool {
 	if st.Overflowed || !terminal(st) {
 		return false
@@ -3295,7 +3359,7 @@ func SettlementReady(st State) bool {
 			return false
 		}
 	}
-	return true
+	return suitesWhole(st)
 }
 
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.

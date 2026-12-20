@@ -234,6 +234,14 @@ type CIObservation struct {
 	// decides whether a run of ci-ok's proves a check (CIOKRunProves).
 	StartedAt   string
 	CompletedAt string
+	// SuiteLatestRuns is a check suite's latest_check_runs_count: how many check runs its newest
+	// attempt holds, each matrix leg and each skipped or cancelled run counted. It is 0 on a check
+	// run and where the suite object names none.
+	SuiteLatestRuns int
+	// RunAttempt is the attempt of its suite's workflow run a repair answer of Dispatch's places a
+	// check run in: the newest attempt its read of the suite's runs (filter=latest) counted. A
+	// webhook names none, so it is 0 there.
+	RunAttempt int
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
@@ -411,6 +419,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 			obs.SuiteListsNoPullRequest = len(listed) == 0
 		}
 		obs.ObservedAt = stringValue(object["updated_at"])
+		obs.SuiteLatestRuns = int(min(githubPositiveUint64(object["latest_check_runs_count"]), math.MaxInt32))
 	}
 	return NormalizeCIObservation(obs, run)
 }

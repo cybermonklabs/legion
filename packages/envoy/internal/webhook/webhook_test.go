@@ -43,6 +43,8 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 // for a delivery that names no pull request, the records a store changed of its commit, and
 // heldErr its error, which a store answers beside the heads it changed before the failed write.
 // statusRecords and statusErr are what RecordStatusHeld answers for a commit status.
+// droppedCalls and jobCalls are the notes of a dropped run and of a job's attempt, each failing
+// with droppedErr and jobErr.
 type mockRecorder struct {
 	calls         []contracts.CIObservation
 	suiteCalls    []contracts.CIObservation
@@ -51,11 +53,15 @@ type mockRecorder struct {
 	statusCalls   []contracts.StatusObservation
 	heldHeads     []contracts.CIHead
 	statusRecords int
+	droppedCalls  []contracts.CIObservation
+	jobCalls      []contracts.JobAttempt
 	err           error
 	suiteErr      error
 	eventErr      error
 	heldErr       error
 	statusErr     error
+	droppedErr    error
+	jobErr        error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -81,6 +87,16 @@ func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObs
 func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
 	m.statusCalls = append(m.statusCalls, observation)
 	return m.statusRecords, m.statusErr
+}
+
+func (m *mockRecorder) NoteDroppedRun(_ context.Context, observation contracts.CIObservation) error {
+	m.droppedCalls = append(m.droppedCalls, observation)
+	return m.droppedErr
+}
+
+func (m *mockRecorder) NoteJobAttempt(_ context.Context, job contracts.JobAttempt) error {
+	m.jobCalls = append(m.jobCalls, job)
+	return m.jobErr
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters

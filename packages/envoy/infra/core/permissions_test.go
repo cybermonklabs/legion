@@ -178,15 +178,19 @@ func TestListenerHostPermissions(t *testing.T) {
 }
 
 // The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
-// its deny, and last in its publish the CI events stream's info and create and the info and creates
-// of ClickHouse's durable, the one the topology table declares on that stream: the listener that
-// receives GitHub's webhook publishes every GitHub event and each workflow_job and workflow_run
-// delivery, creates that stream and that durable when they are absent and never changes the
-// stream, and still publishes no Dispatch event.
+// its deny, and in its publish the info, create, pulls and acknowledgements of its own repairs
+// durable on the notification stream, then last the CI events stream's info and create and the
+// info and creates of ClickHouse's durable, the one the topology table declares on that stream: the
+// listener that receives GitHub's webhook publishes every GitHub event and each workflow_job and
+// workflow_run delivery, pulls Dispatch's repair answers, creates that stream and those durables
+// when they are absent and never changes the stream, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish),
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
+			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
 			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},

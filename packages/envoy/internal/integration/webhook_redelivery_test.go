@@ -155,6 +155,14 @@ func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObse
 	return 0, r.refuse("status")
 }
 
+func (r refusingRecorder) NoteDroppedRun(context.Context, contracts.CIObservation) error {
+	return r.refuse("dropped run")
+}
+
+func (r refusingRecorder) NoteJobAttempt(context.Context, contracts.JobAttempt) error {
+	return r.refuse("job attempt")
+}
+
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {
 	t.Helper()
 	postGitHubExpecting(t, handler, event, delivery, body, http.StatusOK)

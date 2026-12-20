@@ -196,6 +196,25 @@ copy. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
+The listener settles a head only once each GitHub Actions check suite of it is whole: the record
+holds a copy of every suite a check run names, a completed suite holds as many check runs of its
+newest attempt as GitHub counted (`latest_check_runs_count`), and the suite's completion is that
+of its newest attempt. It counts runs the verdict rule leaves out by id, and from a suite's
+attempt 2 on only runs placed in that attempt: by a `workflow_job` delivery, whose job's attempt
+the listener writes onto the records it holds of its commit before it publishes the delivery, or
+by a repair answer. A note of a job's attempt or a dropped run that would take a record past its
+bound gives way as a commit status does, with one WARN line `ci record refused a note past its
+bound`. A head held this way settles once the missed delivery reaches the record, by GitHub's
+redelivery or by Dispatch's CI repair and backfill answers on
+`notifications.github.<owner>.<repo>.ci.repair`. The listener pulls those answers through its
+durable `listener-ci-repairs` on `ENVOY_NOTIFICATIONS`, which it creates at its start where the
+stream holds none and binds as it stands otherwise, and folds each onto the records it already
+holds of the answer's commit, as the webhook route folds a delivery that names no pull request:
+it makes no record. A status answer writes the newest status it lists, in a state the record
+keeps. Each answer logs `listener ci repairs: folded an answer` with `records`, or `acknowledged
+an answer unread` with `why` (a replay, an answer with no body, one of another kind); an answer
+whose write failed is handed back and folded again 10 seconds later.
+
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as
 `<former owner>/<name>=<current owner>/<name>`. The copy differs from the first publish only in

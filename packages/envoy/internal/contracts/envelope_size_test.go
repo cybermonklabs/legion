@@ -54,6 +54,16 @@ func (c noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (in
 	return 0, nil
 }
 
+func (c noCI) NoteDroppedRun(context.Context, contracts.CIObservation) error {
+	c.t.Error("a pull request, review, push or workflow run noted a dropped check run")
+	return nil
+}
+
+// NoteJobAttempt takes a workflow_job's attempt, which is no CI observation.
+func (c noCI) NoteJobAttempt(context.Context, contracts.JobAttempt) error {
+	return nil
+}
+
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max
 // payload, 1 MiB by default, which would lose the event on every delivery. The normalizer bounds
 // every text an envelope copies from its webhook at MaxEnvelopeTextRunes. Each kind of event the

@@ -90,6 +90,7 @@ type statesCase struct {
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
 	{name: statesMergedHeadGroup, run: (*statesProof).mergedHeadCI},
+	{name: statesMissedDeliveryGroup, run: (*statesProof).missedDelivery},
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.

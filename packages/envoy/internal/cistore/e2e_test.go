@@ -287,7 +287,7 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": 126934155799, "name": "ci-ok", "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 1000004},
 			"check_suite": {"id": 900, "head_branch": "refs/pull/42/head"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
@@ -450,7 +450,8 @@ func startHeldE2E(t *testing.T) *heldE2E {
 }
 
 // openPullRequest posts the pull request's opened delivery and the completed check run of name at
-// sha that lists it.
+// sha that lists it, posted by an App other than GitHub Actions (1000004), whose suite holds no head
+// (contracts.GithubSuiteCanHold), so the record needs no copy of the suite the run names.
 func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID int, delivery string) {
 	t.Helper()
 	r.post("pull_request", fmt.Sprintf(`{
@@ -461,7 +462,7 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "success",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 1000004},
 			"check_suite": {"id": 900, "head_branch": "feature/x"},
 			"pull_requests": [{"number": %s}]},
 		"sender": {"login": "ci", "type": "Bot"},
@@ -470,12 +471,13 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 }
 
 // postUnattributed posts the completed check run of name at sha as GitHub sends one of a merged
-// pull request's head: no pull request listed, and the check suite's head branch the branch's own.
+// pull request's head: no pull request listed, the check suite's head branch the branch's own, and
+// posted by the App openPullRequest's run is.
 func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 1000004},
 			"check_suite": {"id": 901, "head_branch": "feature/x"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},

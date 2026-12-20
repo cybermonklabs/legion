@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The listener publishes no CI settlement for a head while a GitHub Actions check suite of it is
+  not whole: a check run names a suite the record holds no copy of; a completed suite holds fewer
+  check runs of its newest attempt than GitHub's `latest_check_runs_count`, runs the verdict rule
+  leaves out counted by id and, from attempt 2 on, only runs a `workflow_job` delivery or a repair
+  answer places in that attempt; or the suite's completion is of an earlier attempt. The
+  `checks held a head` line names each such suite and why (`held`). The listener folds Dispatch's
+  CI repair and backfill answers onto the records it already holds, through its new durable
+  `listener-ci-repairs` on `notifications.github.*.*.ci.repair`, which it creates at its start;
+  it makes no record for an answer. A job's attempt or a dropped run that would take a record past
+  its bound gives way as a commit status does. Release this listener only after Dispatch's CI
+  repair (W2-E4) is in production: a head held this way settles only once those answers arrive.
+time: 2026-12-20T05:51:05Z
+custom:
+  Issue: INFRA-3663

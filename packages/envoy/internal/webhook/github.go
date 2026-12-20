@@ -53,13 +53,18 @@ func githubSenderField(payload map[string]any, field string) string {
 // delivery that names the record's pull request; RecordHeld takes one that names no pull request
 // and folds it into every record the store already holds of its commit, answering those records'
 // heads (cistore.Store.RecordHeld); RecordStatusHeld does the same with a commit status, answering
-// how many records it changed (cistore.Store.RecordStatusHeld).
+// how many records it changed (cistore.Store.RecordStatusHeld). NoteDroppedRun keeps the id of a
+// check run the verdict rule leaves out on its suite, and NoteJobAttempt the attempt a
+// workflow_job delivery places its job in, on the records of its commit, so the store still counts
+// each suite's runs whole (cistore.Store.NoteDroppedRun, cistore.Store.NoteJobAttempt).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
 	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
+	NoteDroppedRun(context.Context, contracts.CIObservation) error
+	NoteJobAttempt(context.Context, contracts.JobAttempt) error
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -74,6 +79,14 @@ const githubMaxBody = 25 << 20
 // listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
 // verb of the lines they count, the CI lane's publish included.
 const githubPublishAction = "github publish"
+
+// githubDroppedRunAction and githubJobAttemptAction name a failed note of a dropped run
+// (CIRecorder.NoteDroppedRun) and of a job's attempt (CIRecorder.NoteJobAttempt) in its failure
+// line, as a failed record names its own.
+const (
+	githubDroppedRunAction = "github ci dropped run note"
+	githubJobAttemptAction = "github ci job attempt note"
+)
 
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
@@ -239,6 +252,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					continue
 				}
 				if !githubVerdictKept(o, verdictAppID) {
+					if err := ci.NoteDroppedRun(answer, o); err != nil {
+						failures.deliveryFailed(w, delivery, githubDroppedRunAction, err)
+						return
+					}
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
@@ -297,7 +314,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// It makes no record, and a finished default-branch Actions job is published below all the
 		// same.
 		heldRecords := 0
-		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
+		// A run the verdict rule leaves out is recorded on no record, and its id is kept on its
+		// suite's, so the suite still counts it (cistore.Store.NoteDroppedRun).
+		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && o.CheckName != "" && !githubVerdictKept(o, verdictAppID) {
+			if heldFailed(githubDroppedRunAction, ci.NoteDroppedRun(answer, o)) {
+				return
+			}
+		} else if ok {
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
 				recorded := o
@@ -329,6 +352,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				}
 				heldRecords = records
 			}
+		}
+		// A workflow_job delivery places its job, whose id is its check run's, in an attempt of its
+		// suite's workflow run, on the records the store holds of its commit, before its copy is
+		// published: a re-run suite is whole only once the record holds the runs of its newest
+		// attempt, which the job's attempt tells (cistore.Store.NoteJobAttempt). A failed note is
+		// answered as a failed held write is (heldFailed), so GitHub's redelivery brings the job again.
+		if job, ok := contracts.GithubJobAttempt(event, payload); ok && heldFailed(githubJobAttemptAction, ci.NoteJobAttempt(answer, job)) {
+			return
 		}
 		trigger := mentionTrigger
 		if trigger == "" {

@@ -116,12 +116,12 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a completed delivery maps to its suite", func(t *testing.T) {
+	t.Run("a completed delivery maps to its suite, with the runs its newest attempt holds", func(t *testing.T) {
 		observations := GithubCIObservations("check_suite", webhook("completed", captured(t, "check_suite_completed.json")), "")
 		want := CIObservation{
 			Owner: "cybermonklabs", Repo: "legion", Number: "4464", SHA: sha,
 			AppID: "15368", SuiteID: "120620605808", Status: "completed", Conclusion: "success",
-			ObservedAt: "2026-11-19T16:20:04Z",
+			ObservedAt: "2026-11-19T16:20:04Z", SuiteLatestRuns: 48,
 		}
 		if len(observations) != 1 || observations[0] != want {
 			t.Fatalf("observations = %+v, want only %+v", observations, want)

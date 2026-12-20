@@ -75,7 +75,14 @@ func WebhookListenerHost(machineID string) Permissions {
 
 // webhookListener is grant, a listener's, as the listener that receives GitHub's webhook holds it
 // for the stores of table: GitHub's lane and the CI lane (githubLane, ciLane) taken off its
-// publish deny, then, last in its publish, the CI events stream's info and create
+// publish deny; then, in its publish, the calls of the listener's repairs durable
+// (bus.ListenerCIRepairsDurable) on the notification stream: its info, its create on the subject of
+// a create with no filter token (bus.Client.CreateCIDurable), its pulls and its acknowledgements.
+// The listener's start reads that durable and creates it where the stream holds none, and every
+// replica pulls Dispatch's repair and backfill answers from it. The session consumers' calls the
+// listener's sets hold (sessionConsumerCalls) reach it too; these name it, so it keeps its grant
+// should those calls go.
+// Last in its publish come the CI events stream's info and create
 // ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS) and the calls of
 // each durable table's row of that stream declares (declaredConsumerCalls): for the table
 // topology.Declared() gives, ClickHouse's durable topology.ClickHouseCIDurable's info, its create
@@ -90,7 +97,13 @@ func WebhookListenerHost(machineID string) Permissions {
 // grant adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
+	grant.Publish = append(grant.Publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
+		jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream,
+	)
 	for _, store := range table {
 		if store.Name() == topology.CIEventsStream {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)

@@ -3093,7 +3093,15 @@ tells nothing: that completion decides the issue.
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
+    repository, holds nothing. `held` names each GitHub Actions suite of the head that is not
+    whole, as `<suite id> <reason>`: `run's suite missing` (a check run names the suite and the
+    record holds no copy of it), `suite short of its runs` (the suite completed and the record
+    holds fewer check runs of its newest attempt than GitHub counted, `latest_check_runs_count`),
+    or `suite's newest attempt running` (the suite's completion is of an earlier attempt). Such a
+    head settles once the missed delivery reaches the record: by GitHub's redelivery, or by
+    Dispatch's CI repair or backfill answer, which the listener folds onto the records it holds
+    through its durable `listener-ci-repairs` and logs as `listener ci repairs: folded an answer`
+    (or `acknowledged an answer unread`, with `why`). `overflowed`, `no_run_id`, `legacy`
     and `claimed` name the other holds. It is a warning when every recorded check run has
     finished. The listener reads the record from the bucket's
     stream leader for this line; when that read fails, the line is a warning with

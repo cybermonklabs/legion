@@ -2599,11 +2599,15 @@ func main() {
 	// 5s). The loop runs a pass only on a tick (listenerCISummaryTick, one second) by which a cached
 	// record changed or fell due. It publishes through the same publisher the webhook routes do: a
 	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
-	// former name waits on its checks as much as on its comments.
+	// former name waits on its checks as much as on its comments. Beside it runs the fold of
+	// Dispatch's repair and backfill answers onto the records the store holds (startCIRepairs),
+	// through the durable listener-ci-repairs it creates, which settles a head held back for a
+	// missed delivery once the answer bringing the missed fact is folded.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
+		startCIRepairs(summaryCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog())
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the shared
