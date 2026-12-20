@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { hearLiveEvent } from "../../api/query-client";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import * as snooze from "./useAskSnooze";
 
@@ -36,12 +37,15 @@ test("a card without an Inbox row reads its own mark and follows another device'
     const event = {
       actor: { id: "alice", kind: "user" },
       created_at: "2026-12-20T00:00:00Z",
-      id: "event-1",
+      id: 1,
+      issue_key: null,
+      notify: false,
       payload: { changed: ["snoozed"], login: "alice" },
+      seq: 1,
       type: "user_state.updated",
     } as DispatchEvent;
     current = undefined;
-    act(() => hearLiveEvent(client, event, "alice"));
+    act(() => refreshQueries(client, eventRefreshTargets(event, "alice")));
     await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: null }));
   } finally {
     hook.unmount();

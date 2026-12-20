@@ -1,4 +1,4 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
 import {
@@ -7,7 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { askSnoozeQuery, inboxQuery, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -16,6 +16,27 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+
+export type AskSnoozeState =
+  | { readonly state: "loading" }
+  | { readonly state: "error"; readonly retry: () => void }
+  | { readonly state: "ready"; readonly until: string | null };
+
+/** The Inbox row has the mark; other cards read it rather than assuming a missing row is clear. */
+export function useAskSnoozeState(
+  askId: string,
+  enabled: boolean,
+  inboxUntil?: string | null
+): AskSnoozeState {
+  const mark = useQuery({
+    ...askSnoozeQuery(askId),
+    enabled: enabled && inboxUntil === undefined,
+  });
+  if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
+  if (mark.data !== undefined) return { state: "ready", until: mark.data };
+  if (mark.isError) return { state: "error", retry: () => void mark.refetch() };
+  return { state: "loading" };
+}
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -244,9 +265,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onError: (_error, press, previous) => {
       putSnoozesBack(queryClient, previous ?? [], new Set([press.askId]));
     },
-    onSettled: () => {
+    onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: askSnoozeQuery(press.askId).queryKey });
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -393,6 +415,9 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
         release(refusals);
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
+      for (const id of ids) {
+        void queryClient.invalidateQueries({ queryKey: askSnoozeQuery(id).queryKey });
+      }
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       setPending((count) => count - 1);
       return { failed };

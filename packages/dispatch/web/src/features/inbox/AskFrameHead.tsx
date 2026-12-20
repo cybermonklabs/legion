@@ -47,6 +47,7 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import { SnoozeControl } from "./SnoozeControl";
+import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 
 /** Facts for the card's named places. The body consumes who, time and statusLine in its byline. */
@@ -337,7 +338,7 @@ export function AskMoreMenu({ assign, label, namesQuestion, openPage, reference,
 }
 
 /** The issue-first card head. The byline below it is drawn by AskBody. */
-export function AskFrameHead({ ask, head, owner, reference }: { ask: OwnedAsk; head: AskCardHead; owner?: DocumentOwner; reference: DispatchReferenceRoute | undefined }): ReactNode {
+export function AskFrameHead({ ask, head, owner, reference, snoozeState }: { ask: OwnedAsk; head: AskCardHead; owner?: DocumentOwner; reference: DispatchReferenceRoute | undefined; snoozeState: AskSnoozeState }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const frame = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLSpanElement>(null);
@@ -370,7 +371,8 @@ export function AskFrameHead({ ask, head, owner, reference }: { ask: OwnedAsk; h
   const assign: AssignFacts | undefined = issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
     ? { askId: ask.id, issueKey, unassigned: actions.unassigned === true || isUnassigned({ ask: row as InboxRow, kind: "ask" }), viewer: actions.viewer }
     : undefined;
-  const snoozedUntil = isSnoozed(row) ? row.snoozed_until ?? null : null;
+  const snoozeUntil = snoozeState.state === "ready" ? snoozeState.until : null;
+  const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
 
@@ -429,7 +431,22 @@ export function AskFrameHead({ ask, head, owner, reference }: { ask: OwnedAsk; h
           {issueStatus === undefined && word === undefined ? null : <span className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold" data-ask-head-status="">{issueStatus === undefined ? null : <StatusGlyph status={issueStatus} />}{word === undefined ? null : <span data-ask-state={state}>{word}{version === undefined ? null : ` v${version}`}</span>}</span>}
           {head.replied === undefined ? null : <span className={`shrink-0 text-xs ${pageMutedText}`}>{head.replied.name} replied</span>}
           <span className="ml-auto flex shrink-0 items-center gap-2" data-head-assign="">{assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}</span>
-          {actions?.snoozes === true && state === "open" ? <span className="relative inline-flex shrink-0 items-center"><SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} /></span> : null}
+          {actions?.snoozes === true && state === "open" ? (
+            <span className="relative inline-flex shrink-0 items-center">
+              {snoozeState.state === "ready" ? (
+                <SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} />
+              ) : (
+                <>
+                  <button aria-disabled="true" className={dsGhostControl} type="button">Snooze</button>
+                  {snoozeState.state === "error" ? (
+                    <div className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}>
+                      <QueryError message="Could not read this snooze." onRetry={snoozeState.retry} />
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </span>
+          ) : null}
           <AskMoreMenu assign={assignInMenu ? assign : undefined} label={label} namesQuestion={actions?.oneQuestion !== true} openPage={actions?.openPage} reference={reference} sessionAuthor={sessionHandles(head.who?.author ?? ask.author)} />
           {head.hostTrail === undefined ? null : <PinButton label={head.hostTrail.pinned ? "Unpin" : "Pin"} onClick={head.hostTrail.onToggle} pinned={head.hostTrail.pinned} quiet />}
         </span>

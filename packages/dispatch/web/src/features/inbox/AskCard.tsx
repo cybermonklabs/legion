@@ -189,10 +189,6 @@ export function AskCard({
     head.actions?.snoozes === true && completed === null,
     row.snoozed_until
   );
-  const cardHead =
-    head.actions?.snoozes === true
-      ? { ...head, actions: { ...head.actions, snoozeState } }
-      : head;
   const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;
   const urgency = askUrgency(displayedAsk.urgency);
   // In a phone's reading view the card starts its question 8 px under its top edge, under the
@@ -407,14 +403,14 @@ export function AskCard({
             {headIn == null
               ? null
               : createPortal(
-                  <AskFrameHead ask={{ ...ask, ...currentAsk }} head={cardHead} owner={askOwner} reference={reference} />,
+                  <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />,
                   headIn
                 )}
             {content}
           </>
         ) : (
           <>
-            <AskFrameHead ask={{ ...ask, ...currentAsk }} head={cardHead} owner={askOwner} reference={reference} />
+            <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />
             <div
               className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
                 dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"

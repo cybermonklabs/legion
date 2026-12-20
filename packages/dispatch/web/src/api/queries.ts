@@ -64,6 +64,15 @@ export const inboxQuery = () =>
     },
   });
 
+/** The viewer's snooze mark for an ask, including asks not listed in the Inbox. */
+export const askSnoozesKey = ["ask-snooze"] as const;
+export const askSnoozeQuery = (id: string) =>
+  queryOptions({
+    queryKey: [...askSnoozesKey, id],
+    queryFn: async () =>
+      (await api.get("/api/v2/me/marks/{kind}/{id}", { id, kind: "ask" })).snoozed_until ?? null,
+  });
+
 /** The viewer's per-issue read/pin/dismiss state. */
 export const userStateQuery = () =>
   queryOptions({
