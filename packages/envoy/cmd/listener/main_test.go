@@ -3050,7 +3050,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -5414,7 +5414,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		t.Fatalf("open interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -5862,7 +5862,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
 		// before the unsubscribe and then false after it proves the loop read both. The reads go on
 		// observer, so no request joins the ones settle counts on client.
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream on the observer: %v", err)
 		}
