@@ -47,31 +47,35 @@ func settle(s State, at core.Time) (State, []Effect) {
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// the current generation (unreadable); or it implements and its pull request moved after its pass.
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
+		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && pullMovedAfterPass(t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// gate, implements nothing, and either cannot be read (unreadable) or its pull moved after its pass.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && unreadable(s, t)
+		!implements(t) && (unreadable(s, t) || pullMovedAfterPass(t))
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
 // of its id. Where its head's read lacks inputs (readLacksInput), its joined head and each input that
-// head does not contain (lackingInputs), which the start names for its implementer to merge; else no
-// read can serve it (unreadable): its passed head, marked as having no run in this generation
-// (Unread).
+// head does not contain (lackingInputs), which the start names for its implementer to merge; where
+// its pull request moved after its pass (pullMovedAfterPass), its passed head, marked as moved
+// (MovedHead), so the implementer runs again at the new head; else no read can serve it (unreadable):
+// its passed head, marked as having no run in this generation (Unread).
 func lackingWhy(s State, t, u Task) FailedInput {
 	if readLacksInput(s, t) {
 		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
+	}
+	if pullMovedAfterPass(t) {
+		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, MovedHead: true}
 	}
 	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
 }
@@ -81,14 +85,18 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
 // the one that failed, so its implementer brings the input in, or makes the head the current
 // generation can read; a task that merges reaches the merge's gate again only through a read of its
-// new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
-// rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
-// merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate.
+// new head. A task returned whose join is not ready (only a task whose pull request moved after its
+// pass can be: the other cases read a standing read or need a ready join) goes back through a join wait
+// instead (returnToJoin): its start waits for the join, which waits for its inputs to pass, so the
+// return starts no work on an input that has not passed (LEGION 2026-12-20 01:54:16Z). Each task it
+// rejoins (rejoinsUnread) goes back to its first attesting place through rejoinAttester: a new join is
+// asked, and its own step runs again. A task whose own pull request merged to main stays: it stands as
+// on main and holds no task, or stands as merged at the merge's gate.
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
+// supersedes; a return through a join wait and a rejoin withdraw the task's owed tasks as entry
+// superseded and open nothing.
 func (st *stepping) returnLacking() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -101,7 +109,11 @@ func (st *stepping) returnLacking() {
 		}
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
+			if _, ready := readInputs(s0, t); ready {
+				st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
+			} else {
+				st.returnToJoin(ii, place)
+			}
 		} else if rejoinsUnread(s0, t) {
 			st.rejoinAttester(ii)
 		}

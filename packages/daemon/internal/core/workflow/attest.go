@@ -131,8 +131,10 @@ type LateReview struct {
 // Task and its step's Place, the failed Input at its passed Head, and the review's head and body.
 // Where the settle returns a task whose own head's read lacks inputs, Lacking is each input that read
 // compared that the head does not contain, in key order (main's lackingInputs); where it returns a
-// task no read can serve, Unread says its step has no run in this generation. The runner names them
-// in the start, in main's words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
+// task no read can serve, Unread says its step has no run in this generation; where it returns a task
+// whose pull request moved after the read stood, MovedHead says its pull request's head moved after
+// its pass, and the step runs again at the new head. The runner names them in the start, in main's
+// words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
 type FailedInput struct {
 	Task       string
 	Place      int64
@@ -142,6 +144,7 @@ type FailedInput struct {
 	ReviewBody string
 	Lacking    []Input
 	Unread     bool
+	MovedHead  bool
 }
 
 // ReadInputs is the ancestry read of a passed task's head that its attestation waits for
@@ -1061,12 +1064,12 @@ func (st *stepping) settlePass() {
 			st.rejoinAttester(ti)
 			continue
 		}
-		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
-		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
-		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
+		// A merged task moves on; a review without an approval that decides the pull request's
+		// current head runs again (R13's stale-pass rerun).
 		if step.Phase == Reviewing && !onMain(t) &&
 			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
+			st.reenterReview(ti)
 			continue
 		}
 		word, writer := handoffOf(step.Phase)
@@ -1169,6 +1172,40 @@ func (st *stepping) rejoinAttester(ti int) {
 	st.clearRejoinedRound(t, place, step)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
 		From: from, Reason: rejoinReason}})
+}
+
+// returnToJoin returns the task at index ii, which implements, to place, its last implementation
+// step, where its join is not ready: a pass is counted, the task's owed tasks are withdrawn, and the
+// step's start waits for the join of its needs at the next attempt rather than being owed now. The
+// join is made only once every input has passed at a recorded head (the outbox's taskBranch waits for
+// that), so the start reads no input that has not passed (#9982's join-ready check; LEGION
+// 2026-12-20 01:54:16Z). The step's row is left: no move reads it while the task waits for its join,
+// and the start after the join enters the step.
+func (st *stepping) returnToJoin(ii int, place int64) {
+	t := st.s.Tasks[ii]
+	step, ok := stepAt(t, place)
+	if !ok {
+		return
+	}
+	from := standing(t)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	st.s.Tasks = putTask(st.s.Tasks, ii, t)
+	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
+		From: from, Reason: movedHeadJoinReason}})
+}
+
+// reenterReview reruns a stale review through the ordinary entry. A person's approval on an
+// unreported row with nonzero completion survives for the new reviewer's report, as on a rejoin;
+// it decides the report where it approves the current head.
+func (st *stepping) reenterReview(ti int) {
+	t := st.s.Tasks[ti]
+	step, _ := stepAt(t, t.At)
+	held := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+	t.Wait = ""
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, false, Handoff{}, "", Notice{})
+	st.s.Rows = keepHeldApproval(held, st.s.Rows)
 }
 
 func firstAttesting(t Task) int64 {
@@ -1374,6 +1411,12 @@ func unreadable(s State, t Task) bool {
 	_, ready := readInputs(s, t)
 	_, ran := latestRunAt(s.Runs, t.ID, t.At)
 	return inputsDone(s.Tasks, t) && ready && !readStands(s, t) && !ran
+}
+
+// pullMovedAfterPass detects a pull request whose head moved after the covered pass. Reading the
+// joined head cannot establish that the new head passed, so the work must return or rejoin.
+func pullMovedAfterPass(t Task) bool {
+	return ownHeadCovered(t) && t.PullState != "" && t.PullHead != t.JoinedHead
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

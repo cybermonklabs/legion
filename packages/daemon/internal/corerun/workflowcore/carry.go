@@ -248,7 +248,7 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+	case o.Failed.Unread || o.Failed.MovedHead || len(o.Failed.Lacking) > 0:
 		s.reason = failedReason(o.Failed, reported.place.Position, "")
 	case ownHeadReturn(o):
 		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
@@ -276,10 +276,18 @@ func holdEnd(o workflow.Owe) bool {
 	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
 }
 
+// reentry says whether o is the start the settle's re-entry of a review owes (the core's
+// reenterReview): the task's place entered again, not moved back, with no reason, no failed input
+// and no report, since the step it enters again ran before and no move carried a report to it.
+func reentry(o workflow.Owe) bool {
+	return o.Failed.Input == "" && !o.MovedBack && o.Reason == "" && o.Report == (workflow.Handoff{})
+}
+
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
-// phase of the place it enters again; else the row of o's report (handoffOf).
+// phase of the place it enters again; for a review entered again (reentry) the report the ordinary
+// entry of its place carried (reportBefore); else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -293,15 +301,62 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}
+	if reentry(o) {
+		return c.reportBefore(ctx, tx, on, o.Place)
+	}
 	return c.handoffOf(ctx, tx, on, o.Report)
+}
+
+// reportBefore is the report a start at place of on's task carries where the step it starts ran
+// before and no move carried a report to it (reentry): the completed row of the step before place,
+// newest completion first, and the phase of that step, as the ordinary entry of place carried it; or,
+// where the record holds no completion of that step, no row and the phase of place. A role's row of
+// no step stands for its step's row, as in handoffOf.
+func (c Core) reportBefore(ctx context.Context, tx pgx.Tx, on owed, place int64) (record.PhaseRow, phase.Phase, error) {
+	if place < 1 || place > int64(len(on.line.phases)) {
+		return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again: its line has no place %d", on.line.task.Task, on.issue.Key, place)
+	}
+	before := place - 1
+	if before < 1 {
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[place-1], nil
+	}
+	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, "", err
+	}
+	var found record.PhaseRow
+	held := false
+	for _, row := range rows {
+		noStep := row.StepTask == "" && row.StepPlace == 0
+		if row.Role != on.line.role(before) || row.StepTask != on.line.task.Task && !noStep || !row.Completed() && row.CompletedAt.IsZero() {
+			continue
+		}
+		at := on.line.rowPlace(row)
+		if noStep && row.StepTask != on.line.task.Task {
+			at = on.line.placeOfRole(row.Role)
+		}
+		if at == before && (!held || row.CompletedAt.After(found.CompletedAt)) {
+			found, held = row, true
+		}
+	}
+	if !held {
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[place-1], nil
+	}
+	return found, on.line.phases[before-1], nil
 }
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
-// merge; a task no read can serve (Unread), that its step has no run in this generation.
+// merge; a task no read can serve (Unread), that its step has no run in this generation; a task whose
+// pull request moved after its read stood (MovedHead), that its pull request's head moved after its
+// pass and the step runs again at the new head.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
+	case f.MovedHead:
+		return fmt.Sprintf("task %s head %s: the pull request's head moved after the task passed, so the step "+
+			"runs again at the new head. Keep your own commits and hand off again.",
+			f.Task, f.Head)
 	case f.Unread:
 		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
 			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
