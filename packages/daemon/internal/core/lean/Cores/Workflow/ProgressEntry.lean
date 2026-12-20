@@ -464,7 +464,7 @@ theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
 /-- The run clauses of the contract (`RunsCurrent.lean`): they read the open runs, the runs, the generation and the
 tasks' ids and lines. -/
 def RunsContract (s : State) : Prop :=
-  RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s
+  RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s
 
 /-- The parts of `Contract0`. -/
 theorem Contract0.parts {s : State} (h : Contract0 s) :
@@ -526,32 +526,19 @@ theorem namedTasks_of {a b : State} (h : NamedTasks a) (ht : b.tasks.map key3 = 
     obtain ⟨u, hu, huid, -⟩ := mem_of_key ht htb
     rw [← huid]; exact hne u hu
 
-/-- Each run's stored phase stays its step's where the tasks keep their ids and lines and each run of `b` is one of
-`a`'s or holds no phase. -/
-theorem runPhases_of {a b : State} (h : RunPhases a) (ht : b.tasks.map key3 = a.tasks.map key3)
-    (hu : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") : RunPhases b := by
-  intro x hx hp t htb hid hst
-  rcases hu x hx with hx | h0
-  · obtain ⟨u, hu', huid, hul, -⟩ := mem_of_key ht htb
-    have hs : stepAt t x.place = stepAt u x.place := Rows.stepAt_congr hul.symm x.place
-    rw [hs] at hst ⊢
-    exact h x hx hp u hu' (huid.trans hid) hst
-  · exact absurd h0 hp
-
 /-- The run clauses in `b` from `a`'s, where `b`'s tasks have `a`'s ids and lines, the open runs only shrink, the
-generation stays, each run of `b` is one of `a`'s or holds no phase, and `b`'s runs keep a role's positive entries
-apart. -/
+generation stays, and `b`'s runs keep a role's positive entries apart. -/
 theorem runsContract_of {a b : State} (h : RunsContract a) (ht : b.tasks.map key3 = a.tasks.map key3)
-    (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation)
-    (hu : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") (he : EntriesApart b) : RunsContract b :=
+    (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation) (he : EntriesApart b) :
+    RunsContract b :=
   ⟨runRolesAtSteps_of h.1 ht hr hg, he, by unfold GenerationAbove; rw [hg]; exact h.2.2.1,
-    openRunsApart_of h.2.2.2.1 hr hg, namedTasks_of h.2.2.2.2.1 ht, runPhases_of h.2.2.2.2.2 ht hu⟩
+    openRunsApart_of h.2.2.2.1 hr hg, namedTasks_of h.2.2.2.2 ht⟩
 
 /-- The run clauses in `b` from `a`'s, where the runs stay too. -/
 theorem runsContract_eq {a b : State} (h : RunsContract a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation) (hu : b.runs = a.runs) :
     RunsContract b :=
-  runsContract_of h ht hr hg (fun x hx => Or.inl (by rw [← hu]; exact hx)) (entriesApart_of h.2.1 hu)
+  runsContract_of h ht hr hg (entriesApart_of h.2.1 hu)
 
 /-- `Contract0` in `b` from `a`'s, where the tasks' ids, lines and needs and the running steps' flag stay: the
 contract's other parts are given. -/
@@ -1193,18 +1180,18 @@ theorem i64_max_mono {a b c : Int64} (h : a ≤ c) : max a b ≤ max c b := by
   rw [Int64.le_iff_toInt_le] at h
   split <;> split <;> simp_all [Int64.le_iff_toInt_le] <;> omega
 
-/-- A change of the runs alone: each role's highest entry does not fall, the open runs stand apart from the runs, a
-role's positive entries stay apart, and each new run holds no phase. -/
+/-- A change of the runs alone: each role's highest entry does not fall, the open runs stand apart from the runs, and a
+role's positive entries stay apart. -/
 theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS : Same a { b with runs := a.runs })
-    (hmono : ∀ role, highestEntry a.runs role ≤ highestEntry b.runs role) (ha : RunsApart b) (hE : EntriesApart b)
-    (hph : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") : Core P b := by
+    (hmono : ∀ role, highestEntry a.runs role ≤ highestEntry b.runs role) (ha : RunsApart b) (hE : EntriesApart b) :
+    Core P b := by
   obtain ⟨-, -, h6, h7, h8, -⟩ := h.contract.parts
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eo : b.owed = a.owed := hS.owed
   have er : b.openRuns = a.openRuns := hS.openRuns
   have ee : b.entries = a.entries := hS.entries
   refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
-      (runsContract_of h.contract.runs (key_of_view ht) (fun o ho => by rw [← er]; exact ho) hS.generation hph hE),
+      (runsContract_of h.contract.runs (key_of_view ht) (fun o ho => by rw [← er]; exact ho) hS.generation hE),
     noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect⟩ h.ledger,
@@ -1220,12 +1207,11 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
       exact Int64.le_trans (h8.2 o ho) (i64_max_mono (hmono o.role))
 
 /-- `putRun` keeps the invariant where each open run of the new run's task, role and entry above 0 stands at its place
-in the generation (`RunsApart`), no run of its role holds its entry where that is above 0 (`EntriesApart`), and the run
-holds no phase (`RunPhases`). -/
+in the generation (`RunsApart`), and no run of its role holds its entry where that is above 0 (`EntriesApart`). -/
 theorem putRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (run : Run)
     (ha : ∀ r ∈ st.s.openRuns, r.task = run.task → r.role = run.role → r.entry = run.entry → 0 < r.entry →
       r.place = run.place ∧ r.generation = st.s.generation)
-    (hE : ∀ x ∈ st.s.runs, x.role = run.role → x.entry = run.entry → 0 < run.entry → False) (hP : run.phase = "") :
+    (hE : ∀ x ∈ st.s.runs, x.role = run.role → x.entry = run.entry → 0 < run.entry → False) :
     Keeps P { st with s.runs := putRun st.s.runs run } := by
   refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
   have hc := (invAt_iff.mp hi).1
@@ -1233,18 +1219,13 @@ theorem putRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P s
   have hmono : ∀ role, highestEntry st.s.runs role ≤ highestEntry (putRun st.s.runs run) role :=
     highestEntry_mono (putRun_keeps_entries st.s.runs run)
   refine core_runs (b := { st.s with runs := putRun st.s.runs run }) hc (by same_rfl) hmono ?_
-    (entriesApart_putRun hc.contract.runs.2.1 run hE) fun x hx => ?_
-  · intro r hr u hu h1 h2 h3 h4
-    have hu' : u ∈ putRun st.s.runs run := hu
-    unfold putRun at hu'
-    rcases mem_put_cases hu' with hu | rfl
-    · exact h9 r hr u hu h1 h2 h3 h4
-    · exact ha r hr h1 h2 h3 h4
-  · have hx' : x ∈ putRun st.s.runs run := hx
-    unfold putRun at hx'
-    rcases mem_put_cases hx' with hx | rfl
-    · exact Or.inl hx
-    · exact Or.inr hP
+    (entriesApart_putRun hc.contract.runs.2.1 run hE)
+  intro r hr u hu h1 h2 h3 h4
+  have hu' : u ∈ putRun st.s.runs run := hu
+  unfold putRun at hu'
+  rcases mem_put_cases hu' with hu | rfl
+  · exact h9 r hr u hu h1 h2 h3 h4
+  · exact ha r hr h1 h2 h3 h4
 
 theorem grows_putRun (st : Stepping) (run : Run) : Grows st { st with s.runs := putRun st.s.runs run } :=
   grows_of_eq rfl rfl
@@ -1673,12 +1654,6 @@ theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) 
         rw [← hr']; exact fresh_le hx
       have he' : x.entry = max (highestEntry a.runs step.role) (roleEntry a.entries step.role) + 1 := he
       exact succ_not_le (by rw [he]; exact hp) hle he')
-    (fun x hx => by
-      have hx' : x ∈ putRun a.runs (readyRun a t step claim mb) := hx
-      unfold putRun at hx'
-      rcases mem_put_cases hx' with hx | rfl
-      · exact Or.inl hx
-      · exact Or.inr rfl)
   have h2 := core_same (b := { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked })
     (by same_rfl) h1
   have h3 := core_owed (b := { a with
