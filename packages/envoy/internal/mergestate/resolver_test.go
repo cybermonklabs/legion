@@ -1,10 +1,16 @@
 package mergestate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 type mergeCatalog struct {
@@ -92,5 +98,63 @@ func TestMergeStateDiscoverySharesOneFreshCatalogWithinEachPass(t *testing.T) {
 	nextPass, err := NewRepositoryResolver(catalog)(context.Background(), PullRequest{Owner: "acme", Repo: "site_io", Number: "4"})
 	if err != nil || len(nextPass) != 1 || catalog.installationLists != 2 || !slices.Equal(catalog.installationsRead, []int64{7, 7}) {
 		t.Fatalf("new pass reused the old snapshot: targets=%v error=%v installation lists=%d repository lists=%v", nextPass, err, catalog.installationLists, catalog.installationsRead)
+	}
+}
+
+// A topic record's owner and repository come from a session's stored interest topic, so either
+// can hold a lone carriage return. The resolution failure's error and Dispatch's line for it show
+// such a token as lonecr.LoneCRWords and keep every other byte, and the record keeps its tokens.
+func TestMergeStateResolutionFailureShowsALoneCRTokenAsWords(t *testing.T) {
+	const words = lonecr.LoneCRWords
+	for _, tc := range []struct {
+		name, owner, repo, shown string
+	}{
+		{"owner-lone-cr", "own\rer", "site", words + "/site"},
+		{"repo-lone-cr", "acme", "si\rte", "acme/" + words},
+		{"both-lone-cr", "own\rer", "si\rte", words + "/" + words},
+		{"owner-mixed", "own\rer\r\nx", "site", words + "/site"},
+		{"owner-trailing-cr", "owner\r", "site", words + "/site"},
+		{"owner-lf", "own\ner", "site", "own\ner/site"},
+		{"owner-crlf", "own\r\ner", "site", "own\r\ner/site"},
+		{"owner-literal", `own\rer`, "site", `own\rer/site`},
+		{"ordinary", "acme", "site", "acme/site"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantError := "merge-state topic " + tc.shown + " resolves to no installed repository"
+			topic := PullRequest{Owner: tc.owner, Repo: tc.repo, Number: "1", TopicOnly: true}
+			if _, err := resolveRepository(t.Context(), &mergeCatalog{}, topic); err == nil || err.Error() != wantError {
+				t.Fatalf("resolution error %q, want %q", err, wantError)
+			}
+
+			now := time.Unix(100, 0)
+			bucket := newMemBucket()
+			if _, _, err := update(bucket, topic, true, func(rec *Record) error {
+				rec.Owe("")
+				rec.InterestUntil = now.Add(3 * ScanInterval).UnixMilli()
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var logged bytes.Buffer
+			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: func() time.Time { return now },
+				Log:         slog.New(slog.NewJSONHandler(&logged, nil)),
+				NewResolver: func() RepositoryResolver { return NewRepositoryResolver(&mergeCatalog{}) }}
+			reader.Pass(t.Context())
+
+			var line struct {
+				Msg   string `json:"msg"`
+				Repo  string `json:"repo"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(logged.Bytes(), &line); err != nil {
+				t.Fatalf("read the pass's one log line %q: %v", logged.String(), err)
+			}
+			if line.Msg != "merge state repository resolution failed" || line.Repo != tc.shown || line.Error != wantError {
+				t.Fatalf("logged msg=%q repo=%q error=%q, want repo %q and error %q", line.Msg, line.Repo, line.Error, tc.shown, wantError)
+			}
+			if rec, ok := readRecord(t, bucket, topic); !ok || rec.Owner != tc.owner || rec.Repo != tc.repo {
+				t.Fatalf("stored topic record %q/%q (found %t), want its tokens %q/%q kept", rec.Owner, rec.Repo, ok, tc.owner, tc.repo)
+			}
+		})
 	}
 }
