@@ -595,6 +595,7 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.JoinWaitMove",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.LegacyWaits",
@@ -1163,6 +1164,10 @@ MODULES = {
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.JoinWaitMove": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",

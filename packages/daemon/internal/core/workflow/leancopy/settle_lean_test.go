@@ -275,6 +275,13 @@ func TestLean_joinWait_moot_exact(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.joinWait_moot_exact")
 }
 
+var joinWaitMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinWaitMove",
+	"Workflow.join_wait_moot_next_move")
+
+func TestLean_join_wait_moot_next_move(t *testing.T) {
+	joinWaitMove.Check(t, "Workflow.join_wait_moot_next_move")
+}
+
 var faultsJoinWaitMootDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinWaitMootDropped",
 	"Workflow.Faults.JoinWaitMootDropped.refutes", "Workflow.Faults.JoinWaitMootDropped.control",
 	"Workflow.Faults.JoinWaitMootDropped.control_ok")

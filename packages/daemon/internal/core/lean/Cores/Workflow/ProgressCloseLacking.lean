@@ -250,8 +250,9 @@ where `place` is a step of its line; else nothing. -/
 theorem returnToJoin_tasks (x : Stepping) (n : Nat) (place : Int64) :
     (returnToJoin x n place).s.tasks =
       if (stepAt (x.s.tasks.getD n default) place).2 = true then
-        x.s.tasks.set n { x.s.tasks.getD n default with «at» := place, state := TaskRunning, wait := WaitJoin,
-          pass := (x.s.tasks.getD n default).pass + 1, joinAttempt := (x.s.tasks.getD n default).joinAttempt + 1 }
+        x.s.tasks.set n { x.s.tasks.getD n default with
+          «at» := place, state := TaskRunning, wait := WaitJoin, pass := (x.s.tasks.getD n default).pass + 1,
+          joinAttempt := (x.s.tasks.getD n default).joinAttempt + 1 }
       else x.s.tasks := by
   unfold returnToJoin
   dsimp only [Id.run, pure, bind]
@@ -487,7 +488,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
         exact ⟨hr, h0⟩
       by_cases hy : (readInputs st.s (X n)).2 = true
-      swap
+      rotate_left
       · -- its join is not ready: it returns through a join wait (LEGION 2026-12-20 01:54:16Z)
         have hy0 : (readInputs st.s (X n)).2 = false := Bool.eq_false_iff.mpr hy
         have hy' : (readInputs st.s (st.s.tasks.getD n default)).2 = false := hy0
@@ -506,8 +507,9 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         have hlen' : y.s.tasks.length = x.s.tasks.length := by rw [ht, List.length_set]
         have hyx : ∀ j, j ≠ n → y.s.tasks.getD j default = x.s.tasks.getD j default := fun j hj => by
           rw [ht, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj), ← List.getD_eq_getElem?_getD]
-        have hyn : y.s.tasks.getD n default = { X n with «at» := lastImplementation (X n), state := TaskRunning,
-            wait := WaitJoin, pass := (X n).pass + 1, joinAttempt := (X n).joinAttempt + 1 } := by
+        have hyn : y.s.tasks.getD n default = { X n with
+            «at» := lastImplementation (X n), state := TaskRunning, wait := WaitJoin, pass := (X n).pass + 1,
+            joinAttempt := (X n).joinAttempt + 1 } := by
           rw [ht]; exact C5Frames.getD_set_self (by omega)
         have hcy := contract_congr hcx hlen' fun j hj => by
           by_cases hjn : j = n

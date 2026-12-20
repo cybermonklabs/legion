@@ -34,6 +34,7 @@ import Cores.Workflow.Faults.StartPointClosesOther
 import Cores.Workflow.Faults.StartMootUnwithdrawn
 import Cores.Workflow.Faults.JoinWaitMootDropped
 import Cores.Workflow.Faults.JoinWaitMootOther
+import Cores.Workflow.JoinWaitMove
 import Cores.Workflow.Faults.MootUnentered
 import Cores.Workflow.Faults.SettleStartOpens
 import Cores.Workflow.Faults.AwaitAgentAgain

@@ -102,6 +102,14 @@ theorem lastPassMoved_of_rejoined (x : Task) : SameView x (SettleAttest.Rejoined
     (SettleAttest.Rejoined x).state = TaskRunning ∧ (SettleAttest.Rejoined x).wait ≠ WaitAttestation :=
   ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
 
+/-- A task the last pass returns through a join wait (`JoinReturnedBy`, LEGION 2026-12-20 01:54:16Z) keeps its view,
+runs, and waits for its join. -/
+theorem lastPassMoved_of_joinReturned {x y : Task} (h : JoinReturnedBy x y) : SameView x y ∧ y.state = TaskRunning ∧
+    y.wait ≠ WaitAttestation := by
+  unfold JoinReturnedBy at h
+  subst h
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
+
 theorem not_attesting_of_running {y : Task} (hs : y.state = TaskRunning) (hw : y.wait ≠ WaitAttestation) :
     ¬ Attesting y := by
   rintro (hp | ⟨-, hw'⟩)
@@ -485,7 +493,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
           (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2 = false) → ∀ p r,
         rowOf (returnLacking (settleInput s «at»)).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r =
           rowOf (settleInput s «at»).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r :=
-    fun j hj hr hu p r => (hall6 j hj).2.2.2 hr hu p r
+    fun j hj hr hu p r => (hall6 j hj).2.2.2.1 hr hu p r
   obtain ⟨hev6, hat6, hli6, -, -, -, -, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
   have hoo6 : (returnLacking (settleInput s «at»)).s.outOfWorkflow = (settleInput s «at»).s.outOfWorkflow :=
     (Fields.returnLacking (Fields.refl _)).2.2.2.2.2.2.2.2.1
@@ -514,7 +522,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
           (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2 = false)) := by
     intro j
     by_cases hj : j < A5.s.tasks.length
-    · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
+    · obtain ⟨hR, hJ, hK, -, hW⟩ := hall6 j hj
       cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
       · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
         · rw [hK hrl hru]
@@ -527,7 +535,11 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
             have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
             exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩,
               fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
-      · have hm := lastPassMoved_of_returned (hR hrl)
+      · have hm : SameView (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
+            (A6.tasks.getD j default).state = TaskRunning ∧ (A6.tasks.getD j default).wait ≠ WaitAttestation := by
+          cases hy : (readInputs A5.s (A5.s.tasks.getD j default)).2
+          · exact lastPassMoved_of_joinReturned (hW hrl hy).1
+          · exact lastPassMoved_of_returned (hR hrl hy)
         exact ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, hm.2⟩,
           fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
     · have hj6 : ¬ j < A6.tasks.length := by rw [hlen6]; exact hj

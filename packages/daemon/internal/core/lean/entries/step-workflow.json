@@ -511,6 +511,11 @@
       "test": "TestLean_Faults_JoinWaitMootDropped_control_ok"
     },
     {
+      "name": "Workflow.join_wait_moot_next_move",
+      "module": "Cores.Workflow.JoinWaitMove",
+      "test": "TestLean_join_wait_moot_next_move"
+    },
+    {
       "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
       "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
       "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
