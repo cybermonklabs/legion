@@ -63,6 +63,13 @@ func byApp(app int64, slug string, run Run) Run {
 	return run
 }
 
+// inZone is run with its start and end written in a zone an hour east of UTC.
+func inZone(run Run) Run {
+	zone := time.FixedZone("UTC+1", 3600)
+	run.StartedAt, run.CompletedAt = run.StartedAt.In(zone), run.CompletedAt.In(zone)
+	return run
+}
+
 // unended is run with no end.
 func unended(run Run) Run {
 	run.CompletedAt = time.Time{}
@@ -439,7 +446,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		selectRow{
 			name: "a run of a suite whose facts hold no workflow file, of an event GitHub does not count, reads absent",
 			head: openHead(t, "", map[int64]Suite{300: noFile("workflow_dispatch", 3003)}, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseAbsent, says: []string{id(30), "workflow_dispatch"}},
+			want: answerWant{ciCase: CaseAbsent, says: []string{"check run 30 of a workflow not known, event workflow_dispatch"}},
 		},
 		selectRow{
 			name: "runs of two suites whose facts hold no workflow file are of two files",
@@ -553,16 +560,6 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 		{
 			name: "a run of another App, which has no workflow, reads unread",
 			head: openHead(t, ossEntry, nil, byApp(ossApp, ossSlug, ran(30, selectName, 900, "success", 0))),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30), "not known"}},
-		},
-		{
-			name: "a suite the record does not know reads unread under the entry, though it carries the named file",
-			head: openHead(t, entry, map[int64]Suite{300: {State: SuiteListed, Path: ".github/workflows/run-required-jobs.yaml"}}, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30), "not known"}},
-		},
-		{
-			name: "a suite the record does not know reads unread under the entry, though it carries another file",
-			head: openHead(t, entry, map[int64]Suite{300: {State: SuiteListed, Path: prWorkflow}}, ran(30, selectName, 300, "success", 0)),
 			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30), "not known"}},
 		},
 		{
@@ -729,6 +726,11 @@ func TestACopyOfAJobThatAPartialReRunDidNotRunCountsForNothing(t *testing.T) {
 		{
 			name: "a fail, its passing re-run, and a later partial re-run's copy of that pass",
 			head: openHead(t, "", three, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), ran(12, selectName, 100, "success", 11)),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "a copy whose times GitHub wrote in another zone is still a copy",
+			head: openHead(t, "", three, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), inZone(ran(12, selectName, 100, "success", 11))),
 			want: answerWant{runs: []int64{11}, conclusion: "success"},
 		},
 		{

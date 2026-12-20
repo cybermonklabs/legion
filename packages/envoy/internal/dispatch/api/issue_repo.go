@@ -72,15 +72,22 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
-// answer is the scanned resolve in checkIssueRepository's three states: the repository, nil
-// answered where none resolves, and nil unanswered where the walk could not finish the chain.
+// answer is the scanned resolve in checkIssueRepository's three states (answeredRepository).
 func (r *repoScan) answer(key string) repositoryAnswer {
 	_, resolved, err := r.resolve(key)
+	repo, answered := answeredRepository(key, resolved, err)
+	return repositoryAnswer{repo: repo, answered: answered}
+}
+
+// answeredRepository is the resolve of issueKey's repository, repo or err, in checkIssueRepository's
+// three states: the repository, nil answered where none resolves, and nil unanswered, logged, where
+// the resolve did not answer.
+func answeredRepository(issueKey string, repo *string, err error) (*string, bool) {
 	if err != nil {
-		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", key, "error", err)
-		return repositoryAnswer{}
+		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
+		return nil, false
 	}
-	return repositoryAnswer{repo: resolved, answered: true}
+	return repo, true
 }
 
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
@@ -119,9 +126,5 @@ func (r *repoScan) answer(key string) repositoryAnswer {
 // proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit).
 func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
-	if err != nil {
-		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return nil, false
-	}
-	return repo, true
+	return answeredRepository(issueKey, repo, err)
 }

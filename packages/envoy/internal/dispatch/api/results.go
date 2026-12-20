@@ -863,8 +863,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at)
-		reader.repos[issueKey] = repo
+		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {

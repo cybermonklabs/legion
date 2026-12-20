@@ -115,6 +115,14 @@ const (
 const authoritativeRow = `not exists (select 1 from pull_request_heads c
 	    where lower(c.repo) = lower(h.repo) and c.number = h.number and c.repo < h.repo)`
 
+// passedForGood is the deadline a clear leaves on a head it leaves unread once its record is gone
+// past its deadline (clearExpiry): passed for every writer but a whole read whose writes landed.
+const passedForGood = `'-infinity'::timestamptz`
+
+// notLeftUnread is the predicate of a row h that no clear left unread at passedForGood, the rows
+// the checks of the due heads read (dueHeadsQuery, markDueWithoutBucket).
+const notLeftUnread = `(h.ci_read_sha = h.head_sha or h.ci_record_expires_at > ` + passedForGood + `)`
+
 // unreadHeads reads at most limit heads for the pass to take up, whose event is at least grace
 // old: the open heads an event left unread for CI (unreadHeadsQuery), and with stamped every open
 // head, those a pass stamped included (openHeadsQuery), the newest event first. It leaves out the
@@ -340,7 +348,7 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 		hooks.beforeClear(head)
 	}
 	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then '-infinity'::timestamptz end,
+		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then `+passedForGood+` end,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
 	`, head.repo, head.number, head.sha, head.expiresAt, unstamp); err != nil {
@@ -1089,7 +1097,7 @@ const dueHeadsQuery = `
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
 	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
-	  and (h.ci_read_sha = h.head_sha or h.ci_record_expires_at > '-infinity')
+	  and ` + notLeftUnread + `
 	  and ` + authoritativeRow + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
@@ -1269,7 +1277,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  from pull_request_heads h
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
-		    and (h.ci_read_sha = h.head_sha or h.ci_record_expires_at > '-infinity')
+		    and `+notLeftUnread+`
 		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1

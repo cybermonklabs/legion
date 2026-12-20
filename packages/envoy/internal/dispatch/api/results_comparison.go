@@ -365,9 +365,14 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
+// newComparisonReader is the reader of one results read at at, holding repos, the repositories
+// the read already resolved by issue key (repositoryOf), nil where it resolved none.
+func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
+	if repos == nil {
+		repos = map[string]repositoryAnswer{}
+	}
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
@@ -1642,7 +1647,7 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the
 // check's issue resolves to, and whether the resolve answered at all. The read's own issue costs
-// no resolve here: readIssueChecks puts its answer in the memo from the read of its Verification
+// no resolve here: readIssueChecks gives the reader its answer from the read of its Verification
 // document (verificationDocumentOfRead). The memo keeps the three states apart as the resolve
 // states them, so an issue that resolves to none, a resolve that failed and a repository each
 // cost one resolve rather than one per result — and the failed one is never read again as an

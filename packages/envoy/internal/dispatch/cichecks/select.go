@@ -522,9 +522,9 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped, ot
 		case !known:
 			items[index] = fmt.Sprintf("check run %d, skipped, of a workflow not known (%s)", run.ID, run.URL)
 		case named:
-			items[index] = fmt.Sprintf("check run %d of %s (%s)", run.ID, suite.Path, run.URL)
+			items[index] = fmt.Sprintf("check run %d %s (%s)", run.ID, s.workflowWords(run), run.URL)
 		default:
-			items[index] = fmt.Sprintf("check run %d of %s, event %s (%s)", run.ID, suite.Path, suite.Event, run.URL)
+			items[index] = fmt.Sprintf("check run %d %s, event %s (%s)", run.ID, s.workflowWords(run), suite.Event, run.URL)
 		}
 	}
 	var detail string
@@ -684,13 +684,13 @@ func suitesOf(runs []Run) [][]Run {
 // them, and none is dropped, so the rules for two runs in one attempt decide.
 func withoutCopies(suite []Run, attempts []Attempt) []Run {
 	type shared struct {
-		start, end time.Time
+		start, end int64
 		conclusion string
 	}
 	groups := map[shared][]int{}
 	for index, run := range suite {
 		if completed(run) && !run.StartedAt.IsZero() && !run.CompletedAt.IsZero() {
-			key := shared{run.StartedAt, run.CompletedAt, run.Conclusion}
+			key := shared{run.StartedAt.UnixNano(), run.CompletedAt.UnixNano(), run.Conclusion}
 			groups[key] = append(groups[key], index)
 		}
 	}
@@ -702,8 +702,8 @@ func withoutCopies(suite []Run, attempts []Attempt) []Run {
 			continue
 		}
 		alone := true
-		for index, run := range suite {
-			if at := attemptOf(run, attempts); at > first && at <= last && !slices.Contains(members, index) {
+		for _, run := range suite {
+			if at := attemptOf(run, attempts); at > first && at <= last {
 				alone = false
 				break
 			}
