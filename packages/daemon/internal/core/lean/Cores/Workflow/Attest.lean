@@ -22,6 +22,9 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+/-- Go's `WaitVerifying`: what a passed task waits for while another task verifies, the end of that verifying, since
+nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`). -/
+def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -48,7 +51,8 @@ def isDone (t : Task) : Bool :=
 
 /-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
 does, nothing re-attests or returns an input; the next change does it (LEGION's rule, INFRA-3570). So the settle rejoins
-no attester (`rejoinAttester`), and its last pass returns and rejoins no task (`returnsLacking`, `rejoinsUnread`). -/
+no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a passed task either would move
+records the verifying it waits for (`waitVerifying`). -/
 def aTaskVerifies (tasks : List Task) : Bool :=
   tasks.any fun t => t.state == TaskVerifying
 

@@ -891,11 +891,12 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place; else rejoined by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17
-08:05Z). -/
+implementing place, or, where a task of `s0` verifies, held waiting for that verifying (`waitVerifying`); else rejoined
+by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17 08:05Z). -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
+    else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
   else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -909,7 +910,9 @@ theorem returnLacking_eq (st : Stepping) :
   · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
+    · split
+      · rfl
+      · rw [← returnInput_moved]
     · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs

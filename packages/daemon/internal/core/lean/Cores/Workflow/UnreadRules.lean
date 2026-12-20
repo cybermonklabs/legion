@@ -188,21 +188,18 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- The pass's return cases are the case before the decisions and the decided cases, while no task verifies
-(`aTaskVerifies`). -/
-theorem returnsLacking_iff (s : State) (t : Task) :
-    returnsLacking s t = (!aTaskVerifies s.tasks && (lackingCase s t || unreadCase s t)) := by
+/-- The pass's return cases are the case before the decisions and the decided cases. -/
+theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackingCase s t || unreadCase s t) := by
   unfold returnsLacking lackingCase unreadCase
   generalize s.attests = a
   generalize s.lingers = l
-  generalize aTaskVerifies s.tasks = v
   generalize readLacksInput s t = r
   generalize unreadable s t = u
   generalize implements t = i
   generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
-  revert a l v r u i m p g
+  revert a l r u i m p g
   decide
 
 /-- No task is in both return cases: a read of its own current head stands for the inputs it needs now in the first and
@@ -224,7 +221,7 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
 
 /-- From every stepping no task of which verifies, and no task of which is in a decided case, neither returned as one
 the settle cannot read nor rejoined, the settle's last pass is the pass before the decisions: the same state and the
-same effects. -/
+same effects. Where a task verifies, `LackingRules.returnLacking_verifying` states the pass. -/
 theorem returnLacking_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
     (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false) :
     returnLacking st = lackingPass st := by
@@ -235,7 +232,8 @@ theorem returnLacking_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = fal
   · rfl
   · refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep
-    rw [returnsLacking_iff, hv, Bool.not_false, Bool.true_and, (h t ht).1, Bool.or_false, (h t ht).2]
+    rw [returnsLacking_iff, (h t ht).1, Bool.or_false, (h t ht).2, hv]
+    simp only [Bool.false_eq_true, ↓reduceIte]
     split
     · rw [← returnInput_moved]
     · rfl

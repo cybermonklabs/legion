@@ -81,19 +81,17 @@ def gateRejoins (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
-/-- The pass's rejoin case is the case of 08:05Z or the decided case, while no task verifies (`aTaskVerifies`). -/
-theorem rejoinsUnread_iff (s : State) (t : Task) :
-    rejoinsUnread s t = (!aTaskVerifies s.tasks && (passedRejoins s t || gateRejoins s t)) := by
+/-- The pass's rejoin case is the case of 08:05Z or the decided case. -/
+theorem rejoinsUnread_iff (s : State) (t : Task) : rejoinsUnread s t = (passedRejoins s t || gateRejoins s t) := by
   unfold rejoinsUnread passedRejoins gateRejoins
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   generalize s.attests = a
   generalize s.lingers = l
-  generalize aTaskVerifies s.tasks = v
   generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize implements t = i
   generalize unreadable s t = u
-  revert a l v m p g i u
+  revert a l m p g i u
   decide
 
 /-- No task is in both rejoin cases: the first is passed, the second runs. -/
@@ -141,7 +139,8 @@ theorem passedRejoinPass_eq (st : Stepping) :
     · split <;> rfl
 
 /-- From every stepping no task of which verifies and no task of which is in the decided case, the settle's last pass
-is the pass before the decision: the same state and the same effects. -/
+is the pass before the decision: the same state and the same effects. Where a task verifies,
+`LackingRules.returnLacking_verifying` states the pass. -/
 theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
     (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
@@ -151,7 +150,8 @@ theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks 
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep passedRejoinStep
-    rw [rejoinsUnread_iff, hv, Bool.not_false, Bool.true_and, h t ht, Bool.or_false]
+    rw [rejoinsUnread_iff, h t ht, Bool.or_false, hv]
+    (simp only [Bool.false_eq_true, ↓reduceIte]) <;> rfl
 
 /-! ## A task whose own pull request merged to main -/
 

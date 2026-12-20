@@ -690,6 +690,8 @@ theorem rowsOf_rejoin (st : Stepping) (j : Nat) {id : String} (hid : (st.s.tasks
   dsimp only [Id.run, pure, bind]
   split
   · exact RowsOf.refl _ _
+  split
+  · exact RowsOf.of_eq (by unfold waitVerifying; try dsimp only; split <;> rfl)
   · intro p r
     simp only [emit, clearRejoinedRound_eq, rows_mootOwed]
     refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
@@ -1371,6 +1373,9 @@ theorem rejoin_attests (st : Stepping) (j : Nat) : (rejoinAttester st j).s.attes
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  · unfold waitVerifying; try dsimp only
+    split <;> rfl
   · simp only [emit, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests = st.s.attests := by
@@ -1559,9 +1564,10 @@ entry superseded; then it is back at its first attesting place, running, waiting
 JoinAttempt raised; that place's round is cleared as an entry clears it, each row of its role there keeping of its
 report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's step no linked pull request keeping
 a decision (LEGION 2026-12-19 11:30:16Z); then its join is asked at that place, from where it stood. While a task of
-`X` verifies (`aTaskVerifies`), nothing: nothing re-attests while a task verifies (LEGION's rule, INFRA-3570). -/
+`X` verifies (`aTaskVerifies`), it stays where it stands, a passed task waiting for that verifying (`waitVerifying`):
+nothing re-attests while a task verifies (LEGION's rule, INFRA-3570). -/
 def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
-  if aTaskVerifies X.s.tasks then X else
+  if aTaskVerifies X.s.tasks then waitVerifying X k else
   let T := X.s.tasks.getD k default
   let owedT := X.s.owed.filter fun o => o.task == T.id
   let L := lastAfter X.s.lastEffect owedT
@@ -1578,20 +1584,24 @@ def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
                     phase := step.phase, «from» := standing T, reason := rejoinReason } }],
     «at» := X.«at» }
 
-/-- While a task of `x` verifies, the rejoin moves nothing (`aTaskVerifies`). -/
-theorem rejoin_verifying (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = true) : rejoinAttester x n = x := by
+/-- While a task of `x` verifies, the rejoin of a task that implements nothing, whose first attesting place is on its
+line, is the wait for that verifying (`waitVerifying`). -/
+theorem rejoin_verifying (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = false)
+    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true)
+    (hv : aTaskVerifies x.s.tasks = true) : rejoinAttester x n = waitVerifying x n := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  generalize x.s.tasks.getD n default = T
-  generalize stepAt T (firstAttesting T) = p
+  generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
+  generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
-  dsimp only
-  simp [hv]
+  dsimp only at hok ⊢
+  subst hok
+  (simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]) <;> rfl
 
 theorem rejoinedFrom_verifying (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = true) :
-    rejoinedFrom x n = x := by
+    rejoinedFrom x n = waitVerifying x n := by
   unfold rejoinedFrom
-  simp only [hv, ↓reduceIte]
+  (simp only [hv, ↓reduceIte]) <;> rfl
 
 theorem rejoin_full (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = false)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
@@ -1607,7 +1617,7 @@ theorem rejoin_full (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n 
     simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
       clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
     rfl
-  · rw [rejoin_verifying x n hv, rejoinedFrom_verifying x n hv]
+  · rw [rejoin_verifying x n hi hok hv, rejoinedFrom_verifying x n hv]
 
 theorem rejoin_noop (x : Stepping) (n : Nat)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = false) :
@@ -1922,13 +1932,20 @@ theorem DoneInv.start (st : Stepping) : DoneInv st (finishAttested st) := by
 
 theorem DoneInv.rejoin {st x : Stepping} {n : Nat} (h : DoneInv st x) (hn : n < x.s.tasks.length)
     (hi : implements (x.s.tasks.getD n default) = false) : DoneInv st (rejoinAttester x n) := by
-  cases hv : aTaskVerifies x.s.tasks
-  case true =>
-    rw [rejoin_verifying x n hv]
-    exact h
   cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
   · rw [rejoin_noop x n hok]
     exact h
+  cases hv : aTaskVerifies x.s.tasks
+  case true =>
+    rw [rejoin_verifying x n hi hok hv]
+    intro k hd hnd
+    rcases waitVerifying_getD x n k with e | ⟨-, -, hp, e⟩
+    · rw [e] at hd
+      exact h k hd hnd
+    · rw [e] at hd
+      have hd' : (x.s.tasks.getD k default).state = TaskDone := hd
+      rw [hp] at hd'
+      exact absurd hd' (by decide)
   · rw [rejoin_full x n hi hok]
     intro k hd hnd
     unfold rejoinedFrom at hd
@@ -2399,6 +2416,11 @@ theorem grows_rejoin (x : Stepping) (n : Nat) : Grows x (rejoinAttester x n) := 
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
+  split
+  · unfold waitVerifying; try dsimp only
+    split
+    · exact Grows.refl _
+    · exact grows_with_tasks _ _
   · exact (((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_clearRejoinedRound _ _ _ _)).trans
       (grows_emit _ _)
 

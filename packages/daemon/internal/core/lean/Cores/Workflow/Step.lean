@@ -475,21 +475,116 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed, waits for the verifying that holds its rejoin
+or its return (`WaitVerifying`), so its next move, the end of that verifying, is read from the task. A running task
+keeps its wait (LEGION's rule, INFRA-3570). -/
+def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
+  if ((st.s.tasks.getD ti default).state != TaskPassed || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  then st
+  else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
+
+/-- The wait for a verifying is the stepping as it was, or, where the task at `ti` passed, the stepping with that task
+waiting for the verifying and nothing else written. -/
+theorem waitVerifying_cases (st : Stepping) (ti : Nat) :
+    waitVerifying st ti = st ∨ (st.s.tasks.getD ti default).state = TaskPassed ∧
+      waitVerifying st ti =
+        { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } } := by
+  by_cases hc : ((st.s.tasks.getD ti default).state != TaskPassed ||
+      (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  · left
+    unfold waitVerifying
+    rw [if_pos hc]
+  · right
+    refine ⟨Classical.byContradiction fun hne => hc (by simp [hne]), ?_⟩
+    unfold waitVerifying
+    rw [if_neg hc]
+
+/-- The wait for a verifying leaves each task as it was but the passed task at `ti`, which waits for the verifying. -/
+theorem waitVerifying_getD (st : Stepping) (ti j : Nat) :
+    (waitVerifying st ti).s.tasks.getD j default = st.s.tasks.getD j default ∨
+      j = ti ∧ j < st.s.tasks.length ∧ (st.s.tasks.getD j default).state = TaskPassed ∧
+        (waitVerifying st ti).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying } := by
+  rcases waitVerifying_cases st ti with h | ⟨hp, h⟩
+  · rw [h]
+    exact Or.inl rfl
+  · rw [h]
+    by_cases hj : j = ti
+    · rw [hj]
+      by_cases hl : ti < st.s.tasks.length
+      · exact Or.inr ⟨rfl, hl, hp, by simp [putTask, List.getD_eq_getElem?_getD, hl]⟩
+      · left
+        show (putTask st.s.tasks ti _).getD ti default = _
+        rw [putTask, List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
+    · left
+      show (putTask st.s.tasks ti _).getD j default = _
+      simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+
+/-- The wait for a verifying keeps the length of the list, and each task's id and state. -/
+theorem waitVerifying_tasks (st : Stepping) (ti : Nat) :
+    (waitVerifying st ti).s.tasks.length = st.s.tasks.length ∧
+      (waitVerifying st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+      (waitVerifying st ti).s.tasks.map (·.state) = st.s.tasks.map (·.state) := by
+  have hlen : (waitVerifying st ti).s.tasks.length = st.s.tasks.length := by
+    rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
+    simp [putTask]
+  have hget : ∀ k, (k < st.s.tasks.length) →
+      ((waitVerifying st ti).s.tasks.getD k default).id = (st.s.tasks.getD k default).id ∧
+      ((waitVerifying st ti).s.tasks.getD k default).state = (st.s.tasks.getD k default).state := by
+    intro k _
+    rcases waitVerifying_getD st ti k with h | ⟨-, -, -, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
+  refine ⟨hlen, ?_, ?_⟩
+  · apply List.ext_getElem (by simp [hlen])
+    intro k h1 h2
+    have hk : k < st.s.tasks.length := by simpa using h2
+    have hk' : k < (waitVerifying st ti).s.tasks.length := by rw [hlen]; exact hk
+    have := (hget k hk).1
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
+      Option.getD_some] at this
+    simpa using this
+  · apply List.ext_getElem (by simp [hlen])
+    intro k h1 h2
+    have hk : k < st.s.tasks.length := by simpa using h2
+    have hk' : k < (waitVerifying st ti).s.tasks.length := by rw [hlen]; exact hk
+    have := (hget k hk).2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
+      Option.getD_some] at this
+    simpa using this
+
+/-- `aTaskVerifies` reads the tasks' states alone. -/
+theorem aTaskVerifies_states (l : List Task) : aTaskVerifies l = (l.map (·.state)).any (· == TaskVerifying) := by
+  simp [aTaskVerifies, List.any_map, Function.comp_def]
+
+/-- A task verifies after the wait for a verifying exactly where one did before it. -/
+theorem waitVerifying_aTaskVerifies (st : Stepping) (ti : Nat) :
+    aTaskVerifies (waitVerifying st ti).s.tasks = aTaskVerifies st.s.tasks := by
+  rw [aTaskVerifies_states, aTaskVerifies_states, (waitVerifying_tasks st ti).2.2]
+
+/-- Where `st`'s task at `ti` has not passed, or already waits for a verifying, the wait for a verifying is `st`. -/
+theorem waitVerifying_of_not_passed (st : Stepping) (ti : Nat)
+    (h : (st.s.tasks.getD ti default).state ≠ TaskPassed ∨ (st.s.tasks.getD ti default).wait = WaitVerifying) :
+    waitVerifying st ti = st := by
+  unfold waitVerifying
+  rw [if_pos]
+  rcases h with h | h <;> simp [h]
+
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
-person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). While a task verifies (`aTaskVerifies`),
-it rejoins nothing (LEGION's rule, INFRA-3570). It moves a task and calls into `review.go`, so it stands here. -/
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). While a task verifies (`aTaskVerifies`)
+it rejoins nothing: the task stays where it stands, and a passed task records that the verifying holds it
+(`waitVerifying`; LEGION's rule, INFRA-3570). It moves a task and calls into `review.go`, so it stands here. -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
-  if implements t || !ok || aTaskVerifies st.s.tasks then
+  if implements t || !ok then
     return st
+  if aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -1026,28 +1121,29 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
-no task of `s` verifies (`aTaskVerifies`, LEGION's rule, INFRA-3570), `t`'s own pull request did not merge to main (it
-would stand as on main, `standsOnMain`, or as merged at the merge's gate, `mergeAttested`; a merge into another issue's
-branch is no merge of its work, spec v105), `t` passed, or merges and waits for attestation at the merge's gate, which
-has not merged it, and `t` is in one of the pass's cases: its own head's read stands and lacks an input
-(`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it implements and cannot be read, no run of
-it at its place standing in the current generation (`unreadable`, LEGION's decisions of 2026-12-17 06:33Z for a passed
-task and 08:05Z at the merge's gate). INFRA-3570. -/
+`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
+gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
+and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
+head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
+implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. While a task verifies
+the pass holds such a task instead (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !aTaskVerifies s.tasks && !onMain t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, no task of `s` verifies (`aTaskVerifies`), `t`'s own pull
-request did not merge to main (it stands as on main and holds no task, or as merged at the merge's gate), `t` passed,
-or merges and waits for attestation at the merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's
-decisions of 2026-12-17 08:05Z for a passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its
-gate: with no run in the generation no read of its head is ever asked, so its gate stays shut, and the rejoin runs its
-step again, whose run lets the read be asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at
-cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at its gate too). INFRA-3570. -/
+runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
+main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
+merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
+passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
+read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
+asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
+which joins again such a task at its gate too). INFRA-3570. While a task verifies `rejoinAttester` holds such a task
+instead. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !aTaskVerifies s.tasks && !onMain t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
@@ -1070,7 +1166,9 @@ its own head as the one that failed, so its implementer brings the input in, or 
 can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
 (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. -/
+stands as merged at the merge's gate. While a task of `s0` verifies (`aTaskVerifies`), the pass returns and rejoins
+nothing: each task it would return or rejoin stays where it stands, and a passed one records the verifying it waits
+for (`waitVerifying`; LEGION's rule, INFRA-3570). -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1079,7 +1177,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if aTaskVerifies s0.tasks then
+        st := waitVerifying st (taskIndex st.s.tasks t.id).1
+      else
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
