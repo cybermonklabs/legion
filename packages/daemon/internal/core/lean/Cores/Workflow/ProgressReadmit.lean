@@ -47,17 +47,18 @@ theorem carries_of_mem {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task}
 
 /-- The opening keeps the invariant within a fact, wherever its loader's contract holds: the owes it withdraws are of
 tasks the state does not hold running at their place, so no idle task's owed start is among them. -/
-theorem keeps_readmitted {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) :
-    Keeps P { s := { st.s with owed := st.s.owed.filter (fun o => carries st.s o.task o.place),
-                               lastEffect := lastAfter st.s.lastEffect st.s.owed },
-              effects := st.effects ++ emitted (readmitOf st.s) st.s.lastEffect st.s.owed, «at» := st.«at» } := by
+theorem keeps_readmitted {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) :
+    ProgressEntry.Keeps P
+      { s := { st.s with owed := st.s.owed.filter (fun o => carries st.s o.task o.place),
+                         lastEffect := lastAfter st.s.lastEffect st.s.owed },
+        effects := st.effects ++ emitted (readmitOf st.s) st.s.lastEffect st.s.owed, «at» := st.«at» } := by
   refine h.step ⟨(emitted (readmitOf st.s) st.s.lastEffect st.s.owed).map (·.id), by simp,
     lastAfter_mem _ _ _⟩ fun hi => Or.inr ?_
   have hc := (invAt_iff.mp hi).1
   refine core_owed hc (by same_rfl) (fun o ho => Or.inl (List.mem_filter.mp ho).1) ?_
   intro t ht hidle _ ⟨o, ho, h1, h2⟩
   refine Or.inl ⟨o, List.mem_filter.mpr ⟨ho, ?_⟩, h1, h2⟩
-  rw [← h1, ← h2]
+  rw [h1, h2]
   exact carries_of_mem hc.1.1.1 ht hidle.1
 
 /-- **The opening keeps the invariant within a fact.** -/
@@ -66,9 +67,9 @@ theorem eventKeeps_readmitted : EventKeeps step EventReadmitted := by
   rw [step_readmitted hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventReadmitted]
   rw [hpend]
-  have hK := keeps_readmitted (Keeps.start (st := { s, effects := [], «at» := e.«at» }) h)
+  have hK := keeps_readmitted (ProgressEntry.Keeps.start (st := { s, effects := [], «at» := e.«at» }) h)
   rw [readmitted_eq] at hid ⊢
-  exact hK.invAt (by simpa using hid)
+  exact hK.invAt fun f hf => hid f (by simpa using hf)
 
 /-! ## The carried generation -/
 
@@ -118,7 +119,7 @@ theorem readmit_withdraws_owe {s s1 : State} {at_ : Core.Time} (h : Readmitted s
       f.moot.episode = o.effect ∧ f.moot.subject = subjectOf s1.issue o.task o.place o.role o.entry := by
   obtain ⟨-, -, -, -, -, -, -, hs1⟩ := h
   have ho1 : o ∈ s1.owed := by rw [hs1]; exact ho
-  refine ⟨fun hm => by rw [((readmitted_owed_iff s1 at_ o).1 hm).2] at hc; cases hc, ?_⟩
+  refine ⟨fun hm => (by rw [((readmitted_owed_iff s1 at_ o).1 hm).2] at hc; cases hc), ?_⟩
   obtain ⟨f, hf, hfe⟩ := readmitted_effect_of (at_ := at_) ho1
   refine ⟨f, hf, ?_⟩
   rw [hfe]

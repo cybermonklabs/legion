@@ -771,8 +771,7 @@ theorem ledger_readmit {P : List (String × Int64)} {s s1 : State} {at_ : Core.T
     refine List.mem_map.2 ⟨u, List.mem_filter.2 ⟨hu, ?_⟩, rfl⟩
     unfold phaseAt at hp
     simp [hr, hw, hs, hp]
-  rw [hts]
-  refine ledger_intro (fun u hu => ?_) (fun u hu => heldOwn_of_ne ?_) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => ?_) (fun u hu => heldOwn_of_ne ?_) (fun u hu hnot => ?_) <;> rw [hts] at hu
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     obtain ⟨-, hl, hpl, hstt, -, -, -⟩ := hpart k (hlen ▸ hk)
     have hP := Ledger.passed hL (getD_mem (hlen ▸ hk))
