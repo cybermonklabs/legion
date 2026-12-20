@@ -13,7 +13,7 @@ import (
 )
 
 // mainDuplicateScoreQuery is main's duplicateScoreQuery, the release before migration
-// 20261220105300: the issue's own vector and its primary document's, with no spec row's arm.
+// 20261220105300: the issue's own vector and its primary document's.
 var mainDuplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
