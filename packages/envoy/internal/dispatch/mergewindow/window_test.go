@@ -1311,14 +1311,15 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 // read turns out to say, so a lower pull request whose change conflicts with it is judged as though
 // it were not there, and the window asks nothing of their changes; the holder's own verdict still
 // names its own unread fact. In each row #2 outranks #1, their changes conflict, and one fact of
-// #2's was not read: its reviews, its state (also as facts read at an older head), or in check
-// mode its approval check. In the "free" rows a required check at #2's head, read there, failed,
-// still runs, has no run, or, with the merge bot's strict head checks, did not succeed. In the
-// control rows #2 may still become ready, so #1 stays Not judged on it: its checks passed, its
-// checks were read at an older head only, its queue place was not read (a queued pull request is
-// ready whatever its checks say), or its checks are the fact not read. Negative control: a window
-// that lets every holder with an unread fact make lower pull requests Not judged, as before this
-// rule, fails each "free" row.
+// #2's was not read: its reviews, its state (also as facts read at an older head), its code owners,
+// a rule of its base, or in check mode its approval check. In the "free" rows a required check at
+// #2's head, read there, failed, still runs, has no run, or, with the merge bot's strict head
+// checks, did not succeed. In the control rows #2 may still become ready, so #1 stays Not judged on
+// it: its checks passed, its checks were read at an older head only, its queue place was not read
+// (a queued pull request is ready whatever its checks say), or its checks are the fact not read. A
+// member of the merge bot's group in flight holds #1 at any rank, so #1 is held, not freed.
+// Negative control: a window that lets every holder with an unread fact make lower pull requests
+// Not judged, as before this rule, fails each "free" row.
 func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 	t.Parallel()
 	checkMode := func(s *mergewindow.Snapshot) {
@@ -1342,6 +1343,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 		holder   []func(*mergewindow.PullRequest)
 		own      string // #2's own title, which names its own unread fact
 		free     bool   // #1 is free; else Not judged on #2's fact (own)
+		heldBy   int    // #1 is held by this pull request
 	}{
 		{name: "its reviews unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), failed},
 			own: "Not judged: the reviews of #2", free: true},
@@ -1375,6 +1377,50 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			own: "Not judged: the reviews of #2"},
 		{name: "control: its checks unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadChecks), failed},
 			own: "Not judged: the checks of #2 at h2"},
+		{name: "its base turns on require_last_push_approval, ci-ok failed at its head",
+			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }, failed},
+			own:    "Not judged: the rule require_last_push_approval of #2's base", free: true},
+		{name: "control: its base turns on require_last_push_approval, ci-ok passed at its head",
+			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }},
+			own:    "Not judged: the rule require_last_push_approval of #2's base"},
+		{name: "with strict head checks, its code owners unread, ci-ok passed but not successful at its head", snapshot: strict,
+			lower:  []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadCodeOwners)},
+			own:    "Not judged: the code owners of #2", free: true},
+		{name: "control: a member of the merge bot's group in flight at its head, its reviews unread, ci-ok failed at its head",
+			snapshot: func(s *mergewindow.Snapshot) {
+				s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 2, Head: "h2"}}, Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}}}
+			},
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), failed},
+			own:    "Not judged: the reviews of #2", heldBy: 2},
+		{name: "with strict head checks in check mode, its approval check unread, ci-ok successful but its approval check not",
+			snapshot: func(s *mergewindow.Snapshot) { checkMode(s); strict(s) },
+			lower: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success"}
+				p.SuccessfulChecks = []string{"ci-ok", "dispatch-approval"}
+			}},
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadApprovalCheck), func(p *mergewindow.PullRequest) {
+				p.Approvals, p.SuccessfulChecks = nil, []string{"ci-ok"}
+			}},
+			own: "Not judged: the approval check of #2 at h2", free: true},
+		{name: "control: with strict head checks in check mode, its approval check unread, ci-ok and its approval check successful",
+			snapshot: func(s *mergewindow.Snapshot) { checkMode(s); strict(s) },
+			lower: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success"}
+				p.SuccessfulChecks = []string{"ci-ok", "dispatch-approval"}
+			}},
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadApprovalCheck), func(p *mergewindow.PullRequest) {
+				p.Approvals, p.SuccessfulChecks = nil, []string{"ci-ok", "dispatch-approval"}
+			}},
+			own: "Not judged: the approval check of #2 at h2"},
+		{name: "with strict head checks, its review rules unread, ci-ok passed but not successful at its head", snapshot: strict,
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviewRules)},
+			own:    "Not judged: the review rules of #2's base", free: true},
+		{name: "control: its review rules unread, ci-ok passed at its head",
+			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviewRules)},
+			own:    "Not judged: the review rules of #2's base"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1389,6 +1435,10 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 				if asks(s, headOf(1), headOf(2)) {
 					t.Fatalf("the window asks whether #1's change conflicts with #2's, which holds nothing")
 				}
+				return
+			}
+			if row.heldBy != 0 {
+				requireKind(t, verdicts, 1, mergewindow.Held, "", row.heldBy)
 				return
 			}
 			requireKind(t, verdicts, 1, mergewindow.NotJudged, row.own)
