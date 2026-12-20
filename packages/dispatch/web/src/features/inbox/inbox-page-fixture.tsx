@@ -5,7 +5,8 @@
  */
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -25,6 +26,22 @@ import {
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+
+/** Opens the selection bar's More selection actions, where the phone layout's bar keeps the
+ *  actions its line has no room for, and answers where they are drawn. */
+export async function openSelectionActions(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  return within(screen.getByRole("dialog", { name: "More selection actions" }));
+}
+
+/** Where the selection bar's action `name` is drawn: in the bar's own line where the bar draws it
+ *  there, else in its More selection actions, which this opens. */
+export async function selectionActions(user: UserEvent, name: string) {
+  const inLine =
+    screen.queryAllByRole("button", { name }).length > 0 ||
+    screen.queryAllByLabelText(name).length > 0;
+  return inLine ? screen : await openSelectionActions(user);
+}
 
 export function inboxIssue(
   id: string,

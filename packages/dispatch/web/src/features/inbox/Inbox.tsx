@@ -78,7 +78,6 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
-import { putTheBoxAt } from "../doc/readers-place";
 import { issuePriority } from "../issue/issue-priority";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
@@ -239,14 +238,20 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
-import { PHONE_ITEM_CLASS, type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
+import { PHONE_ITEM_CLASS } from "./swipe-between-items";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
-import { columnTemplate, type InboxMode, useInboxLayout } from "./useInboxLayout";
+import {
+  columnTemplate,
+  type InboxMode,
+  useInboxLayout,
+  usePhoneItem,
+  useSearchFocusAcrossLayouts,
+} from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
@@ -1443,26 +1448,7 @@ function InboxBody({
     );
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
-  // The box stands in the page's head beside the column and in the phone layout's bar below it:
-  // a reader typing in it as the window crosses the split width keeps a box, with the focus in it.
-  // Whether the box held the focus is read as the layout changes, while the box that is about to
-  // go is still the one the page holds.
-  const searchHeldFocus = useRef(false);
-  const layoutWas = useRef(phonePage);
-  if (layoutWas.current !== phonePage) {
-    layoutWas.current = phonePage;
-    searchHeldFocus.current =
-      searchRef.current !== null && document.activeElement === searchRef.current;
-  }
-  useLayoutEffect(() => {
-    if (!searchHeldFocus.current) return;
-    if (phonePage && !phoneSearching) {
-      setPhoneSearching(true);
-      return;
-    }
-    searchHeldFocus.current = false;
-    searchRef.current?.focus();
-  }, [phonePage, phoneSearching]);
+  useSearchFocusAcrossLayouts(phonePage, searchRef, phoneSearching, setPhoneSearching);
   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
   // split into words once per render rather than once per row. An address that arrived with a
   // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
@@ -3432,21 +3418,12 @@ function InboxBody({
   // with the rows it snoozed, is the reader's doing, and its hand-off lands the focus: from the
   // split width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
-  /** The phone layout's step to the row `delta` away from the open one, in the order the list
-   *  draws them, or undefined where there is none: what the strip's Previous and Next press and
-   *  what a swipe across the opened item does. The next row opens at its top, not where the
-   *  reader left this one, since the pane's scroller outlives the row. */
-  const phoneStep = (delta: 1 | -1): ((event: Event) => void) | undefined =>
-    paneSelection.neighbour(delta) === undefined
-      ? undefined
-      : (event) => {
-          putTheBoxAt(paneScroller(), 0);
-          move(delta, event);
-        };
-  const phoneSteps: SwipeSteps = { next: phoneStep(1), previous: phoneStep(-1) };
-  /** The box around the phone layout's opened item, which the swipe is read on. */
-  const [phoneItem, setPhoneItem] = useState<HTMLDivElement | null>(null);
-  useSwipeBetweenItems(phoneItem, phoneSteps);
+  // The phone layout's opened item, its strip's Previous and Next, and the swipe across it.
+  const phoneItem = usePhoneItem(
+    (delta) => paneSelection.neighbour(delta) !== undefined,
+    move,
+    paneScroller
+  );
 
   // The list waits for the asks and the sign-in reads, and says it could not load where a read
   // failed, rather than drawing a list without the rows that read answers for, under the head
@@ -4355,14 +4332,14 @@ function InboxBody({
                 <>
                   <div hidden={readingView}>{listColumn}</div>
                   {readingView ? (
-                    <div className={PHONE_ITEM_CLASS} ref={setPhoneItem}>
+                    <div className={PHONE_ITEM_CLASS} ref={phoneItem.ref}>
                       <PhoneReadingView
                         itemControlsHost={phoneItemControlsHost}
                         more={phoneMore}
                         onBack={paneSelection.close}
                         row={subject}
                         selectionShown={bulkBarShown}
-                        steps={phoneSteps}
+                        steps={phoneItem.steps}
                         viewRef={holdPane}
                       >
                         {readingPane}

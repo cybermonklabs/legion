@@ -57,10 +57,12 @@ import {
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
+  openSelectionActions,
   PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  selectionActions,
   shortRow,
   soon,
 } from "./inbox-page-fixture";
@@ -485,19 +487,6 @@ const SNOOZED_ROWS = [
   inboxIssue("ask-c", "CORE-3", "Which name?"),
 ];
 
-async function openSelectionActions(user: UserEvent) {
-  await user.click(screen.getByRole("button", { name: "More selection actions" }));
-  return within(screen.getByRole("dialog", { name: "More selection actions" }));
-}
-
-/** Where the selection bar's Snooze and Dismiss are: in its own line beside the column, and in
- *  its More selection actions over the phone layout's reading view, which this opens. */
-async function barActions(user: UserEvent) {
-  return screen.queryByRole("button", { name: "More selection actions" }) === null
-    ? screen
-    : await openSelectionActions(user);
-}
-
 /** Opens the strip's More of the phone layout's reading view `view`, which holds the view head's
  *  controls - Snooze, Priority, Assign to me - and hands back where they are drawn. */
 async function viewMore(user: UserEvent, view: HTMLElement) {
@@ -527,7 +516,7 @@ async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await user.click(mark);
   await user.keyboard("x");
   await screen.findByText("1 selected");
-  const actions = await barActions(user);
+  const actions = await selectionActions(user, "Snooze selected asks");
   await pickIn(user, () => actions.getByLabelText("Snooze selected asks"), "Tomorrow");
   await screen.findByText("Snoozing 1…");
   expect(viewRow()).toBe("ask-b");
@@ -867,7 +856,9 @@ test.each(["a wheel", "a key"] as const)(
       const cancel = spyOn(queryClient, "cancelQueries").mockReturnValue(apply.promise);
       try {
         await user.click(
-          (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+          (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+            name: "Dismiss selected threads",
+          })
         );
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
         await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -1036,7 +1027,9 @@ test.each(["no act", "a wheel", "a key"] as const)(
       // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
       moving = window.setInterval(travel, 100);
       await user.click(
-        (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+        (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+          name: "Dismiss selected threads",
+        })
       );
       travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
@@ -1139,7 +1132,9 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     travel();
     moving = window.setInterval(travel, 100);
     await user.click(
-      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+      (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
     );
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
 
@@ -2693,7 +2688,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     restores.push(() => cancel.mockRestore());
     const scrolledBefore = moves.scrolled.length;
     await user.click(
-      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+      (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
     );
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -2808,7 +2805,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     const moving = setInterval(travel, 100);
     restores.push(() => clearInterval(moving));
     await user.click(
-      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+      (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
     );
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     act(() => {

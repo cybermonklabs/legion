@@ -11,7 +11,14 @@
 
 import { expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
-import { boxOf, HEIGHT, openInbox, seedQuestions, seedTwelve } from "./inbox-layout-widths";
+import {
+  boxOf,
+  HEIGHT,
+  openInbox,
+  recordNumbers,
+  seedQuestions,
+  seedTwelve,
+} from "./inbox-layout-widths";
 import {
   dragDividerTo,
   inboxPane,
@@ -25,7 +32,7 @@ import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
-import { expect, type Locator, type Page, type TestInfo } from "./test";
+import { expect, type Locator, type Page } from "./test";
 
 /** The twelve items c-two-layouts and c-no-empty-band read. */
 const test = stubbed(seedTwelve);
@@ -145,13 +152,6 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
       };
     })
   );
-}
-
-/** Writes a row's measured numbers into its results and its log, also when a limit fails. */
-async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>): Promise<void> {
-  const body = JSON.stringify(numbers);
-  console.log(`layout numbers: ${testInfo.title}: ${body}`);
-  await testInfo.attach("layout-numbers", { body, contentType: "application/json" });
 }
 
 // R7: one split width W of at most 1100 px: side by side at every width from W up, the phone

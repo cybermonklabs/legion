@@ -33,7 +33,7 @@ import {
   seedAnsweredBlock,
 } from "./ask-header-rows";
 import { documentEditor, marginCard } from "./editor";
-import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, dragDividerTo, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { sessionIds } from "./session-ids";
@@ -211,16 +211,8 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     // The reader drags the line between the list and the pane as far right as it goes, where
     // the pane keeps its 480 px (`PANE_MIN_WIDTH` in `useInboxLayout.ts`).
+    await dragDividerTo(page, SPLIT_WIDTH - 1);
     const divider = page.getByTestId("inbox-pane-divider");
-    await expect(divider).toBeVisible();
-    // The wait above drew the divider, and a drawn element has a box.
-    const line = await divider.boundingBox();
-    if (line === null) throw new Error("the Inbox draws no pane divider");
-    const y = line.y + line.height / 2;
-    await page.mouse.move(line.x + line.width / 2, y);
-    await page.mouse.down();
-    await page.mouse.move(SPLIT_WIDTH - 1, y, { steps: 5 });
-    await page.mouse.up();
     await expect(divider).toHaveAttribute(
       "aria-valuenow",
       (await divider.getAttribute("aria-valuemax")) ?? "no largest value"

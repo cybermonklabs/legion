@@ -45,14 +45,16 @@ export const READING_PANE_QUERY = "(min-width: 80rem)";
 export const INBOX_SPLIT_WIDTH = 1024;
 /** Below the Inbox page's split width (`INBOX_SPLIT_WIDTH`): the page's phone layout. One query
  *  decides both layouts, and range syntax makes the two the exact complement of each other at a
- *  fractional window width, so they never both hold and no width falls between them. */
-export const INBOX_PHONE_VIEWPORT_QUERY = `(width < ${INBOX_SPLIT_WIDTH}px)`;
+ *  fractional window width, so they never both hold and no width falls between them. Each query
+ *  is a string literal, which the composer census reads as a width query; `useDialog.test.tsx`
+ *  holds both to `INBOX_SPLIT_WIDTH`. */
+export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
 /** The Inbox page's middle widths: from its split width to where the shell docks its sidebar
  *  (`COMPACT_VIEWPORT_QUERY`, in `rem` for that query's reason), where the shell draws its compact
  *  top bar and the window is too short for a tall head. There the page's inset above its head is
  *  8 px and the head stands 8 px over the columns, so that the list's first row starts near the
  *  window's top (spec R2, c-fixes row 27). It begins where `INBOX_PHONE_VIEWPORT_QUERY` ends. */
-export const INBOX_TIGHT_HEAD_QUERY = `(width >= ${INBOX_SPLIT_WIDTH}px) and (width < 80rem)`;
+export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 /** Whether `element` is a field the reader types text into: one that takes typed text
  *  (`takesText`) - a `<textarea>`, an `<input>` of a text-entry type, an editable element - or one

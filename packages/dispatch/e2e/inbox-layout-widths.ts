@@ -5,10 +5,22 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, type TestInfo } from "./test";
 
 /** The window height the layouts are read at, a laptop's. */
 export const HEIGHT = 900;
+
+/** Writes a row's measured numbers into its results and its log, also when a limit fails, so a
+ *  failure says by how much: logged as `<kind> numbers` and attached as `<kind>-numbers`. */
+export async function recordNumbers(
+  testInfo: TestInfo,
+  numbers: Record<string, number>,
+  kind = "layout"
+): Promise<void> {
+  const body = JSON.stringify(numbers);
+  console.log(`${kind} numbers: ${testInfo.title}: ${body}`);
+  await testInfo.attach(`${kind}-numbers`, { body, contentType: "application/json" });
+}
 
 /** Nine questions as a person reads them in an Inbox: whole sentences, each on its own issue,
  *  40 to 54 characters, about 280 to 370 px on a row's first line. A band in the list column

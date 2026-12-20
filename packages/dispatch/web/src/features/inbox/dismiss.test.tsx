@@ -41,7 +41,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
-import { inPhoneLayoutByDefault } from "./inbox-page-fixture";
+import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -74,20 +74,9 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** Presses the selection bar's `name`: in its own line where the bar draws it there, else in its
- *  More selection actions, which the phone layout's bar keeps it in. */
+/** Presses the selection bar's `name`, wherever the bar draws it (`selectionActions`). */
 async function pressBar(user: UserEvent, name: string): Promise<void> {
-  const direct = screen.queryByRole("button", { name });
-  if (direct !== null) {
-    await user.click(direct);
-    return;
-  }
-  await user.click(screen.getByRole("button", { name: "More selection actions" }));
-  await user.click(
-    within(screen.getByRole("dialog", { name: "More selection actions" })).getByRole("button", {
-      name,
-    })
-  );
+  await user.click((await selectionActions(user, name)).getByRole("button", { name }));
 }
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread

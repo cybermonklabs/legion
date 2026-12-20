@@ -11,12 +11,16 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+
+import { putTheBoxAt } from "../doc/readers-place";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
 } from "../shell/useDialog";
 import { useUserPreference } from "../shell/userPreference";
+import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
  *  split width the list gives way, so the pane keeps its own minimum. */
@@ -88,4 +92,57 @@ export function useInboxLayout(pane: boolean): InboxLayout {
     setListWidth,
     tightHead: pane && middle,
   };
+}
+
+/**
+ * Keeps the reader in the page's search box as the window crosses the split width: the box stands
+ * in the head beside the column and in the phone layout's bar below it, so a reader typing in it
+ * keeps a box, with the focus in it. Whether the box held the focus is read as the layout
+ * changes, while the box that is about to go is still the one the page holds; the phone bar draws
+ * its box once it is open (`phoneSearching`).
+ */
+export function useSearchFocusAcrossLayouts(
+  phonePage: boolean,
+  search: RefObject<HTMLInputElement | null>,
+  phoneSearching: boolean,
+  setPhoneSearching: (open: boolean) => void
+): void {
+  const heldFocus = useRef(false);
+  const layoutWas = useRef(phonePage);
+  if (layoutWas.current !== phonePage) {
+    layoutWas.current = phonePage;
+    heldFocus.current = search.current !== null && document.activeElement === search.current;
+  }
+  useLayoutEffect(() => {
+    if (!heldFocus.current) return;
+    if (phonePage && !phoneSearching) {
+      setPhoneSearching(true);
+      return;
+    }
+    heldFocus.current = false;
+    search.current?.focus();
+  }, [phonePage, phoneSearching, search, setPhoneSearching]);
+}
+
+/** The phone layout's opened item: the box around it (`ref`), which a swipe across it is read
+ *  on (`useSwipeBetweenItems`), and its steps to the row `delta` away in the order the list draws
+ *  them (`steps`), undefined where `has` finds none - what the strip's Previous and Next press and
+ *  what a swipe does. The next row opens at its top, not where the reader left this one, since
+ *  the pane's scroller (`scroller`) outlives the row. */
+export function usePhoneItem(
+  has: (delta: 1 | -1) => boolean,
+  step: (delta: 1 | -1, event: Event) => void,
+  scroller: () => HTMLElement | null
+): { readonly ref: (box: HTMLDivElement | null) => void; readonly steps: SwipeSteps } {
+  const [item, setItem] = useState<HTMLDivElement | null>(null);
+  const stepTo = (delta: 1 | -1): ((event: Event) => void) | undefined =>
+    has(delta)
+      ? (event) => {
+          putTheBoxAt(scroller(), 0);
+          step(delta, event);
+        }
+      : undefined;
+  const steps: SwipeSteps = { next: stepTo(1), previous: stepTo(-1) };
+  useSwipeBetweenItems(item, steps);
+  return { ref: setItem, steps };
 }
