@@ -297,7 +297,8 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(),
+		MovedHead: g.flag()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {

@@ -70,6 +70,7 @@ go_test(
         "point_way_back_test.go",
         "project_state_test.go",
         "report_test.go",
+        "review_reentry_carry_test.go",
         "rig_test.go",
         "round_effect_test.go",
         "rows_test.go",

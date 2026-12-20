@@ -1094,18 +1094,21 @@ func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {
 	w.String(f.ReviewBody)
 	leancodec.List(w, f.Lacking, PutInput)
 	w.Bool(f.Unread)
+	w.Bool(f.MovedHead)
 }
 
 func GetFailedInput(r *leancodec.Reader) workflow.FailedInput {
 	return workflow.FailedInput{Task: r.String(), Place: r.Int64(), Input: r.String(), Head: r.String(),
-		ReviewHead: r.String(), ReviewBody: r.String(), Lacking: leancodec.ReadList(r, GetInput), Unread: r.Bool()}
+		ReviewHead: r.String(), ReviewBody: r.String(), Lacking: leancodec.ReadList(r, GetInput), Unread: r.Bool(),
+		MovedHead: r.Bool()}
 }
 
 func MarkFailedInput(at int64, f workflow.FailedInput) workflow.FailedInput {
 	return workflow.FailedInput{Task: leancodec.MarkString(at+1, f.Task), Place: leancodec.MarkInt64(at+2, f.Place),
 		Input: leancodec.MarkString(at+3, f.Input), Head: leancodec.MarkString(at+4, f.Head),
 		ReviewHead: leancodec.MarkString(at+5, f.ReviewHead), ReviewBody: leancodec.MarkString(at+6, f.ReviewBody),
-		Lacking: leancodec.MarkList(at+7, f.Lacking, MarkInput), Unread: leancodec.MarkBool(at+8, f.Unread)}
+		Lacking: leancodec.MarkList(at+7, f.Lacking, MarkInput), Unread: leancodec.MarkBool(at+8, f.Unread),
+		MovedHead: leancodec.MarkBool(at+9, f.MovedHead)}
 }
 
 func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
