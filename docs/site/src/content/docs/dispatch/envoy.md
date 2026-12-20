@@ -1081,8 +1081,11 @@ A request admitted on the shared token, with no credential or on an unverified b
 logs a warning, at most once a minute for each credential and caller address, naming the route,
 the caller's address and its `user_agent`, and how many admissions from that address it held back
 since its last line, so every caller that still uses one of them can be found and moved to a
-credential the listener verifies. An address quiet for two minutes after its last line gets one
-more line, marked `idle`, that reports what it held, and is forgotten.
+credential the listener verifies. What an address held after its last line is reported in one more
+line, marked `idle`, and the address is then forgotten. That line is written only when a new
+warning line from any caller arrives at least two minutes after the address's last line and at
+least a minute after the listener last looked for quiet addresses: two to three minutes after it
+while other callers' lines keep arriving, and not before the next new line while none does.
 A listener that requires a broker token counts each request it refuses for want of one from a peer
 outside `ENVOY_TRUSTED_PROXY_RANGES` in `envoy_listener_direct_refusals_total`, by `path`, and
 names its caller in the same way, once a minute, as `listener: request refused without a broker

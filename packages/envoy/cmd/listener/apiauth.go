@@ -341,16 +341,21 @@ func verifiedPrincipal(r *http.Request) string {
 // envoy_listener_direct_refusals_total counts there: one that calls once an hour is named beside
 // one that calls every second, and the log grows with the callers rather than with their requests.
 // Each line says how many requests of its kind from its address it held back since that address's
-// last line. An address quiet for two minutes after its last line has the requests it held
-// reported in a line marked idle, which is no request itself, and is forgotten. The other
-// credentials stay out of the log: they are the ones a caller is meant to hold.
+// last line. The requests an address held after its last line are reported in a line marked idle,
+// which is no request itself, and the address is then forgotten. That line is written only when a
+// new line from any caller arrives at least two minutes after the address's last line and at least
+// a minute after the last walk for quiet addresses (swept, forgetPassed): two to three minutes
+// after the address's last line while other callers' lines keep arriving, and not before the next
+// new line while none does. The other credentials stay out of the log: they are the ones a caller
+// is meant to hold.
 type admissionWarnings struct {
 	now func() time.Time
 	mu  sync.Mutex
-	// windows is each kind and address's last line and the requests held since it. Once a minute
-	// (swept) a window that holds none is dropped once its minute has passed, and one that holds
-	// some is reported and dropped once a second minute has passed (forgetPassed), so the map keeps
-	// only the addresses that logged in the last three minutes, however many called before them.
+	// windows is each kind and address's last line and the requests held since it. A new line walks
+	// it, at most once a minute (swept): a window that holds none is dropped once its minute has
+	// passed, and one that holds some is reported and dropped once a second minute has passed
+	// (forgetPassed). So while lines arrive the map keeps only the addresses that logged in the last
+	// three minutes, however many called before them; while none arrives, it keeps what it held.
 	windows map[admissionKey]admissionWindow
 	// swept is when forgetPassed last walked windows: at most once a minute, so its walk costs one
 	// pass a minute rather than one for each line.
