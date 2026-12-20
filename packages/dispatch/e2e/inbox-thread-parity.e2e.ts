@@ -1356,9 +1356,13 @@ async function reportedInView(
 ): Promise<boolean> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
+    // The page's reports only grow, so a report once read stays, and a miss is read again at
+    // the next frame until the deadline.
     if (await reportedInViewNow(host, since)) return true;
     await browserFrames(page);
   }
+  // The row's observer answers with its first record, which the browser takes at its next
+  // rendering step after the scroll, and a miss throws "cannot decide" rather than give a verdict.
   const inView = await turn.evaluate((element) => {
     element.scrollIntoView({ block: "nearest" });
     const { inViewNow } = Reflect.get(window, "__dwellPaints") as {
