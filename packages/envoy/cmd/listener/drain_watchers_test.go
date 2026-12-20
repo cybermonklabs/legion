@@ -451,7 +451,7 @@ func TestTheShutdownTestListsAConsumerOnceThoughAnotherClosesWhileListed(t *test
 		t.Fatalf("connect the lister: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("admin JetStream: %v", err)
 	}

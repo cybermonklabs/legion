@@ -102,7 +102,7 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	client.GateOnMarker(nil)

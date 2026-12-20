@@ -61,7 +61,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, n, config)
+	cluster := noFileStoreLimit.startCluster(t, "", n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -107,7 +107,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, n, "")
+	cluster := l.startCluster(t, "", n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -122,9 +122,10 @@ func (l FileStoreLimit) require(t testing.TB) {
 }
 
 // startCluster starts the n members StartClusterConfig describes, each taking l as its file store
-// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
-// its own (testport.ListenLoopback), and returns without waiting for JetStream.
-func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluster {
+// limit, or none for noFileStoreLimit, each member's directory made in parent as startIn makes it,
+// and each member's relay listening on a loopback address of its own (testport.ListenLoopback),
+// and returns without waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -158,7 +159,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluste
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -419,6 +420,29 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 		}
 	}
 	return routed, nil
+}
+
+// AwaitInterest waits until every running member of the cluster holds interest in subject in its
+// global account, each member until the end of a wait on a server's own fact (testDeadline): a
+// subscription of one of its own clients, or one another member's route carried to it. A member
+// hears a subscription made through another member only over the one route connection its
+// account's pool index names (nats-server v2.15.1 updateRouteSubscriptionMap,
+// server/route.go:2640-2684), which carries it when the subscription is made, or later, when that
+// connection comes up (sendSubsToRoute, route.go:2430); AwaitReady reads the system account's
+// routes and says nothing of the global account's. Until a member has heard it, a message it
+// publishes on subject reaches no one.
+func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s", c.Name(i), subject), func() (string, bool) {
+			srv := server.natsServer()
+			held := srv != nil && srv.GlobalAccount().SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", held), held
+		})
+	}
 }
 
 // awaitMeta is AwaitReady's wait for the meta group and the settled routes, until testDeadline
