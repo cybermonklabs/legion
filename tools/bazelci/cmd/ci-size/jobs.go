@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -125,6 +126,7 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 	}
 	wenv := ciruns.Map(doc["env"])
 	jobs := ciruns.Map(doc["jobs"])
+	var unresolved []string
 	runs := map[string]bool{}
 	var can func(id string, stack map[string]bool) bool
 	can = func(id string, stack map[string]bool) bool {
@@ -143,7 +145,13 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 			raw = condition(v)
 		}
 		if n, _, err := sc.trace(raw); err == nil {
-			ok = eval(n, event, combo).truth != 0
+			r := eval(n, event, combo)
+			ok = r.truth != 0
+			// A matrix reference here is a calling leg's value that no file fixes: whether the job
+			// runs can differ from leg to leg, which the declared count cannot say.
+			if r.truth < 0 && readsMatrix(n) {
+				unresolved = append(unresolved, id)
+			}
 		}
 		for _, o := range outer {
 			ok = ok && eval(o, event, combo).truth != 0
@@ -159,48 +167,75 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 		return ok
 	}
 	total := 0
-	var unresolved []string
 	for _, id := range sortedMap(jobs) {
 		job := ciruns.Map(jobs[id])
 		if job == nil || !can(id, map[string]bool{}) {
 			continue
 		}
-		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}, matrix: matrixScope(job)}
+		called := ""
 		if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
-			passed := map[string]string{}
-			for k, v := range ciruns.Map(job["with"]) {
-				if n, _, err := sc.trace(bare(v)); err == nil {
-					passed[strings.ToLower(k)] = exprString(n)
-				}
-			}
-			cond := outer
-			if v, has := job["if"]; has {
-				if n, _, err := sc.trace(condition(v)); err == nil {
-					cond = append(append([]actionlint.ExprNode(nil), outer...), n)
-				}
-			}
-			n, u := c.workflow(strings.SplitN(u[2:], "@", 2)[0], passed, event, combo, cond)
+			called = strings.SplitN(u[2:], "@", 2)[0]
+		} else if file == ciYAML && id == c.exempt {
+			continue
+		}
+		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
+		values, n, computed := c.legs(id, job, sc, event, combo)
+		switch {
+		case called == "":
+			total += n
+		case values == nil:
+			// No file fixes the legs' values, so matrix.<key> stays a reference: a called job whose
+			// condition reads it is unresolved.
+			k, u := c.call(called, job, sc, event, combo, outer)
 			unresolved = append(unresolved, u...)
-			// Each leg of the caller's matrix runs the called workflow's jobs.
-			legs, computed := c.legs(id, job, sc, event, combo)
-			if computed {
-				unresolved = append(unresolved, id)
-				continue
+			total += n * k
+		default:
+			// Each leg runs the called workflow with its own values as the inputs it passes.
+			for _, leg := range values {
+				lsc := sc
+				// A value that JSON cannot hold (.inf, .nan) leaves matrix.<key> a reference.
+				if b, err := json.Marshal(leg); err == nil {
+					lsc.matrix = map[string]string{"*": "fromJSON('" + strings.ReplaceAll(string(b), "'", "''") + "')"}
+				}
+				k, u := c.call(called, job, lsc, event, combo, outer)
+				unresolved = append(unresolved, u...)
+				total += k
 			}
-			total += legs * n
-			continue
 		}
-		if file == ciYAML && id == c.exempt {
-			continue
-		}
-		n, computed := c.legs(id, job, sc, event, combo)
 		if computed {
 			unresolved = append(unresolved, id)
-			continue
 		}
-		total += n
 	}
 	return total, unresolved
+}
+
+// call counts the jobs of the workflow that job calls, with the inputs and the condition that job
+// gives it in scope sc.
+func (c *jobCounter) call(file string, job map[string]any, sc scope, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
+	passed := map[string]string{}
+	for k, v := range ciruns.Map(job["with"]) {
+		if n, _, err := sc.trace(bare(v)); err == nil {
+			passed[strings.ToLower(k)] = exprString(n)
+		}
+	}
+	cond := outer
+	if v, has := job["if"]; has {
+		if n, _, err := sc.trace(condition(v)); err == nil {
+			cond = append(append([]actionlint.ExprNode(nil), outer...), n)
+		}
+	}
+	return c.workflow(file, passed, event, combo, cond)
+}
+
+// readsMatrix says whether an expression reads the matrix context.
+func readsMatrix(n actionlint.ExprNode) bool {
+	found := false
+	actionlint.VisitExprNode(n, func(node, _ actionlint.ExprNode, _ bool) {
+		if v, ok := node.(*actionlint.VariableNode); ok && v.Name == "matrix" {
+			found = true
+		}
+	})
+	return found
 }
 
 func needsOf(job map[string]any) []string {
@@ -217,12 +252,12 @@ func needsOf(job map[string]any) []string {
 	return nil
 }
 
-// legs counts a job's matrix legs on an event: computed says the matrix has no count the files
-// fix or declare.
-func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string, combo map[string]any) (int, bool) {
+// legs gives a job's matrix legs on an event: each leg's values where the files fix them, or else
+// no values and the count that CI_LARGEST_LEGS declares; computed says it declares none.
+func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string, combo map[string]any) ([]map[string]any, int, bool) {
 	m := ciruns.Map(job["strategy"])["matrix"]
 	if m == nil {
-		return 1, false
+		return []map[string]any{{}}, 1, false
 	}
 	evalValue := func(v any) (any, bool) {
 		s, isStr := v.(string)
@@ -238,26 +273,28 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 	}
 	whole, ok := evalValue(m)
 	if !ok {
-		return c.declaredLegs(id, event)
+		n, computed := c.declaredLegs(id, event)
+		return nil, n, computed
 	}
 	axes := ciruns.Map(whole)
-	combos := []map[string]string{{}}
+	combos := []map[string]any{{}}
 	for _, key := range sortedMap(axes) {
 		if key == "include" || key == "exclude" {
 			continue
 		}
 		v, ok := evalValue(axes[key])
 		if !ok {
-			return c.declaredLegs(id, event)
+			n, computed := c.declaredLegs(id, event)
+			return nil, n, computed
 		}
 		list, isList := v.([]any)
 		if !isList {
 			list = []any{v}
 		}
-		var next []map[string]string
+		var next []map[string]any
 		for _, base := range combos {
 			for _, x := range list {
-				n := map[string]string{key: fmt.Sprint(x)}
+				n := map[string]any{key: x}
 				for k, y := range base {
 					n[k] = y
 				}
@@ -266,15 +303,15 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 		}
 		combos = next
 	}
-	matches := func(entry map[string]any, combo map[string]string) bool {
+	matches := func(entry, combo map[string]any) bool {
 		for k, v := range entry {
-			if have, ok := combo[k]; ok && have != fmt.Sprint(v) {
+			if have, ok := combo[k]; ok && fmt.Sprint(have) != fmt.Sprint(v) {
 				return false
 			}
 		}
 		return true
 	}
-	var kept []map[string]string
+	var kept []map[string]any
 	for _, combo := range combos {
 		out := false
 		for _, e := range ciruns.List(axes["exclude"]) {
@@ -286,25 +323,32 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 			kept = append(kept, combo)
 		}
 	}
-	n := len(kept)
 	if len(axes) == 0 || len(kept) == 1 && len(kept[0]) == 0 {
-		n = 0
+		kept = nil
+	}
+	// An include entry adds its values to each leg whose axis values it leaves as they are, and
+	// is a leg of its own where it adds to none; a later entry matches the axis values alone.
+	legs := make([]map[string]any, len(kept))
+	for i, combo := range kept {
+		legs[i] = maps.Clone(combo)
 	}
 	for _, e := range ciruns.List(axes["include"]) {
+		entry := ciruns.Map(e)
 		extends := false
-		for _, combo := range kept {
-			if len(combo) > 0 && matches(ciruns.Map(e), combo) {
+		for i, combo := range kept {
+			if matches(entry, combo) {
 				extends = true
+				maps.Copy(legs[i], entry)
 			}
 		}
 		if !extends {
-			n++
+			legs = append(legs, entry)
 		}
 	}
-	if n == 0 {
-		n = 1
+	if len(legs) == 0 {
+		legs = []map[string]any{{}}
 	}
-	return n, false
+	return legs, len(legs), false
 }
 
 // declaredLegs is a computed matrix's declared largest count on an event.

@@ -73,7 +73,7 @@ func condition(v any) string {
 type scope struct {
 	inputs map[string]string // nil for ci.yaml, whose inputs are the event's
 	envs   []map[string]any
-	matrix map[string]string // key to expression, for a computed matrix; "*" for a whole one
+	matrix map[string]string // key to expression; "*" to the whole context's, which a key not listed reads
 }
 
 func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
