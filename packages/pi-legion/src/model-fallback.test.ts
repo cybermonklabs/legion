@@ -568,7 +568,7 @@ const heldReply = (route: string, cause: string) => ({
   ...routeOf(route),
   stopReason: "error",
   errorMessage: `The route is cooling; no request goes to ${route} until 2026-12-19T17:00:00.000Z (${cause}).`,
-  heldByModelCallGuard: true,
+  heldByModelCallGuard: true as const,
 });
 
 describe("a reply a model-call guard of the host held", () => {

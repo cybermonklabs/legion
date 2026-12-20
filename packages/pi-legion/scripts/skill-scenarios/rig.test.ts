@@ -4663,11 +4663,13 @@ export default function routeProbe(pi) {
         }
       })();
       // A listing that read nothing passes no reading: the control and the file each list exactly
-      // the rows of their registry, each once, and at least 70 models (the file 73 and the control
-      // 80 at the pin).
+      // the rows of their registry, each once, and at least 50 models. How many the pin lists
+      // depends on whether its omp reaches the network, since `omp models` fetches models online
+      // when its cache is empty (models-cli.ts, "online-if-uncached"): the file 63 and the control
+      // 70 with no network, as CI's Bazel sandbox runs it, and 73 and 80 with it.
       for (const reading of [control, gpt]) {
         expect({
-          enough: reading.read.listed.length >= 70,
+          enough: reading.read.listed.length >= 50,
           listed: [...reading.read.listed].sort(),
         }).toEqual({ enough: true, listed: reading.selectors });
       }
