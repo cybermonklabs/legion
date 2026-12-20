@@ -6,6 +6,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -179,6 +180,42 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	var id int64
 	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)
 	return id, err
+}
+
+// RecordBootRelease writes release, the build a daemon with the workflow names itself by, on boot
+// id's daemon_boot row in tx, "" writing none (a release not known). The boot's repair of the open
+// production checks writes it in its own transaction, so a row carries a release only where that
+// boot's repair pass committed, and the next boot reads it (PreviousBootRelease): a boot that
+// stopped before its repair leaves the repair to the next boot of the same release. An id no row
+// carries is refused.
+func RecordBootRelease(ctx context.Context, tx pgx.Tx, id int64, release string) error {
+	tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
+	if err != nil {
+		return fmt.Errorf("record the release of boot %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("record the release of boot %d: no such boot", id)
+	}
+	return nil
+}
+
+// PreviousBootRelease is the release of project's newest boot before boot (daemon_boot's id order)
+// as tx reads it, with known false where no such boot is recorded or its release is not: a boot of
+// a release before the column, or one whose repair of the open production checks did not commit
+// (RecordBootRelease).
+func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
+	var stored *string
+	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the release of the boot of %s before boot %d: %w", project, boot, err)
+	}
+	if stored == nil {
+		return "", false, nil
+	}
+	return *stored, true, nil
 }
 
 // StopBoot stamps the end of one boot. An id no row carries is refused rather

@@ -105,6 +105,7 @@ It depends on nothing but `NAME`.
 each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
 Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
 The daemon never runs the operator's own key command.
+A caller that sets `github_apps_client_preamble` has each `token_command` run that shell text before its `agent-secrets`: a run whose daemon trades at a fake broker ([`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh)) gives the command its own broker and identity back with it.
 A call that writes the review role must take the proxy route, which has no key file, follow a `require_app_inputs` that read one id for both roles, or give its key directory with `--key-dir`.
 A call naming both routes is refused before it writes anything.
 `--key-dir DIR` resolves the key here:
