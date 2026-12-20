@@ -1409,7 +1409,7 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
-	"Workflow.Progress.Stalls.settleFixpoint_stalls",
+	"Workflow.Progress.Stalls.settleFixpoint_onePass",
 	"Workflow.Progress.Stalls.readmit_stalls",
 	"Workflow.Progress.Stalls.readmit_start_stalls",
 	"Workflow.Progress.Stalls.readmit_agent_stalls",
@@ -1463,8 +1463,8 @@ func TestLean_Progress_Stalls_reviewRound_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.reviewRound_stalls")
 }
 
-func TestLean_Progress_Stalls_settleFixpoint_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_stalls")
+func TestLean_Progress_Stalls_settleFixpoint_onePass(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_onePass")
 }
 
 func TestLean_Progress_Stalls_readmit_stalls(t *testing.T) {
