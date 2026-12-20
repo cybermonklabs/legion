@@ -151,13 +151,24 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
+# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
+# vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
+        ":biome_sleep_plugin",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
+# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
+filegroup(
+    name = "biome_sleep_plugin",
+    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -1117,6 +1128,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
         "//packages/envoy/internal/dockercanary:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",

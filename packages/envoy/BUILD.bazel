@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -405,6 +406,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
         "//packages/envoy/internal/dockercanary:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
@@ -945,6 +947,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:context_files",
         "//packages/envoy/internal/dispatch/workflowstore:context_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:context_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:context_files",
         "//packages/envoy/internal/dockercanary:context_files",
         "//packages/envoy/internal/dpopproof:context_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:context_files",
@@ -1644,13 +1647,23 @@ go_code_rules_vet(
     tags = ["exclusive"],
 )
 
-# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
+# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
+# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
+# leaves the check cached.
+# keep
+tree_files(
+    name = "gofmt_files",
+    srcs = [":tree"],
+    name_suffixes = [".go"],
+)
+
+# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:gofmt_files).
 # keep
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
-        ":tree",
+        ":gofmt_files",
         "//:bazel_pins",
     ],
 )
@@ -2015,6 +2028,7 @@ go_srcs(
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_alone",
         "//packages/envoy/cmd/listener:listener_test_default",
+        "//packages/envoy/cmd/listener:listener_test_fast_health_held_windows",
         "//packages/envoy/cmd/listener:listener_test_held_bounds",
         "//packages/envoy/cmd/listener:listener_test_held_request_wait",
         "//packages/envoy/cmd/listener:listener_test_held_windows",
@@ -2288,6 +2302,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
         "//packages/envoy/internal/envconf",
@@ -2800,6 +2815,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:go_files",
         "//packages/envoy/internal/dispatch/workflowstore:go_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:go_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:go_files",
         "//packages/envoy/internal/dockercanary:go_files",
         "//packages/envoy/internal/dpopproof:go_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:go_files",
