@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -139,6 +141,17 @@ func declareTargetsReadByJudge(route string) bool {
 // errStepTargetUnreadable is a judge's answer that a target of its step is missing or unreadable
 // to the caller, which judgeStep answers at-call TARGET_NOT_READABLE.
 var errStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
+
+// missingRowAtCall is a judge's answer to its read of a row keyed from a row it already read, made
+// as the call's write makes it: the read's pgx.ErrNoRows, which the write answers 404 NOT_FOUND,
+// is atCall, the read named at-call, since the call reads the row again on its own transaction;
+// any other error stands.
+func missingRowAtCall(err error, atCall *ruleAtCall) (*ruleAtCall, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return atCall, nil
+	}
+	return nil, err
+}
 
 // stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
 // targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
@@ -315,8 +328,11 @@ var stepTargetPaths = map[string]projectPath{
 // one of a project the caller does not read now (viewerReads) is unreadable: for a document, the
 // hidden-document rule (withinSeenDocument), before any read that could answer 410 or 400. Then
 // whether the object exists is read through its handler's own read (stepTargetHeld), and one no
-// row holds is unreadable as well. An object of no project is readable here, and the rules its
-// handler holds it to are its judge's. A failed read is its error, and it answers nothing else.
+// row holds is unreadable as well. A route whose write is appended to a second project
+// (secondProjectResolverFor: a retraction's, to its check's issue) is unreadable where the caller
+// does not read that project either, as its handler answers it (requireReadResultV2). An object of
+// no project is readable here, and the rules its handler holds it to are its judge's. A failed read
+// is its error, and it answers nothing else.
 func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (readable bool, err error) {
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
@@ -336,6 +352,15 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 		held, err := s.stepTargetHeld(ctx, q, of, step.path.PathValue(strings.TrimSuffix(name, "}")))
 		if err != nil || !held {
 			return false, err
+		}
+	}
+	if second := s.secondProjectResolverFor(*step.route); second != nil {
+		project, _, err := second(ctx, q, step.path)
+		if err != nil {
+			return false, err
+		}
+		if project != "" && !viewerReads(caller.viewer, project) {
+			return false, nil
 		}
 	}
 	if read, declared := stepBodyTargets[step.route.Method+" "+step.route.Pattern]; declared && step.decoded != nil {

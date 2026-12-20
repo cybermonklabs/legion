@@ -13,6 +13,7 @@ func both(name string, status int) Code { return Code{name: name, status: status
 var (
 	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)
 	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError        = both("INTERNAL", http.StatusInternalServerError)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	OAuthScopeRequired   = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
 	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)

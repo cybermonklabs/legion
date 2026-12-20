@@ -44,6 +44,7 @@ go_test(
         "policy_test.go",
         "prove_golangci_test.go",
         "prove_test.go",
+        "served_links_test.go",
         "write_test.go",
     ],
     # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
@@ -56,7 +57,9 @@ go_test(
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
         # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
-        # each Go file's name, build constraint and imports.
+        # each Go file's name, build constraint and imports; the served-links test reads
+        # docker/Dockerfile, internal/dispatch/api/served_test.go and the imports of each package
+        # cmd/dispatch links.
         "//:dispatch_architecture",  # keep
         "//packages/envoy:tree",  # keep
     ],

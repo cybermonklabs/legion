@@ -21,6 +21,7 @@ var (
 	AnchorMissing        = both("ANCHOR_MISSING", http.StatusConflict)
 	DocSchema            = both("DOC_SCHEMA", http.StatusConflict)
 	DocumentRetired      = both("DOCUMENT_RETIRED", http.StatusConflict)
+	InternalError        = both("INTERNAL_ERROR", http.StatusInternalServerError)
 	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)

@@ -1,0 +1,2110 @@
+package program
+
+import (
+	"cmp"
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// ReadKind is how a value the capability census reads at a sink is read where it meets it: the
+// status a WritesStatus site writes, the code a status is the status of, or an error or a code a
+// function hands a refusal writer or returns.
+type ReadKind uint8
+
+const (
+	// ReadNone is an argument of a named call that holds no status: one of another type than an
+	// integer.
+	ReadNone ReadKind = iota
+	// ReadConstant is the integer constant Value.
+	ReadConstant
+	// ReadParam is the function's parameter Value, which its body never assigns or takes the
+	// address of.
+	ReadParam
+	// ReadCode is CodePackage's variable Name.
+	ReadCode
+	// ReadCodeStatus is the status of the code Of[0] reads, which a method of CodePackage's Code
+	// that takes nothing and answers an integer answers.
+	ReadCodeStatus
+	// ReadResult is result Value of a call. For a status, Name is the function called ("api.F",
+	// "api.T.M"), and Of reads its first argument of CodePackage's Code and its first int one,
+	// ReadNone where it has none. For an error or a code, the call is a static call of a function of
+	// the module.
+	ReadResult
+	// ReadEither is one of the values Of reads: a local the body gives more than one value.
+	ReadEither
+	// ReadNil is nil, or the zero value an error or a code takes where it is declared with none.
+	ReadNil
+	// ReadBuilt is a value of the named error type Name, built or converted to.
+	ReadBuilt
+	// ReadVar is the package-level variable Name.
+	ReadVar
+	// ReadNotFound is the error of a pgx read of one row: the Scan of a row a QueryRow on a
+	// DatabaseReceivers type or a pgx.BatchResults answers, or pgx.CollectOneRow's or
+	// pgx.CollectExactlyOneRow's, which is pgx.ErrNoRows where no row is found. Name is what a
+	// stop pins a Scan's statement by (Sink.rowPin): its hash (statementHash), or "built <index>"
+	// for one the function builds at run time (Sink.Built); empty where neither can.
+	ReadNotFound
+	// ReadField is a status read off the field Name, "<path>.<type>.<field>" (the capability census
+	// follows a field a ResponseWriter wrapper keeps its own WriteHeader's status in).
+	ReadField
+	// ReadDatabase is the database's own error (databaseError): a statement method's of a
+	// DatabaseReceivers type, a pgx.BatchResults' Exec, Query and Close, a pgx.Rows' or a
+	// pgx.CollectableRow's Err and Scan, and pgx.CollectRows', pgx.ForEachRow's and
+	// pgx.BeginTxFunc's. It is a refusal only through a mapping a writer or the write names.
+	ReadDatabase
+	// ReadParamCall is result Result of a call of the function's parameter Value, a func the body
+	// never assigns: the capability census follows the returns of each function a call of the
+	// function passes there.
+	ReadParamCall
+	// ReadVariadic is an element of the function's variadic parameter Value, which a range over it
+	// reads: the census follows each argument a call of the function lists there.
+	ReadVariadic
+	// ReadCallback is result Result of the function that argument Value of Call passes, a function
+	// a collector of pgx calls back (pgx.CollectRows and the others): the capability census follows
+	// that function's returns.
+	ReadCallback
+	// ReadRowParam is the error of the Scan into inert destinations of the function's pgx.Row
+	// parameter Value, which the body never assigns: a read of one row (ReadNotFound, At the Scan)
+	// where a call of the function passes a row a QueryRow answers, which the capability census
+	// reads at each call site (Call.Rows), and unread where it passes any other row.
+	ReadRowParam
+	// ReadOutside is the error of a call outside the module that the capability census may read as
+	// carrying no error a writer maps: Name is "<path>.<function>" (a method by its type, and a
+	// method of a package-level variable by the variable), and Value is 1 where the call meets the
+	// condition of its form: fmt.Errorf's constant format that holds no %w, errors.New and
+	// context.Context's Err always, and any other function, or method of a package-level variable
+	// of an inert type, where every argument is inert (inert).
+	ReadOutside
+	// ReadUnread is any other value: a field, an element, a map's value, a pointee, a local whose
+	// address is taken or that a function literal assigns, a captured variable, a range's variable
+	// over anything but a slice or an array literal or a variadic parameter, a type switch's
+	// variable, a channel receive, recover, a type assertion, and the result of an interface call,
+	// of a call through any value but a parameter and of a method of a kept value outside the
+	// module, but a wrap of errors and the database's own. Name says which (unreadOf).
+	ReadUnread
+)
+
+// Read is how a value is read (ReadKind), as the summary keeps it: Name is Strings[Name], and
+// Call, for a ReadResult of an error or a code and for a ReadCallback, the index + 1 in Calls of
+// its call. Result is the result a ReadParamCall or a ReadCallback reads, and Ended marks a value
+// whose pgx.ErrNoRows the body tests with errors.Is and leaves on every path to it.
+type Read struct {
+	Kind   ReadKind
+	Value  int
+	Name   int
+	Call   int
+	Result int
+	Ended  bool
+	Of     []Read
+}
+
+// Returned is where one result of a function, an error or a code, comes from at its returns.
+type Returned struct {
+	Result int
+	From   []Read
+}
+
+// Origin is a Read as the syntax gives it: Name is the name itself, Call the call a ReadResult
+// reads a result of, and At, for a ReadNotFound, the read's call.
+type Origin struct {
+	Kind   ReadKind
+	Value  int
+	Name   string
+	Call   *ast.CallExpr
+	At     token.Pos
+	Result int
+	Ended  bool
+	Of     []Origin
+}
+
+// StatusSite is one WritesStatus site of a body: a WriteHeader call on a value with
+// net/http.ResponseWriter's methods, whose status Reads[0] reads (Name empty); a call of a
+// function outside the module that hands such a value to a parameter declared
+// net/http.ResponseWriter, a call of a method of net/http.ResponseController, or one of
+// net/http.Hijacker's Hijack, by Name, the function's package path and its name there
+// ("net/http.Error", "net/http.Handler.ServeHTTP"), with Reads reading each argument; or a store
+// to an int field of such a value, a status the value can write back, by Name
+// "store <path>.<type>.<field>", with Reads[0] reading the value stored (unread for an increment
+// or an address taken).
+type StatusSite struct {
+	At    token.Pos
+	Name  string
+	Reads []Origin
+}
+
+// Returns is where one result of a function, an error or a code, comes from at its returns.
+type Returns struct {
+	Result int
+	From   []Origin
+}
+
+// Sink reads one function body as the capability census reads what it hands a sink: each
+// WritesStatus site, where a status, a code or an error it holds comes from, and where each result
+// it returns comes from. A value is followed to a constant, CodePackage's variable, nil, an error
+// built or converted to, a package-level variable, a pgx read of one row, a parameter the body
+// never assigns, a call's result, through a local the body gives each value it holds and whose
+// address it never takes, through a range's variable over a slice or an array literal to each
+// element, and through a wrap of errors to what it wraps (fmt.Errorf's %w operands, errors.Join's
+// operands); any other value is unread.
+type Sink struct {
+	info     *types.Info
+	body     *ast.BlockStmt
+	params   []*types.Var
+	results  []*types.Var
+	variadic bool
+	locals   map[*types.Var]*assignments
+	returned []Returns
+	read     bool
+	// loops are the body's for and range statements, and jumps whether it holds a goto (reaches).
+	loops []ast.Node
+	jumps bool
+	// inserts is the table each INSERT ... RETURNING the body's QueryRows run inserts into, by
+	// the statement's hash (rowStatement).
+	inserts map[string]string
+	// bodies, where ReadBodies sets it, answers the body of a function of the package.
+	bodies func(*types.Func) *ast.BlockStmt
+	// built is the statement of each QueryRow of the body that Built reads, once read.
+	built *[]ast.Expr
+}
+
+// assignments are the values a local takes in the body, or unread where it takes one the census
+// cannot follow.
+type assignments struct {
+	values []assigned
+	unread bool
+}
+
+// assigned is one value of a local: an expression, result index of a call, the zero value, or an
+// element of the variadic parameter variadic - 1, which a range over it gives.
+type assigned struct {
+	value    ast.Expr
+	call     *ast.CallExpr
+	result   int
+	zero     bool
+	variadic int
+}
+
+// NewSink reads body, the body of a function of signature sig.
+func NewSink(info *types.Info, body *ast.BlockStmt, sig *types.Signature) *Sink {
+	s := &Sink{info: info, body: body}
+	if sig != nil {
+		s.params = slices.Collect(sig.Params().Variables())
+		s.results = slices.Collect(sig.Results().Variables())
+		s.variadic = sig.Variadic()
+	}
+	return s
+}
+
+// Sites is each WritesStatus site of the body, but its function literals', in source order.
+func (s *Sink) Sites() []StatusSite {
+	var sites []StatusSite
+	store := func(target ast.Expr, read Origin) {
+		if name := s.statusField(target); name != "" {
+			sites = append(sites, StatusSite{At: target.Pos(), Name: "store " + name, Reads: []Origin{read}})
+		}
+	}
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if site, ok := s.site(x); ok {
+				sites = append(sites, site)
+			}
+		case *ast.AssignStmt:
+			for index, target := range x.Lhs {
+				if (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) && len(x.Lhs) == len(x.Rhs) {
+					store(target, s.status(x.Rhs[index]))
+				} else {
+					store(target, s.unreadOf(target))
+				}
+			}
+		case *ast.IncDecStmt:
+			store(x.X, s.unreadOf(x.X))
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				store(x.X, s.unreadOf(x.X))
+			}
+		case *ast.CompositeLit:
+			if RespondsAsWriter(s.info.TypeOf(x)) {
+				for _, element := range x.Elts {
+					if pair, ok := element.(*ast.KeyValueExpr); ok {
+						if key, ok := pair.Key.(*ast.Ident); ok && isInt(s.info.TypeOf(pair.Value)) {
+							sites = append(sites, StatusSite{At: key.Pos(), Name: "store " + namedName(s.info.TypeOf(x)) + "." + key.Name,
+								Reads: []Origin{s.status(pair.Value)}})
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return sites
+}
+
+// statusField is "<path>.<type>.<field>" where target is an int field of a value with
+// net/http.ResponseWriter's methods, and "" for any other target.
+func (s *Sink) statusField(target ast.Expr) string {
+	selector, ok := ast.Unparen(target).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	selection, ok := s.info.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal || !isInt(selection.Type()) || !RespondsAsWriter(selection.Recv()) {
+		return ""
+	}
+	if name := namedName(selection.Recv()); name != "" {
+		return name + "." + selector.Sel.Name
+	}
+	return ""
+}
+
+func (s *Sink) site(c *ast.CallExpr) (StatusSite, bool) {
+	fn := calledFunc(s.info, c)
+	if fn == nil || fn.Pkg() == nil {
+		return StatusSite{}, false
+	}
+	sig := fn.Signature()
+	if fn.Name() == "WriteHeader" && sig.Recv() != nil && len(c.Args) == 1 {
+		if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && RespondsAsWriter(s.info.TypeOf(selector.X)) {
+			return StatusSite{At: c.Pos(), Reads: []Origin{s.status(c.Args[0])}}, true
+		}
+	}
+	if report.InModule(fn.Pkg().Path()) {
+		return StatusSite{}, false
+	}
+	name := fn.Pkg().Path() + "." + functionName(fn)
+	recv := ""
+	if sig.Recv() != nil {
+		recv = namedName(sig.Recv().Type())
+	}
+	takesWriter := false
+	for param := range sig.Params().Variables() {
+		takesWriter = takesWriter || namedName(param.Type()) == "net/http.ResponseWriter"
+	}
+	if !takesWriter && recv != "net/http.ResponseController" && name != "net/http.Hijacker.Hijack" {
+		return StatusSite{}, false
+	}
+	site := StatusSite{At: c.Pos(), Name: name, Reads: make([]Origin, len(c.Args))}
+	for index, argument := range c.Args {
+		if isInt(s.info.TypeOf(argument)) {
+			site.Reads[index] = s.status(argument)
+		}
+	}
+	return site, true
+}
+
+// RespondsAsWriter reports whether a value of t has net/http.ResponseWriter's methods, Header,
+// Write and WriteHeader, by itself or through its pointer.
+func RespondsAsWriter(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	for _, each := range []types.Type{t, types.NewPointer(t)} {
+		set := types.NewMethodSet(each)
+		if set.Lookup(nil, "Header") != nil && set.Lookup(nil, "Write") != nil && set.Lookup(nil, "WriteHeader") != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Origins is where expression, an error or a code of the body, comes from.
+func (s *Sink) Origins(expression ast.Expr) []Origin {
+	if isCode(s.info.TypeOf(expression)) {
+		return s.values(expression, readsCode, map[*types.Var]bool{})
+	}
+	return s.values(expression, readsError, map[*types.Var]bool{})
+}
+
+// Returns is where each result of the function that is an error or a code comes from at each of
+// the body's returns, but its function literals'.
+func (s *Sink) Returns() []Returns {
+	if s.read {
+		return s.returned
+	}
+	s.read = true
+	var returned []Returns
+	defer func() { s.returned = returned }()
+	for index, result := range s.results {
+		as := readsError
+		switch {
+		case isCode(result.Type()):
+			as = readsCode
+		case !types.Implements(result.Type(), errorInterface):
+			continue
+		}
+		var from []Origin
+		add := func(origins ...Origin) {
+			for _, origin := range origins {
+				if !slices.ContainsFunc(from, func(held Origin) bool { return sameOrigin(held, origin) }) {
+					from = append(from, origin)
+				}
+			}
+		}
+		ast.Inspect(s.body, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				switch {
+				case len(x.Results) == len(s.results):
+					add(s.values(x.Results[index], as, map[*types.Var]bool{})...)
+				case len(x.Results) == 1:
+					if c, ok := ast.Unparen(x.Results[0]).(*ast.CallExpr); ok {
+						add(s.result(c, index, as, map[*types.Var]bool{}))
+					} else {
+						add(Origin{Kind: ReadUnread})
+					}
+				case len(x.Results) == 0:
+					add(s.local(result, x.Pos(), as, map[*types.Var]bool{})...)
+				default:
+					add(Origin{Kind: ReadUnread})
+				}
+			}
+			return true
+		})
+		if len(from) > 0 {
+			returned = append(returned, Returns{Result: index, From: from})
+		}
+	}
+	return returned
+}
+
+// StatusReturns is where result index of the function, an integer, comes from at each of the
+// body's returns, but its function literals', read as a status.
+func (s *Sink) StatusReturns(index int) []Origin {
+	if index >= len(s.results) || !isInt(s.results[index].Type()) {
+		return []Origin{{Kind: ReadUnread}}
+	}
+	var from []Origin
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			switch {
+			case len(x.Results) == len(s.results):
+				from = append(from, s.values(x.Results[index], readsStatus, map[*types.Var]bool{})...)
+			case len(x.Results) == 0:
+				from = append(from, s.local(s.results[index], x.Pos(), readsStatus, map[*types.Var]bool{})...)
+			default:
+				from = append(from, Origin{Kind: ReadUnread})
+			}
+		}
+		return true
+	})
+	return from
+}
+
+// sameOrigin reports whether x and y are one origin.
+func sameOrigin(x, y Origin) bool {
+	if x.Kind != y.Kind || x.Value != y.Value || x.Name != y.Name || x.Call != y.Call || x.At != y.At || x.Result != y.Result || x.Ended != y.Ended || len(x.Of) != len(y.Of) {
+		return false
+	}
+	for index := range x.Of {
+		if !sameOrigin(x.Of[index], y.Of[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+// valueKind is what a value Sink follows is: a status, a code or an error.
+type valueKind uint8
+
+const (
+	readsStatus valueKind = iota
+	readsCode
+	readsError
+)
+
+// StatusOf is where expression, a status, comes from.
+func (s *Sink) StatusOf(expression ast.Expr) Origin {
+	return s.status(expression)
+}
+
+// CodeOf is where expression, a code, comes from.
+func (s *Sink) CodeOf(expression ast.Expr) Origin {
+	return s.code(expression)
+}
+
+func (s *Sink) status(expression ast.Expr) Origin {
+	return either(s.values(expression, readsStatus, map[*types.Var]bool{}))
+}
+
+func (s *Sink) code(expression ast.Expr) Origin {
+	return either(s.values(expression, readsCode, map[*types.Var]bool{}))
+}
+
+// either is origins as one: the one it holds, or each of them, or none.
+func either(origins []Origin) Origin {
+	switch len(origins) {
+	case 0:
+		return Origin{Kind: ReadNone}
+	case 1:
+		return origins[0]
+	}
+	return Origin{Kind: ReadEither, Of: origins}
+}
+
+func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]bool) []Origin {
+	if as == readsStatus {
+		if value := s.info.Types[expression].Value; value != nil {
+			if number, ok := intValue(value); ok {
+				return []Origin{{Kind: ReadConstant, Value: number}}
+			}
+		}
+	}
+	unread := []Origin{s.unreadOf(expression)}
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		switch object := s.info.Uses[x].(type) {
+		case *types.Nil:
+			return []Origin{{Kind: ReadNil}}
+		case *types.Var:
+			origins := s.variable(object, x.Pos(), as, seen)
+			ended := as == readsError && s.endsNoRows(object, x)
+			for index := range origins {
+				origins[index].Ended = origins[index].Ended || ended
+				if origins[index].Kind == ReadUnread && origins[index].Name == "" {
+					origins[index].Name = s.unreadOf(x).Name
+				}
+			}
+			return origins
+		}
+	case *ast.SelectorExpr:
+		if selection, selected := s.info.Selections[x]; selected {
+			if field, ok := selection.Obj().(*types.Var); ok && selection.Kind() == types.FieldVal && as == readsStatus {
+				if recv := namedName(selection.Recv()); recv != "" {
+					return []Origin{{Kind: ReadField, Name: recv + "." + field.Name()}}
+				}
+			}
+			return unread
+		}
+		if variable, ok := s.info.Uses[x.Sel].(*types.Var); ok {
+			return s.variable(variable, x.Pos(), as, seen)
+		}
+	case *ast.UnaryExpr:
+		if literal, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok && x.Op == token.AND && as == readsError {
+			return s.values(literal, as, seen)
+		}
+	case *ast.CompositeLit:
+		if name := errorTypeName(s.info.TypeOf(x)); name != "" && as == readsError {
+			return []Origin{{Kind: ReadBuilt, Name: name}}
+		}
+	case *ast.CallExpr:
+		if value, ok := s.info.Types[x.Fun]; ok && value.IsType() {
+			switch {
+			case as == readsError && errorTypeName(value.Type) != "":
+				return []Origin{{Kind: ReadBuilt, Name: errorTypeName(value.Type)}}
+			case as == readsStatus && len(x.Args) == 1:
+				return s.values(x.Args[0], as, seen)
+			}
+			return unread
+		}
+		return []Origin{s.result(x, 0, as, seen)}
+	}
+	return unread
+}
+
+// unreadOf is expression as an unread origin, named by what it is and its type ("field
+// api.server.lastErr error", "call errors.New error", "recover any").
+func (s *Sink) unreadOf(expression ast.Expr) Origin {
+	what := "value"
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		what = "local " + x.Name
+		if variable, ok := s.info.Uses[x].(*types.Var); ok && packageLevel(variable) {
+			what = "var " + variable.Pkg().Name() + "." + variable.Name()
+		} else if ok && (variable.Pos() < s.body.Pos() || variable.Pos() >= s.body.End()) && !slices.Contains(s.params, variable) {
+			what = "capture " + x.Name
+		}
+	case *ast.SelectorExpr:
+		what = "field " + x.Sel.Name
+		if selection, ok := s.info.Selections[x]; ok {
+			recv := selection.Recv()
+			if pointer, ok := recv.(*types.Pointer); ok {
+				recv = pointer.Elem()
+			}
+			if named, ok := recv.(*types.Named); ok && named.Obj().Pkg() != nil {
+				what = "field " + named.Obj().Pkg().Name() + "." + named.Obj().Name() + "." + x.Sel.Name
+			}
+		}
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		what = "element"
+	case *ast.StarExpr:
+		what = "pointee"
+	case *ast.TypeAssertExpr:
+		what = "assertion"
+	case *ast.UnaryExpr:
+		if x.Op == token.ARROW {
+			what = "receive"
+		}
+	case *ast.CallExpr:
+		what = "call " + types.ExprString(x.Fun)
+		if fn := calledFunc(s.info, x); fn != nil && fn.Pkg() != nil {
+			what = "call " + strings.TrimPrefix(fn.Pkg().Path(), report.ModulePath+"/") + "." + functionName(fn)
+		} else if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && ident.Name == "recover" {
+			what = "recover"
+		}
+	}
+	if t := s.info.TypeOf(expression); t != nil {
+		what += " " + typeText(t)
+	}
+	return Origin{Kind: ReadUnread, Name: what}
+}
+
+// endsNoRows reports whether use, a read of variable, follows on every path a test
+// errors.Is(variable, pgx.ErrNoRows), alone in its if's condition, whose body leaves (a return, a
+// branch, a panic) and that has no else, or lies in the else of such a test, or in the body of an
+// if whose condition is, or holds as a conjunct of &&, !errors.Is(variable, pgx.ErrNoRows): the
+// value there is no not-found. variable must hold the value the test read: it holds one value
+// alone (a parameter the body never assigns, or a local it assigns once), or nothing after the
+// test assigns it or takes its address: no statement after the test in its block, nor the else,
+// nor the guarded body before the use. A shadow is another variable. An == test excludes nothing,
+// since it does not unwrap.
+func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
+	held := s.assignmentsOf(variable)
+	if held.unread {
+		return false
+	}
+	single := len(held.values) == 1
+	if slices.Contains(s.params, variable) {
+		single = len(held.values) == 0
+	}
+	var path []ast.Node
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		if visited == nil || len(path) > 0 && path[len(path)-1] == use {
+			return false
+		}
+		if visited.Pos() > use.Pos() || visited.End() < use.End() {
+			return false
+		}
+		path = append(path, visited)
+		return visited != use
+	})
+	for depth, enclosing := range path {
+		var list []ast.Stmt
+		switch block := enclosing.(type) {
+		case *ast.BlockStmt:
+			list = block.List
+		case *ast.CaseClause:
+			list = block.Body
+		case *ast.CommClause:
+			list = block.Body
+		case *ast.IfStmt:
+			if depth+1 < len(path) && block.Else != nil && path[depth+1] == block.Else && s.testsNoRows(block.Cond, variable) &&
+				(single || !s.assignedBefore(variable, block.Else, block.Else.End())) {
+				return true
+			}
+			if depth+1 < len(path) && path[depth+1] == block.Body && s.excludesNoRows(block.Cond, variable) && !s.assignedBefore(variable, block.Body, use.Pos()) {
+				return true
+			}
+			continue
+		default:
+			continue
+		}
+		if depth+1 >= len(path) {
+			continue
+		}
+		for index, statement := range list {
+			if statement == path[depth+1] {
+				break
+			}
+			if s.leavesOnNoRows(statement, variable) &&
+				(single || !slices.ContainsFunc(list[index+1:], func(each ast.Stmt) bool { return s.assignedBefore(variable, each, each.End()) })) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// assignedBefore reports whether body assigns variable, or takes its address, before the place
+// before.
+func (s *Sink) assignedBefore(variable *types.Var, body ast.Node, before token.Pos) bool {
+	found := false
+	target := func(expression ast.Expr) {
+		if ident, ok := ast.Unparen(expression).(*ast.Ident); ok && ident.Pos() < before && s.info.ObjectOf(ident) == variable {
+			found = true
+		}
+	}
+	ast.Inspect(body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.AssignStmt:
+			for _, each := range x.Lhs {
+				target(each)
+			}
+		case *ast.IncDecStmt:
+			target(x.X)
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				target(x.X)
+			}
+		case *ast.RangeStmt:
+			if x.Key != nil {
+				target(x.Key)
+			}
+			if x.Value != nil {
+				target(x.Value)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// leavesOnNoRows reports whether statement is an if with no else whose condition is
+// errors.Is(variable, pgx.ErrNoRows) alone and whose body leaves.
+func (s *Sink) leavesOnNoRows(statement ast.Stmt, variable *types.Var) bool {
+	branch, ok := statement.(*ast.IfStmt)
+	if !ok || branch.Else != nil || len(branch.Body.List) == 0 || !s.testsNoRows(branch.Cond, variable) {
+		return false
+	}
+	switch last := branch.Body.List[len(branch.Body.List)-1].(type) {
+	case *ast.ReturnStmt, *ast.BranchStmt:
+		return true
+	case *ast.ExprStmt:
+		if c, ok := last.X.(*ast.CallExpr); ok {
+			if ident, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && ident.Name == "panic" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// testsNoRows reports whether condition holds wherever variable is pgx.ErrNoRows by errors.Is:
+// errors.Is(variable, pgx.ErrNoRows); a disjunction (||) one of whose operands does; or a call
+// of a function of the package (ReadBodies) whose body is one return of such a test of the
+// parameter the call hands variable to.
+func (s *Sink) testsNoRows(condition ast.Expr, variable *types.Var) bool {
+	return s.testsNoRowsIn(condition, variable, map[*types.Func]bool{})
+}
+
+func (s *Sink) testsNoRowsIn(condition ast.Expr, variable *types.Var, seen map[*types.Func]bool) bool {
+	switch x := ast.Unparen(condition).(type) {
+	case *ast.BinaryExpr:
+		return x.Op == token.LOR && (s.testsNoRowsIn(x.X, variable, seen) || s.testsNoRowsIn(x.Y, variable, seen))
+	case *ast.CallExpr:
+		fn := calledFunc(s.info, x)
+		if errorsTest(fn) == "Is" {
+			if len(x.Args) != 2 {
+				return false
+			}
+			if ident, ok := ast.Unparen(x.Args[0]).(*ast.Ident); !ok || s.info.Uses[ident] != variable {
+				return false
+			}
+			sentinel := s.objectVar(x.Args[1])
+			return sentinel != nil && packageLevel(sentinel) && objectName(sentinel) == pgxPath+".ErrNoRows"
+		}
+		if fn == nil || s.bodies == nil || seen[fn] {
+			return false
+		}
+		seen[fn] = true
+		body := s.bodies(fn)
+		if body == nil || len(body.List) != 1 {
+			return false
+		}
+		returned, ok := body.List[0].(*ast.ReturnStmt)
+		if !ok || len(returned.Results) != 1 {
+			return false
+		}
+		for index, argument := range x.Args {
+			if ident, ok := ast.Unparen(argument).(*ast.Ident); ok && s.info.Uses[ident] == variable && index < fn.Signature().Params().Len() &&
+				s.testsNoRowsIn(returned.Results[0], fn.Signature().Params().At(index), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ReadBodies lets the sink read the body of each function of its package, which body answers (nil
+// for one it does not hold), so a test of pgx.ErrNoRows through a helper counts (testsNoRows).
+func (s *Sink) ReadBodies(body func(*types.Func) *ast.BlockStmt) {
+	s.bodies = body
+}
+
+// excludesNoRows reports whether condition is !errors.Is(variable, pgx.ErrNoRows), or a
+// conjunction of && that holds it as a conjunct, true only where variable is no not-found.
+func (s *Sink) excludesNoRows(condition ast.Expr, variable *types.Var) bool {
+	switch x := ast.Unparen(condition).(type) {
+	case *ast.UnaryExpr:
+		return x.Op == token.NOT && s.testsNoRows(x.X, variable)
+	case *ast.BinaryExpr:
+		return x.Op == token.LAND && (s.excludesNoRows(x.X, variable) || s.excludesNoRows(x.Y, variable))
+	}
+	return false
+}
+
+// objectVar is the variable an identifier or a selector's name denotes.
+func (s *Sink) objectVar(expression ast.Expr) *types.Var {
+	switch e := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		variable, _ := s.info.Uses[e].(*types.Var)
+		return variable
+	case *ast.SelectorExpr:
+		variable, _ := s.info.Uses[e.Sel].(*types.Var)
+		return variable
+	}
+	return nil
+}
+
+// variable is where variable, read in the body at at, comes from.
+func (s *Sink) variable(variable *types.Var, at token.Pos, as valueKind, seen map[*types.Var]bool) []Origin {
+	unread := []Origin{{Kind: ReadUnread}}
+	switch {
+	case packageLevel(variable) && as == readsError:
+		return []Origin{{Kind: ReadVar, Name: objectName(variable)}}
+	case packageLevel(variable) && as == readsCode && variable.Pkg().Path() == CodePackage:
+		return []Origin{{Kind: ReadCode, Name: objectName(variable)}}
+	case packageLevel(variable):
+		return unread
+	case slices.Contains(s.params, variable):
+		param := []Origin{{Kind: ReadParam, Value: slices.Index(s.params, variable)}}
+		if held := s.assignmentsOf(variable); held.unread || len(held.values) > 0 {
+			if held.unread {
+				return unread
+			}
+			return append(param, s.local(variable, at, as, seen)...)
+		}
+		return param
+	case slices.Contains(s.results, variable):
+		return append(s.zero(as), s.local(variable, at, as, seen)...)
+	case variable.Pos() < s.body.Pos() || variable.Pos() >= s.body.End():
+		return unread
+	}
+	return s.local(variable, at, as, seen)
+}
+
+// zero is the origin of the zero value of what as names.
+func (*Sink) zero(as valueKind) []Origin {
+	if as == readsStatus {
+		return []Origin{{Kind: ReadConstant}}
+	}
+	return []Origin{{Kind: ReadNil}}
+}
+
+// local is where variable, a local, a named result or an assigned parameter of the function, read
+// at at, comes from: each value the body gives it that can reach at (reaches). A named result the
+// body never assigns is its zero value alone.
+func (s *Sink) local(variable *types.Var, at token.Pos, as valueKind, seen map[*types.Var]bool) []Origin {
+	if seen[variable] {
+		return nil
+	}
+	seen[variable] = true
+	held := s.assignmentsOf(variable)
+	if held.unread || (len(held.values) == 0 && !slices.Contains(s.results, variable) && !slices.Contains(s.params, variable)) {
+		return []Origin{{Kind: ReadUnread}}
+	}
+	var origins []Origin
+	for _, each := range held.values {
+		switch {
+		case each.zero:
+			origins = append(origins, s.zero(as)...)
+		case each.variadic > 0 && s.unassigned(each.variadic-1):
+			origins = append(origins, Origin{Kind: ReadVariadic, Value: each.variadic - 1})
+		case each.variadic > 0:
+			origins = append(origins, Origin{Kind: ReadUnread, Name: "element of an assigned variadic parameter"})
+		case each.call != nil && s.reaches(each.call.End(), at):
+			origins = append(origins, s.result(each.call, each.result, as, seen))
+		case each.value != nil && s.reaches(each.value.End(), at):
+			origins = append(origins, s.values(each.value, as, seen)...)
+		}
+	}
+	return origins
+}
+
+// reaches reports whether a value an assignment of the body gives once end has passed can be the
+// value a read at at sees: end comes before at, or a for or range statement holds both, whose
+// next pass reads what this one assigned. In a body with a goto every value reaches every read,
+// since the reading follows no jump.
+func (s *Sink) reaches(end, at token.Pos) bool {
+	if end <= at {
+		return true
+	}
+	if s.loops == nil {
+		s.loops = []ast.Node{}
+		ast.Inspect(s.body, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ForStmt, *ast.RangeStmt:
+				s.loops = append(s.loops, x)
+			case *ast.BranchStmt:
+				s.jumps = s.jumps || x.Tok == token.GOTO
+			}
+			return true
+		})
+	}
+	return s.jumps || slices.ContainsFunc(s.loops, func(loop ast.Node) bool { return loop.Pos() <= at && end <= loop.End() })
+}
+
+// result is where result index of c, a call of the body, comes from. A wrap of errors is followed
+// to what it wraps: fmt.Errorf to its %w operands, and errors.Join to each operand; an error of a
+// call outside the module is ReadOutside where its form may carry no mapped error (outside).
+func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.Var]bool) Origin {
+	fn := calledFunc(s.info, c)
+	if fn == nil {
+		if param := s.funcParam(c.Fun); param >= 0 && as != readsStatus {
+			return Origin{Kind: ReadParamCall, Value: param, Result: index}
+		}
+		return s.unreadOf(c)
+	}
+	if fn.Pkg() == nil {
+		return s.unreadOf(c)
+	}
+	sig := fn.Signature()
+	switch as {
+	case readsError:
+		if collected, ok := s.collected(c, fn); ok {
+			return collected
+		}
+		if row, ok := s.oneRow(c, fn, index); ok {
+			return row
+		}
+		if s.databaseError(c, fn) {
+			return Origin{Kind: ReadDatabase}
+		}
+		if wrapped, ok := s.wrapped(c, fn); ok {
+			var origins []Origin
+			for _, operand := range wrapped {
+				origins = append(origins, s.values(operand, as, seen)...)
+			}
+			if len(origins) == 0 {
+				return Origin{Kind: ReadUnread}
+			}
+			return either(origins)
+		}
+		if outside, ok := s.outside(c, fn); ok {
+			return outside
+		}
+	case readsStatus:
+		if sig.Recv() != nil && isCode(sig.Recv().Type()) && sig.Params().Len() == 0 {
+			if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
+				return Origin{Kind: ReadCodeStatus, Of: []Origin{either(s.values(selector.X, readsCode, maps.Clone(seen)))}}
+			}
+		}
+		code, status := Origin{Kind: ReadNone}, Origin{Kind: ReadNone}
+		for _, argument := range c.Args {
+			switch t := s.info.TypeOf(argument); {
+			case code.Kind == ReadNone && isCode(t):
+				code = either(s.values(argument, readsCode, maps.Clone(seen)))
+			case status.Kind == ReadNone && types.Identical(t, types.Typ[types.Int]):
+				status = either(s.values(argument, readsStatus, maps.Clone(seen)))
+			}
+		}
+		return Origin{Kind: ReadResult, Value: index, Name: guardName(fn), Call: c, Of: []Origin{code, status}}
+	}
+	if !report.InModule(fn.Pkg().Path()) || (sig.Recv() != nil && types.IsInterface(sig.Recv().Type())) {
+		return s.unreadOf(c)
+	}
+	return Origin{Kind: ReadResult, Value: index, Call: c}
+}
+
+// outside is the error of c, a call of fn outside the module, as ReadOutside: a package-level
+// function, a method of a package-level variable of a package outside the module, or
+// context.Context's Err; ok is false for any other call.
+func (s *Sink) outside(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
+	if report.InModule(fn.Pkg().Path()) {
+		return Origin{}, false
+	}
+	name := fn.Pkg().Path() + "." + fn.Name()
+	inert := true
+	recv := fn.Signature().Recv()
+	switch {
+	case recv == nil:
+	case name == "context.Err" && namedName(recv.Type()) == "context.Context":
+		return Origin{Kind: ReadOutside, Name: "context.Context.Err", Value: 1}, true
+	default:
+		selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return Origin{}, false
+		}
+		variable := s.objectVar(selector.X)
+		if variable == nil || !packageLevel(variable) || report.InModule(variable.Pkg().Path()) {
+			return Origin{}, false
+		}
+		name = objectName(variable) + "." + fn.Name()
+		inert = Inert(variable.Type())
+	}
+	switch name {
+	case "fmt.Errorf":
+		var format constant.Value
+		if len(c.Args) > 0 {
+			format = s.info.Types[c.Args[0]].Value
+		}
+		inert = format != nil && format.Kind() == constant.String && !c.Ellipsis.IsValid() && len(wrapOperands(constant.StringVal(format))) == 0
+	case "errors.New":
+	default:
+		for _, argument := range c.Args {
+			inert = inert && Inert(s.info.TypeOf(argument))
+		}
+	}
+	if inert {
+		return Origin{Kind: ReadOutside, Name: name, Value: 1}, true
+	}
+	return Origin{Kind: ReadOutside, Name: name}, true
+}
+
+// Inert reports whether no value of t can reach code of the module: followed through pointers,
+// fields, elements, map keys and values and type arguments, it holds no func type, no interface
+// type and no type the module declares with a method, of its own or promoted, on it or its pointer,
+// that returns an error. A type outside the module that holds none of those runs no code of the
+// module, whatever its methods.
+func Inert(t types.Type) bool {
+	return inert(t, map[types.Type]bool{})
+}
+
+func inert(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil {
+		return false
+	}
+	if seen[t] {
+		return true
+	}
+	seen[t] = true
+	if named, ok := t.(*types.Named); ok {
+		if named.Obj().Pkg() != nil && report.InModule(named.Obj().Pkg().Path()) && returnsError(named) {
+			return false
+		}
+		for argument := range named.TypeArgs().Types() {
+			if !inert(argument, seen) {
+				return false
+			}
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return true
+	case *types.Pointer:
+		return inert(u.Elem(), seen)
+	case *types.Slice:
+		return inert(u.Elem(), seen)
+	case *types.Array:
+		return inert(u.Elem(), seen)
+	case *types.Chan:
+		return inert(u.Elem(), seen)
+	case *types.Map:
+		return inert(u.Key(), seen) && inert(u.Elem(), seen)
+	case *types.Struct:
+		for field := range u.Fields() {
+			if !inert(field.Type(), seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// returnsError reports whether a method of named or of its pointer, its own or promoted, returns
+// an error.
+func returnsError(named *types.Named) bool {
+	for _, each := range []types.Type{named, types.NewPointer(named)} {
+		set := types.NewMethodSet(each)
+		for selection := range set.Methods() {
+			for result := range selection.Type().(*types.Signature).Results().Variables() {
+				if types.Identical(result.Type(), errorType) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// pgxType reports whether t is one of pgx's types names names.
+func pgxType(t types.Type, names ...string) bool {
+	name, found := strings.CutPrefix(namedName(t), pgxPath+".")
+	return found && slices.Contains(names, name)
+}
+
+// collected is the error of c, a call of fn, where fn is one of pgx's collectors or
+// pgx.BeginTxFunc: the database's own (pgx.CollectRows, pgx.BeginTxFunc, and pgx.ForEachRow where
+// its destinations are a literal of inert ones), or a read of one row (pgx.CollectOneRow,
+// pgx.CollectExactlyOneRow), either way with the error of the function it calls back (callback);
+// ok is false for any other call.
+func (s *Sink) collected(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
+	if fn.Pkg().Path() != pgxPath || fn.Signature().Recv() != nil || len(c.Args) < 2 {
+		return Origin{}, false
+	}
+	own := Origin{Kind: ReadDatabase}
+	switch fn.Name() {
+	case "CollectOneRow", "CollectExactlyOneRow":
+		own = Origin{Kind: ReadNotFound, At: c.Pos()}
+	case "CollectRows", "BeginTxFunc":
+	case "ForEachRow":
+		elements, ok := s.literalElements(c.Args[1])
+		if !ok || slices.ContainsFunc(elements, func(element ast.Expr) bool { return !Inert(s.info.TypeOf(element)) }) {
+			return s.unreadOf(c), true
+		}
+	default:
+		return Origin{}, false
+	}
+	return either([]Origin{own, s.callback(c, len(c.Args)-1)}), true
+}
+
+// callback is where the error of the function argument at of c, a call of a pgx collector,
+// passes comes from: pgx's own row-to functions scan into the type they are instantiated with, so
+// their error is the database's own where that type is inert; the calling function's own func
+// parameter is followed as ReadParamCall; a literal or a function of the module as ReadCallback;
+// anything else is unread.
+func (s *Sink) callback(c *ast.CallExpr, at int) Origin {
+	argument := c.Args[at]
+	unread := Origin{Kind: ReadUnread, Name: "callback " + types.ExprString(argument)}
+	signature, _ := s.info.TypeOf(argument).Underlying().(*types.Signature)
+	if signature == nil {
+		return unread
+	}
+	result := -1
+	for index := range signature.Results().Len() {
+		if types.Identical(signature.Results().At(index).Type(), errorType) {
+			result = index
+		}
+	}
+	if result < 0 {
+		return unread
+	}
+	if param := s.funcParam(argument); param >= 0 {
+		return Origin{Kind: ReadParamCall, Value: param, Result: result}
+	}
+	lit, fn := s.FuncValue(argument)
+	switch {
+	case fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == pgxPath:
+		for index := range signature.Results().Len() {
+			if index != result && !Inert(signature.Results().At(index).Type()) {
+				return unread
+			}
+		}
+		return Origin{Kind: ReadDatabase}
+	case lit != nil, fn != nil && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()):
+		return Origin{Kind: ReadCallback, Value: at, Result: result, Call: c}
+	}
+	return unread
+}
+
+// oneRow is the error of c, a call of fn, where c is the Scan into inert destinations of a row (a
+// destination's own Scan error comes back wrapped): the database's own where a QueryRow on a
+// DatabaseReceivers type or a pgx.BatchResults answers the row (rowRead) with a statement that
+// answers exactly one row, and otherwise there a read of one row (ReadNotFound) whose Name is what
+// a one-row stop pins its statement by (rowPin); ReadRowParam where it is the function's own
+// pgx.Row parameter, and unread for a pgx.Row of any other origin; ok is false for any other call.
+func (s *Sink) oneRow(c *ast.CallExpr, fn *types.Func, index int) (Origin, bool) {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || fn.Name() != "Scan" || fn.Signature().Recv() == nil || !s.inertDestinations(c) {
+		return Origin{}, false
+	}
+	if s.rowRead(selector.X) {
+		if one, pin := s.rowPin(selector.X); !one {
+			return Origin{Kind: ReadNotFound, Name: pin, At: c.Pos()}, true
+		}
+		return Origin{Kind: ReadDatabase}, true
+	}
+	if !pgxType(s.info.TypeOf(selector.X), "Row") {
+		return Origin{}, false
+	}
+	if param := s.rowParam(selector.X); param >= 0 {
+		return Origin{Kind: ReadRowParam, Value: param, At: c.Pos()}, true
+	}
+	return Origin{Kind: ReadUnread, Name: "row " + types.ExprString(selector.X)}, true
+}
+
+// rowRead reports whether expression is a row a QueryRow on a DatabaseReceivers type or a
+// pgx.BatchResults answers: the call itself, or a local the body gives that row alone.
+func (s *Sink) rowRead(expression ast.Expr) bool {
+	read := s.answeredBy(expression)
+	if read == nil || read.Name() != "QueryRow" || read.Signature().Recv() == nil {
+		return false
+	}
+	query, _ := ast.Unparen(s.statementOf(expression).Fun).(*ast.SelectorExpr)
+	return query != nil && (s.onDatabase(query.X, read) || pgxType(s.info.TypeOf(query.X), "BatchResults"))
+}
+
+// rowParam is the index of the function's own pgx.Row parameter expression names, which the body
+// never assigns; -1 for any other expression.
+func (s *Sink) rowParam(expression ast.Expr) int {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return -1
+	}
+	variable, ok := s.info.Uses[ident].(*types.Var)
+	if !ok || !pgxType(variable.Type(), "Row") {
+		return -1
+	}
+	index := slices.Index(s.params, variable)
+	if index < 0 {
+		return -1
+	}
+	if held := s.assignmentsOf(variable); held.unread || len(held.values) > 0 {
+		return -1
+	}
+	return index
+}
+
+// RowOrigin is where expression, a pgx.Row a call is given, comes from: read where a QueryRow on a
+// DatabaseReceivers type or a pgx.BatchResults answers it, always where that QueryRow's statement
+// answers exactly one row, and else hash, what a one-row stop of the calling function pins that
+// statement by (rowStatement); and param the index of the function's own pgx.Row parameter it is,
+// which the body never assigns, or -1. Each Scan the census follows the row to takes the stop.
+func (s *Sink) RowOrigin(expression ast.Expr) (read, always bool, param int, hash string) {
+	read = s.rowRead(expression)
+	if read {
+		always, hash = s.rowPin(expression)
+	}
+	return read, always, s.rowParam(expression), hash
+}
+
+// rowPin is rowStatement's reading of the statement of the QueryRow that answers expression, with
+// pin the statement's hash, or "built <index>" for a statement that is no constant (Built), which
+// a built-statement stop pins by the code that builds it.
+func (s *Sink) rowPin(expression ast.Expr) (one bool, pin string) {
+	one, pin = s.rowStatement(expression)
+	if !one && pin == "" {
+		if c := s.statementOf(expression); c != nil {
+			pin = s.builtName(c)
+		}
+	}
+	return one, pin
+}
+
+// inertDestinations reports whether each destination of c, a Scan, is inert, or whether c spreads
+// the function's own variadic parameter, as the module's implementations of pgx's rows do: those
+// are the destinations of the Scan that calls the implementation, which that Scan's own reading
+// holds to inert ones.
+func (s *Sink) inertDestinations(c *ast.CallExpr) bool {
+	if c.Ellipsis.IsValid() && len(c.Args) == 1 && s.VariadicParam(c.Args[0]) >= 0 {
+		return true
+	}
+	return !slices.ContainsFunc(c.Args, func(destination ast.Expr) bool { return !Inert(s.info.TypeOf(destination)) })
+}
+
+// databaseError reports whether c, a call of fn, answers the database's own error (ReadDatabase):
+// a statement method on a DatabaseReceivers type; a pgx.BatchResults' Exec, Query and Close; and
+// the Err, or the Scan into inert destinations, of a pgx.Rows, of a pgx.CollectableRow, or of the
+// rows a Query on a DatabaseReceivers type answers. None of them answers pgx.ErrNoRows.
+func (s *Sink) databaseError(c *ast.CallExpr, fn *types.Func) bool {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || fn.Signature().Recv() == nil {
+		return false
+	}
+	receiver := s.info.TypeOf(selector.X)
+	switch {
+	case pgxType(receiver, "BatchResults"):
+		return fn.Name() == "Exec" || fn.Name() == "Query" || fn.Name() == "Close"
+	case slices.Contains(databaseStatements, fn.Name()):
+		return s.onDatabase(selector.X, fn)
+	case fn.Name() != "Scan" && fn.Name() != "Err", fn.Name() == "Scan" && !s.inertDestinations(c):
+		return false
+	case pgxType(receiver, "Rows", "CollectableRow"):
+		return true
+	}
+	query := s.statementOf(selector.X)
+	read := s.answeredBy(selector.X)
+	return read != nil && read.Name() == "Query" && s.onDatabase(ast.Unparen(query.Fun).(*ast.SelectorExpr).X, read)
+}
+
+// onDatabase reports whether x, the receiver of a call of fn, is a DatabaseReceivers type's, by its
+// own type or by the type that declares fn.
+func (s *Sink) onDatabase(x ast.Expr, fn *types.Func) bool {
+	return slices.Contains(DatabaseReceivers, namedName(fn.Signature().Recv().Type())) ||
+		slices.Contains(DatabaseReceivers, namedName(s.info.TypeOf(x)))
+}
+
+// answeredBy is the method whose result expression is, called in place or held in a local the body
+// gives that result alone; nil for any other expression.
+func (s *Sink) answeredBy(expression ast.Expr) *types.Func {
+	c := s.statementOf(expression)
+	if c == nil {
+		return nil
+	}
+	if _, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); !ok {
+		return nil
+	}
+	return calledFunc(s.info, c)
+}
+
+// statementOf is the call expression is, or the call whose result a local the body gives one
+// value alone holds.
+func (s *Sink) statementOf(expression ast.Expr) *ast.CallExpr {
+	expression = ast.Unparen(expression)
+	if ident, ok := expression.(*ast.Ident); ok {
+		variable, ok := s.info.Uses[ident].(*types.Var)
+		if !ok || packageLevel(variable) {
+			return nil
+		}
+		held := s.assignmentsOf(variable)
+		if held.unread || len(held.values) != 1 {
+			return nil
+		}
+		if held.values[0].call != nil {
+			return held.values[0].call
+		}
+		expression = ast.Unparen(held.values[0].value)
+	}
+	c, _ := expression.(*ast.CallExpr)
+	return c
+}
+
+// DatabaseReceivers are the types whose statement methods read and write the stored rows, by
+// "<path>.<name>": the server's queryers, the store's pool, and pgx's connections, pools and
+// transactions. The capability census reads their Query, QueryRow and SendBatch as reads of the
+// stored rows, and the error of a statement method of one as the database's own (ReadDatabase).
+var DatabaseReceivers = []string{
+	report.ModulePath + "/internal/dispatch/api.queryer", report.ModulePath + "/internal/dispatch/store.Queryer",
+	report.ModulePath + "/internal/dispatch/store.Pool",
+	pgxPath + ".Tx", pgxPath + ".Conn", pgxPath + "/pgxpool.Pool", pgxPath + "/pgxpool.Conn", pgxPath + "/pgxpool.Tx",
+}
+
+// databaseStatements are the methods of a DatabaseReceivers type whose error is the database's own.
+var databaseStatements = []string{"Begin", "BeginTx", "Commit", "CopyFrom", "Exec", "Query", "Rollback", "SendBatch"}
+
+// wrapped is each operand c, a call of fn, wraps where fn wraps errors: fmt.Errorf's %w operands,
+// read off its constant format, and errors.Join's operands. ok is false for any other function,
+// for a format that is no constant, and for errors.Join given a slice.
+func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
+	switch {
+	case fn.Pkg().Path() == "errors" && fn.Name() == "Join" && fn.Signature().Recv() == nil:
+		if c.Ellipsis.IsValid() {
+			return nil, false
+		}
+		return c.Args, true
+	case fn.Pkg().Path() == "fmt" && fn.Name() == "Errorf" && len(c.Args) > 0:
+		format := s.info.Types[c.Args[0]].Value
+		if format == nil || format.Kind() != constant.String || c.Ellipsis.IsValid() {
+			return nil, false
+		}
+		var operands []ast.Expr
+		for _, at := range wrapOperands(constant.StringVal(format)) {
+			if at+1 >= len(c.Args) {
+				return nil, false
+			}
+			operands = append(operands, c.Args[at+1])
+		}
+		return operands, len(operands) > 0
+	}
+	return nil, false
+}
+
+// wrapOperands is the index, among the arguments after a format, of each argument a %w verb of
+// format takes, as fmt counts them: each verb takes the next argument, or the one an explicit
+// [n] names, and a * width or precision takes one besides.
+func wrapOperands(format string) []int {
+	var wraps []int
+	next := 0
+	at := 0
+	for at < len(format) {
+		if format[at] != '%' {
+			at++
+			continue
+		}
+		at++
+	modifiers:
+		for at < len(format) {
+			switch char := format[at]; {
+			case char == '[':
+				end := strings.IndexByte(format[at:], ']')
+				if end < 0 {
+					return wraps
+				}
+				number, err := strconv.Atoi(format[at+1 : at+end])
+				if err != nil {
+					return wraps
+				}
+				next = number - 1
+				at += end + 1
+			case char == '*':
+				next++
+				at++
+			case strings.IndexByte("+-# 0123456789.", char) >= 0:
+				at++
+			default:
+				break modifiers
+			}
+		}
+		if at >= len(format) {
+			break
+		}
+		verb := format[at]
+		at++
+		if verb == '%' {
+			continue
+		}
+		if verb == 'w' {
+			wraps = append(wraps, next)
+		}
+		next++
+	}
+	return wraps
+}
+
+// funcParam is the index of the parameter of a func type that expression names, which the body
+// never assigns or takes the address of; -1 for any other expression.
+func (s *Sink) funcParam(expression ast.Expr) int {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return -1
+	}
+	variable, ok := s.info.Uses[ident].(*types.Var)
+	if !ok {
+		return -1
+	}
+	index := slices.Index(s.params, variable)
+	if index < 0 {
+		return -1
+	}
+	if _, isFunc := variable.Type().Underlying().(*types.Signature); !isFunc {
+		return -1
+	}
+	if held := s.assignmentsOf(variable); held.unread || len(held.values) > 0 {
+		return -1
+	}
+	return index
+}
+
+// variadicParam is the index of the variadic parameter expression names; -1 for any other
+// expression.
+func (s *Sink) variadicParam(expression ast.Expr) int {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok || !s.variadic {
+		return -1
+	}
+	if variable, ok := s.info.Uses[ident].(*types.Var); !ok || len(s.params) == 0 || s.params[len(s.params)-1] != variable {
+		return -1
+	}
+	return len(s.params) - 1
+}
+
+// unassigned reports whether the body never assigns the parameter index or takes its address.
+func (s *Sink) unassigned(index int) bool {
+	held := s.assignmentsOf(s.params[index])
+	return !held.unread && len(held.values) == 0
+}
+
+// FuncParam is the index of the func parameter expression names, which the body never assigns;
+// -1 for any other expression.
+func (s *Sink) FuncParam(expression ast.Expr) int {
+	return s.funcParam(expression)
+}
+
+// VariadicParam is the index of the variadic parameter expression names, which the body never
+// assigns; -1 for any other expression.
+func (s *Sink) VariadicParam(expression ast.Expr) int {
+	if index := s.variadicParam(expression); index >= 0 && s.unassigned(index) {
+		return index
+	}
+	return -1
+}
+
+// SpreadElements is each element of a slice that expression, spread into a variadic call, holds
+// where it is a slice literal or a local the body assigns once from one; ok is false for any other
+// slice.
+func (s *Sink) SpreadElements(expression ast.Expr) ([]ast.Expr, bool) {
+	if elements, ok := s.literalElements(expression); ok {
+		return elements, true
+	}
+	if variable := s.localOf(expression); variable != nil {
+		if held := s.assignmentsOf(variable); !held.unread && len(held.values) == 1 && held.values[0].value != nil {
+			return s.literalElements(held.values[0].value)
+		}
+	}
+	return nil, false
+}
+
+// FuncValue is the function expression names, a func value passed to a call: a function literal
+// (lit), a named function or a method of a concrete type (fn), either read through a local the
+// body assigns once; both nil for any other func value.
+func (s *Sink) FuncValue(expression ast.Expr) (lit *ast.FuncLit, fn *types.Func) {
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.IndexExpr:
+		if s.generic(x.X) {
+			return s.FuncValue(x.X)
+		}
+	case *ast.IndexListExpr:
+		if s.generic(x.X) {
+			return s.FuncValue(x.X)
+		}
+	case *ast.FuncLit:
+		return x, nil
+	case *ast.Ident:
+		if named, ok := s.info.Uses[x].(*types.Func); ok {
+			return nil, named
+		}
+		if variable := s.localOf(x); variable != nil {
+			if held := s.assignmentsOf(variable); !held.unread && len(held.values) == 1 && held.values[0].value != nil {
+				return s.FuncValue(held.values[0].value)
+			}
+		}
+	case *ast.SelectorExpr:
+		selection, ok := s.info.Selections[x]
+		if !ok {
+			if named, ok := s.info.Uses[x.Sel].(*types.Func); ok {
+				return nil, named
+			}
+			return nil, nil
+		}
+		method, ok := selection.Obj().(*types.Func)
+		if ok && selection.Kind() != types.FieldVal && !types.IsInterface(selection.Recv()) {
+			return nil, method
+		}
+	}
+	return nil, nil
+}
+
+// generic reports whether expression names a generic function an index instantiates.
+func (s *Sink) generic(expression ast.Expr) bool {
+	var ident *ast.Ident
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		ident = x
+	case *ast.SelectorExpr:
+		ident = x.Sel
+	default:
+		return false
+	}
+	_, instantiated := s.info.Instances[ident]
+	return instantiated
+}
+
+// localOf is the local of the body expression names, nil for any other expression.
+func (s *Sink) localOf(expression ast.Expr) *types.Var {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	variable, ok := s.info.Uses[ident].(*types.Var)
+	if !ok || packageLevel(variable) || variable.Pos() < s.body.Pos() || variable.Pos() >= s.body.End() {
+		return nil
+	}
+	return variable
+}
+
+// literalElements is each element of expression where it is a slice or an array literal.
+func (s *Sink) literalElements(expression ast.Expr) ([]ast.Expr, bool) {
+	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
+	if !ok {
+		return nil, false
+	}
+	switch s.info.TypeOf(literal).Underlying().(type) {
+	case *types.Slice, *types.Array:
+	default:
+		return nil, false
+	}
+	elements := make([]ast.Expr, len(literal.Elts))
+	for index, element := range literal.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			element = pair.Value
+		}
+		elements[index] = element
+	}
+	return elements, true
+}
+
+// assignmentsOf is each value the body gives variable, read once for every variable of the body.
+func (s *Sink) assignmentsOf(variable *types.Var) *assignments {
+	if s.locals == nil {
+		s.readLocals()
+	}
+	if held := s.locals[variable]; held != nil {
+		return held
+	}
+	return &assignments{}
+}
+
+// readLocals reads each value the body gives each variable in its own statements, an assignment
+// or a declaration; and marks unread each it gives one the census cannot follow: a range's key or
+// value, an increment, an assignment that computes, an address taken, and any assignment in a
+// function literal the body declares.
+func (s *Sink) readLocals() {
+	s.locals = map[*types.Var]*assignments{}
+	held := func(expression ast.Expr) *assignments {
+		ident, ok := ast.Unparen(expression).(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		variable, _ := s.info.ObjectOf(ident).(*types.Var)
+		if variable == nil || packageLevel(variable) {
+			return nil
+		}
+		if s.locals[variable] == nil {
+			s.locals[variable] = &assignments{}
+		}
+		return s.locals[variable]
+	}
+	tuple := func(each *assignments, values []ast.Expr, index int) {
+		if c, ok := ast.Unparen(values[0]).(*ast.CallExpr); ok && len(values) == 1 {
+			each.values = append(each.values, assigned{call: c, result: index})
+			return
+		}
+		each.unread = true
+	}
+	var visit func(root ast.Node, literal bool)
+	visit = func(root ast.Node, literal bool) {
+		ast.Inspect(root, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				visit(x.Body, true)
+				return false
+			case *ast.AssignStmt:
+				for index, target := range x.Lhs {
+					each := held(target)
+					switch {
+					case each == nil:
+					case literal || (x.Tok != token.ASSIGN && x.Tok != token.DEFINE):
+						each.unread = true
+					case len(x.Lhs) == len(x.Rhs):
+						each.values = append(each.values, assigned{value: x.Rhs[index]})
+					default:
+						tuple(each, x.Rhs, index)
+					}
+				}
+			case *ast.ValueSpec:
+				for index, name := range x.Names {
+					each := held(name)
+					switch {
+					case each == nil:
+					case literal:
+						each.unread = true
+					case len(x.Values) == 0:
+						each.values = append(each.values, assigned{zero: true})
+					case len(x.Values) == len(x.Names):
+						each.values = append(each.values, assigned{value: x.Values[index]})
+					default:
+						tuple(each, x.Values, index)
+					}
+				}
+			case *ast.RangeStmt:
+				if each := held(x.Key); each != nil {
+					each.unread = true
+				}
+				if each := held(x.Value); each != nil {
+					elements, ok := s.literalElements(x.X)
+					variadic := s.variadicParam(x.X)
+					switch {
+					case literal || !ok && variadic < 0:
+						each.unread = true
+					case variadic >= 0:
+						each.values = append(each.values, assigned{variadic: variadic + 1})
+					}
+					for _, element := range elements {
+						each.values = append(each.values, assigned{value: element})
+					}
+				}
+			case *ast.IncDecStmt:
+				if each := held(x.X); each != nil {
+					each.unread = true
+				}
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					if each := held(x.X); each != nil {
+						each.unread = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	visit(s.body, false)
+}
+
+// pgxPath is the path of pgx, whose reads of one row answer pgx.ErrNoRows where no row is found.
+const pgxPath = "github.com/jackc/pgx/v5"
+
+// calledFunc is the function or method c names, as the type information resolves it, without the
+// type arguments it is instantiated with; nil for a call through a value, a conversion or a
+// builtin.
+func calledFunc(info *types.Info, c *ast.CallExpr) *types.Func {
+	var object types.Object
+	switch fun := withoutInstance(c.Fun).(type) {
+	case *ast.Ident:
+		object = info.Uses[fun]
+	case *ast.SelectorExpr:
+		if selection, ok := info.Selections[fun]; ok {
+			object = selection.Obj()
+		} else {
+			object = info.Uses[fun.Sel]
+		}
+	}
+	fn, _ := object.(*types.Func)
+	if fn == nil {
+		return nil
+	}
+	return fn.Origin()
+}
+
+func isCode(t types.Type) bool {
+	return t != nil && namedName(t) == CodePackage+".Code"
+}
+
+func isInt(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0
+}
+
+// intValue is a constant's value as an int, where it is an integer that fits one.
+func intValue(value constant.Value) (int, bool) {
+	if value.Kind() != constant.Int {
+		return 0, false
+	}
+	number, exact := constant.Int64Val(value)
+	return int(number), exact
+}
+
+// readStatus reads n's WritesStatus sites, where each result it returns that is an error or a code
+// comes from, and the package-level variables it changes; recordCalls reads its calls' error
+// arguments through the same sink.
+func (b *builder) readStatus(n *node) {
+	n.sink = NewSink(b.pass.TypesInfo, n.body, n.sig)
+	n.sink.ReadBodies(b.bodyOf)
+	n.statuses = n.sink.Sites()
+	n.returns = n.sink.Returns()
+	n.assigns = n.sink.Assigned()
+}
+
+// bodyOf is the body of fn, a declared function of the package; nil for any other.
+func (b *builder) bodyOf(fn *types.Func) *ast.BlockStmt {
+	if n := b.declared[fn]; n != nil {
+		return n.body
+	}
+	return nil
+}
+
+// Assigned is each package-level variable the body, but its function literals, assigns, takes
+// the address of, or stores through: a target, an operand of & or the receiver of a call of a
+// pointer method on a variable that is no pointer, rooted at the variable through fields,
+// elements, pointees, slices and type assertions. A variable of a package outside the module
+// counts only where the body can hand it code of the module: through &, or by a value or a
+// pointer method's argument that is neither nil nor Inert. So syscall.ForkLock.RLock() and
+// `flagSnapshot = nil` change no such variable, and `http.DefaultTransport = f` does.
+func (s *Sink) Assigned() []*types.Var {
+	var assigned []*types.Var
+	carries := func(value types.TypeAndValue) bool {
+		return !value.IsNil() && (value.Type == nil || !Inert(value.Type))
+	}
+	add := func(expression ast.Expr, carried bool) {
+		variable := s.rootVar(expression)
+		if variable == nil || slices.Contains(assigned, variable) || !carried && !report.InModule(variable.Pkg().Path()) {
+			return
+		}
+		assigned = append(assigned, variable)
+	}
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for index, target := range x.Lhs {
+				if len(x.Rhs) == len(x.Lhs) {
+					add(target, carries(s.info.Types[x.Rhs[index]]))
+					continue
+				}
+				tuple, _ := s.info.TypeOf(x.Rhs[0]).(*types.Tuple)
+				add(target, tuple == nil || index >= tuple.Len() || carries(types.TypeAndValue{Type: tuple.At(index).Type()}))
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				for _, target := range []ast.Expr{x.Key, x.Value} {
+					if target != nil {
+						add(target, carries(types.TypeAndValue{Type: s.info.TypeOf(target)}))
+					}
+				}
+			}
+		case *ast.IncDecStmt:
+			add(x.X, false)
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				add(x.X, true)
+			}
+		case *ast.CallExpr:
+			selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			fn, ok := s.info.Uses[selector.Sel].(*types.Func)
+			if !ok || fn.Signature().Recv() == nil {
+				break
+			}
+			if _, pointer := fn.Signature().Recv().Type().(*types.Pointer); !pointer {
+				break
+			}
+			if t := s.info.TypeOf(selector.X); t != nil {
+				if _, isPointer := t.Underlying().(*types.Pointer); !isPointer {
+					add(selector.X, slices.ContainsFunc(x.Args, func(argument ast.Expr) bool { return carries(s.info.Types[argument]) }))
+				}
+			}
+		}
+		return true
+	})
+	return assigned
+}
+
+// rootVar is the package-level variable expression reaches through fields, elements, pointees,
+// slices and type assertions; nil where it roots at anything else.
+func (s *Sink) rootVar(expression ast.Expr) *types.Var {
+	for {
+		switch x := ast.Unparen(expression).(type) {
+		case *ast.Ident:
+			if variable, ok := s.info.Uses[x].(*types.Var); ok && packageLevel(variable) {
+				return variable
+			}
+			return nil
+		case *ast.SelectorExpr:
+			if variable, ok := s.info.Uses[x.Sel].(*types.Var); ok && packageLevel(variable) {
+				return variable
+			}
+			expression = x.X
+		case *ast.IndexExpr:
+			expression = x.X
+		case *ast.IndexListExpr:
+			expression = x.X
+		case *ast.StarExpr:
+			expression = x.X
+		case *ast.SliceExpr:
+			expression = x.X
+		case *ast.TypeAssertExpr:
+			expression = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+// recordContexts writes each type the package's files declare that implements context.Context.
+func (b *builder) recordContexts() {
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || general.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range general.Specs {
+				object, ok := b.pass.TypesInfo.Defs[spec.(*ast.TypeSpec).Name].(*types.TypeName)
+				if ok && !types.IsInterface(object.Type()) && implementsContext(object.Type()) {
+					b.pkg.Contexts = append(b.pkg.Contexts, b.str(objectName(object)))
+				}
+			}
+		}
+	}
+}
+
+// recordRows writes each type of the module whose value the package's files hand on as a pgx.Row
+// or a pgx.CollectableRow: as an argument, a result, a value assigned or declared, an element or
+// a field of a composite literal, or the operand of a conversion.
+func (b *builder) recordRows() {
+	info := b.pass.TypesInfo
+	recorded := map[string]bool{}
+	hand := func(target types.Type, value ast.Expr) {
+		if target == nil || !pgxType(target, "Row", "CollectableRow") {
+			return
+		}
+		t := info.TypeOf(value)
+		if pointer, ok := t.(*types.Pointer); ok {
+			t = pointer.Elem()
+		}
+		named, ok := t.(*types.Named)
+		if !ok || types.IsInterface(named) || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
+			return
+		}
+		if name := objectName(named.Obj()); !recorded[name] {
+			recorded[name] = true
+			b.pkg.Rows = append(b.pkg.Rows, b.str(name))
+		}
+	}
+	var visit func(body ast.Node, results *types.Tuple)
+	visit = func(body ast.Node, results *types.Tuple) {
+		ast.Inspect(body, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				if signature, ok := info.TypeOf(x).(*types.Signature); ok {
+					visit(x.Body, signature.Results())
+				}
+				return false
+			case *ast.CallExpr:
+				if info.Types[x.Fun].IsType() && len(x.Args) == 1 {
+					hand(info.TypeOf(x.Fun), x.Args[0])
+					break
+				}
+				signature, ok := info.TypeOf(x.Fun).(*types.Signature)
+				if !ok {
+					break
+				}
+				for index, argument := range x.Args {
+					switch params := signature.Params(); {
+					case signature.Variadic() && index >= params.Len()-1 && !x.Ellipsis.IsValid():
+						if slice, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
+							hand(slice.Elem(), argument)
+						}
+					case index < params.Len():
+						hand(params.At(index).Type(), argument)
+					}
+				}
+			case *ast.ReturnStmt:
+				if results != nil && len(x.Results) == results.Len() {
+					for index, result := range x.Results {
+						hand(results.At(index).Type(), result)
+					}
+				}
+			case *ast.AssignStmt:
+				if len(x.Lhs) == len(x.Rhs) {
+					for index, target := range x.Lhs {
+						hand(info.TypeOf(target), x.Rhs[index])
+					}
+				}
+			case *ast.ValueSpec:
+				if x.Type != nil {
+					for _, value := range x.Values {
+						hand(info.TypeOf(x.Type), value)
+					}
+				}
+			case *ast.CompositeLit:
+				switch u := info.TypeOf(x).Underlying().(type) {
+				case *types.Struct:
+					for index, element := range x.Elts {
+						if pair, ok := element.(*ast.KeyValueExpr); ok {
+							if key, ok := pair.Key.(*ast.Ident); ok {
+								if field, ok := info.Uses[key].(*types.Var); ok {
+									hand(field.Type(), pair.Value)
+								}
+							}
+						} else if index < u.NumFields() {
+							hand(u.Field(index).Type(), element)
+						}
+					}
+				case *types.Slice:
+					for _, element := range x.Elts {
+						hand(u.Elem(), element)
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			switch x := declared.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := info.Defs[x.Name].(*types.Func); ok && x.Body != nil {
+					visit(x.Body, fn.Signature().Results())
+				}
+			case *ast.GenDecl:
+				visit(x, nil)
+			}
+		}
+	}
+}
+
+// implementsContext reports whether t or its pointer has context.Context's methods, by their
+// names and the number of their parameters and results.
+func implementsContext(t types.Type) bool {
+	set := types.NewMethodSet(types.NewPointer(t))
+	for name, arity := range map[string][2]int{"Deadline": {0, 2}, "Done": {0, 1}, "Err": {0, 1}, "Value": {1, 1}} {
+		selection := set.Lookup(nil, name)
+		if selection == nil {
+			return false
+		}
+		signature := selection.Type().(*types.Signature)
+		if signature.Params().Len() != arity[0] || signature.Results().Len() != arity[1] {
+			return false
+		}
+	}
+	return true
+}
+
+// recordSentinels writes each package-level variable of type error that the package's files
+// declare with a value, and where that value comes from by the declaration alone.
+func (b *builder) recordSentinels() {
+	sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || general.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Values) != len(value.Names) {
+					continue
+				}
+				for index, name := range value.Names {
+					variable, ok := b.pass.TypesInfo.Defs[name].(*types.Var)
+					if !ok || !types.Identical(variable.Type(), errorType) {
+						continue
+					}
+					b.pkg.Sentinels = append(b.pkg.Sentinels, Sentinel{Var: b.str(objectName(variable)), From: b.declaredReads(sink.Origins(value.Values[index]))})
+				}
+			}
+		}
+	}
+}
+
+// declaredReads writes origins read off a declaration, where a result of a call is unread, named
+// by its call.
+func (b *builder) declaredReads(origins []Origin) []Read {
+	reads := make([]Read, len(origins))
+	for index, origin := range origins {
+		read := Read{Kind: origin.Kind, Value: origin.Value, Name: b.str(origin.Name), Result: origin.Result, Ended: origin.Ended, Of: b.declaredReads(origin.Of)}
+		if origin.Kind == ReadResult {
+			read.Kind, read.Name = ReadUnread, b.str("call "+types.ExprString(origin.Call.Fun))
+		}
+		reads[index] = read
+	}
+	return reads
+}
+
+// recordStatus writes n's WritesStatus sites beside census, its other census sites, in the order of
+// the body's source, and where each result it returns comes from, each name in Strings and each
+// call by its place in n's recorded calls. A result whose every origin is nil is left out; an
+// unread origin is kept by its name, which a Holds stop's holdings name (the capability census's
+// "<function> returns <origin> <type>").
+func (b *builder) recordStatus(n *node, census []CensusSite) ([]CensusSite, []Returned) {
+	if len(n.statuses) > 0 {
+		for _, site := range n.statuses {
+			census = append(census, CensusSite{At: b.pos(site.At), Kind: WritesStatus, Name: b.str(site.Name), Status: b.reads(n, site.Reads)})
+		}
+		slices.SortStableFunc(census, func(x, y CensusSite) int {
+			return cmp.Or(cmp.Compare(x.At.Line, y.At.Line), cmp.Compare(x.At.Column, y.At.Column))
+		})
+	}
+	var returned []Returned
+	for _, each := range n.returns {
+		if slices.ContainsFunc(each.From, func(origin Origin) bool { return origin.Kind != ReadNil }) {
+			returned = append(returned, Returned{Result: each.Result, From: b.reads(n, each.From)})
+		}
+	}
+	return census, returned
+}
+
+// reads writes origins as the summary keeps them: a result of an error or a code read off a call
+// the summary keeps none of is unread, named by its call, since nothing names the function the
+// call runs.
+func (b *builder) reads(n *node, origins []Origin) []Read {
+	if len(origins) == 0 {
+		return nil
+	}
+	reads := make([]Read, len(origins))
+	for index, origin := range origins {
+		read := Read{Kind: origin.Kind, Value: origin.Value, Name: b.str(origin.Name), Result: origin.Result, Ended: origin.Ended, Of: b.reads(n, origin.Of)}
+		switch {
+		case origin.Kind == ReadResult && origin.Name == "":
+			read.Kind, read.Name = ReadUnread, b.str("call "+types.ExprString(origin.Call.Fun))
+			for _, c := range n.calls {
+				if c.expr == origin.Call && c.index >= 0 {
+					read.Kind, read.Name, read.Call = ReadResult, b.str(""), c.index+1
+				}
+			}
+		case origin.Call != nil && origin.Kind == ReadCallback:
+			for _, c := range n.calls {
+				if c.expr == origin.Call && c.index >= 0 {
+					read.Call = c.index + 1
+				}
+			}
+			if read.Call == 0 && origin.Kind == ReadCallback {
+				read.Kind, read.Name = ReadUnread, b.str("callback "+types.ExprString(origin.Call.Args[origin.Value]))
+			}
+		}
+		reads[index] = read
+	}
+	return reads
+}
+
+// Writing is what a WritesStatus site of the package says: "status <what it calls> <how it reads
+// each status>", WriteHeader for a call of it (StatusSite), and for each argument that holds none,
+// "-".
+func (p *Package) Writing(site CensusSite) string {
+	name := strings.Replace(p.Strings[site.Name], report.ModulePath+"/", "", 1)
+	if name == "" {
+		name = "WriteHeader"
+	}
+	text := "status " + name
+	for _, read := range site.Status {
+		text += " " + p.readText(read)
+	}
+	return text
+}
+
+// ReturnedText is where one result of a function of the package comes from: "returns <result>
+// <each origin>", " or " between two.
+func (p *Package) ReturnedText(returned Returned) string {
+	from := make([]string, len(returned.From))
+	for index, read := range returned.From {
+		from[index] = p.readText(read)
+	}
+	return "returns " + strconv.Itoa(returned.Result) + " " + strings.Join(from, " or ")
+}
+
+func (p *Package) readText(read Read) string {
+	name := strings.TrimPrefix(p.Strings[read.Name], report.ModulePath+"/")
+	of := func() string {
+		texts := make([]string, len(read.Of))
+		for index, each := range read.Of {
+			texts[index] = p.readText(each)
+		}
+		return strings.Join(texts, " ")
+	}
+	switch read.Kind {
+	case ReadNone:
+		return "-"
+	case ReadConstant:
+		return strconv.Itoa(read.Value)
+	case ReadParam:
+		return "param " + strconv.Itoa(read.Value)
+	case ReadCode:
+		return "code " + name
+	case ReadCodeStatus:
+		return "(status of " + of() + ")"
+	case ReadResult:
+		if read.Call > 0 {
+			return fmt.Sprintf("(result %d of call %d)", read.Value, read.Call-1)
+		}
+		return fmt.Sprintf("(result %d of %s %s)", read.Value, name, of())
+	case ReadEither:
+		return "(either " + of() + ")"
+	case ReadNil:
+		return "nil"
+	case ReadBuilt:
+		return "built " + name
+	case ReadVar:
+		return "var " + name
+	case ReadField:
+		return "field " + name
+	case ReadNotFound:
+		if name != "" {
+			return "notfound " + name
+		}
+		return "notfound"
+	case ReadDatabase:
+		return "database"
+	case ReadRowParam:
+		return "notfound row of param " + strconv.Itoa(read.Value)
+	case ReadCallback:
+		return fmt.Sprintf("(result %d of the function argument %d of call %d passes)", read.Result, read.Value, read.Call-1)
+	case ReadParamCall:
+		return fmt.Sprintf("(result %d of a call of param %d)", read.Result, read.Value)
+	case ReadVariadic:
+		return "element of param " + strconv.Itoa(read.Value)
+	case ReadOutside:
+		if read.Value == 1 {
+			return "inert " + name
+		}
+		return "outside " + name
+	case ReadUnread:
+		if name != "" {
+			return "(unread " + name + ")"
+		}
+	}
+	return "unread"
+}

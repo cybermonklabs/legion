@@ -346,6 +346,9 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_ask", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate), policy: map[string]any{"kind": "resolved", "reason": "Settled in private."},
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
+	{tool: "dispatch_resolve_ask", state: "missing-ask",
+		targets: map[string]string{"ask": capabilityMissingID}, policy: map[string]any{"kind": "resolved", "reason": "Settled where no ask stands."},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 
 	{tool: "dispatch_follow", state: "open",
 		lookup: matrixAskBy(matrixAskFollow),
@@ -354,6 +357,12 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		lookup: matrixAskBy(matrixAskFollowActor), policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixAskFollowWant(wantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_follow", state: "missing-ask",
+		targets: map[string]string{"ask": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "on-a-private-project",
+		lookup: matrixAskBy(matrixAskOnPrivate),
+		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
 
 	{tool: "dispatch_unfollow", state: "followed",
 		lookup: matrixAskBy(matrixAskFollowed),
@@ -365,6 +374,12 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		lookup: matrixAskBy(matrixAskUnfollowActor), policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixAskFollowWant(wantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_unfollow", state: "missing-ask",
+		targets: map[string]string{"ask": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "on-a-private-project",
+		lookup: matrixAskBy(matrixAskOnPrivate),
+		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
 }
 
 var _ = capabilityMatrixStates{

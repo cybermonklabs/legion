@@ -1169,6 +1169,7 @@ filegroup(
         "//packages/envoy/internal/lint/askedofexpr:all_files",
         "//packages/envoy/internal/lint/boardreadpath:all_files",
         "//packages/envoy/internal/lint/capabilitycensus:all_files",
+        "//packages/envoy/internal/lint/capabilitycensus/schemaclaims:all_files",
         "//packages/envoy/internal/lint/changekindarms:all_files",
         "//packages/envoy/internal/lint/changekinds:all_files",
         "//packages/envoy/internal/lint/changelocktakers:all_files",

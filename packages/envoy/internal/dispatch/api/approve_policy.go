@@ -335,8 +335,10 @@ func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 // refusals the engine already gave it, an answered ask's conflict on /api/v1 included. The ask's
 // kind is read alone, not the ask. An id no ask has, a kind that cannot be read, and a database
 // that cannot be reached refuse the request: it is refused for the ask it names or as an error of
-// the server, never let through to a key it cannot judge. The decision is
-// approveOnlyAskAnswerRefusal's.
+// the server, never let through to a key it cannot judge. An ask of a project the caller does not
+// read is refused first as an id no ask has, each version's own refusal of one, as the route's
+// handler refuses it (requireCallerReads), so its kind tells such a caller nothing. The decision
+// is approveOnlyAskAnswerRefusal's.
 func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
@@ -352,6 +354,13 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		}
 		// An approve-only credential is resolved by the broker-token check alone, which keeps its
 		// proofs in the store, so a server with no store has refused it before here.
+		missing := error(pgx.ErrNoRows)
+		if mounted.Version == apiV2 {
+			missing = askNotFoundV2(r.PathValue("id"))
+		}
+		if !s.requireCallerReads(w, r, missing, s.projectOfAsk) {
+			return
+		}
 		pool, err := s.readyPool()
 		if err == nil {
 			err = s.approveOnlyAskAnswerRefusal(r.Context(), pool, credential, true, &mounted, r)

@@ -222,6 +222,8 @@ func projectPathOf(pattern string) projectPath {
 // of another project can put in another project than the result's own issue
 // (projectOfRetractedCheck). Asking it here, before the keyed layer and the handler, gives a check
 // of a private project the answer of a result that does not exist, header and stored key alike.
+// A capability check reads it too (readStepTargets), for a caller who does not read that project,
+// whom the /api/v2 handler answers as for a missing result (requireReadResultV2).
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 	if route.ProjectOf == projectPathResult {
 		return projectOfRetractedCheck

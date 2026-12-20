@@ -27,6 +27,7 @@ const (
 	codePath  = program.CodePackage
 	modelPath = report.ModulePath + "/internal/dispatch/model"
 	storePath = report.ModulePath + "/internal/dispatch/store"
+	pgxPath   = "github.com/jackc/pgx/v5"
 
 	routeLayersName      = "api.server.routeLayers"
 	judgeStepName        = "api.server.judgeStep"
@@ -50,16 +51,6 @@ const (
 	fromLayers  = "routeLayers"
 )
 
-// codeWriters are refusalPair and the writers that write the code they are given: the index of the
-// argument that holds the code, and of the one that holds a status that overrides the code's own
-// (-1 for none, and a 0 there leaves the code's own).
-var codeWriters = map[string][2]int{
-	"api.writeError":          {2, -1},
-	"api.writeErrorAt":        {2, 3},
-	"api.writeVersionedError": {2, 3},
-	"api.refusalPair":         {1, -1},
-}
-
 // fixedWriters write one refusal of their own on every call, so the function that calls one makes
 // that refusal. handlerErrorWriters' writers that take no error join them.
 var fixedWriters = []string{"api.refuseMissingScope"}
@@ -75,11 +66,7 @@ var rowTypes = []string{
 var storeParameters = []string{apiPath + ".queryer", storePath + ".Queryer", "github.com/jackc/pgx/v5.Tx"}
 
 // readReceivers are the types whose Query, QueryRow and SendBatch read the stored rows.
-var readReceivers = []string{
-	apiPath + ".queryer", storePath + ".Queryer", storePath + ".Pool",
-	"github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v5.Conn",
-	"github.com/jackc/pgx/v5/pgxpool.Pool", "github.com/jackc/pgx/v5/pgxpool.Conn", "github.com/jackc/pgx/v5/pgxpool.Tx",
-}
+var readReceivers = program.DatabaseReceivers
 
 // code is one code a refusal answers, as apicode declares it: its /api/v2 and /api/v1 names and
 // its status; access names the access predicate whose false the write answers not found (404). A
@@ -122,6 +109,12 @@ func (c code) String() string {
 // refuses reports whether a code is a refusal: a 4xx, or one whose status the census cannot read.
 func (c code) refuses() bool {
 	return c.status == 0 || (c.status >= 400 && c.status < 500)
+}
+
+// redirects reports whether a code is a 3xx, which a status written on a write route refuses with,
+// since a write that goes through answers a 2xx.
+func (c code) redirects() bool {
+	return c.status >= 300 && c.status < 400
 }
 
 func unionCodes(codes, more []code) []code {
@@ -187,11 +180,17 @@ type call struct {
 }
 
 // made is one refusal a function's own body makes: its codes, or the index of the function's
-// parameter that holds the code, read at each call site.
+// parameter that holds the code, read at each call site; sink marks one made at a sink (sink.go),
+// read one that is a pgx read's not-found, a stored row's rule wherever it is made, cut the
+// routes on which a route stop the error ran through holds it, and by, for a read's not-found, the
+// function that hands the writer its error, without which a route's walk does not answer it.
 type made struct {
-	at    token.Pos
-	codes []code
-	param int
+	at         token.Pos
+	codes      []code
+	param      int
+	sink, read bool
+	cut        []string
+	by         *node
 }
 
 func (n *node) readBefore(at token.Pos) bool {
@@ -237,14 +236,77 @@ type reader struct {
 	// tests are the tests of an error each function's own body makes, as callerTests reads them.
 	tests    map[*node][]callerTest
 	problems []finding
+	// sinkTable is what the census table says of the sinks; sinks, statuses, forwards,
+	// errorForwards and errorLeaves are each function's reading of them (sink.go): its body as
+	// program.Sink reads it, its WritesStatus sites, the statuses and codes its parameters hold that
+	// it writes, the values its parameters bring that it hands a writer, and what each call hands a
+	// writer, followed. notFound is each code a writer answers pgx.ErrNoRows with, and noRows each
+	// package-level error a writer answers as it answers pgx.ErrNoRows.
+	sinkTable     sinkTable
+	sinks         map[*node]*program.Sink
+	statuses      map[*node][]statusSite
+	forwards      map[*node][]forward
+	errorForwards map[*node][]value
+	errorLeaves   map[*call][]value
+	notFound      []code
+	noRows        map[string]bool
+	// replayed are the fields a ResponseWriter wrapper replays a status in, and replayStores each
+	// store to one of another value than a constant below 400, by where (readReplayed);
+	// statusFollowing is each call a status is followed into the returns of, along the current path.
+	replayed        map[string]bool
+	replayStores    map[token.Pos]bool
+	statusFollowing map[*call]bool
+	// walkStopped names each function of a walk stop, and routeStopped the routes each function of
+	// a route stop is stopped on: an error such a function returns is the stop's, and the follow
+	// ends there (follow).
+	walkStopped  map[string]bool
+	routeStopped map[string][]string
+	// answered is each pgx read of one row of each function whose error the follow reaches from an
+	// error writer (readAnswered), and sameReadBy each such read a same-read stop holds.
+	answered   map[*node][]answeredRead
+	sameReadBy map[*node][]answeredRead
+	// The forms that carry no error a writer maps (readOutside): excluded is each package outside
+	// the module the forms do not read, assigners the functions that change each package-level
+	// variable, sentinels where each sentinel's declared value comes from, moduleTypes the module's
+	// named types, and moduleContext whether a type of a package of the program's non-test files
+	// implements context.Context (Package.Contexts).
+	excluded      map[string]bool
+	assigners     map[string][]*node
+	sentinels     map[string]sentinel
+	moduleTypes   map[string]*types.Named
+	moduleContext bool
+	// rowTypes is each type of the module a function of the program hands on as a pgx.Row or a
+	// pgx.CollectableRow (Package.Rows): the only types whose Scan a call through those interfaces
+	// runs (rowCallees).
+	rowTypes map[string]bool
+	// oneRow is Census.OneRow and sameRead Census.SameRead: the statements whose read's not-found
+	// is the database's own; built is Census.Built, and code the program's code its stops hash,
+	// once read (builtPinned).
+	oneRow   map[string]map[string]OneRowStop
+	sameRead map[string]map[string]SameReadStop
+	built    map[string]map[string]string
+	code     *builtCode
 }
 
-func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *reader {
+func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
 	r := &reader{
 		pass: pass, prog: prog, nodes: map[*program.Func]*node{}, byObject: map[*types.Func]*node{},
 		byLit: map[*ast.FuncLit]*node{}, named: map[string][]*node{}, codes: map[string]code{},
 		held: map[*program.Func][]*program.Func{}, declares: map[*program.Func][]*program.Func{},
 		mappedTypes: map[string][]code{}, mappedVars: map[string][]code{}, refusalVars: map[string][]code{}, tests: map[*node][]callerTest{},
+		sinkTable: sinkTable{answerers: table.StatusAnswerers, readers: table.StatusReaders, noStatus: table.NoStatus, serveHTTP: table.ServeHTTP},
+		sinks:     map[*node]*program.Sink{}, statuses: map[*node][]statusSite{}, forwards: map[*node][]forward{},
+		errorForwards: map[*node][]value{}, errorLeaves: map[*call][]value{}, answered: map[*node][]answeredRead{}, sameReadBy: map[*node][]answeredRead{},
+		statusFollowing: map[*call]bool{}, walkStopped: map[string]bool{}, routeStopped: map[string][]string{},
+		oneRow: table.OneRow, sameRead: table.SameRead, built: table.Built,
+	}
+	for name := range table.Walk {
+		r.walkStopped[name] = true
+	}
+	for route, stops := range table.Routes {
+		for name := range stops {
+			r.routeStopped[name] = append(r.routeStopped[name], route)
+		}
 	}
 	for _, fn := range prog.Functions {
 		if fn.Within != nil {
@@ -254,13 +316,25 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *r
 			r.declares[fn.Declaring] = append(r.declares[fn.Declaring], fn)
 		}
 	}
+	r.rowTypes = map[string]bool{}
+	for _, pkg := range prog.Packages {
+		for _, each := range pkg.Rows {
+			r.rowTypes[pkg.Strings[each]] = true
+		}
+	}
 	r.declare(files)
 	r.readCodes()
 	r.readErrorWriters(files)
 	for _, n := range r.all {
 		r.readCalls(n)
 	}
+	r.readReplayed(files)
+	r.readForwards()
+	r.readErrorForwards()
 	r.readMappings()
+	r.readNoRows(files)
+	r.readOutside()
+	r.readAnswered()
 	r.readReads()
 	for _, n := range r.all {
 		r.readShape(n)
@@ -661,7 +735,7 @@ func (r *reader) readCalls(n *node) {
 		}
 		c := &call{site: site}
 		for callee := range callees(site) {
-			if each := r.nodes[callee]; each != nil && !each.renders {
+			if each := r.nodes[callee]; each != nil && !each.renders && r.rowCallee(site, each) {
 				c.callees = append(c.callees, each)
 			}
 		}
@@ -689,6 +763,28 @@ func callees(site *program.CallSite) iter.Seq[*program.Func] {
 		return site.Targets()
 	}
 	return copylockorder.Callees(site)
+}
+
+// rowCallee reports whether callee is a function a call site may run: any, but for a call of
+// pgx.Row's or pgx.CollectableRow's Scan through the interface, which runs only the Scan of a type
+// a function of the program hands on as one of those (rowTypes), the only types a row the call
+// reads can be.
+func (r *reader) rowCallee(site *program.CallSite, callee *node) bool {
+	if site.Callee.Path != pgxPath || (site.Callee.Name != "Row.Scan" && site.Callee.Name != "CollectableRow.Scan") {
+		return true
+	}
+	var receiver string
+	switch {
+	case callee.object != nil:
+		if recv := callee.object.Signature().Recv(); recv != nil {
+			if named := namedOf(recv.Type()); named != nil {
+				receiver = objectKey(named.Obj())
+			}
+		}
+	case callee.fn != nil:
+		receiver = callee.fn.Package.Path + "." + strings.TrimPrefix(callee.fn.Function.Receiver, "*")
+	}
+	return r.rowTypes[receiver]
 }
 
 // readOwnCalls reads an api function's calls from its syntax, each matched to the call the
@@ -774,7 +870,7 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 		return each
 	}
 	for callee := range callees(each.site) {
-		if node := r.nodes[callee]; node != nil && !node.renders {
+		if node := r.nodes[callee]; node != nil && !node.renders && r.rowCallee(each.site, node) {
 			each.callees = append(each.callees, node)
 		}
 	}
@@ -807,14 +903,14 @@ func (r *reader) readMappings() {
 			switch x := visited.(type) {
 			case *ast.IfStmt:
 				tests := r.errorTests(x.Init, 0)
-				r.mapBranch(append(tests, r.errorTests(x.Cond, 0)...), x.Body)
+				r.mapBranch(mapper, append(tests, r.errorTests(x.Cond, 0)...), x.Body)
 			case *ast.SwitchStmt:
 				for _, clause := range x.Body.List {
 					var tests []tested
 					for _, expression := range clause.(*ast.CaseClause).List {
 						tests = append(tests, r.errorTests(expression, 0)...)
 					}
-					r.mapBranch(tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+					r.mapBranch(mapper, tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
 				}
 			case *ast.TypeSwitchStmt:
 				for _, clause := range x.Body.List {
@@ -824,7 +920,7 @@ func (r *reader) readMappings() {
 							tests = append(tests, tested{name: objectKey(name), isType: true})
 						}
 					}
-					r.mapBranch(tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+					r.mapBranch(mapper, tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
 				}
 			}
 			return true
@@ -838,12 +934,15 @@ type tested struct {
 	isType bool
 }
 
-func (r *reader) mapBranch(tests []tested, body ast.Node) {
+// mapBranch maps each error tests names to the refusal codes body, a branch of in's, writes; the
+// codes it maps pgx.ErrNoRows to are notFound, which no use of pgx.ErrNoRows makes, since only a
+// read answers it (sinkMade).
+func (r *reader) mapBranch(in *node, tests []tested, body ast.Node) {
 	if len(tests) == 0 {
 		return
 	}
 	var codes []code
-	for _, each := range r.branchCodes(body, 0, map[*node]bool{}) {
+	for _, each := range r.branchCodes(in, body, 0, map[*node]bool{}) {
 		if each.refuses() && !slices.Contains(codes, each) {
 			codes = append(codes, each)
 		}
@@ -852,23 +951,34 @@ func (r *reader) mapBranch(tests []tested, body ast.Node) {
 		return
 	}
 	for _, test := range tests {
-		if test.isType {
+		switch {
+		case test.isType:
 			r.mappedTypes[test.name] = unionCodes(r.mappedTypes[test.name], codes)
-		} else {
+		case test.name == notFoundName:
+			r.notFound = unionCodes(r.notFound, codes)
+		default:
 			r.mappedVars[test.name] = unionCodes(r.mappedVars[test.name], codes)
 		}
 	}
 }
 
 // errorTests is what root tests an error for: the type errors.As reads into, the package-level
-// error errors.Is compares with, and, for any other call, its type arguments, its package-level
-// error arguments and the tests of the helper it calls, to two helpers deep.
+// error errors.Is or == compares with, and, for any other call, its type arguments, its
+// package-level error arguments and the tests of the helper it calls, to two helpers deep.
 func (r *reader) errorTests(root ast.Node, depth int) []tested {
 	if root == nil {
 		return nil
 	}
 	var tests []tested
 	ast.Inspect(root, func(visited ast.Node) bool {
+		if binary, ok := visited.(*ast.BinaryExpr); ok && (binary.Op == token.EQL || binary.Op == token.NEQ) {
+			for _, operand := range []ast.Expr{binary.X, binary.Y} {
+				if variable := r.objectVar(operand); packageLevel(variable) && isErrorType(variable.Type()) {
+					tests = append(tests, tested{name: objectKey(variable)})
+				}
+			}
+			return true
+		}
 		c, ok := visited.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -884,7 +994,7 @@ func (r *reader) errorTests(root ast.Node, depth int) []tested {
 				}
 			}
 		case fn != nil && fn.Pkg().Path() == "errors" && fn.Name() == "Is" && len(c.Args) == 2:
-			if variable := r.objectVar(c.Args[1]); packageLevel(variable) && objectKey(variable) != notFoundName {
+			if variable := r.objectVar(c.Args[1]); packageLevel(variable) {
 				tests = append(tests, tested{name: objectKey(variable)})
 			}
 		default:
@@ -980,10 +1090,10 @@ func (r *reader) summaryHelper(site *program.CallSite) *node {
 	return callee
 }
 
-// branchCodes is every code body names, and the helpers it calls name, but the writers that write
-// the code they are given, whose code is their argument, and the error writers, which write every
-// code.
-func (r *reader) branchCodes(body ast.Node, depth int, seen map[*node]bool) []code {
+// branchCodes is every code body, a branch of in's, names, and the helpers it calls name, but a
+// function that writes a status or a code it is given (forwards), whose refusal is the code its
+// argument names, read as sink.go reads it, and the error writers, which write every code.
+func (r *reader) branchCodes(in *node, body ast.Node, depth int, seen map[*node]bool) []code {
 	var codes []code
 	ast.Inspect(body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
@@ -994,19 +1104,21 @@ func (r *reader) branchCodes(body ast.Node, depth int, seen map[*node]bool) []co
 				}
 			}
 		case *ast.CallExpr:
-			name := r.calledName(x)
-			if spec, writes := codeWriters[name]; writes {
-				if spec[0] < len(x.Args) {
-					if _, known := r.codeOf(r.objectVar(x.Args[spec[0]])); !known {
+			helper := r.helper(x)
+			if helper != nil && len(r.forwards[helper]) > 0 {
+				for _, f := range r.forwards[helper] {
+					written, passed := r.passedArgs(in, x.Args, f)
+					codes = append(codes, written...)
+					if len(passed) > 0 {
 						codes = append(codes, unreadable)
 					}
 				}
 				return true
 			}
-			if depth >= 2 || slices.Contains(r.errorWriters, name) {
+			if depth >= 2 || slices.Contains(r.errorWriters, r.calledName(x)) {
 				return true
 			}
-			if helper := r.helper(x); helper != nil && !seen[helper] {
+			if helper != nil && !seen[helper] {
 				seen[helper] = true
 				codes = append(codes, r.helperCodes(helper, depth+1, seen)...)
 			}
@@ -1020,7 +1132,7 @@ func (r *reader) branchCodes(body ast.Node, depth int, seen map[*node]bool) []co
 // from the codes its summaries name.
 func (r *reader) helperCodes(helper *node, depth int, seen map[*node]bool) []code {
 	if helper.api {
-		return r.branchCodes(helper.body, depth, seen)
+		return r.branchCodes(helper, helper.body, depth, seen)
 	}
 	var codes []code
 	for _, held := range r.bodyOf(helper) {
@@ -1303,10 +1415,11 @@ func (r *reader) readRefusalVars(files []*ast.File) {
 
 // madeBy is every refusal n's own body makes: an api function's read from its syntax, any other's
 // from its summary, where a value of a type a writer maps, a conversion to one, and a use of a
-// package-level error a writer maps are its refusals.
+// package-level error a writer maps are its refusals; and each refusal it makes at a sink
+// (sinkMade).
 func (r *reader) madeBy(n *node) []made {
 	if n.api {
-		return r.madeIn(n, n.body)
+		return append(r.madeIn(n, n.body), r.sinkMade(n)...)
 	}
 	if n.fn == nil {
 		return nil
@@ -1331,7 +1444,7 @@ func (r *reader) madeBy(n *node) []made {
 			refusals = append(refusals, made{codes: kept, param: -1})
 		}
 	}
-	return refusals
+	return append(refusals, r.sinkMade(n)...)
 }
 
 // codeRef is what the census reads off a code expression: its codes, the index of the parameter
@@ -1382,10 +1495,14 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 				exclude(expression)
 			}
 		case *ast.CallExpr:
-			if fn := r.calledFunc(x); fn != nil && fn.Pkg().Path() == "errors" && (fn.Name() == "Is" || fn.Name() == "As") {
+			fn := r.calledFunc(x)
+			if fn != nil && fn.Pkg().Path() == "errors" && (fn.Name() == "Is" || fn.Name() == "As") {
 				for _, argument := range x.Args {
 					exclude(argument)
 				}
+			}
+			for _, argument := range program.Printed(info, x, fn) {
+				exclude(argument)
 			}
 		}
 		return true
@@ -1426,27 +1543,6 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 					if codes, ok := r.mappedTypes[objectKey(name)]; ok {
 						record(x.Pos(), codeRef{codes: codes, param: -1})
 					}
-				}
-				return true
-			}
-			name := funcName(fn)
-			if spec, writes := codeWriters[name]; writes && fn.Pkg().Path() == apiPath {
-				if spec[0] < len(x.Args) {
-					ref := r.classify(n, x.Args[spec[0]])
-					if spec[1] >= 0 && spec[1] < len(x.Args) {
-						if status := r.intConstant(x.Args[spec[1]]); status != 0 {
-							ref = ref.withStatus(status)
-						}
-					}
-					record(x.Pos(), ref)
-				}
-				return true
-			}
-			// A status read off refusalPair's second result is the refusal that call already is,
-			// and one the census cannot read is none.
-			if name == writeJSONName && fn.Pkg().Path() == apiPath && len(x.Args) > 1 {
-				if status := r.intConstant(x.Args[1]); status >= http.StatusBadRequest {
-					record(x.Pos(), codeRef{codes: []code{{status: status}}, param: -1})
 				}
 				return true
 			}
