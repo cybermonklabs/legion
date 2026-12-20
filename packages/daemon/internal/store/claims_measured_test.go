@@ -413,10 +413,13 @@ var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/stor
 // shownReadPins is the most shared blocks a call recordedNames and RecentClaimIssues may read in
 // each plan form on the first seed. The owner accepted them as the measured numbers: at main
 // c88a0f6d each read 44 blocks more than at main b1706c03 (19,295 and 20,136), while the
-// ten-times heap of claims held 20,143 pages, as it does at the merge base.
+// ten-times heap of claims held 20,143 pages, as it does at the merge base. At main 7b240592 each
+// reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
+// which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
+// taken out of its migration, read 19,339 and 20,180 again.
 var shownReadPins = map[string]int64{
-	"internal/store recordedNames 1": 19339,
-	recentClaimIssues:                20180,
+	"internal/store recordedNames 1": 19352,
+	recentClaimIssues:                20193,
 }
 
 // liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
