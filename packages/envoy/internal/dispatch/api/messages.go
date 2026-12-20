@@ -211,6 +211,9 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 // carried the live-view marker.
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
+	// CommentID is the post a later build wrote for the write, with no message side, which that
+	// build's point names in place of a message. This build writes none.
+	CommentID string `json:"comment_id,omitempty"`
 	Delivery  string `json:"delivery"`
 	LiveView  bool   `json:"live_view,omitempty"`
 }
@@ -218,9 +221,18 @@ type messageRecovery struct {
 // recoveredMessage is the message a keyed write committed, with its deliveries as they stand and
 // the block it answers, read for who, the writer the repeat answers. It is read from the database
 // alone and sends nothing: the write committed its delivery intent, which the outbox relays, so a
-// repeat never fails because the listener is down.
+// repeat never fails because the listener is down. A point that names a comment and no message, or
+// a message this build does not hold, is a later build's, which wrote the post with no message
+// side: it is refused 503 RECOVERY_UNREADABLE (writeReplayError), so the caller asks again under
+// its key until a process of that build answers rather than send the post again under a new one.
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
+	if point.MessageID == "" && point.CommentID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
+	if errors.Is(err, pgx.ErrNoRows) && point.MessageID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -236,6 +248,23 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 	return message, nil
 }
 
+// laterBuildRecovery is the refusal of a repeat whose recovery point names a post a later build
+// wrote with no message side.
+func laterBuildRecovery() error {
+	return errorf(apicode.RecoveryUnreadable,
+		"the write under this %s made a post this server does not read: send it again under the same key", contracts.IdempotencyKeyHeader)
+}
+
+// writeReplayError answers err, a replay's failure. The keyed layer marks the answer replayed
+// before the replay runs (answerHeldKey), and RECOVERY_UNREADABLE replays nothing, so it goes
+// without that mark.
+func (s *server) writeReplayError(w http.ResponseWriter, r *http.Request, err error) {
+	if refusal := (*apiError)(nil); errors.As(err, &refusal) && refusal.code == apicode.RecoveryUnreadable {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+	}
+	s.writeHandlerError(w, r, err)
+}
+
 // replayAgentMessage answers a repeat of a keyed single-session send whose message committed: the
 // message as GET /api/v1/agents/{session_id}/messages reads it (recoveredMessage), under the send's
 // own 201.
@@ -246,7 +275,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 	}
 	message, err := s.recoveredMessage(r.Context(), who, point)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeReplayError(w, r, err)
 		return
 	}
 	// The response still carries the original IDs.
@@ -266,7 +295,7 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 	}
 	message, err := s.recoveredMessage(r.Context(), who, point)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeReplayError(w, r, err)
 		return
 	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, message)

@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn: the relay's 24-hour bound runs from an
-// intent's commit, whether or not the relay ever tried it, and an intent past it settles failed
-// and holds nothing back (dispatch://INFRA-7343, R2's Design, "the relay tries one intent at most
-// 24 h"; the architect's decision, dispatch://INFRA-7343/comment/530b8023-68f1-43a3-9542-0c21ceb66558).
+// TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn: the relay's bound on an intent no
+// relay tried is its window bound, model.IntentSendWindow (the stream's 72-hour duplicate window)
+// from the earlier of its commit and its attempt's creation, and an intent past it settles failed
+// and holds nothing back.
 // An attempt-1 intent whose event the outbox does not publish is its event's batch's to send, so
 // the intent pass never reads it, and every later intent of its lane waits behind it
 // (earlierUnreadIntentSQL): without the bound, an event the outbox can never publish would hold
@@ -26,11 +26,11 @@ import (
 // published, as a batch that started later but ended sooner leaves them. s-day-tick's sends are
 // answered with an outage, so every pass ends by arming its back-off timer, which is how the test
 // reads that a pass has ended. After a full pass, the listener has taken no send under either
-// message's key. Then the first intent's commit is put a day back, which is how the database's
-// clock moved a day ahead reads it, and the pass is woken: the first intent and its attempt settle
-// failed, saying its event was not published, with the attempt's failed receipt and nothing sent
-// under its key, and the second message is then sent, once, and settles sent.
-func TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn(t *testing.T) {
+// message's key. Then the first intent's commit is put the bound back, which is how the
+// database's clock moved that far ahead reads it, and the pass is woken: the first intent and its
+// attempt settle failed, saying its event was not published, with the attempt's failed receipt
+// and nothing sent under its key, and the second message is then sent, once, and settles sent.
+func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const session, ticker = "s-past-day", "s-day-tick"
@@ -72,22 +72,22 @@ func TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	for index, intent := range intents {
 		if sends := listener.sendsUnder(intent.DedupeID); len(sends) > 0 {
 			t.Fatalf("the listener took %v under message %d's key while the first message's event %d was not yet published "+
-				"and its intent was inside its day, want none", sends, index+1, first)
+				"and its intent was inside its bound, want none", sends, index+1, first)
 		}
 		if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
-			t.Fatalf("message %d's intent reads %+v inside the first intent's day, want it pending", index+1, held)
+			t.Fatalf("message %d's intent reads %+v inside the first intent's bound, want it pending", index+1, held)
 		}
 	}
 
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
-	`, intents[0].ID); err != nil {
-		t.Fatalf("move the first intent's commit a day back: %v", err)
+		update delivery_intents set created_at = created_at - make_interval(secs => $2) where id = $1
+	`, intents[0].ID, model.IntentSendWindow.Seconds()); err != nil {
+		t.Fatalf("move the first intent's commit its bound back: %v", err)
 	}
 	outbox.signalIntents()
 	given := awaitIntentSettled(t, rig.database, intents[0].ID)
 	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "its event was not published") {
-		t.Fatalf("the first intent past its day reads %+v (last error %v), want failed, saying its event was not published",
+		t.Fatalf("the first intent past its bound reads %+v (last error %v), want failed, saying its event was not published",
 			given, given.LastError)
 	}
 	if attempt := messageAttempt(t, rig.database, messages[0], 1); attempt.state != model.DeliveryStateFailed ||
@@ -112,7 +112,7 @@ func TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		t.Fatalf("the second message's intent settled as %+v once the first gave up, want sent", later)
 	}
 	if sends := listener.sendsUnder(intents[0].DedupeID); len(sends) > 0 {
-		t.Fatalf("the listener took %v under the first message's key, want nothing: an intent past its day settles with no send", sends)
+		t.Fatalf("the listener took %v under the first message's key, want nothing: an intent past its bound settles with no send", sends)
 	}
 	if sends := listener.sendsUnder(intents[1].DedupeID); len(sends) != 1 {
 		t.Fatalf("the listener took %v under the second message's key, want one send", sends)

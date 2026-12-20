@@ -28,6 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession, SessionPath: "session_id",
 		Replay:   replayRecovered(s, s.replayAgentMessage),
-		Refusals: messageWriteRefusals(),
+		Refusals: messageWriteRefusals(recoveryUnreadableRefusal),
 	}
 })

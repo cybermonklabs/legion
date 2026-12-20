@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
   The committed `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2/`) lists 403
-  `THREAD_FORBIDDEN` on every operation whose `{id}` names a comment: the refusal of a comment
-  that has no issue and no document.
+  `THREAD_FORBIDDEN` on every operation whose `{id}` names a comment, the refusal of a comment
+  that has no issue and no document, and 503 `RECOVERY_UNREADABLE` on `POST /api/v2/agents/{session_id}/messages`,
+  `POST /api/v2/issues/{key}/messages` and `POST /api/v2/broadcasts`, the refusal of a repeat under
+  a key whose recovery point names a post a later build wrote with no message side.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

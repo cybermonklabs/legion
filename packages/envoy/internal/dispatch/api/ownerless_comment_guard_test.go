@@ -25,7 +25,8 @@ import (
 // issue, drops the constraint in its own database and takes their issue from them by SQL. post's
 // body runs past the cut the event log makes of a body (model.EventBody), and its last block,
 // tailBlock, stands wholly past the cut and cites kept, issue and document; an edit left its first
-// draft in its history. kept was edited too, so its history holds its own first draft.
+// draft in its history. kept was edited too, so its history holds its own first draft. citer, a
+// comment on another issue, cites issue and document as the post does, and reads as before.
 type ownerlessThread struct {
 	handler         http.Handler
 	database        *store.Store
@@ -33,8 +34,10 @@ type ownerlessThread struct {
 	post, reply     string
 	kept, keptReply string
 	document        string
+	documentID      string
 	documentComment string
 	documentRef     string
+	citer           string
 	tailBlock       string
 }
 
@@ -56,7 +59,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 	thread.keptReply = createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply on the issue.", "reply_to": thread.kept}, "alice").ID
 
 	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
-	thread.document = "dispatch://TEST/artifact/" + document.Slug
+	thread.document, thread.documentID = "dispatch://TEST/artifact/"+document.Slug, document.ID
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
 		map[string]any{"body": "A comment on the project document."}, "alice")
 	if created.Code != http.StatusCreated {
@@ -64,6 +67,10 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 	}
 	thread.documentComment = decodeBody[model.Comment](t, created).ID
 	thread.documentRef = thread.document + "/comment/" + thread.documentComment
+	citing := createInteractionIssue(t, handler, "CITE", "An issue that cites", "before")
+	thread.citer = createThreadComment(t, handler, citing.Key, map[string]any{
+		"body": "Cites dispatch://" + issue.Key + " and " + thread.document + ".",
+	}, "alice").ID
 
 	thread.post = createThreadComment(t, handler, issue.Key, map[string]any{"body": "First draft of the direct post."}, "alice").ID
 	body := ownerlessBody(t, "Tail of the direct post, past the cut, citing dispatch://"+issue.Key+"/comment/"+thread.kept+
@@ -437,11 +444,12 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 
 // The reads of the reference graph skip a comment that has no issue and no document, as they skip a
 // direct message: a reference to it, to a block of it past the event log's cut or from it answers
-// 404 on /api/v1 and /api/v2; the backlinks of the comment, the issue and the document it cites list
-// no node of it or of its blocks; the batched reference read answers it, its block and its reply
-// gone, with no name and no tree; and each member of a read of several records that names it gives
-// its single read's refusal. No answer holds any text of the thread, and a comment on an issue and
-// one on a project document read as they did.
+// 404 on /api/v1 and /api/v2; the backlinks of the comment, the issue and the document it cites,
+// and the references the issue's and the document's own routes read, list no node of it or of its
+// blocks, where they list citer, which cites the two as the post does; the batched reference read
+// answers it, its block and its reply gone, with no name and no tree; and each member of a read of
+// several records that names it gives its single read's refusal. No answer holds any text of the
+// thread, and a comment on an issue and one on a project document read as they did.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
@@ -463,6 +471,23 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 				if backlinks.Code != http.StatusOK || strings.Contains(backlinks.Body.String(), thread.post) || strings.Contains(backlinks.Body.String(), thread.reply) {
 					t.Fatalf("%s: status=%d body=%s, want 200 naming no node of the post or its reply", step, backlinks.Code, backlinks.Body.String())
 				}
+			}
+		}
+		issueRefs, documentRefs := "/issues/"+thread.issue+"/references", "/artifacts/"+thread.documentID+"/references"
+		// /api/v2 answers one list a read: an issue's linked_from and a document's direction=in hold
+		// the nodes that cite it.
+		for path, cites := range map[string]bool{
+			"/api/v1" + issueRefs: true, "/api/v2" + issueRefs + "?relation=linked_from": true,
+			"/api/v2" + issueRefs + "?relation=links": false, "/api/v2" + issueRefs + "?relation=members": false,
+			"/api/v1" + documentRefs: true, "/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
+		} {
+			references := readAs(thread.handler, path, reader.request)
+			requireNoOwnerlessText(t, path+" as "+reader.name, references)
+			body := references.Body.String()
+			if references.Code != http.StatusOK || strings.Contains(body, thread.post) || strings.Contains(body, thread.reply) ||
+				cites && !strings.Contains(body, thread.citer) {
+				t.Fatalf("%s as %s: status=%d body=%s, want 200 naming no node of the post or its reply, and the comment that cites the owner where it lists those",
+					path, reader.name, references.Code, body)
 			}
 		}
 		replied := false

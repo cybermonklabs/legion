@@ -52,8 +52,9 @@ func (m *messageRelay) load(ctx context.Context) (bool, error) {
 // inspectAndClaim checks the attempt row and re-takes the relay's claim in one short
 // transaction, as commentRelay.inspectAndClaim does for a mention (Decision 1): a settled attempt
 // is done, a claim another sender holds live leaves the attempt to that sender
-// (intentClaimHeldHere), a deleted message is refused, and otherwise both rows carry the claim
-// this try renewed.
+// (intentClaimHeldHere), as does a comment intent of the later release naming the attempt, its
+// claim lapsed or not (model.LaterReleaseMessageAttemptSQL), a deleted message is refused, and
+// otherwise both rows carry the claim this try renewed.
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := m.intent
 	tx, err := m.s.begin(ctx)
@@ -62,17 +63,18 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted bool
+	var deleted, laterRelease bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
-		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
+		       `+model.LaterReleaseMessageAttemptSQL("d")+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
+	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil, &laterRelease)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -87,6 +89,9 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{
 			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
 		}, nil
+	}
+	if laterRelease {
+		return relayAttemptState{laterRelease: true}, nil
 	}
 
 	// The attempt row is locked by the read above, so the claim this statement reads on the

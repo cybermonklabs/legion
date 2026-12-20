@@ -22,6 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
-		Refusals: messageWriteRefusals(issueMissingRefusal),
+		Refusals: messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),
 	}
 })

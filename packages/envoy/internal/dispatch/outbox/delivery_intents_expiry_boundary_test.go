@@ -138,7 +138,8 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 				t.Fatalf("the listener took %v while the turn was held", sends)
 			}
 			if crosses {
-				clock.StepWall(25 * time.Hour)
+				// Its first try is this one, past its first day, so its bound is its window.
+				clock.StepWall(model.IntentSendWindow + time.Hour)
 			}
 			before.Release(true)
 			answer := testwait.Receive(t, "the relay after its turn opens", result)

@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Replay:      replayRecovered(s, s.replayBroadcast),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
-			envoyUnreachableRefusal,
+			envoyUnreachableRefusal, recoveryUnreadableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},

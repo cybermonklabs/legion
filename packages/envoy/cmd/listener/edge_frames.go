@@ -497,13 +497,15 @@ var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name",
 // is delivery and that names no project and no issue (dispatchEventProject), is a post to sessionID
 // that a later Dispatch build writes as a comment with no issue and no document: the post that
 // starts the session's conversation, a reply in it, a broadcast's copy to the session, an Ask
-// Rewrite side question or a Define side question. Such a post is the session's own, as a person's
-// message in its conversation is (dispatchDirectMessage), and the edge passes it on the session's
-// own agent subject. Its frame holds the post and nothing else: a comment.created event of
-// directMessageEventKeys that names no document; a payload of directPostKeys that names no issue,
-// document or ask, names sessionID in direct_session_id, a broadcast's id or none, one mention, of
-// sessionID, and attempts, each to sessionID, which a Define side question records none of; and a
-// delivery line of the attempt, the mode, the comment's own id and sessionID's target alone.
+// Rewrite side question, a Define side question, or an attempt of a post it carried over from a
+// direct message, whose event it builds from the comment with no stored event (id and seq 0). Such
+// a post is the session's own, as a person's message in its conversation is
+// (dispatchDirectMessage), and the edge passes it on the session's own agent subject. Its frame
+// holds the post and nothing else: a comment.created event of directMessageEventKeys that names no
+// document; a payload of directPostKeys that names no issue, document or ask, names sessionID in
+// direct_session_id, a broadcast's id or none, one mention, of sessionID, and attempts, each to
+// sessionID, which a Define side question records none of; and a delivery line of the attempt, the
+// mode, the comment's own id and sessionID's target alone.
 func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
 	target := "session:" + sessionID
 	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" || !jsonNull(event["artifact_id"]) {

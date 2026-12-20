@@ -604,9 +604,14 @@ var (
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
-	RankInput         = both("RANK_INPUT", http.StatusBadRequest)
-	ReasonRequired    = both("REASON_REQUIRED", http.StatusBadRequest)
-	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
+	RankInput      = both("RANK_INPUT", http.StatusBadRequest)
+	ReasonRequired = both("REASON_REQUIRED", http.StatusBadRequest)
+	// RecoveryUnreadable refuses a repeat of a keyed write whose recovery point names a post this
+	// build does not hold, one a later build wrote with no message side. Nothing is written and the
+	// key keeps no answer, so the caller asks again under the same key until a process of that
+	// build answers it.
+	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)
+	ReferencesTimeout  = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
 	// ReplaceFields refuses a replace with missing or null with, or with any member other
 	// than op, find, with and occurrence, whatever its value. Nothing in the batch is written.
 	// An explicit with: "" deletes the match. The refusal names the operation and every

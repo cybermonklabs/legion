@@ -15,8 +15,24 @@ body: |-
 
   The edge listener passes to a session, on its own agent subject, the frame of a post to that
   session that a later Dispatch build writes as a comment with no issue and no document: the post, a
-  reply in its conversation, a broadcast's copy, an Ask Rewrite side question and a Define side
-  question. Every other frame that names no project is withheld as before.
+  reply in its conversation, a broadcast's copy, an Ask Rewrite side question, a Define side
+  question and an attempt of a post that build carried over from a direct message. Every other
+  frame that names no project is withheld as before.
+
+  A repeat under its key of `POST /api/v1/agents/{session_id}/messages`, `POST
+  /api/v1/issues/{key}/messages` or `POST /api/v1/broadcasts`, and of their `/api/v2` rows, whose
+  recovery point names a post a later build wrote with no message side answers 503
+  `RECOVERY_UNREADABLE` with no `Idempotency-Replayed` and writes nothing, so the caller asks again
+  under the same key rather than send the post twice. A point that names a message this build holds
+  answers as before.
+
+  Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
+  or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
+  pass and its claim renewal send, settle, fail, claim and renew none of them, and none holds back a
+  delivery of this build on its lane. An intent no relay tried within a day of its commit is now
+  tried until 72 hours after the earlier of its commit and its attempt's creation, rather than
+  failed at 24 hours; past that bound every intent is failed with no send. An intent first tried
+  within its first day keeps its 24-hour bound.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

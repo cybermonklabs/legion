@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -16,9 +17,10 @@ import (
 // renewPendingIntentClaims renews claimed_at on every pending delivery_intent whose claim is due
 // for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries or
 // message_deliveries row, to the exact same now() value, in one statement fenced by the
-// publisher hold (Decision 1, plan v9 W4). Its caller marks it for the relay's own pool
-// (keepIntentClaimsRenewed, store.OnRelayPool), where the relay writes, so it takes no connection
-// of the outbox's two and waits behind no request.
+// publisher hold (Decision 1, plan v9 W4). An intent a later release relays
+// (model.LaterReleaseIntentSQL) keeps the claim it has, and so does its attempt. Its caller marks
+// it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where the relay
+// writes, so it takes no connection of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
 	err := o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -30,11 +32,12 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 		stamp as (select now() as at),
 		due as (
 			select id, post_kind, post_id, target, attempt, claimed_at
-			from delivery_intents, hold
+			from delivery_intents renewing, hold
 			where hold.mine
 			  and state = 'pending'
 			  and claimed_at is not null
 			  and claimed_at < now() - make_interval(secs => $3)
+			  and not `+model.LaterReleaseIntentSQL("renewing")+`
 		),
 		upd_comments as (
 			update comment_deliveries d

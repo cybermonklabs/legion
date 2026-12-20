@@ -19,14 +19,24 @@ import (
 )
 
 // These are the reasons an expired intent records. A prior try may have reached its target even
-// when the relay did not record its answer.
+// when the relay did not record its answer. An intent no relay tried expires only at its window
+// bound (model.DeliveryIntent.RetryDeadline).
 var (
 	intentPastBoundText = fmt.Sprintf("not sent: the relay could not send it within %d hours of its write",
-		int(model.IntentMaxRetryAge/time.Hour))
+		int(model.IntentSendWindow/time.Hour))
 	intentPastBoundUnpublishedText = intentPastBoundText + ", as its event was not published"
-	intentPastBoundTriedText       = fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its write",
-		int(model.IntentMaxRetryAge/time.Hour))
 )
+
+// intentPastBoundTriedText is the reason a tried intent records at its bound: the day of one first
+// tried inside it, else its window (model.DeliveryIntent.RetryDeadline).
+func intentPastBoundTriedText(intent model.DeliveryIntent) string {
+	bound := model.IntentSendWindow
+	if intent.FirstTriedAt != nil && intent.FirstTriedAt.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+		bound = model.IntentMaxRetryAge
+	}
+	return fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its write",
+		int(bound/time.Hour))
+}
 
 // relayIntent is the one relay of a delivery intent (model.DeliveryIntent, model.RelayFunc)
 // committed by any of the six delivery writers (comment create, comment edit, message create,
@@ -67,10 +77,11 @@ var (
 // and keeps its claim and the intent's first-try stamp, so its next try reaches whom it would
 // have reached had it never started.
 //
-// An intent past its bound settles failed without another send, once the attempt's inspection has
-// re-taken its claim. A settled attempt stays as it is, and one another sender holds is left to
-// that sender. The relay checks the database clock again after its turn opens, so an intent that
-// crosses the bound while waiting is settled too.
+// An intent past its bound (model.DeliveryIntent.RetryDeadline) settles failed without another
+// send, once the attempt's inspection has re-taken its claim. A settled attempt stays as it is, and
+// one another sender holds is left to that sender. The relay checks the database clock again after
+// its turn opens, so an intent that crosses the bound while waiting is settled too. An attempt a
+// later release sends is left with its intent as they are, written by no part of the relay.
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -92,6 +103,8 @@ func (s *server) relayIntent(
 		return model.IntentOutcome{}, err
 	}
 	switch {
+	case state.laterRelease:
+		return model.IntentOutcome{}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
@@ -133,7 +146,7 @@ func (s *server) relayIntent(
 		}
 		return model.IntentOutcome{}, err
 	}
-	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+	if !now.Before(intent.RetryDeadline(attempt.createdAt(), now)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
@@ -240,6 +253,9 @@ type relayAttemptState struct {
 	// differs from the intent's): the relay leaves the attempt to that sender and does not send.
 	heldByOther bool
 	heldUntil   time.Time
+	// laterRelease is true when a later release sends the attempt (model.LaterReleaseMessageAttemptSQL):
+	// the relay writes nothing of the attempt or its intent, nor schedules the intent again.
+	laterRelease bool
 	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
 	// this error text and receipt, and the intent settled refused (post deleted, mention removed,
 	// document gone, or superseded by a later delivered mention attempt).
@@ -511,8 +527,8 @@ func intentStateForOutcome(outcome sendOutcome) string {
 //     Deps.ListenerTakeoverWindow), counted from the relay's first try of the intent
 //     (intent.FirstTriedAt, null on the first try itself, which starts the window now);
 //   - transport failure (unreachable / outage, receipt timeout, maybe_stored, account token):
-//     retried while the next try still starts within model.IntentMaxRetryAge (24 h) of
-//     intent.CreatedAt, the intent's own commit;
+//     retried while the next try still starts inside the intent's bound
+//     (model.DeliveryIntent.RetryDeadline, with attemptCreatedAt);
 //   - any other failure (listener not configured, 403 mode refused, does not advertise, 409 stopped,
 //     400, etc.): settled at once.
 //
@@ -537,7 +553,7 @@ func (s *server) intentShouldRetry(
 		return now.Sub(firstTried)+nextDelay <= window
 	}
 	// Transport failure: unreachable/outage, receipt timeout, maybe_stored, account token.
-	return now.Sub(intent.CreatedAt)+nextDelay <= model.IntentMaxRetryAge
+	return !now.Add(nextDelay).After(intent.RetryDeadline(attemptCreatedAt, now))
 }
 
 // intentMayRetry reports whether outcome is one intentShouldRetry may retry: a send the listener
@@ -587,7 +603,7 @@ func (s *server) settlePastBoundIntent(
 		}
 	} else {
 		if intent.FirstTriedAt != nil {
-			failure = intentPastBoundTriedText
+			failure = intentPastBoundTriedText(intent)
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool

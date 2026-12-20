@@ -41,6 +41,11 @@ var (
 // a caller who is not that author: one code on every /api/v2 route that refuses one (R1.8, R7).
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
+// recoveryUnreadableRefusal is the refusal of a repeat of a keyed message write or broadcast whose
+// recovery point names a post a later build wrote with no message side (recoveredMessage,
+// replayBroadcast).
+var recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+
 // The refusals of a post's body and its writes that the thread routes share: a comment's input the
 // write refuses, a body holding a decision block, a message's input, its target or delivery, a
 // mention's input, a send moved under a delete, a message whose target moved, a reply from a

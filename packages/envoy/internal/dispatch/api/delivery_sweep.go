@@ -71,6 +71,11 @@ import (
 // a release that build runs its own binary against the same database, and each of its senders takes
 // a claim-free attempt alone (model.DeliveryClaimFreeSQL), so none of them touches an attempt this
 // build's relay holds; an attempt one of them left owed is the relay's adoption's.
+//
+// A later release that keeps direct messages as comments serves the same database through its
+// rollout and after a rollback to this build. Both settle passes leave each attempt only it
+// writes as they find it (model.LaterReleaseCommentAttemptSQL), so a batch of them settles none
+// and holds back no attempt of this build behind it.
 
 // deliverySweepBatch bounds how many attempts one pass settles, and how many side questions it
 // sends, so a pass after a crash that stranded many is bounded too; the rest are the next pass's.
@@ -116,13 +121,14 @@ var (
 	// the attempt that overtook it is pending - and the outbox publishes that copy rather than
 	// waiting on it. Should that overtaking attempt then fail, the overtaken attempt stands again
 	// and is the relay's to adopt.
-	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
+	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
+		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	// supersededCommentAttempt holds for a pending mention attempt a later attempt of the same
 	// mention has delivered the comment in the place of (model.MentionAttemptDeliveredLaterSQL)
 	// and no sender holds. Nothing sends it, since only the attempts that stand are adopted,
 	// so this sweep settles it superseded instead (settleSupersededMentions).
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	// commentAttemptMentionGone holds for an attempt whose comment no longer holds its mention.
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
@@ -428,6 +434,7 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		returning `+commentDeliveryColumns,
 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))

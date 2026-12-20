@@ -1085,10 +1085,11 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 }
 
 // settleAbandoned settles failed, with mentionAbandonedError, every attempt of the comment whose
-// key of kind is key and whose send was abandoned (model.MentionAbandonedSQL), appends each one's
-// comment.delivery receipt as the API's sender would (the comment's author its actor), and reports
-// the state key's attempts are in then: sent, past the lease a send is waited out for, being
-// sent, or failed. It is one transaction, and it takes the comment's owner lock before any
+// key of kind is key and whose send was abandoned (model.MentionAbandonedSQL), save one a later
+// release writes (model.LaterReleaseCommentAttemptSQL), which is that release's to settle; appends
+// each one's comment.delivery receipt as the API's sender would (the comment's author its actor);
+// and reports the state key's attempts are in then: sent, past the lease a send is waited out for,
+// being sent, or failed. It is one transaction, and it takes the comment's owner lock before any
 // attempt row, the order the API's claim and settle transactions take them in
 // (claimCommentDeliveryAttempt, settleDeliveryAttempt in internal/dispatch/api), so it and a
 // sender's claim of the same attempt run one after the other. A claim that commits first leaves
@@ -1125,6 +1126,7 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 		rows, err := tx.Query(ctx, `
 		update comment_deliveries set state = 'failed', error = $3
 		where comment_id = $1 and `+kind.attemptKey()+` = $2 and state = 'pending' and `+model.MentionAbandonedSQL("comment_deliveries")+`
+		  and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 		returning target, attempt, delivery, session_id, reply_id::text
 	`, commentID, key, mentionAbandonedError)
 		if err != nil {

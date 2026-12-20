@@ -29,9 +29,9 @@ const mentionSupersededText = "not sent: a later attempt of this mention superse
 // moves but the test. The mention's first try fails and is backed off with its error recorded; the
 // later message reaches the issue's topic family and not s-day, behind the mention; the mention's
 // next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
-// intent's creation is put a day back, which is how the database's clock moved a day ahead reads
-// it. The expiry pass records the intent and its attempt failed with the last error, without
-// another send, and the key is released: the later message reaches s-day.
+// intent's creation and its first try are put a day back, which is how the database's clock moved
+// a day ahead reads them. The expiry pass records the intent and its attempt failed with the last
+// error, without another send, and the key is released: the later message reaches s-day.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,9 +71,10 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	}
 
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
+		update delivery_intents set created_at = created_at - interval '1 day', first_tried_at = first_tried_at - interval '1 day'
+		where id = $1
 	`, intent.ID); err != nil {
-		t.Fatalf("move the intent's creation a day back: %v", err)
+		t.Fatalf("move the intent's creation and its first try a day back: %v", err)
 	}
 	dueIntent(t, rig.database, intent.ID)
 	awaitFiring(t, timers, "the mention's expiry pass", func() bool {

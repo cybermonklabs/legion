@@ -86,7 +86,9 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // own. An attempt that sweep would settle rather than send is left to the settle passes that
 // stayed with it (settleOwedDeliveries in internal/dispatch/api): a mention its comment no
 // longer holds, one whose document is gone, and one a later attempt superseded, which is no
-// longer the attempt that stands.
+// longer the attempt that stands. An attempt a later release writes is left to that release
+// (model.LaterReleaseCommentAttemptSQL, model.LaterReleaseMessageAttemptSQL), its claim lapsed or
+// not: this build adopts none of it.
 //
 // Each adoption is one statement, fenced by the publisher hold as every write of this pass is:
 // it claims the attempt row and writes the intent under that same claim, so an older build's
@@ -165,6 +167,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where d.state = 'pending'
 			  and `+model.OwedMentionAttemptSQL("d")+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (
 			      c.issue_key is not null
 			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
@@ -193,6 +196,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where m.target is not null
 			  and `+owedMessageAttemptSQL+`
+			  and not `+model.LaterReleaseMessageAttemptSQL("d")+`
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
@@ -240,8 +244,10 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	laterRelease := model.LaterReleaseCommentAttemptSQL("d")
 	if intent.PostKind != model.IntentPostComment {
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
+		laterRelease = model.LaterReleaseMessageAttemptSQL("d")
 	}
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -256,6 +262,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			where `+where+`
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+			  and not `+laterRelease+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
@@ -299,7 +306,9 @@ var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at
 // intent of its own becomes one the adoption can take (adoptableAtSQL). An attempt with no
 // intent is the one shape a build before the delivery intents leaves, since every writer of this
 // build commits an attempt and its intent in the one transaction (Decision 1), so this is a read
-// of what an older build left and of nothing else.
+// of what an older build left and of nothing else; an attempt a later release writes is no part
+// of it (model.LaterReleaseCommentAttemptSQL, model.LaterReleaseMessageAttemptSQL), since the
+// adoption takes none.
 //
 // It is the pass's own timer and no part of what the adoption judges: the adoption reads the
 // full rule when it runs (readOwedAttempts), so an attempt this read names that the rule passes
@@ -327,6 +336,7 @@ var nextAdoptableAttemptSQL = `
 					      where i.post_kind = 'comment' and i.post_id = d.comment_id
 					        and i.target = d.target and i.attempt = d.attempt
 					  )
+					  and not ` + model.LaterReleaseCommentAttemptSQL("d") + `
 				)
 				union all
 				(
@@ -338,6 +348,7 @@ var nextAdoptableAttemptSQL = `
 					      where i.post_kind in ('message', 'broadcast') and i.post_id = d.message_id
 					        and i.attempt = d.attempt
 					  )
+					  and not ` + model.LaterReleaseMessageAttemptSQL("d") + `
 				)
 			) adoptable
 			where $1::timestamptz is null or owed > $1`
