@@ -170,7 +170,8 @@ The layer reads a keyed body before its handler runs, spooling at most the route
 - 1 MiB for every other keyed route.
 
 A body past it is answered its route's `413` by the layer itself, and the handler does not run.
-A body-read failure is answered `400 REQUEST_BODY_UNREADABLE` before the handler runs; [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) gives that answer, and [`apicode.RequestBodyUnreadable`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) defines its status and code.
+A first attempt whose body cannot be read is answered `400 REQUEST_BODY_UNREADABLE` before the handler runs; [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) gives that answer, and [`apicode.RequestBodyUnreadable`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) defines its status and code.
+A repeat whose body cannot be read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
