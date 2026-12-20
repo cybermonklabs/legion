@@ -55,7 +55,7 @@ func TestNamesAirlockProxyKnowsTheAirlocksUserAlone(t *testing.T) {
 // AirlockProxyUser alone; and a user that is not the airlock's, or holds more or fewer parts,
 // reads as no caller.
 func TestAirlockProxyUserRoundTrips(t *testing.T) {
-	const session, machine, invocation = "01a27705-325e-7510-9ec9-632176d63b37", "sami-devbox", "0123456789abcdef"
+	const session, machine, invocation = "00000000-0000-4000-8000-000000000001", "devbox-1", "0123456789abcdef"
 	user := AirlockProxyUserFor(session, machine, invocation)
 	if want := AirlockProxyUser + "+" + session + "+" + machine + "+" + invocation; user != want {
 		t.Fatalf("AirlockProxyUserFor(%q, %q, %q) = %q, want %q", session, machine, invocation, user, want)

@@ -12,9 +12,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -40,21 +43,30 @@ import (
 	"golang.org/x/net/http/httpproxy"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ghTestSession is the agent session every call here runs for (OMP_SESSION_ID).
-const ghTestSession = "01a27705-325e-7510-9ec9-632176d63b37"
+const ghTestSession = "00000000-0000-4000-8000-000000000001"
 
 // ghTestProfiles are the two routed profiles each call here holds one grant of, as
 // CIPHER_GH_PROFILES names them on an agent machine, in an order that is not sorted.
 var ghTestProfiles = []string{"GITHUB_ROUTED_TEST", "GITHUB_PUBLIC_TEST"}
 
-// ghTestHeldFile is the file the held release of ghTestProfiles is kept in, under the key dir:
-// the sorted names joined by "+".
-const ghTestHeldFile = "held/GITHUB_PUBLIC_TEST+GITHUB_ROUTED_TEST.json"
+// ghHeldFileOf is the file the held release of ghTestProfiles is kept in under the key dir for a
+// session of enrollment: the sorted names joined by "+", and the first 6 bytes of the
+// enrollment's SHA-256, as holdGhGrant names it.
+func ghHeldFileOf(enrollment string) string {
+	session := sha256.Sum256([]byte(enrollment))
+	return "held/GITHUB_PUBLIC_TEST+GITHUB_ROUTED_TEST." + hex.EncodeToString(session[:6]) + ".json"
+}
+
+// ghTestHeldFile is that file for the enrollment newKeyDir writes.
+var ghTestHeldFile = ghHeldFileOf(testEnrollmentID)
 
 // ghTestProxyHost is the airlock proxy the stand-in names in each release.
 const ghTestProxyHost = "airlock.gh-test.example:3128"
@@ -86,6 +98,10 @@ type ghStandIn struct {
 	// noPassword and noHosts take the proxy password, or every name's bound hosts, out of each
 	// release.
 	noPassword, noHosts bool
+	// dormant are the enrollments whose grants the broker no longer lists as theirs, as a
+	// dormant enrollment's are: its grants stay unrevoked, and the airlock refuses each call
+	// under them.
+	dormant map[string]bool
 }
 
 // The stand-in's answers to a successor ask, beside granting it (ghStandIn.successorAnswer).
@@ -108,16 +124,19 @@ type ghGrant struct {
 	names, locations  []string
 	expires           time.Time
 	revoked           bool
+	// enrollment is the session the grant was made for, as the ask's proof named it.
+	enrollment string
 }
 
 func newGhStandIn(t *testing.T) *ghStandIn {
 	t.Helper()
-	s := &ghStandIn{proxyURL: "http://" + ghTestProxyHost, caPEM: testAirlockCertificate, grants: map[string]*ghGrant{}}
+	s := &ghStandIn{proxyURL: "http://" + ghTestProxyHost, caPEM: testAirlockCertificate, grants: map[string]*ghGrant{}, dormant: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/requests", s.ask)
 	mux.HandleFunc("GET /v1/requests/{id}", s.status)
 	mux.HandleFunc("POST /v1/grants/{id}/values", s.values)
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, fakeSettings) })
+	mux.HandleFunc("GET /v1/enrollments/self", s.self)
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.calls = append(s.calls, r.Method+" "+r.URL.Path)
@@ -199,10 +218,52 @@ func (s *ghStandIn) ask(w http.ResponseWriter, r *http.Request) {
 	}
 	sorted := slices.Sorted(slices.Values(names))
 	id, request := "grant-"+strconv.Itoa(n), "req-"+strconv.Itoa(n)
-	s.grants[id] = &ghGrant{request: request, password: ghPlaceholderOf(n, sorted[0]), names: sorted, locations: object.Details[0].Locations, expires: time.Now().Add(lifetime)}
+	s.grants[id] = &ghGrant{request: request, password: ghPlaceholderOf(n, sorted[0]), names: sorted, locations: object.Details[0].Locations, expires: time.Now().Add(lifetime), enrollment: askingEnrollment(r)}
 	writeJSON(w, map[string]any{
 		"request_id": request, "state": "granted", "secrets": secrets, "grant_id": id,
 		"record_id": nil, "approver": nil, "lifetime_seconds": object.LifetimeSeconds,
+	})
+}
+
+// askingEnrollment is the enrollment the call's proof names (its eid claim), read without
+// verifying the signature and without failing the test for a call that carries none: the stand-in
+// verifies no proof, and this is how it tells one session from another.
+func askingEnrollment(r *http.Request) string {
+	parts := strings.Split(r.Header.Get("Proof"), ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		EnrollmentID string `json:"eid"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.EnrollmentID
+}
+
+// self answers GET /v1/enrollments/self with the caller's own live grants: every grant this
+// enrollment holds that is neither revoked nor ended, and none at all while the enrollment is
+// dormant, as a broker answers one whose enrollment has ended.
+func (s *ghStandIn) self(w http.ResponseWriter, r *http.Request) {
+	enrollment := askingEnrollment(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grants := []map[string]any{}
+	if !s.dormant[enrollment] {
+		for id, grant := range s.grants {
+			if grant.enrollment == enrollment && !grant.revoked && grant.expires.After(time.Now()) {
+				grants = append(grants, map[string]any{"grant_id": id, "request_id": grant.request, "approver": nil, "expires_at": grant.expires})
+			}
+		}
+	}
+	writeJSON(w, map[string]any{
+		"enrollment_id": enrollment, "kind": "session", "operator": nil,
+		"lease_expires_at": time.Now().Add(time.Hour), "grants": grants, "projects": []string{},
 	})
 }
 
@@ -433,9 +494,19 @@ func ghStepEnv(f *fakeGh, mode string, extra ...string) []string {
 	}, extra...)
 }
 
-// ghShellOwn are the variables a shell sets for itself, which the fake gh's record holds whatever
-// the step gave it.
-var ghShellOwn = map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
+// ghShellOwn are the variables the comparison below leaves out: those a shell sets for itself,
+// which the fake gh's record holds whatever the step gave it, and the step's own depth count,
+// which every call adds to the gh it runs and which each test that cares asserts by name
+// (requireGhDepth).
+var ghShellOwn = map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true, ghDepthVar: true}
+
+// requireGhDepth fails t unless the run was told it is depth deep.
+func requireGhDepth(t *testing.T, run ghRun, depth string) {
+	t.Helper()
+	if got := run.env[ghDepthVar]; got != depth {
+		t.Errorf("gh was told %s=%q, want %q", ghDepthVar, got, depth)
+	}
+}
 
 // shellName is the shape of a variable's name a shell keeps in the environment it hands on. The
 // fake gh, a shell script, records no other: Bazel's test environment exports a bash function as
@@ -591,6 +662,7 @@ func TestAuthVerbsRunUntouched(t *testing.T) {
 		if changes := envChanges(c.cmd.Env, runs[0].env); len(changes) != 0 {
 			t.Errorf("%q: gh's environment differs from the caller's: %q", words, changes)
 		}
+		requireGhDepth(t, runs[0], "1")
 	}
 	if _, calls := broker.recorded(); len(calls) != 0 {
 		t.Errorf("the auth verbs asked the broker %q, want nothing", calls)
@@ -634,6 +706,7 @@ func TestCallersPlaceholderIsKept(t *testing.T) {
 	if len(others) != 0 {
 		t.Errorf("gh's environment changed beyond the proxy's user: %q", others)
 	}
+	requireGhDepth(t, runs[0], "1")
 	if _, calls := broker.recorded(); len(calls) != 0 {
 		t.Errorf("the step asked the broker %q, want nothing", calls)
 	}
@@ -657,6 +730,7 @@ func TestCallersRealTokenIsLeftAlone(t *testing.T) {
 		if changes := envChanges(c.cmd.Env, runs[0].env); len(changes) != 0 {
 			t.Errorf("%s…: gh's environment differs from the caller's: %q", token[:4], changes)
 		}
+		requireGhDepth(t, runs[0], "1")
 	}
 	if _, calls := broker.recorded(); len(calls) != 0 {
 		t.Errorf("the step asked the broker %q, want nothing", calls)
@@ -688,6 +762,7 @@ func TestCallersGitHubTokenIsKept(t *testing.T) {
 	if changes := envChanges(c.cmd.Env, runs[0].env); len(changes) != 0 {
 		t.Errorf("gh's environment differs from the caller's: %q", changes)
 	}
+	requireGhDepth(t, runs[0], "1")
 	if _, calls := broker.recorded(); len(calls) != 0 {
 		t.Errorf("the step asked the broker %q, want nothing", calls)
 	}
@@ -922,6 +997,53 @@ func TestSignalReachesGhAndTheStatusIsGhs(t *testing.T) {
 	}
 }
 
+// TestGhPathThatIsTheRealGhIsRefused: a --gh-path that is the real gh, by the same path or by a
+// link to it, is refused (exit 2) and nothing runs: git that gh starts asks --gh-path for its
+// credential, and the real gh would answer this call's placeholder, which git sends to github.com.
+// The control: a --gh-path that is another file runs.
+func TestGhPathThatIsTheRealGhIsRefused(t *testing.T) {
+	t.Parallel()
+	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t), newFakeGh(t)
+	link := filepath.Join(t.TempDir(), "gh")
+	if err := os.Symlink(gh.path, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, ghPath := range []string{gh.path, link} {
+		_, stderr := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, ""), exitUsageError, ghStepArgs(gh, ghPath, ghTestProfiles, "api", "repos/acme/a")...)
+		if !strings.Contains(stderr, "--gh-path and --real-gh name one file") {
+			t.Errorf("--gh-path %q: stderr %q; want the refusal of one file as both", ghPath, stderr)
+		}
+		if runs := gh.runs(t); len(runs) != 0 {
+			t.Errorf("--gh-path %q: gh ran %d times, want never", ghPath, len(runs))
+		}
+	}
+	runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, ""), 0, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	if runs := gh.runs(t); len(runs) != 1 {
+		t.Errorf("under a --gh-path of its own gh ran %d times, want once", len(runs))
+	}
+}
+
+// TestAStepThatKeepsReEnteringIsRefused: each call tells the gh it runs how deep it is
+// (CIPHER_GH_DEPTH), and a call already 8 deep is refused (exit 2) with nothing run and nothing
+// asked: a --real-gh that runs the machine's gh again re-enters the step without end. The
+// control: one step below that runs, and gh is told the next depth.
+func TestAStepThatKeepsReEnteringIsRefused(t *testing.T) {
+	t.Parallel()
+	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t), newFakeGh(t)
+	_, stderr := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "", "CIPHER_GH_DEPTH=8"), exitUsageError, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	if !strings.Contains(stderr, "steps deep") || len(gh.runs(t)) != 0 {
+		t.Errorf("at depth 8: stderr %q, gh ran %d times; want the refusal and no run", stderr, len(gh.runs(t)))
+	}
+	if _, calls := broker.recorded(); len(calls) != 0 {
+		t.Errorf("the refused call asked the broker %q, want nothing", calls)
+	}
+	runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "", "CIPHER_GH_DEPTH=7"), 0, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	runs := gh.runs(t)
+	if len(runs) != 1 || runs[0].env["CIPHER_GH_DEPTH"] != "8" {
+		t.Errorf("at depth 7: gh ran %d times, told depth %q; want once, told 8", len(runs), runs[0].env["CIPHER_GH_DEPTH"])
+	}
+}
+
 // TestRealGhThatIsTheShimIsRefused: a --real-gh whose first 512 bytes hold the gh shim's marker is
 // refused, and nothing runs and nothing is asked; the control, the marker past byte 512, runs.
 func TestRealGhThatIsTheShimIsRefused(t *testing.T) {
@@ -1057,10 +1179,16 @@ func TestGhStartedGitUsesTheShimsHelper(t *testing.T) {
 	}
 }
 
-// heldOf is the held release in keyDir as the file holds it.
+// heldOf is the held release of the key dir's own session in keyDir, as the file holds it.
 func heldOf(t *testing.T, keyDir string) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(keyDir, ghTestHeldFile))
+	return heldAt(t, keyDir, ghTestHeldFile)
+}
+
+// heldAt is the held release at file under keyDir, as the file holds it.
+func heldAt(t *testing.T, keyDir, file string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(keyDir, file))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1071,15 +1199,123 @@ func heldOf(t *testing.T, keyDir string) map[string]any {
 	return held
 }
 
-// rewriteHeld writes held as the held release in keyDir.
+// rewriteHeld writes held as the held release of the key dir's own session in keyDir.
 func rewriteHeld(t *testing.T, keyDir string, held map[string]any) {
+	t.Helper()
+	rewriteHeldAt(t, keyDir, ghTestHeldFile, held)
+}
+
+// rewriteHeldAt writes held as the held release at file under keyDir.
+func rewriteHeldAt(t *testing.T, keyDir, file string, held map[string]any) {
 	t.Helper()
 	data, err := json.Marshal(held)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(keyDir, ghTestHeldFile), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(keyDir, file), data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// signingHelper is an agent-secrets-helper for one session of enrollment at broker: it answers
+// the sign op with a proof of a key of its own, naming that enrollment and a runtime id, and the
+// sign-request op with a request object signed by the same key, as the real helper does for the
+// session a caller is in. It answers whoever asks, since a test's calls are all that reach it.
+func signingHelper(t *testing.T, enrollment, broker string) string {
+	t.Helper()
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := &fileSigner{key: key, enrollmentID: enrollment}
+	answer := func(req helper.Request) helper.Response {
+		switch req.Op {
+		case "sign":
+			signed, err := signer.Sign(req.Method, req.URL)
+			if err != nil {
+				return helper.Response{Code: "SIGN_FAILED", Error: err.Error()}
+			}
+			return helper.Response{OK: true, Proof: signed, EnrollmentID: enrollment, RuntimeID: "runtime-" + enrollment}
+		case "sign-request":
+			object, err := signer.SignRequestObject(cipheraddr.New(broker), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations)
+			if err != nil {
+				return helper.Response{Code: "SIGN_FAILED", Error: err.Error()}
+			}
+			return helper.Response{OK: true, RequestObject: object}
+		}
+		return helper.Response{Code: helper.CodeBadRequest, Error: "this helper answers sign and sign-request alone"}
+	}
+	sock := filepath.Join(shortTempDir(t), "h.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.AcceptUnix()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req helper.Request
+			_ = json.Unmarshal(line, &req)
+			data, _ := json.Marshal(answer(req))
+			_, _ = conn.Write(append(data, '\n'))
+			conn.Close()
+		}
+	}()
+	return sock
+}
+
+// TestEachHelperSessionHoldsItsOwnGrant: two sessions of one machine that sign through the
+// agent-secrets-helper share the key dir and hold one grant each, since a grant is its
+// enrollment's and the airlock refuses a call under another enrollment's. When one enrollment goes
+// dormant — the helper ended it, so its grants stay unrevoked and the broker no longer lists them
+// as its own — that session's next call releases a new grant, and the other session's next call
+// still runs under its own live grant and asks the broker nothing.
+func TestEachHelperSessionHoldsItsOwnGrant(t *testing.T) {
+	t.Parallel()
+	binary, broker, gh := buildAgentSecrets(t), newGhStandIn(t), newFakeGh(t)
+	keys := t.TempDir() // no key.pem: the chain falls through to the helper
+	sessions := map[string]string{}
+	for _, enrollment := range []string{"enrollment-a", "enrollment-b"} {
+		sessions[enrollment] = signingHelper(t, enrollment, broker.URL())
+	}
+	call := func(enrollment string) {
+		t.Helper()
+		runGhStep(t, binary, broker.URL(), keys, ghStepEnv(gh, "", "AGENT_SECRETS_HELPER_SOCK="+sessions[enrollment]), 0,
+			ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	}
+	call("enrollment-a")
+	call("enrollment-b")
+	asks := broker.asksOnly(t, 2)
+	if asks[0].replaces != nil || asks[1].replaces != nil {
+		t.Fatalf("the asks replaced %v and %v, want a request of each session's own", asks[0].replaces, asks[1].replaces)
+	}
+	first, second := broker.passwordOf(t, "grant-1"), broker.passwordOf(t, "grant-2")
+	if runs := gh.runs(t); len(runs) != 2 || runs[0].env["GH_TOKEN"] != first || runs[1].env["GH_TOKEN"] != second {
+		t.Fatalf("gh ran %d times; want twice, each session under a grant of its own", len(runs))
+	}
+
+	// Both releases are read live again, and enrollment-a's is dormant.
+	for _, enrollment := range []string{"enrollment-a", "enrollment-b"} {
+		file := ghHeldFileOf(enrollment)
+		held := heldAt(t, keys, file)
+		held["checked_at"] = time.Now().Add(-61 * time.Second).UTC().Format(time.RFC3339Nano)
+		rewriteHeldAt(t, keys, file, held)
+	}
+	broker.set(func(s *ghStandIn) { s.dormant["enrollment-a"] = true })
+	call("enrollment-a")
+	asks = broker.asksOnly(t, 3)
+	if asks[2].replaces != nil {
+		t.Errorf("the dormant session's ask replaced %s, want a request of its own", *asks[2].replaces)
+	}
+	call("enrollment-b")
+	broker.asksOnly(t, 3)
+	runs := gh.runs(t)
+	if len(runs) != 4 || runs[2].env["GH_TOKEN"] != broker.passwordOf(t, "grant-3") || runs[3].env["GH_TOKEN"] != second {
+		t.Errorf("gh ran %d times; want four, the third under the new grant-3 and the fourth still under grant-2", len(runs))
 	}
 }
 
@@ -1251,8 +1487,8 @@ func TestEndedGrantIsReleasedAnewWithinAMinute(t *testing.T) {
 	if len(runs) != 3 || runs[1].env["GH_TOKEN"] != broker.passwordOf(t, "grant-1") || runs[2].env["GH_TOKEN"] != broker.passwordOf(t, "grant-2") {
 		t.Errorf("gh ran %d times; want three, the second still under grant-1 and the third under grant-2", len(runs))
 	}
-	if _, calls := broker.recorded(); !slices.Contains(calls, "GET /v1/requests/req-1") {
-		t.Errorf("the broker took %q, want a read of req-1", calls)
+	if _, calls := broker.recorded(); !slices.Contains(calls, "GET /v1/enrollments/self") {
+		t.Errorf("the broker took %q, want a read of the caller's own grants", calls)
 	}
 }
 

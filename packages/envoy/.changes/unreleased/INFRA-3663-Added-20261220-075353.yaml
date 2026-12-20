@@ -3,10 +3,14 @@ body: |-
   `agent-secrets gh --real-gh PATH --gh-path PATH -- <gh args>` runs the real gh through cipher's
   airlock, as the one step every machine's gh layer runs. The session holds one grant of the
   routed GitHub profiles that `--profiles` or `CIPHER_GH_PROFILES` names (targets: `--target` or
-  `CIPHER_GH_TARGETS`). The grant is asked for 12 hours, kept in `held/` under the key dir (mode
-  0600), read live again at most once a minute, and replaced with `--replaces` once under 4 hours
-  are left; after an ask that gets no successor no call asks again for 5 minutes, and no call runs
-  under a grant whose end has passed. gh runs with the grant's placeholder as `GH_TOKEN`, the
+  `CIPHER_GH_TARGETS`). The grant is asked for 12 hours and kept in `held/` under the key dir
+  (mode 0600), one file per session: a grant is its enrollment's, so a session that signs through
+  `agent-secrets-helper` takes the enrollment or runtime id the helper names for it, and a call
+  that can learn neither runs no gh. A call reads `GET /v1/enrollments/self` again at most once a
+  minute and runs on only while its grant is among the caller's own live grants, and replaces the
+  grant with `--replaces` once under 4 hours are left; after an ask that gets no successor no call
+  asks again for 5 minutes, and no call runs under a grant whose end has passed. gh runs with the
+  grant's placeholder as `GH_TOKEN`, the
   airlock as `HTTPS_PROXY`, its user
   `agent-secrets+<session>+<machine>+<invocation>`, its trust bundle as `SSL_CERT_FILE`, and
   `GH_PATH`; the git that gh starts goes to github.com directly. A caller's own airlock
@@ -17,7 +21,8 @@ body: |-
   execs gh; otherwise it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT, exits with gh's status, and
   runs a read once more when the airlock refused gh's connection before gh wrote anything. In a jj
   workspace, `gh pr` gets the bookmark on `@`, as knives gh did. A `--real-gh` whose first 512
-  bytes hold `knives-gh-shim` is refused, exit 2. With no broker, gh does not run.
+  bytes hold `knives-gh-shim`, or that is the same file as `--gh-path`, is refused, exit 2, and so
+  is a call already 8 steps deep (`CIPHER_GH_DEPTH`). With no broker, gh does not run.
   `cipheraddr.AirlockProxyUserFor` and `AirlockProxyCaller` write and read that proxy user, and
   `NamesAirlockProxy` knows it as the airlock's.
 time: 2026-12-20T07:53:53Z

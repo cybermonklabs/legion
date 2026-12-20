@@ -436,17 +436,25 @@ GitHub: if the broker cannot be reached, gh does not run.
 
 - **One grant per session.** The step holds one grant of the routed profiles that `--profiles`
   names, else `CIPHER_GH_PROFILES` (comma-separated), narrowed by `--target`, else
-  `CIPHER_GH_TARGETS`. It asks for 12 hours and keeps the release in `held/<NAMES>.json` under the
-  key dir (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): the sorted names joined
-  by `+`, mode 0600, in a directory of mode 0700. Calls that start together take a flock on
-  `<NAMES>.lock` and release the grant once. A call reads the broker again at most once a minute to
-  check that the grant is still live. When the grant was ended, the next call releases a new one.
-  When less than 4 hours are left, a call asks for a successor with `--replaces`, so a watch that
-  started under the old grant keeps its placeholder until that grant ends. When an ask gets no
-  successor (`SUCCESSOR_NOT_LATER`, an error, or a successor waiting for a person), no call asks
-  again for 5 minutes, and no call runs under a grant whose end has passed. The file records the
-  enrollment, so the sessions of a box or of one sign-in share one release; the sessions of a
-  helper, which name no enrollment here, share one too.
+  `CIPHER_GH_TARGETS`. It asks for 12 hours and keeps the release in
+  `held/<NAMES>.<session>.json` under the key dir (`AGENT_SECRETS_KEY_DIR`, else
+  `$XDG_RUNTIME_DIR/agent-secrets`): the sorted names joined by `+`, then 12 hex of the SHA-256 of
+  the session's own enrollment, mode 0600, in a directory of mode 0700. A grant is its
+  enrollment's, and the airlock refuses a call under a grant whose enrollment has ended, so each
+  session holds its own: a box or sign-in session takes its enrollment from its key, and a session
+  that signs through `agent-secrets-helper`, which shares the key dir with the machine's other
+  helper sessions, takes the enrollment or runtime id the helper names for it. A call that can
+  learn neither runs no gh. Calls that start together take a flock beside the file and release the
+  grant once. A call reads `GET /v1/enrollments/self` again at most once a minute and runs on only
+  while its grant is among the caller's own live grants; when it is not, the next call releases a
+  new one. When less than 4 hours are left, a call asks for a successor with `--replaces`, so a
+  watch that started under the old grant keeps its placeholder until that grant ends. When an ask
+  gets no successor (`SUCCESSOR_NOT_LATER`, an error, or a successor waiting for a person), no call
+  asks again for 5 minutes, and no call runs under a grant whose end has passed.
+- **One step, once.** `--real-gh` must be the real gh: a file whose first 512 bytes hold
+  `knives-gh-shim`, or that is the same file as `--gh-path` (which would answer git this call's
+  placeholder), is refused, and so is a call already 8 steps deep (`CIPHER_GH_DEPTH`, which each
+  call sets one higher for the gh it runs).
 - **What gh runs with.** `GH_TOKEN` is the grant's placeholder (its proxy password).
   `HTTPS_PROXY` and `https_proxy` are the airlock, with the user
   `agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), so cipher's
@@ -464,9 +472,11 @@ GitHub: if the broker cannot be reached, gh does not run.
 - **A caller's own token.** When `GH_TOKEN` (else `GITHUB_TOKEN`) is the placeholder of the
   caller's own airlock run (`HTTPS_PROXY` names the airlock and its password is that token), the
   step keeps the token and the proxy and changes only the proxy's user. When it is a GitHub token
-  (`ghs_`, `ghp_`, `gho_`, `ghu_`, `github_pat_`), the step runs gh with the environment as it is.
-  Any other value is refused by its variable's name (exit 2), and nothing runs.
-- **auth verbs** run with the caller's environment as it is. The one exception is
+  (`ghs_`, `ghp_`, `gho_`, `ghu_`, `github_pat_`), the step runs gh with the environment as it is,
+  but for `CIPHER_GH_DEPTH`, which every call sets for the gh it runs. Any other value is refused
+  by its variable's name (exit 2), and nothing runs.
+- **auth verbs** run with the caller's environment as it is, but for `CIPHER_GH_DEPTH`. The one
+  exception is
   `auth git-credential` when the token is a placeholder, of the airlock proxy the caller runs under
   or in the broker's placeholder shape: the step answers `quit=1` and exits 1, because git would
   send the placeholder to github.com.
@@ -480,8 +490,6 @@ GitHub: if the broker cannot be reached, gh does not run.
   `gh pr` subcommand that takes a pull request and got none gets the bookmark as its first
   positional. The git that gh starts answers reads of the current branch with the bookmark, through
   a wrapper in `gh-jj/git` under the key dir. This step is carried from knives gh.
-- A `--real-gh` whose first 512 bytes hold `knives-gh-shim` is refused (exit 2): it is the shim, and
-  running it again would loop.
 
 ## Install
 

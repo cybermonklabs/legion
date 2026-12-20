@@ -262,6 +262,7 @@ func TestOutsideJjArgumentsAreUnchanged(t *testing.T) {
 		if changes := envChanges(c.cmd.Env, runs[0].env); len(changes) != 0 {
 			t.Errorf("%q: gh's environment differs from the caller's: %q", words, changes)
 		}
+		requireGhDepth(t, runs[0], "1")
 	}
 }
 

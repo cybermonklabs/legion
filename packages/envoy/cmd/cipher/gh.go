@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -78,6 +79,12 @@ const (
 	ghHeldDir = "held"
 	// ghStderrKept is how much of gh's stderr a call keeps to read a refused connection in.
 	ghStderrKept = 64 << 10
+	// ghDepthVar counts how many steps deep this call is, and ghDepthMost how deep it may go: a
+	// --real-gh that runs the shim again re-enters the step, which at a terminal is an exec loop
+	// with no end and otherwise a chain of parent processes. The marker check (isGhShim) catches
+	// the shim itself; this catches a wrapper of it.
+	ghDepthVar  = "CIPHER_GH_DEPTH"
+	ghDepthMost = 8
 )
 
 // ghDirectHosts are added to gh's NO_PROXY: the hosts gh downloads from by a signed URL that
@@ -143,7 +150,20 @@ func cmdGh(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets gh: --real-gh names a file whose first %d bytes hold %s, the gh shim's own marker, not the real gh; nothing ran\n", ghShimMarkerSpan, ghShimMarker)
 		return exitUsageError
 	}
+	// git that gh starts asks --gh-path for its credential, and the step answers quit=1 there
+	// under a placeholder. A --gh-path that is the real gh answers the placeholder itself, which
+	// git then sends to github.com, so the two must be different files.
+	if sameGhFile(resolved, *ghPath) {
+		fmt.Fprintln(stderr, "agent-secrets gh: --gh-path and --real-gh name one file, so git that gh starts would get this call's placeholder from the real gh; nothing ran: --gh-path is the machine's gh shim")
+		return exitUsageError
+	}
 	words, environ := args[sep+1:], os.Environ()
+	depth, deep := ghDepth(environ)
+	if deep {
+		fmt.Fprintf(stderr, "agent-secrets gh: this call is %d steps deep (%s), so a gh of this machine runs the step again; nothing ran: --real-gh names the real gh, never a wrapper of the shim\n", depth, ghDepthVar)
+		return exitUsageError
+	}
+	environ = ghEnviron(environ, map[string]string{ghDepthVar: strconv.Itoa(depth + 1)})
 	if len(words) > 0 && words[0] == "auth" {
 		return ghAuth(*realGh, words, environ, stdout, stderr)
 	}
@@ -223,6 +243,51 @@ func isGhShim(path string) bool {
 	head := make([]byte, ghShimMarkerSpan)
 	n, _ := io.ReadFull(f, head)
 	return bytes.Contains(head[:n], []byte(ghShimMarker))
+}
+
+// sameGhFile reports whether realGh, the path the real gh runs from, and ghPath name one file:
+// the same path, or two names of one file (os.SameFile, which reads a link to its target). A
+// --gh-path this process cannot read is not that file, since the one it must not be, the real
+// gh, is a file this process just read.
+func sameGhFile(realGh, ghPath string) bool {
+	real, err := os.Stat(realGh)
+	if err != nil {
+		return false
+	}
+	shim, err := os.Stat(ghPath)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(real, shim)
+}
+
+// ghDepth is how many steps this call is below the first (ghDepthVar in environ, 0 where it names
+// none or no whole number), and whether that is already ghDepthMost or more.
+func ghDepth(environ []string) (int, bool) {
+	depth, err := strconv.Atoi(envValue(environ, ghDepthVar))
+	if err != nil || depth < 0 {
+		depth = 0
+	}
+	return depth, depth >= ghDepthMost
+}
+
+// helperSessionID names the session this process is in, for a call whose signer is the machine's
+// agent-secrets-helper: the helper's own enrollment id for it, else the session's runtime id on
+// this machine, which the helper answers while the session is still enrolling. The helper holds
+// each session's key and resolves the session from the caller's pid, so this is the one source
+// that tells one helper session from another. A helper that names neither is refused: the held
+// release is one session's, and a call that cannot say whose it is runs no gh.
+func helperSessionID() (string, error) {
+	answer := probeHelper(clock.Real())
+	switch {
+	case !answer.answered():
+		return "", fmt.Errorf("ask the agent-secrets-helper at %s which session this process is in: %w", answer.sock, answer.err)
+	case answer.resp.EnrollmentID != "":
+		return answer.resp.EnrollmentID, nil
+	case answer.resp.RuntimeID != "":
+		return answer.resp.RuntimeID, nil
+	}
+	return "", fmt.Errorf("the agent-secrets-helper at %s names neither an enrollment nor a runtime id for this session, and one session's held grant is never another's to run under; restart the helper so it runs this release", answer.sock)
 }
 
 // ghInvocation is a new invocation's word for the proxy's user: 16 random hex digits.
@@ -444,9 +509,11 @@ type heldRelease struct {
 	SuccessorMissedAt *time.Time `json:"successor_missed_at,omitempty"`
 }
 
-// heldFor is what a held release is held for: the enrollment that holds the grant ("" for a
-// helper's session, which names none here), the SHA-256 of the broker's address, never the
-// address, and the grant's targets.
+// heldFor is what a held release is held for: the session's own enrollment, which in helper mode
+// the helper names (ghCaller's enrollment, else its runtime id), the SHA-256 of the broker's
+// address, never the address, and the grant's targets. A grant is one enrollment's, and the
+// airlock refuses a grant whose enrollment has ended, so a release of one enrollment is never
+// another's to run under.
 type heldFor struct {
 	enrollment, broker string
 	targets            []string
@@ -590,11 +657,12 @@ const (
 // holdGhGrant is the held release a call of profiles and targets runs under. A call reads it from
 // the key dir and asks the broker nothing while it is fresh. Otherwise it takes the release's
 // flock, reads it again, which a call that held the flock before it may have just written, and,
-// where it serves this session and has not ended, reads at most once a ghLiveReadEvery that the
-// broker still holds its grant live, and asks for a successor (--replaces) once less than
-// ghRenewWithin is left; where there is none, it is another session's, another broker's or other
-// targets', it has ended, or its grant is no longer live, it releases a new grant. Any end but
-// ghHeld means gh does not run: there is no direct path to GitHub.
+// where it is this session's own, of this broker and these targets, and has not ended, reads at
+// most once a ghLiveReadEvery that the grant is still among the caller's own live grants, and
+// asks for a successor (--replaces) once less than ghRenewWithin is left; where there is none, it
+// is another session's, another broker's or other targets', it has ended, or the caller no longer
+// holds its grant, it releases a new grant. Any end but ghHeld means gh does not run: there is no
+// direct path to GitHub.
 func holdGhGrant(profiles, targets []string, stderr io.Writer) (heldRelease, ghEnd) {
 	names := slices.Compact(slices.Sorted(slices.Values(profiles)))
 	if len(names) == 0 {
@@ -619,6 +687,14 @@ func holdGhGrant(profiles, targets []string, stderr io.Writer) (heldRelease, ghE
 		}
 		return heldRelease{}, ghFailed
 	}
+	if enrollment == "" {
+		// Helper mode: sessionContext names no enrollment (renew reads "" as that mode), and the
+		// helper, which holds each session's key, names the session this process is in.
+		if enrollment, err = helperSessionID(); err != nil {
+			ghNothingRan(stderr, err)
+			return heldRelease{}, ghFailed
+		}
+	}
 	dir, err := ghDir(ghHeldDir)
 	if err != nil {
 		ghNothingRan(stderr, err)
@@ -627,7 +703,12 @@ func holdGhGrant(profiles, targets []string, stderr io.Writer) (heldRelease, ghE
 	c := newClient(base)
 	ctx := context.Background()
 	broker := sha256.Sum256([]byte(c.baseURL.Raw()))
-	file := filepath.Join(dir, strings.Join(names, "+"))
+	// One file per session and set of profiles: a machine's helper sessions share the key dir and
+	// each holds a grant of its own enrollment, so one name for all of them would have each call
+	// release again over the last one's file. The session is named by a hash of its enrollment,
+	// which is no secret but is no part of a file name either.
+	session := sha256.Sum256([]byte(enrollment))
+	file := filepath.Join(dir, strings.Join(names, "+")+"."+hex.EncodeToString(session[:6]))
 	h := &ghHolder{
 		ctx: ctx, c: c, signer: signer, names: names, locations: locations, stderr: stderr,
 		serving: heldFor{enrollment: enrollment, broker: hex.EncodeToString(broker[:]), targets: locations},
@@ -674,18 +755,23 @@ func (h *ghHolder) hold() (heldRelease, ghEnd) {
 	return held, ghHeld
 }
 
-// live reports whether the broker holds held's grant live: its request reads granted with that
-// grant. A request the broker will not read for this session (403, 404) holds none.
+// live reports whether the grant held is this session's own and still live: the broker lists it
+// among the caller's own grants (GET /v1/enrollments/self). The request's own state is not the
+// answer: a request reads granted while its grant's enrollment is dormant, and the airlock
+// refuses every call under such a grant. An enrollment the broker no longer holds (403, 404,
+// ENROLLMENT_NOT_LIVE) holds no grant.
 func (h *ghHolder) live(held heldRelease) (bool, error) {
-	status, _, err := h.c.GetRequest(h.ctx, h.signer, held.RequestID, 0)
+	self, _, err := h.c.Self(h.ctx, h.signer)
 	var refused *apiError
 	switch {
+	case enrollmentNotLive(err):
+		return false, nil
 	case errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusForbidden):
 		return false, nil
 	case err != nil:
 		return false, err
 	}
-	return status.State == "granted" && status.GrantID != nil && *status.GrantID == held.GrantID, nil
+	return slices.ContainsFunc(self.Grants, func(g Grant) bool { return g.GrantID == held.GrantID }), nil
 }
 
 // renew asks for a successor of held's grant, of the same names, targets and lifetime, and holds
@@ -939,6 +1025,7 @@ func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signa
 	cmd.Args[0] = realGh
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, out, errs
 	cmd.WaitDelay = childWaitDelay
+	ghChildDies(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
