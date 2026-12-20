@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -82,11 +81,12 @@ func (s *session) callModel(e core.CallModel) error {
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
 	client := s.client()
-	routes, done := s.routes, s.modelDone
+	// A route whose known context window cannot hold the request is skipped with no call.
+	routes, done, size := s.routes, s.modelDone, s.requestTokens()
 	go func() {
 		defer cancel()
 		var written []int64
-		out, err := client.Call(ctx, routes, build, func(a modelcall.Attempt) error {
+		out, err := client.Call(ctx, routes, size, build, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -119,10 +119,10 @@ func (s *session) stillCalling(e core.CallModel) bool {
 
 // modelFinished takes a model call's end: a call no route answered ends its turn at its last
 // recorded attempt, unless a cancel request stopped it. Then the log is fed again, from where it
-// stopped when the call began. A call whose every route was too small for the request (cut by its
-// context window, or skipped for a known window) is the size trigger's backstop instead: the
-// session compacts and the step is called again, once; its attempts end nothing. When the step
-// was already called again, its turn ends with context_overflow.
+// stopped when the call began. A call no route answered in which a route was too small for the
+// request (cut by its context window, or skipped for a known window) is the size trigger's
+// backstop instead: the session compacts and the step is called again, once; its attempts end
+// nothing. When the step was already called again, its turn ends with its last attempt's code.
 func (s *session) modelFinished(r modelResult) error {
 	s.model = nil
 	if r.err != nil {
@@ -154,14 +154,15 @@ func (s *session) modelFinished(r modelResult) error {
 	return s.callModel(e)
 }
 
-// tooLarge says whether every route of a call failed for the request's size.
+// tooLarge says whether a route of a call was too small for the request: the context window cut
+// it, or the route was skipped for its known window.
 func tooLarge(out modelcall.Outcome) bool {
 	for _, a := range out.Attempts {
-		if a.Code != event.CodeContextOverflow {
-			return false
+		if a.Code == event.CodeContextOverflow {
+			return true
 		}
 	}
-	return len(out.Attempts) > 0
+	return false
 }
 
 // failReply records a model call that could not be made, as a failed attempt that ends its turn
@@ -192,7 +193,7 @@ func (s *session) client() modelcall.Client {
 // size, and carries out the compaction it asks for before the request is built.
 func (s *session) compactIfFull() error {
 	at := s.compactAt()
-	if at <= 0 || s.state.Compacting || s.estimate() <= at {
+	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})
@@ -215,23 +216,6 @@ func (s *session) compactAt() int {
 		return 0
 	}
 	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
-}
-
-// estimate is the next request's size in tokens, at four bytes a token: its head, the window's
-// opening items and the bodies of the window's events.
-func (s *session) estimate() int {
-	var n int
-	if cp := s.window.Checkpoint; cp != nil {
-		if cp.WindowHead != nil {
-			n += len(cp.WindowHead.SystemPrompt)
-		}
-		items, _ := json.Marshal(cp.WindowItems)
-		n += len(items)
-	}
-	for _, ev := range s.window.Events {
-		n += len(ev.Body)
-	}
-	return n / 4
 }
 
 // compact writes the checkpoint Step asked for: the items that open the next window, by the
@@ -308,7 +292,7 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 		return "", event.Usage{}, s.setupErr
 	}
 	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+	out, err := s.client().Call(ctx, s.routes, 0, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
 		u := a.Result.Step.Usage

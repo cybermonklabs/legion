@@ -33,7 +33,9 @@ type harnessConfig struct {
 	CompactAt       *int                 `yaml:"compact_at"`
 	OutputTokens    *int                 `yaml:"output_tokens"`
 	CostLimit       *float64             `yaml:"cost_limit"`
-	Executor        struct {
+	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
+	Toolwrap string `yaml:"toolwrap"`
+	Executor struct {
 		ID        string `yaml:"id"`
 		Dir       string `yaml:"dir"`
 		Workdir   string `yaml:"workdir"`
@@ -107,6 +109,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig) error {
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
 		{"executor-dir", cfgString(cfg.Executor.Dir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},
+		{"toolwrap", cfgString(cfg.Toolwrap)},
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
