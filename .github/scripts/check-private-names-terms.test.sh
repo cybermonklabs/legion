@@ -819,7 +819,7 @@ echo "case: a public-only run checks the rules this script spells on every event
 # plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
 # test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
 # only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# private-names.yaml's job reads the list, with main's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -855,7 +855,7 @@ unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
+# private-names.yaml's job checks main out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
 # files are read as data, and its own copy of the script, here one that passes everything, never
 # runs.

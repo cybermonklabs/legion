@@ -1,9 +1,7 @@
 # Notes for the private-name workflow
 
-The derivations of `.github/workflows/private-names.yaml`, which points into this file. Each
-`# why:` line of that workflow names the section below that holds the derivation its trigger,
-its concurrency, its job or its steps rest on. In the text below, "this workflow" and "here"
-refer to that file.
+The derivations that `.github/workflows/private-names.yaml`'s trigger, concurrency, job and
+steps rest on. In the text below, "this workflow" and "here" refer to that file.
 
 ## What this workflow checks, and why only it holds the list
 
@@ -26,14 +24,18 @@ The pull request's head is checked out beside them and read as data alone.
 ## Why pull_request_target, and these types
 
 `pull_request_target` runs the workflow file of the default branch whatever the pull request
-changes, with `GITHUB_REF` the default branch (GitHub's changelog of 2025-11-07, "Actions
-pull_request_target and environment branch protections changes"). So a pull request that edits
-this file runs main's copy of it, and the private-names Environment, which admits main alone,
-admits the run.
+changes and whatever its base branch, with `GITHUB_REF` the default branch and `GITHUB_SHA` that
+branch's newest commit (GitHub's changelog of 2025-11-07, "Actions pull_request_target and
+environment branch protections changes"). So a pull request that edits this file, or that targets
+a branch other than main, runs main's copy of it, and the private-names Environment, which admits
+main alone, admits the run.
 
 The types are the ones on which the head or the text can change: `opened`, `synchronize`,
 `reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one). A draft is
-checked too: the run is seconds long. `branches: [main]` keeps it to pull requests into main.
+checked too: the run is seconds long. No `branches` filter narrows the bases: a pull request into
+another branch shows its head and text as publicly as one into main, and a later pull request into
+main reads its own text, not that one's. Rule 9 of .github/scripts/check-workflow-files.sh refuses
+a base filter on this trigger.
 
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions
 event policy allows it (GitHub's changelog of 2026-11-02, "pull_request_target blocked by default
