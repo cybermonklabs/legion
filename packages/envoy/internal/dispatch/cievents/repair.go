@@ -164,8 +164,8 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 }
 
 // withinBudget is the first of chosen, in their order, whose requests sum to at most
-// CIRepairReadsPerPass: one an object, a listing's pages, a status list's most pages. The first
-// that does not fit ends the pass's reads, so a later, smaller read never goes before it.
+// CIRepairReadsPerPass: one an object, a listing's pages. The first that does not fit ends the
+// pass's reads, so a later, smaller read never goes before it.
 func withinBudget(chosen []owed) []owed {
 	spent := 0
 	for i, n := range chosen {
@@ -359,10 +359,10 @@ type listedRun struct {
 
 // listedRuns are the runs the record holds of suite, by id, each with whether it is placed in
 // attempt: every held run where attempt is 1 or none, else those its workflow_job row, or else a
-// listing, places in it (Head.Placed).
+// listing, places in it (Head.Placed). A run nothing places is not placed.
 func (s *RepairStep) listedRuns(ctx context.Context, suite int64, attempt int) (map[int64]listedRun, error) {
 	rows, err := s.Pool.Query(ctx, `select r.check_run_id, r.status, r.conclusion, r.completed_at,
-			$2::integer <= 1 or coalesce(j.run_attempt, r.listed_attempt) = $2::integer
+			$2::integer <= 1 or coalesce(coalesce(j.run_attempt, r.listed_attempt) = $2::integer, false)
 		from ci_check_runs r left join ci_workflow_jobs j on j.job_id = r.check_run_id
 		where r.check_suite_id = $1 and not r.stub`, suite, attempt)
 	if err != nil {

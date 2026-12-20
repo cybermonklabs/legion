@@ -10,8 +10,7 @@ import (
 
 // A copy subject is the GitHub lane's repository prefix, then ci, the event and the delivery's
 // action or a status's state, each name one subject token: what the listener's copy publishes on
-// (INFRA-3663/ci-on-github-lane's contracts.GithubCICopySubject). Mutant: the event and token joined
-// without ci (fails).
+// (contracts.GithubCICopySubject). Mutant: the event and token joined without ci (fails).
 func TestACICopySubjectIsTheGitHubLanesCISubjectOfTheEventAndItsAction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ owner, repo, event, token, want string }{
