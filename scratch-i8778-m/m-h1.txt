@@ -1,0 +1,1 @@
+Disposable merger fixture of INFRA-8778, deleted after its readings.
