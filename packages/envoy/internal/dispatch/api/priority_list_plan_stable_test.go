@@ -53,11 +53,12 @@ const (
 //
 // Each /api/v1 request goes through a server whose pool holds one connection under the plan named
 // (newForcedPlan), warmed (forcedPlan.warm, within planStableWarmBudget), and then the statement it
-// sent, with the arguments it sent, runs under EXPLAIN (ANALYZE, BUFFERS) on that connection. The
-// test prints each request's shared buffers and time on both plans and their ratio, and on a
-// ratio above 2 the three nodes of the generic plan that ran the most times. Each /api/v2 request
-// goes through a server whose one connection forces the generic plan, and its statement must have
-// run every time under a plan made for its values (requirePlannedForItsValues).
+// sent, with the arguments it sent, runs under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) on that
+// connection. The test prints each request's shared buffers (the plan's) and time on both plans
+// and their ratio, and on a ratio above 2 the three nodes of the generic plan that ran the most
+// times. Each /api/v2 request goes through a server whose one connection forces the generic plan,
+// and its statement must have run every time under a plan made for its values
+// (requirePlannedForItsValues).
 func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)

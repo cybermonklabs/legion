@@ -452,13 +452,14 @@ type PodUpdateOpen struct {
 //
 // So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
 // and each background job the role started finish or stop it and push what it made, put code and
-// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
-// linked from Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. One round sends the same
-// preservation instructions to every role.
+// scripts on the issue's branch and every other file it wants to keep on the issue in Dispatch
+// (text to be found by search as a Markdown document), with a file larger than 25 MiB, the most
+// Dispatch takes for any file, in the storage the deployment names, linked from Dispatch, answer,
+// and end the turn. The push comes first, so a job that outlives endsAt never keeps a role from
+// pushing its own commits. The answer comes after the work, so a role that follows the steps
+// answers with nothing of its own running. A role whose work finishes after its answer pushes what
+// that work made and answers again with the same round, which podUpdateSignalled records in place
+// of the first answer. One round sends the same preservation instructions to every role.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -515,7 +516,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 1. Push every commit that you want to keep to this issue's branch.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
+3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 

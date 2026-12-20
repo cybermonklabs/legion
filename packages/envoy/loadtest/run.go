@@ -599,6 +599,7 @@ type session struct {
 // reqRec is one request the request generator sent in the window.
 type reqRec struct {
 	route  string
+	value  string
 	status int
 	// code is the refusal code of an answer outside 2xx (callResult.code); "" for none.
 	code string
@@ -644,7 +645,8 @@ type routeSummary struct {
 	Refusals map[string]int `json:"refusals,omitempty"`
 	// Cursor is what a changed_after line's answers did to its cursor, or a paging line's to its
 	// pager; nil for every other route.
-	Cursor *cursorSummary `json:"cursor,omitempty"`
+	Cursor *cursorSummary          `json:"cursor,omitempty"`
+	Values map[string]routeSummary `json:"values,omitempty"`
 }
 
 type requestsSummary struct {
@@ -1440,8 +1442,13 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
+		windowReset := false
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
+			if in && !windowReset {
+				resetIssueListCycles(p.routes)
+				windowReset = true
+			}
 			rt, path := st.requestPath(p, r)
 			id := st.cfg.requestIdentity(rt, r)
 			if in {
@@ -1476,7 +1483,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 // an issue-list form's body that ended early counted apart from a transport error (callResult.cut),
 // and cursor what the answer did to a changed_after line's cursor or to a paging line's pager.
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
-	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
+	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
 		code: res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
@@ -1487,7 +1494,7 @@ func requestRecord(rt *route, res callResult, cursor string) reqRec {
 // a step has always drawn them. Every draw is from the one stream, in this order, so one
 // -rng-seed gives one schedule of reads.
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
-	rt := p.routes.pick(r.Float64())
+	rt := p.routes.pick(r.Float64()).nextRequest()
 	if p.loop != nil {
 		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
@@ -1944,7 +1951,11 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
 	var all, wait []float64
+	byValue := map[string][]reqRec{}
 	for _, r := range reqs {
+		if r.value != "" {
+			byValue[r.route] = append(byValue[r.route], r)
+		}
 		ms := float64(r.latency) / 1e6
 		byRoute[r.route] = append(byRoute[r.route], ms)
 		all = append(all, ms)
@@ -2004,6 +2015,20 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 	}
 	for name, rs := range out.Routes {
 		rs.LatencyMs = mkStat(byRoute[name])
+		out.Routes[name] = rs
+	}
+	for name, records := range byValue {
+		values := map[string][]reqRec{}
+		for _, record := range records {
+			value := record.value
+			record.value = ""
+			values[value] = append(values[value], record)
+		}
+		rs := out.Routes[name]
+		rs.Values = make(map[string]routeSummary, len(values))
+		for value, records := range values {
+			rs.Values[value] = summarizeRequests(records, 0, nil, 0, 0).Routes[name]
+		}
 		out.Routes[name] = rs
 	}
 	out.LatencyMs = mkStat(all)

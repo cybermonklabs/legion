@@ -72,6 +72,10 @@ type accessLine struct {
 	FirstByteMs       int64
 	StreamEnd         string
 	Aborted           bool
+	PageKnown         bool
+	PageOffset        int64
+	PageTotal         int64
+	PageLimit         int64
 }
 
 // routeKey is the line's route as the report keys it: its method and its route pattern.
@@ -339,6 +343,10 @@ func summaryOffered(path string) (offered map[string]int, pagers map[string]*cur
 			Routes map[string]struct {
 				Count  int            `json:"count"`
 				Cursor *cursorSummary `json:"cursor"`
+				Values map[string]struct {
+					Count  int            `json:"count"`
+					Cursor *cursorSummary `json:"cursor"`
+				} `json:"values"`
 			} `json:"routes"`
 		} `json:"requests"`
 	}
@@ -351,6 +359,13 @@ func summaryOffered(path string) (offered map[string]int, pagers map[string]*cur
 		offered[name] = r.Count
 		if r.Cursor != nil {
 			pagers[name] = r.Cursor
+		}
+		for value, row := range r.Values {
+			key := name + "/" + value
+			offered[key] = row.Count
+			if row.Cursor != nil {
+				pagers[key] = row.Cursor
+			}
 		}
 	}
 	return offered, pagers, nil

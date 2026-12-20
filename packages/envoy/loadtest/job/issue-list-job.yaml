@@ -60,8 +60,9 @@
 # c-v2-tenfold, run in the same shape, so their render sets the container's CPU request equal to
 # its limit, gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the CPU-burst
 # policy keeps that request, and deletes runtimeClassName, so Postgres and Dispatch are timed
-# without gVisor's syscall cost (references/timing.md). The other modes run under gVisor, as the
-# issue pod runs Postgres and the same tests.
+# without gVisor's syscall cost (references/timing.md). check-stream also runs natively with
+# reserved CPU because its priority-list CPU bound needs scheduler accounting for the test and
+# PostgreSQL processes. v1-same and lint-counts run under gVisor.
 apiVersion: batch/v1
 kind: Job
 metadata:

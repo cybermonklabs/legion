@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,6 +76,7 @@ type routeForm struct {
 	userAgent string
 	keep      bool
 	pager     *formPager
+	cycle     string
 }
 
 // parseRouteForm reads the words of a line after its template: none is no form, else the encoding
@@ -93,11 +95,21 @@ func parseRouteForm(caller string, words []string) (*routeForm, error) {
 	default:
 		return nil, fmt.Errorf("encoding %q is neither %s nor %s", words[0], encodingIdentity, encodingGzip)
 	}
-	if len(words) > 1 {
-		if words[1] != treesWord {
-			return nil, fmt.Errorf("%q after the encoding is not %s", words[1], treesWord)
+	for _, word := range words[1:] {
+		switch word {
+		case treesWord:
+			if f.trees {
+				return nil, fmt.Errorf("repeats %s", treesWord)
+			}
+			f.trees = true
+		case "cycle-priority", "cycle-advances":
+			if f.cycle != "" {
+				return nil, errors.New("a form names one value cycle")
+			}
+			f.cycle = word
+		default:
+			return nil, fmt.Errorf("%q after the encoding is not %s or a value cycle", word, treesWord)
 		}
-		f.trees = true
 	}
 	return f, nil
 }
@@ -159,7 +171,15 @@ func (c *countedReader) Read(p []byte) (int, error) {
 func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
 	var res callResult
 	if rt.form != nil {
-		res = a.callForm(ctx, path, w, rt.form)
+		form := rt.form
+		if rt.value != "" {
+			copy := *form
+			_, query, _ := strings.Cut(path, "?")
+			values, _ := url.ParseQuery(query)
+			copy.userAgent += "/" + values.Get("offset") + "/" + strconv.FormatInt(form.pager.total.Load(), 10) + "/" + values.Get("limit")
+			form = &copy
+		}
+		res = a.callForm(ctx, path, w, form)
 	} else {
 		res = a.call(ctx, http.MethodGet, path, w, nil)
 	}
@@ -170,6 +190,96 @@ func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResu
 		return res, rt.form.pager.observe(path, res)
 	}
 	return res, ""
+}
+
+type formCycle struct {
+	routes []route
+	order  []int
+	next   int
+}
+
+// Selection happens on the scheduler's single goroutine, before a request can wait for a reply.
+func (r *route) nextRequest() *route {
+	if r.cycle == nil {
+		return r
+	}
+	c := r.cycle
+	request := &c.routes[c.order[c.next]]
+	c.next = (c.next + 1) % len(c.order)
+	return request
+}
+
+func resetIssueListCycles(mix routeMix) {
+	for i := range mix.Routes {
+		rt := &mix.Routes[i]
+		if rt.cycle == nil {
+			continue
+		}
+		old := rt.cycle
+		next := &formCycle{routes: make([]route, len(old.routes)), order: old.order}
+		for k, request := range old.routes {
+			form := *request.form
+			form.pager = newFormPager(pageOffsetHole, 0)
+			form.pager.stride = k > 0
+			form.pager.total.Store(request.form.pager.total.Load())
+			request.form = &form
+			next.routes[k] = request
+		}
+		rt.cycle = next
+	}
+}
+
+func (r *route) initCycle() error {
+	if r.form == nil || r.form.cycle == "" {
+		return nil
+	}
+	var key, original string
+	var labels, queries []string
+	switch r.form.cycle {
+	case "cycle-priority":
+		key, original = "priority", "priority=0"
+		labels = []string{"0", "none", "all", "levels", "3"}
+		queries = []string{original, "priority=none", "priority=0&priority=1&priority=2&priority=3&priority=none",
+			"priority=0&priority=1&priority=2&priority=3", "priority=3"}
+	case "cycle-advances":
+		key, original = "advances", "advances={il_largest_priority}"
+		labels, queries = []string{"id", "none"}, []string{original, "advances=none"}
+	}
+	path, query, _ := strings.Cut(r.Template, "?")
+	pairs := strings.Split(query, "&")
+	at := slices.Index(pairs, original)
+	if at < 0 || !slices.Contains(r.holes, pageOffsetHole) {
+		return fmt.Errorf("%s needs %s and offset={%s}", r.form.cycle, original, pageOffsetHole)
+	}
+	for i, pair := range pairs {
+		if pair == "own=true" || (strings.HasPrefix(pair, key+"=") && i != at) {
+			return fmt.Errorf("%s needs one %s filter without own=true", r.form.cycle, key)
+		}
+	}
+	r.cycle = &formCycle{routes: make([]route, len(labels))}
+	r.cycle.order = []int{0, 1}
+	if key == "priority" {
+		r.cycle.order = []int{0, 1, 0, 2, 0, 3, 0, 4}
+	}
+	for i, label := range labels {
+		request := *r
+		request.cycle, request.value = nil, label
+		form := *r.form
+		form.cycle, form.userAgent = "", r.form.userAgent+"/"+label
+		request.form = &form
+		if i > 0 {
+			request.Caller += "-" + label
+		}
+		pairs[at] = queries[i]
+		request.Template = path + "?" + strings.Join(pairs, "&")
+		var err error
+		request.lits, request.holes, err = checkTemplate(request.Template)
+		if err != nil {
+			return err
+		}
+		r.cycle.routes[i] = request
+	}
+	return nil
 }
 
 // changedAfterHole is the placeholder of a changed_after line's own cursor (changedAfterLine).
@@ -187,16 +297,10 @@ const (
 	pageCursorHole = "il_page_cursor"
 )
 
-// c-v2-tenfold's mix reads its changed_after, priority=, advances= and advances= with own=true forms,
-// the form of every priority level (priority=0..3 and none), the form of the four levels without
-// none (priority=0..3) and priority=3, on both routes, as three readers, each a v2Reader: the
-// reader who sees every project but the Tenfold seed's private project (writePrivateProject), the
-// reader who sees every project, and the reader who sees one small project; and its priority=none,
-// four-level and priority=3 forms as a fourth, the walk reader, who sees the largest project
-// alone. Every other form reads as the first, but the pinned forms, which read as the corpus's
-// pinner, person-0 in the identity header: person-0 owns every project of the corpus, the private
-// one included, so they read as a reader who sees every project.
-// routes-INFRA-7548-v2-tenfold.counts.sql counts each form as its own reader.
+// Three readers run changed_after, priority, advances and advances with own=true on both routes:
+// public projects through a token, every project, and one small project. A fourth reader sees
+// the largest project alone and runs priority and advances. Values share their form's rate.
+// Pinned forms use the corpus's pinner, who owns every project.
 type v2Reader struct {
 	// mark is what the names of the reader's forms carry after their route's prefix (v2- or
 	// v2-project-): the access-log judge tells the readers' rows apart by the form's name.
@@ -402,6 +506,7 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 				case hole == pageOffsetHole || hole == pageCursorHole:
 					if rt.form.pager == nil {
 						rt.form.pager = newFormPager(hole, corpus.ChangedAfter)
+						rt.form.pager.stride = rt.value != "" && rt.value != "0" && rt.value != "id"
 					}
 					rt.form.keep = true
 				case isIssueListHole(hole) && values[hole] == "":
@@ -409,6 +514,11 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 				}
 			}
 			rt.issueList = values
+			if rt.cycle != nil {
+				if err := bindIssueList(corpus, source, routeMix{Source: m.Source, Routes: rt.cycle.routes}); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -442,13 +552,37 @@ func (r route) writeIssueList(b *strings.Builder, hole string) {
 // its encoding, whether it sends Dispatch-Trees, and whether it is a form of the web app's
 // priority page (listForm.priorityPage).
 type issueListFormLine struct {
-	Form         string  `json:"form"`
-	Rate         float64 `json:"rate"`
-	Path         string  `json:"path"`
-	Identity     string  `json:"identity"`
-	Encoding     string  `json:"encoding"`
-	Trees        bool    `json:"trees"`
-	PriorityPage bool    `json:"priority_page"`
+	Form         string               `json:"form"`
+	Rate         float64              `json:"rate"`
+	Path         string               `json:"path"`
+	Identity     string               `json:"identity"`
+	Encoding     string               `json:"encoding"`
+	Trees        bool                 `json:"trees"`
+	PriorityPage bool                 `json:"priority_page"`
+	Values       []issueListValueLine `json:"values,omitempty"`
+}
+
+type issueListValueLine struct {
+	Form  string `json:"form"`
+	Value string `json:"value"`
+	Path  string `json:"path"`
+}
+
+func concreteIssueListForms(forms []issueListFormLine) []issueListFormLine {
+	var out []issueListFormLine
+	for _, f := range forms {
+		if len(f.Values) == 0 {
+			out = append(out, f)
+			continue
+		}
+		values := f.Values
+		f.Values, f.Rate = nil, 0
+		for _, value := range values {
+			f.Form, f.Path = value.Form, value.Path
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // issueListFormLines is each form of the route mix at mixPath, in the mix's order, rendered over the
@@ -487,8 +621,14 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 		if rt.form.gzip {
 			encoding = encodingGzip
 		}
-		out = append(out, issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
-			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage})
+		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
+			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage}
+		if rt.cycle != nil {
+			for _, request := range rt.cycle.routes {
+				line.Values = append(line.Values, issueListValueLine{Form: request.Caller, Value: request.value, Path: request.render(seedIssue{}, "", "")})
+			}
+		}
+		out = append(out, line)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("route mix %s names no form of the issue list (a line with an encoding)", mix.Source)
@@ -503,6 +643,7 @@ func runIssueListForms(args []string) error {
 	fs := flag.NewFlagSet("issue-list-forms", flag.ExitOnError)
 	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
 	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
+	concrete := fs.Bool("concrete-values", false, "enumerate every value path instead of aggregate scheduled forms; cycling values have no scheduled rate")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -518,6 +659,9 @@ func runIssueListForms(args []string) error {
 	forms, err := issueListFormLines(*mixPath, *corpusPath)
 	if err != nil {
 		return err
+	}
+	if *concrete {
+		forms = concreteIssueListForms(forms)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
@@ -599,6 +743,7 @@ func issueListTotals(formsPath, pagesPath string) ([]formTotals, error) {
 	if err != nil {
 		return nil, err
 	}
+	forms = concreteIssueListForms(forms)
 	pages, err := jsonLines[totalsPage](pagesPath)
 	if err != nil {
 		return nil, err
@@ -776,9 +921,13 @@ func (c *changedAfterLine) observe(res callResult) string {
 // read (the key's value in its path), so two requests of one page in flight together move it once,
 // and an answer that comes after the pager moved on moves it nowhere.
 type formPager struct {
-	key   string
-	start int64
-	next  atomic.Int64
+	key    string
+	start  int64
+	next   atomic.Int64
+	total  atomic.Int64
+	stride bool
+	shift  int64
+	mu     sync.Mutex
 }
 
 // newFormPager is the pager of a line that uses hole, pageOffsetHole or pageCursorHole, cursor the
@@ -789,6 +938,7 @@ func newFormPager(hole string, cursor int64) *formPager {
 		p.key, p.start = "changed_after", cursor
 	}
 	p.next.Store(p.start)
+	p.total.Store(-1)
 	return p
 }
 
@@ -828,9 +978,30 @@ func (p *formPager) observe(path string, res callResult) string {
 		case p.key == "offset" && page.Limit <= 0:
 			return cursorFault
 		case p.key == "offset":
+			if page.Total != nil {
+				p.total.Store(*page.Total)
+			}
 			n := int64(len(page.Items))
 			if n == page.Limit && (page.Total == nil || sent+n < *page.Total) {
 				next, outcome = sent+n, cursorPage
+			}
+			if p.stride && page.Total != nil {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.next.Load() != sent {
+					return outcome
+				}
+				pages := max(int64(1), (*page.Total+page.Limit-1)/page.Limit)
+				step := max(int64(1), (pages+31)/32)
+				last := (pages - 1) * page.Limit
+				if sent < last {
+					next, outcome = min(last, sent+step*page.Limit), cursorPage
+					if sent == 0 && p.shift > 0 {
+						next = min(last, p.shift*page.Limit)
+					}
+				} else {
+					p.shift = (p.shift + 1) % step
+				}
 			}
 		}
 		p.next.CompareAndSwap(sent, next)
