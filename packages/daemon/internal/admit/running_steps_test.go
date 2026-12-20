@@ -85,7 +85,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it"); err != nil {
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it", record.StopOwner); err != nil {
 			t.Fatalf("stop task c of %s: %v", key, err)
 		}
 	})

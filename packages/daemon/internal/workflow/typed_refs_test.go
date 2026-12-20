@@ -162,7 +162,7 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 		if s.run != (record.StepRef{}) {
 			t.Fatalf("the scope of z before its first run holds the run %+v, want none", s.run)
 		}
-		refusal, err := engine.stopTask(ctx, tx, s, why, why, stepStopped, false)
+		refusal, err := engine.stopTask(ctx, tx, s, why, why, record.StopOwner, stepStopped, false)
 		if err != nil {
 			return err
 		}

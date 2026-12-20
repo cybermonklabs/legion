@@ -11,7 +11,7 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // pull request can still change: one that closes without merging (a reopen is a new pull request),
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
-// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// on main instead (applyOnMain).
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil
@@ -42,7 +42,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// nothing more: ending its hold would owe its implementer's start again and leave it passed, which
 	// the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
-		if !s.Lingers && !stepsPassed(t) {
+		if !stepsPassed(t) {
 			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || mergedToMain(pr) {
@@ -54,7 +54,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			}
 		}
 	case row.Commit == pr.Head:
-		if !s.Lingers && appliesImplementation(pr) {
+		if appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
 			st.s.MovedAt = at
 			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)

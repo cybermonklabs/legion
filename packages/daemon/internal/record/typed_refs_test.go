@@ -67,8 +67,15 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
-			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why) },
-				func(row *record.PlanTask) { row.State, row.StoppedReason, row.HoldReason = record.TaskStopped, why, "" }},
+			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why, record.StopOwner) },
+				func(row *record.PlanTask) {
+					row.State, row.StoppedReason, row.StopCause, row.HoldReason = record.TaskStopped, why, record.StopOwner, ""
+					// The episode is the sequence's next value, which only the stopped row can name.
+					row.StopCauseEpisode = taskOf(t, tx, row.Issue, row.Generation, "a").StopCauseEpisode
+					if row.StopCauseEpisode <= 0 {
+						t.Fatalf("the stop of task a of %s at generation %d took episode %d, want a positive one", row.Issue, row.Generation, row.StopCauseEpisode)
+					}
+				}},
 		} {
 			for named, by := range targets {
 				must(t, op.write(ids[named]))
@@ -281,7 +288,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		if got, err := records.PullRequestRowOfTask(ctx, tx, a); err != nil || got == nil || got.Number != pr.Number {
 			t.Fatalf("PullRequestRowOfTask before a run = %+v, %v; want #%d", got, err, pr.Number)
 		}
-		must(t, records.StopTask(ctx, tx, b, "stopped before its first run"))
+		must(t, records.StopTask(ctx, tx, b, "stopped before its first run", record.StopOwner))
 		if stopped := taskOf(t, tx, issue.Key, issue.Generation, "b"); stopped.State != record.TaskStopped || stopped.Place.Started() {
 			t.Fatalf("the pre-run stop reads %+v, want stopped at no act", stopped)
 		}

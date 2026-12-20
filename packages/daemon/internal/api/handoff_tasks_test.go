@@ -486,7 +486,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2}); err != nil {
 			return err
 		}
-		return records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), "task b of "+key+" was stopped by its owner")
+		return records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), "task b of "+key+" was stopped by its owner", record.StopOwner)
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
 	}

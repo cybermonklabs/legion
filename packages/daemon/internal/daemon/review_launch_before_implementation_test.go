@@ -222,7 +222,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				return
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch"); err != nil {
+				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch", record.StopOwner); err != nil {
 					return err
 				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,

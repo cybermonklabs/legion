@@ -152,40 +152,6 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
-// TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
-// root stands now: its root waits in the line for the promotion that opens its tree, or another
-// rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
-// lingers is the linger's (record.TreeLingers), no wait of this.
-func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return root == nil, err
-	}
-	if root.Lingers() {
-		return false, nil
-	}
-	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
-	return !running, err
-}
-
-// MergeCannotLand says whether issue's own merge can no longer land in its tree's linger (the
-// engine's mergeCanLand false), read from the fact the settle follows (factRuns, its closed
-// lingers; none where ctx carries no fact). The core reads it only for a merge run while the tree
-// lingers, so a tree with no root or a root that does not linger answers true and reads nothing
-// more.
-func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || !root.Lingers() {
-		return true, err
-	}
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok {
-		runs = &factRuns{}
-	}
-	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
-	return !canLand, err
-}
-
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
 // at the move into merging, as startMove reads it: a link of the issue's set holds its close
 // (setHolds), or this process's boot has not yet taken the links of the running issues (awaitsBoot).
@@ -425,54 +391,10 @@ func (e *Engine) TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.taskWorkerOf(ctx, tx, s, role)
 }
 
-// ChildrenOpen is each open Dispatch child under issue that holds a phase's start (childrenOpen).
-func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
-	return e.childrenOpen(ctx, tx, issue, nil)
-}
-
-// AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
-func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
-) error {
-	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenOpen(ctx, tx, issue, nil)
-	if err != nil {
-		return err
-	}
-	pull, err := e.startPull(ctx, tx, s, startPullFrom(s, nil))
-	if err != nil {
-		return err
-	}
-	at, err := e.standingPart(ctx, tx, s, nil, pull)
-	if err != nil {
-		return err
-	}
-	var trigger TriggerKind
-	if from == phase.Reviewing {
-		trigger = TriggerReviewApproved
-		if movedBack {
-			trigger = TriggerReviewRejected
-		}
-	}
-	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
-		Readmission: readmissionIn(ctx, issue.Key)}, false)
-}
-
 // RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
 // the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
-// each deployment hook that counts it fires, unless waiting, the move's start held by an open
-// child.
-func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
+// each deployment hook that counts it fires.
+func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
@@ -481,7 +403,7 @@ func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.recordPass(ctx, tx, s, from, to, pr, waiting)
+	return e.recordPass(ctx, tx, s, from, to, pr, false)
 }
 
 // AttestationReport is the report of row, an attesting step's completion, as a return of its failed

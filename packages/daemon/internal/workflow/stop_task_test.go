@@ -65,9 +65,9 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if !record.KeepsSlot(issue) {
 			t.Fatalf("%s held from testing keeps no slot, want the slot of testing kept", root.Key)
 		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy ||
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.StopCause != record.StopOwner ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-			t.Fatalf("task a is %s (%q) at %+v, want stopped at step 2 with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
+			t.Fatalf("task a is %s (%q, by %q) at %+v, want stopped at step 2 with the reason %q by its owner", task.State, task.StoppedReason, task.StopCause, task.Place, stopsBy)
 		}
 		if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleTester ||
 			stops[0].Generation != root.Generation || stops[0].Reason != stopsBy {
@@ -165,8 +165,9 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
 			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{}) {
-			t.Fatalf("task a is %s (%q) at %+v, want stopped at no act with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.StopCause != record.StopOwner ||
+			task.Place != (record.TaskPlace{}) {
+			t.Fatalf("task a is %s (%q, by %q) at %+v, want stopped at no act with the reason %q by its owner", task.State, task.StoppedReason, task.StopCause, task.Place, stopsBy)
 		}
 		for _, op := range []string{"step_stop", "suspend"} {
 			if rows := superviseRowsOf(t, pool, root.Key, op); len(rows) != 0 {

@@ -44,24 +44,3 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 		t.Errorf("the issue's hook prompts = %+v, want the work-back hook's one", prompts)
 	}
 }
-
-// A tester's pass whose start an open child holds writes the issue once, into its wait on the
-// children, with that wait's status, and tells the tester that its phase ended nothing: the engine
-// wrote the move into awaiting_children as one move.
-func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
-	report := testerFail(t, r)
-	report.Key, report.Verdict = "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c3:pass", workflow.VerdictPass
-	r.openChild("LEGION-209", "todo")
-	r.apply(report.Key, workflow.NewReport(0, report))
-	if n := r.count(`select count(*) from issues where key = $1 and phase = 'awaiting_children' and status = 'in_progress'`, issueKey); n != 1 {
-		t.Errorf("issues awaiting their children in progress = %d, want 1", n)
-	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload::text like '%needs_review%'`, issueKey); n != 0 {
-		t.Errorf("queued status writes of needs_review = %d, want none: the move goes into the wait, not into reviewing", n)
-	}
-	if ended := payloads[record.PhaseEnded](r, record.PhaseEnded{}.OutboxKind()); len(ended) != 0 {
-		t.Errorf("phase-ended messages = %+v, want none: the tester completed its own phase", ended)
-	}
-}

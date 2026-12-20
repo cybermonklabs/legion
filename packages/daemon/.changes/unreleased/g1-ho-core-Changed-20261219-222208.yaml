@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The workflow core holds a task for its owner's stop, for the loss of its step's role or model to
+  the deployment, or for a stop whose cause the record does not know. A lingering tree no longer
+  refuses a report or keeps a settle from moving a task; a retro or merge is no longer held for an
+  issue beneath, an open Dispatch child or a root resting on the issue's approval; a phase start is
+  no longer held while Dispatch shows an open child; an agent is no longer held by children; and no
+  held retro waits for its tree's promotion. The core's step emits no `await_children` effect and
+  no `retro-held` notice, and its state reads no task held for its children or awaiting them. A
+  task the record holds for its worker's failed claim or escalated reads as running at its place.
+  `plan_tasks.stop_cause` records why a task stopped (`owner` or `lost_role`) where this release's
+  writer names it, and `plan_tasks.stop_episode` names each stop: every write of a task's state or
+  stopped reason that leaves it stopped takes a fresh episode, and a cause is trusted only with the
+  episode it was written with. Store migration `20261219212319_task_stop_cause` adds both, and
+  reads every stop recorded before it, and every stop an earlier daemon writes after it, as of
+  unknown cause; no cause is read from a stop's reason. A carried plan keeps each stop's cause and
+  episode, and the mark that the controller was told of an unknown stop. While an earlier daemon
+  shares the database, its carried plans and its rewrites of a stop take new episodes, so the
+  controller can be told of one stop more than once.
+time: 2026-12-19T22:22:08Z
+custom:
+  Issue: INFRA-3570

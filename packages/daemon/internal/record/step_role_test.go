@@ -79,7 +79,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		ended := stepRun(t, tx, stopped.Key, stopped.Generation, "a", atStep, "checker")
-		must(t, records.StopTask(ctx, tx, taskOf(t, tx, stopped.Key, stopped.Generation, "a").ID, "the owner stopped it"))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, stopped.Key, stopped.Generation, "a").ID, "the owner stopped it", StopOwner))
 		if ok, err := endTestRun(ctx, tx, ended.Ref); err != nil || !ok {
 			t.Fatalf("end the run the stop of %s ended = %t, %v", stopped.Key, ok, err)
 		}

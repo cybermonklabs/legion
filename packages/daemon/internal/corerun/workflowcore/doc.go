@@ -11,12 +11,12 @@
 //
 // # What each State field is read from and written to
 //
-//   - Issue, Tree, Generation, MovedAt, MergerOwed, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow:
+//   - Issue, Tree, Generation, MovedAt, MergerOwed, OutOfWorkflow:
 //     the issues row. Save writes MovedAt (MarkIssueMoved) and, where a task moved, the issue where
 //     its tasks put it with the status of the phase entered (Engine.PutTaskStanding), else a cleared
-//     MergerOwed through Engine.WriteIssue. The wait on children is the await_children carrier's.
+//     MergerOwed through Engine.WriteIssue.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
-//     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
+//     OwnArchitect (record.OwnerClaim),
 //     PlanRoles and Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
@@ -28,22 +28,19 @@
 //     (Engine.HeadChecks) and working copy (Engine.WorkingCopyArg); the open linked pull requests
 //     (Engine.LinkedPullRequests), whose changed decisions Save writes (Engine.PutLinkedDecision);
 //     the task's implementer (Engine.TaskWorker).
-//   - OpenChildren (Engine.ChildrenOpen), Beneath (record.WorkBeneath), Resting
-//     (record.RestingRoots).
 //   - Tasks: plan_tasks and plan_steps of the issue's generation. A task's line is its steps, then
 //     the retro and the merge for the task that merges, each with its role, the claim its start runs
 //     under, its type, whether it implements, attests (record.AttestingStep) or is the owner's; its
-//     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
-//     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
-//     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. A move past a task's last step starts, at the apply's settle, each task
+//     place, its state (held where the record holds it stopped, with the cause of its stop), counts,
+//     needs, heads, joins, wait and own pull request. Save writes a move, the counts, the heads and
+//     the wait (a join at the core's attempt). A move past a task's last step starts, at the apply's settle, each task
 //     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
 //     the phase the issue stands in, which has no task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
 //     (record.Store.RunOfClaim); a run whose place a later plan left off its task's line reads at
-//     place 0. Phase (record.Run.Phase), Reviewed (Engine.ProvenReview), ReviewType and BeforeWait
+//     place 0. Phase (record.Run.Phase), Reviewed (Engine.ProvenReview) and ReviewType
 //     are read from the run. A run is written by the start that raises its entry, never by Save.
 //   - Entries: each worker role's highest entry over its runs of every generation and its phases
 //     rows (record.RoleEntryRun, record.PhaseRowsEntry), which the next raise goes on from.
@@ -69,8 +66,7 @@
 //     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
-//     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
-//     Engine.AwaitChildren, which tells no notice of its own.
+//     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit.
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
 //     place's.

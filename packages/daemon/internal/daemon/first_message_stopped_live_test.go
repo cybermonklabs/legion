@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -31,7 +32,7 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		r.awaitReady(r.token(issue, claim.RoleImplementer))
 	}
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped before the wake")
+		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped before the wake", record.StopOwner)
 	}); err != nil {
 		t.Fatal(err)
 	}

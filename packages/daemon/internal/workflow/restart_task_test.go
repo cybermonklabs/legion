@@ -938,7 +938,7 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 				}
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					if tc.stop {
-						return record.NewStore().StopTask(t.Context(), tx, copied.ID, "the owner stops the waiting task")
+						return record.NewStore().StopTask(t.Context(), tx, copied.ID, "the owner stops the waiting task", record.StopOwner)
 					}
 					return record.NewStore().MoveTask(t.Context(), tx, copied.ID, stepPlace(1), record.TaskRunning)
 				})

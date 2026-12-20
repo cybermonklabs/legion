@@ -1923,7 +1923,7 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 						return err
 					}
 				case "stopped":
-					if err := records.StopTask(ctx, tx, task, "the owner stopped b"); err != nil {
+					if err := records.StopTask(ctx, tx, task, "the owner stopped b", record.StopOwner); err != nil {
 						return err
 					}
 				}

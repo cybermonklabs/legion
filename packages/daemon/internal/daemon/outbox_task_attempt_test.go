@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The executor acts for the current attempt of a task's join and for nothing else: the row of join
@@ -25,7 +26,7 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 		after func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error
 	}{
 		{"the owner stopped d", func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
-			return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "d"), "task d of LEGION-208 was stopped by its owner")
+			return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "d"), "task d of LEGION-208 was stopped by its owner", record.StopOwner)
 		}},
 		{"a later version started d again", laterVersionDropsC},
 	} {

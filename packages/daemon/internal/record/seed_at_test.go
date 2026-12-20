@@ -369,7 +369,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 			return err
 		}
 	case TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
+		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner", StopOwner); err != nil {
 			return err
 		}
 	}

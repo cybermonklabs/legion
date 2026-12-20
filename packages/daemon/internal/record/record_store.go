@@ -1175,12 +1175,12 @@ type Store interface {
 	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
-	// start kept for after that wait, and clears the hold's unknown-origin mark.
+	// (HoldTask), clears a stop's reason and cause and ends a hold's reason, its step's wait and what
+	// its start kept for after that wait, and clears the hold's unknown-origin mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
-	// step's wait and what its start kept for after that wait.
-	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
+	// StopTask writes task stopped for reason, by cause (StopOwner or StopLostRole), at the place it
+	// stands, ending a hold's reason, its step's wait and what its start kept for after that wait.
+	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string, cause StopCause) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
@@ -1244,6 +1244,10 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	// UnknownStoppedTasks reads every task of project, in any generation and whatever its issue
+	// stands in, whose stop has no known cause (StopUnknown), each with its episode, ordered by
+	// issue, task, episode and generation.
+	UnknownStoppedTasks(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
 	// TaskActsOf reads every act of the project's current plans, by issue and task ID.
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's

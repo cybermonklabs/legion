@@ -479,7 +479,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 			return err
 		}
 	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
+		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner", record.StopOwner); err != nil {
 			return err
 		}
 	}

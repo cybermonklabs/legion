@@ -27,39 +27,37 @@ type OpenRun struct {
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
-// the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
-// too; what it decides of them stays the engine's.
+// the join of its own tasks whose join wait a re-admission carried, and the return of each task
+// whose own head's read lacks an input (returnLacking). The engine's settle of a fact (SettleFact)
+// reads the other issues of the tree too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
 }
 
-// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
-// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
-// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
-// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, t's own
+// pull request did not merge to main (it would stand as on main, standsOnMain, or as merged at the
+// merge's gate, mergeAttested; a merge into another issue's branch is no merge of its work), t
+// passed, or merges and waits for attestation at the merge's gate, which has not merged it, and t is
+// in one of the pass's cases: its own head's read stands and lacks an input (readLacksInput); or it
+// implements and cannot be read, no run of it at its place standing in the current generation
+// (unreadable).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// its own step runs again): the plan attests, t's work is not on main (it stands as on main and holds
+// no task), t passed, or merges and waits for attestation at the merge's gate, implements nothing,
+// and cannot be read (unreadable).
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && unreadable(s, t)
 }
@@ -90,7 +88,7 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
 func (st *stepping) returnLacking() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests {
 		return
 	}
 	s0 := st.s
@@ -163,15 +161,12 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // for none, is the place a start is about to begin at. The run of the place starting again is over,
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
-// another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
-// tree lingers, unless that step is the task's merge and that merge can still land in the linger
-// (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
-// tree stays the engine's.
+// another generation than the issue's, where its task is no task of the issue's plan, or where its
+// task stands in no step at r's place (stepStanding).
 //
 // Obligations (C5): runOver decides alone, and opens, closes and withdraws nothing. A run the place
-// starting again or the tree's linger makes over is ended by endOverRuns, which withdraws, as run
-// end, the step obligation of the task still owed for it.
+// starting again makes over is ended by endOverRuns, which withdraws, as run end, the step
+// obligation of the task still owed for it.
 func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	if starting != nil && r.Task == starting.Task && r.Place == starting.Place {
 		return true
@@ -186,18 +181,13 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	if !ok {
 		return true
 	}
-	t := s.Tasks[ti]
-	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
-		return true
-	}
-	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
+	place, stands := stepStanding(s.Tasks[ti])
+	return !stands || place != r.Place
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
-// runs, or is held for a cause other than its children, and its step waits for nothing. A task
-// whose step waits for its join, its agent or its attestation, one held for its children or
-// waiting on them, and one past its steps stand in none.
+// runs, or is held for its stop, and its step waits for nothing. A task whose step waits for its
+// join, its agent or its attestation, and one past its steps stand in none.
 func stepStanding(t Task) (int64, bool) {
 	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
 		return 0, false
@@ -217,77 +207,19 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	})
 }
 
-// releaseHeldRetro releases the issue's own task held before its retro for its children (the
-// engine's StartHeldRetro, of the loaded issue alone; the release of the other held parents of the
-// tree stays the engine's), where the issue is in the workflow and its tree runs (neither Lingers nor
-// TreeWaits). Where one of the three holds on the acceptance still holds the task, the owner is told
-// that hold where no notice of the retro's run named it (holdRetro). Where none does, the task runs
-// again where it stands, MovedAt is the settle's time, and its retro, or on the line of the retro
-// beside the merge its merge, is entered as the pass of its last step would have entered it,
-// carrying that step's report (lastReport); the release tells no notice of its own, since the hold's
-// notice told the owner what its release starts.
-//
-// Obligations (C5): an entry opens the step obligation of the task it owes at that place, or, where
-// that place's agent is busy, the start obligation of the start it holds; it withdraws, as entry
-// superseded, a task still owed at that place and role and the task's earlier held start. A hold it
-// tells opens none. It closes none.
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State = TaskRunning
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-// lastReport is the report of t's last step, which the pass of that step carries into the place
-// after it: its row's handoff, named by its phase's word where the step's role writes that record.
-func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
-	step, ok := stepAt(t, place)
-	if !ok {
-		return Handoff{}
-	}
-	row := rowAt(s.Rows, t.ID, place, step.Role)
-	word, writer := handoffOf(step.Phase)
-	if writer != step.Role {
-		word = ""
-	}
-	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
-}
-
 // joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried
 // from a generation the issue has left (the engine's joinAgain, of the loaded issue alone): each
-// running task whose step waits for its join, whose join no row of the issue's generation makes
-// (JoinUnqueued), and whose start the issue's wait on its open children does not hold, is joined at
-// its own JoinAttempt (join, Carried, keeping the start the task's row keeps). A tree that lingers
-// joins nothing, as no move starts anything there.
+// running task whose step waits for its join and whose join no row of the issue's generation makes
+// (JoinUnqueued) is joined at its own JoinAttempt (join, Carried, keeping the start the task's row
+// keeps).
 //
 // Obligations (C5): it opens, closes and withdraws none: a join owes no task to a claim, and the
 // start it holds is owed only once the join is made.
 func (st *stepping) joinCarried() {
-	if st.s.Lingers {
-		return
-	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
+		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued {
 			continue
 		}
 		t.JoinUnqueued = false

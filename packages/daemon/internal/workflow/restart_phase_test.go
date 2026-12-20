@@ -215,7 +215,7 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				records := record.NewStore()
-				return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stopped)
+				return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stopped, record.StopOwner)
 			})
 			standAsRows(t, pool, root.Key)
 			if issue := storedIssue(t, pool, root.Key); issue.Phase != tc.at || (issue.Hold == nil) != (tc.hold == nil) ||

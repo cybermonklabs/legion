@@ -615,7 +615,7 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "a"), "the owner stopped it")
+		return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "a"), "the owner stopped it", record.StopOwner)
 	})
 	standAsRows(t, pool, waitChild)
 	return rig

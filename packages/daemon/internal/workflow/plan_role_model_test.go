@@ -130,8 +130,8 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 	applyRefusingNothing(t, pool, after, intake.DaemonBooted{Boot: 1})
 
 	const why = "step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a"
-	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a after the boot = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
+		t.Fatalf("task a after the boot = %s stopped with %q by %q, want stopped with %q by a lost model", task.State, task.StoppedReason, task.StopCause, why)
 	}
 	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/prober"] != 1 {
 		t.Fatalf("step_stop rows %v, want one for the running prober", stops)
@@ -170,8 +170,8 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 		t.Fatalf("the gate's opening started the prober %+v, want none: the deployment no longer lists its model", starts)
 	}
 	const why = "step 1 names the role prober, whose model m-b the deployment no longer lists; it lists m-a"
-	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
+		t.Fatalf("task a = %s stopped with %q by %q, want stopped with %q by a lost model", task.State, task.StoppedReason, task.StopCause, why)
 	}
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {

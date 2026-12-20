@@ -84,6 +84,25 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 // StepsPassed says that the task finished its own steps, whether or not it is attested.
 func (state TaskState) StepsPassed() bool { return state == TaskPassed || state == TaskDone }
 
+// StopCause is why a stopped task (TaskStopped) stopped (PlanTask.StopCause, plan_tasks.stop_cause):
+// its owner's stop, the loss of its step's role or model to the deployment, or a cause the record
+// does not know (StopUnknown), which no reader takes from the stop's reason text. A cause is known
+// only where a writer of this release wrote it with the stop it names (StopTask, PutPlan, and
+// CarryPlan's copy); a stop the release before wrote, or rewrote, is unknown (store migration
+// 20261219212319_task_stop_cause).
+type StopCause string
+
+// The causes of a stop. StopOwner and StopLostRole are the words plan_tasks.stop_cause stores;
+// StopUnknown is read where it stores neither, and is never written.
+const (
+	StopOwner    StopCause = "owner"
+	StopLostRole StopCause = "lost_role"
+	StopUnknown  StopCause = "unknown"
+)
+
+// knownStop says whether cause is one a writer can record.
+func knownStop(cause StopCause) bool { return cause == StopOwner || cause == StopLostRole }
+
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
@@ -297,13 +316,19 @@ type PlanTask struct {
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string
-	Place          TaskPlace
-	Counts         ReturnCounts
-	Branch         string
-	JoinConflicts  []string
-	JoinUnmerged   bool
-	JoinAttempt    int
-	HoldReason     HoldReason
+	StopCause      StopCause
+	// StopCauseEpisode names the observed stop of a stopped task (plan_tasks.stop_episode): each
+	// write that leaves the task stopped takes a fresh one, and CarryPlan copies it. It is 0 for a
+	// task that is not stopped, except the legacy merge row held for its children, which is an
+	// unknown stop with an episode of its own.
+	StopCauseEpisode int64
+	Place            TaskPlace
+	Counts           ReturnCounts
+	Branch           string
+	JoinConflicts    []string
+	JoinUnmerged     bool
+	JoinAttempt      int
+	HoldReason       HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -943,13 +968,21 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
+		// A stop the plan states with a known cause takes a fresh stamp with that cause, which the
+		// table's trigger makes the stop's episode; any other stop gets an episode and no cause.
+		var cause *string
+		if task.State == TaskStopped && knownStop(task.StopCause) {
+			known := string(task.StopCause)
+			cause = &known
+		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			steps_by_default, state, stopped_reason, stop_cause, stop_cause_stamp, running_kind, position, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text,
+				case when $11::text is null then 0 else nextval('plan_tasks_stop_episode_seq') end, $12, $13, $14, $15)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
-			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
+			task.StepsByDefault, task.State, task.StoppedReason, cause, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, moves); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
@@ -1334,7 +1367,8 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
-	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
+	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, coalesce(plan_tasks.stop_cause, ''), plan_tasks.stop_cause_stamp,
+	plan_tasks.stop_episode, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
@@ -1368,6 +1402,7 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 type planTaskScan struct {
 	read             PlanTask
 	generation       int64
+	stamp            int64
 	moves            []byte
 	startReadmission []byte
 	inputs           []byte
@@ -1376,7 +1411,8 @@ type planTaskScan struct {
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
-		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.StopCause, &s.stamp, &task.StopCauseEpisode,
+		&task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1390,6 +1426,7 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	task := s.read
 	task.Generation = uint64(s.generation)
 	task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
+	task.StopCause = stopCauseOf(task, s.stamp)
 	if len(task.Needs) == 0 {
 		task.Needs = nil
 	}
@@ -1413,6 +1450,61 @@ func (s *planTaskScan) task() (PlanTask, error) {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
 	}
 	return task, nil
+}
+
+// unknownHeld says whether task is the legacy merge row held for its children, which the boot
+// converts: an unknown stop, with an episode of its own (store migration
+// 20261219212319_task_stop_cause).
+func unknownHeld(task PlanTask) bool {
+	return task.State == TaskHeld && task.HoldReason == HoldReason("children") && task.Place.Kind == PlaceMerge
+}
+
+// stopCauseOf is the cause task's row stops it for: the cause it stores, where a writer of this
+// release wrote it with the episode the row holds (stamp, plan_tasks.stop_cause_stamp, is that
+// episode); StopUnknown for every other stop, and for the legacy merge row held for its children;
+// none for a task that is not stopped.
+func stopCauseOf(task PlanTask, stamp int64) StopCause {
+	switch {
+	case unknownHeld(task):
+		return StopUnknown
+	case task.State != TaskStopped:
+		return ""
+	case knownStop(task.StopCause) && task.StopCauseEpisode > 0 && stamp == task.StopCauseEpisode:
+		return task.StopCause
+	}
+	return StopUnknown
+}
+
+// unknownStops is the predicate of the stops whose cause the record does not know, as the partial
+// index plan_tasks_unknown_stops states it (store migration 20261219212319_task_stop_cause), so the
+// scan reads every row stopCauseOf reads as StopUnknown.
+const unknownStops = `((plan_tasks.state = 'stopped' and (coalesce(plan_tasks.stop_cause, '') not in ('owner', 'lost_role')
+		or plan_tasks.stop_cause_stamp is distinct from plan_tasks.stop_episode or coalesce(plan_tasks.stop_episode, 0) <= 0))
+	or (plan_tasks.state = 'held' and plan_tasks.hold_reason = 'children' and plan_tasks.running_kind = 'merge'))`
+
+// UnknownStoppedTasks is every task of every issue of project, in any generation and whatever the
+// issue stands in, whose stop the record holds no known cause of (StopUnknown), in the order of
+// issue, task, episode and generation, so the generations of one episode are read together.
+func (s *Postgres) UnknownStoppedTasks(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	describe := fmt.Sprintf("read the stops of %s whose cause is unknown", project)
+	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
+		join issues on issues.key = plan_tasks.issue
+		where issues.project = $1 and `+unknownStops+`
+		order by plan_tasks.issue, plan_tasks.task, plan_tasks.stop_episode, plan_tasks.generation`, project)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	tasks, err := scanPlanTasks(rows)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, task := range tasks {
+		if task.StopCause != StopUnknown || task.StopCauseEpisode <= 0 {
+			return nil, fmt.Errorf("%s: task %s of %s at generation %d reads cause %q at episode %d", describe, task.Task, task.Issue,
+				task.Generation, task.StopCause, task.StopCauseEpisode)
+		}
+	}
+	return tasks, nil
 }
 
 // planAgentRoles declares agent_roles over role_steps (pods.AgentRolesCTE): the own role of each
@@ -1554,7 +1646,10 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
 // holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
 // its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
-// retains its own wait for children.
+// retains its own wait for children. A carried stop keeps its cause and its episode
+// (PlanTask.StopCauseEpisode), and where the controller was told of an unknown stop at generation
+// from, the mark of that notice (UnknownStopSource) is written for generation to in the same
+// transaction, so the carried stop is not told again; a stop not yet told is told once later.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1579,14 +1674,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	var names []string
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			steps_by_default, state, stopped_reason, stop_cause, stop_cause_stamp, stop_episode, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
-			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			state, stopped_reason, stop_cause, stop_cause_stamp, stop_episode, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
@@ -1603,6 +1698,12 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		// generation's start is handed to the core again. A join's wait is carried.
 		names = append(names, `update plan_tasks set `+endsStepWait+`
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
+		names = append(names, `insert into processed_events (source, event_id)
+			select '`+UnknownStopSource+`', t.issue || ':' || $3::bigint || ':' || t.task || ':' || t.stop_episode
+			from plan_tasks t where t.issue = $1 and t.generation = $2 and t.stop_episode > 0
+				and exists (select 1 from processed_events told where told.source = '`+UnknownStopSource+`'
+					and told.event_id = t.issue || ':' || $2::bigint || ':' || t.task || ':' || t.stop_episode)
+			on conflict (source, event_id) do nothing`)
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
@@ -1621,6 +1722,16 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+// UnknownStopSource is the source of the mark of the controller's one notice of an unknown stop
+// (processed_events); its event id is UnknownStopEvent's.
+const UnknownStopSource = "unknown-stop-cause"
+
+// UnknownStopEvent is the event id of the mark of the controller's notice of task's unknown stop:
+// its issue, generation, task and episode.
+func UnknownStopEvent(task PlanTask) string {
+	return fmt.Sprintf("%s:%d:%s:%d", task.Issue, task.Generation, task.Task, task.StopCauseEpisode)
 }
 
 // DeletePlan deletes the plan of issue at generation, every row of it in each of the four tables
@@ -1710,7 +1821,8 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 		return fmt.Errorf("%s: no task stands at that place", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
-		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
+		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, stop_cause = null, stop_cause_stamp = 0,
+		hold_reason = '', hold_origin_unknown = false,
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
@@ -1726,15 +1838,17 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	return nil
 }
 
-// StopTask writes task of the plan of issue at generation stopped for reason, at the place it
-// stands, which a later start of the task reads. A stop of a held task ends its hold, and with it
+// StopTask writes task of the plan of issue at generation stopped for reason, by cause, at the place
+// it stands, which a later start of the task reads. A stop of a held task ends its hold, and with it
 // the hold's reason, and a stop ends the wait of the step at its place (StepWait), with what its
 // start kept for after the wait (WaitedStart): a stopped task's step waits for nothing, and its
 // restart is a start of its own. A stop keeps the task's place, and with it whether the origin of
 // its hold is unknown (HoldOriginUnknown): a held task at no act whose hold came from no phase the
-// record knows stands, stopped, held from no phase for its stop. A stop without its reason, of a
-// task that is done or left the workflow, or of a task the plan does not hold, is refused.
-func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error {
+// record knows stands, stopped, held from no phase for its stop. Each stop is a new episode
+// (PlanTask.StopCauseEpisode), even of a task already stopped for the same reason. A stop without
+// its reason or of a cause no writer records (StopUnknown among them), of a task that is done or
+// left the workflow, or of a task the plan does not hold, is refused.
+func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string, cause StopCause) error {
 	describe := fmt.Sprintf("stop task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
 		return fmt.Errorf("%s: %w", describe, errNoTask)
@@ -1742,9 +1856,15 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
+	if !knownStop(cause) {
+		return fmt.Errorf("%s: a stop records its cause, and %q is none a writer records", describe, cause)
+	}
+	// The stamp is taken with the cause, in this statement: the table's trigger makes it the stop's
+	// episode, and a later write of the release before, which names no stamp, unbinds the cause.
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, stop_cause = $5,
+		stop_cause_stamp = nextval('plan_tasks_stop_episode_seq'), hold_reason = '',
 		`+endsStepWait+`, `+endsJoin+`
-		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
+		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason, cause)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

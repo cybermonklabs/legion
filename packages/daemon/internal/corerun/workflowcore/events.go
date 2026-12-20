@@ -55,8 +55,8 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
-// issue's own runs that are over, the release of its own retro held for its children, the join of
-// its own carried join waits). The hand-on of each agent the fact freed is AgentAvailable, which
+// issue's own runs that are over, the join of its own carried join waits, and the return of each
+// task whose own head's read lacks an input). The hand-on of each agent the fact freed is AgentAvailable, which
 // the engine raises once the starts this settle made are given (the engine's SettleFact). An issue
 // the record does not hold has nothing to settle, and neither has a record key that is no issue
 // key: it records no step (the engine's recordsSteps), and the core loads no state of it, whose
@@ -129,6 +129,45 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
 	return nil
+}
+
+// ConvertLegacyMerge has the core convert task of issue, which an earlier release held for its
+// children at its merge and which the engine has written running there again in tx
+// (workflow.NewConvertLegacyMerge): the core enters the merge as a live move into it does. The merge
+// is mapped to the core's place on the task's line of the issue's plan in force, 0 where that line
+// holds none, at which the core converts nothing. It answers whether the core converted the task:
+// it owed the merger's start, or took a merge GitHub already made. Where it answers false, the task
+// stands running at its merge with nothing owed, which the caller must not commit. key names the
+// conversion; the event spends no key (Core.Spent). Its source time is the engine's clock
+// (Engine.Now).
+func (e Events) ConvertLegacyMerge(ctx context.Context, tx pgx.Tx, issue, key, task string) (bool, error) {
+	if !claim.IsIssueKey(issue) {
+		return false, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return false, err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return false, err
+	}
+	l, ok := lineOf(linesOf(stored), task)
+	if !ok || !l.planned {
+		return false, nil
+	}
+	at := l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewConvertLegacyMerge(TimeOf(e.core.flow.Now()), task, at)))
+	if err != nil {
+		return false, fmt.Errorf("convert task %s of %s, held for its children at its merge: %w", task, issue, err)
+	}
+	for _, effect := range result.Effects {
+		if effect.Part == composed.PartWorkflow &&
+			(effect.Workflow.Kind == workflow.EffectOweTask || effect.Workflow.Kind == workflow.EffectTakeMerge) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its

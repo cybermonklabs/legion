@@ -44,7 +44,7 @@ func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 			}
 		}
 		if s.state == record.TaskStopped {
-			if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), "task "+s.task+" of "+key+" was stopped by its owner"); err != nil {
+			if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), "task "+s.task+" of "+key+" was stopped by its owner", record.StopOwner); err != nil {
 				return err
 			}
 		}

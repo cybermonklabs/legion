@@ -116,7 +116,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		}
 		must(t, records.MoveTask(ctx, tx, task, at, TaskRunning))
 		report(tx, 3, 1)
-		must(t, records.StopTask(ctx, tx, task, "its owner stopped it"))
+		must(t, records.StopTask(ctx, tx, task, "its owner stopped it", StopOwner))
 		if stopped := readPlan(t, tx, planIssue, 1).Tasks[0]; stopped.JoinReported != nil || stopped.JoinReturnTo != 0 {
 			t.Fatalf("the task after its stop keeps %v and %d, want none: a stop ends the join's reports", stopped.JoinReported, stopped.JoinReturnTo)
 		}

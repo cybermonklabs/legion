@@ -1010,7 +1010,7 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // there, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes. Making a task done opens, closes and withdraws none.
 func (st *stepping) settleAttestations() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests {
 		return
 	}
 	st.finishAttested()

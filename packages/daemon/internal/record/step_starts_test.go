@@ -1111,7 +1111,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				return store.MoveTask(t.Context(), tx, TaskID{}, place, TaskRunning)
 			}},
 			{"StopTask", func(tx pgx.Tx) error {
-				return store.StopTask(t.Context(), tx, TaskID{}, "stopped")
+				return store.StopTask(t.Context(), tx, TaskID{}, "stopped", StopOwner)
 			}},
 			{"HoldTask", func(tx pgx.Tx) error {
 				return store.HoldTask(t.Context(), tx, TaskID{}, HoldEscalated)

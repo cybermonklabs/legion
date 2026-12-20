@@ -574,7 +574,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 						stored, found, pr.Repo, pr.Number)
 				}
 				listed("later PR on the same branch leaves the ended run's own closed PR and handoff", &run, "second-head")
-				must(t, records.StopTask(ctx, tx, task.ID, "stopped by its owner"))
+				must(t, records.StopTask(ctx, tx, task.ID, "stopped by its owner", StopOwner))
 				listed("authoritative task stop", nil, "")
 				must(t, records.MoveTask(ctx, tx, task.ID, task.Place, TaskDone))
 				listed("authoritative task completion", nil, "")

@@ -115,7 +115,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 // allSequences is every case of every event-sequence table of the core.
 func allSequences() []sequence {
 	var all []sequence
-	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), ownersRetroSequences(),
 		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}
@@ -891,13 +891,13 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report naming no task from a claim that runs none is read on the task held for its children whose step is its role's",
-			control: "the scope reads no task held for its children",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }),
+			name:    "a report naming no task from a claim that runs none is read on no stopped task, though its step is its role's",
+			control: "the scope reads a held task whose step is its role's",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State, s.Tasks[0].StopCause = TaskHeld, StopOwner }),
 			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }), 1),
-					[]Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-						"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
+				{NewReport(200, runsNone("tester-3", false)), spent(with(atTesting(), func(s *State) { s.Tasks[0].State, s.Tasks[0].StopCause = TaskHeld, StopOwner }), 1,
+					runsNone("tester-3", false)), []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE",
+					"the tester's agent runs no step of any task of the plan of LEG-7, so the completion completes no phase; this completion changed nothing")}},
 			},
 		},
 		{
@@ -915,22 +915,13 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report of a step held for another cause than its children stands at no phase: it is refused as of no current phase and moves nothing",
+			name:    "a report of a stopped task's step stands at no phase: it is refused as of no current phase and moves nothing",
 			control: "a held task reads as running; or a held task stands at no phase the words name",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State, s.Tasks[0].StopCause = TaskHeld, StopOwner }),
 			steps: []step{
-				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
+				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State, s.Tasks[0].StopCause = TaskHeld, StopOwner }), 1, testerPass()), []Effect{
 					refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEG-7; this completion changed nothing"),
 				}},
-			},
-		},
-		{
-			name:    "a report naming no task from a claim that runs none is read on the held task whose step is its role's",
-			control: "the scope reads no held task",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
-			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
 		},
 		{
@@ -1010,20 +1001,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a children-held task moved away from its agent wait withdraws the superseded start",
-			control: "the children hold hides the task's replacement and leaves the old start open",
-			start: with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
-				s.AgentWaiters[0].ChildrenHeld = true
-			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
-				s.AgentWaiters = nil
-				s.LastEffect = 5
-			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
-				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.EntrySuperseded}}}}},
-		},
-		{
 			name:    "a changed waiting claim withdraws the start rather than starting under the old claim",
 			control: "the hand-on starts an agent wait whose claim has changed",
 			start:   with(freedReviewer(), func(s *State) { s.Tasks[0].Line[3].Claim = "LEG-7/new-reviewer" }),
@@ -1084,22 +1061,20 @@ func sequences() []sequence {
 			}), resumedReviewerEffects()}},
 		},
 		{
-			name:    "a parent held before a retro beside its merge still reserves its implementation agent",
-			control: "the fallback running-step read ignores the held retro beside the merge",
+			name:    "a task stopped at its step still reserves its agent",
+			control: "the fallback running-step read ignores a task held for its stop",
 			start: with(freedReviewer(), func(s *State) {
 				s.Tasks[0].Line[3].Agent = "shared"
 				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
+				s.Tasks[1] = Task{ID: "m", At: 1, State: TaskHeld, StopCause: StopOwner, Line: []LineStep{
 					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
 				}}
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
 				s.Tasks[0].Line[3].Agent = "shared"
 				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
+				s.Tasks[1] = Task{ID: "m", At: 1, State: TaskHeld, StopCause: StopOwner, Line: []LineStep{
 					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
 				}}
 			}), nil}},
 		},
@@ -1136,23 +1111,6 @@ func sequences() []sequence {
 			control: "the core ignores the work point's complete obligation identity",
 			start:   freedReviewer(),
 			steps:   []step{{NewWorkPoint(500, "start", "LEG-7/other/4/reviewer/agent-wait", 1), freedReviewer(), nil}},
-		},
-		{
-			name:    "a legacy waiter held by children does not block a later core-owned waiter",
-			control: "the hand-on treats a children-held waiter as occupying the agent",
-			start: with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
-				s.AgentWaiters[0].ChildrenHeld = true
-			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
-				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
-					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100, ChildrenHeld: true}}
-				s.Tasks[0].Wait = ""
-				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-				s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
-				s.LastEffect = 7
-			}), resumedReviewerEffects()}},
 		},
 		{
 			name:    "a lifecycle word is no event of the core: agent_waits_withdrawn leaves the retained start to agent_available",
@@ -1675,15 +1633,6 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, testerReport(func(r *Report) { r.Rating, r.Reason = 4, "fit" })), refused(atTesting(), 1), []Effect{refuse(1, 400, "PLAN_RATING_UNEXPECTED",
 					"this completion of phase testing of LEG-7 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded")}},
-			},
-		},
-		{
-			name:    "a lingering tree's report is refused and spent",
-			control: "rule 11 removed",
-			start:   with(atTesting(), func(s *State) { s.Lingers = true }),
-			steps: []step{
-				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Lingers = true }), 1, testerPass()), []Effect{refuse(1, 409, "TREE_LINGERING",
-					"the tree LEG-1 is lingering after it left the workflow, so the tester's completion of phase testing of LEG-7 changed nothing")}},
 			},
 		},
 		{

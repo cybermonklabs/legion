@@ -117,7 +117,7 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 				t.Fatalf("place %s on its owner's plan: %v", key, err)
 			}
 			if task.State == record.TaskStopped && task.StoppedReason != "" {
-				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason); err != nil {
+				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason, record.StopOwner); err != nil {
 					t.Fatalf("seed the owner's stopped reason for %s: %v", key, err)
 				}
 			}
@@ -517,7 +517,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		handover := orphanOfLingeringTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskStopped, StoppedReason: "The owner stopped it.",
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			StopCause: record.StopOwner, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		hold = issue(t, pool, pathsChild).Hold
 
 		apply(t, pool, admission, "handover", handover, admission.engine)

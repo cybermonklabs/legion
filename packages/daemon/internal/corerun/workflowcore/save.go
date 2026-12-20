@@ -15,10 +15,10 @@ import (
 )
 
 // Save writes, in tx, what the step changed of issue subject's State: each row it wrote onto the
-// role's phases row of that place; each task it moved, stopped, finished or held onto the task's
-// plan row, with its counts of returns, its passed and joined heads, what its step waits for and
-// the marks of the retro holds told; each attestation it kept, each mark of what the attestation
-// told, each receipt of a merger's completion, and each decision of a linked pull request it
+// role's phases row of that place; each task it moved or finished onto the task's plan row, with
+// its counts of returns, its passed and joined heads and what its step waits for; each attestation
+// it kept, each mark of what the attestation told, each receipt of a merger's completion, and each
+// decision of a linked pull request it
 // changed; the issue's owed merger's completion and its movement; and, where a task moved, the
 // issue where its tasks put it with the status of the phase it entered (Engine.PutTaskStanding),
 // else, where the merger's completion was taken, the issue through the engine's one writer of an
@@ -29,8 +29,7 @@ import (
 // (the engine's start ends its issue's over runs first), else by the core's settle of the fact
 // (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is a
 // start: the tasks a move past a task's last step made ready start at the apply's settle
-// (queueReady, runReady). The wait on open children is the await_children carrier's to write, with
-// the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
+// (queueReady, runReady). Applied, Owed and LastEffect are what the runner keeps:
 // the spent key, the kept owed effects and the last minted id.
 func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
 	issue, err := c.store.Issue(ctx, tx, subject)
@@ -154,25 +153,20 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move puts the issue where it stands, "" for none: its place and state, a hold for its
-// children before its retro with the marks of the holds told for the
-// retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
-// written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
-// that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
-// stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
+// whose move puts the issue where it stands, "" for none: its place and state, its counts of
+// returns, its passed and joined heads, and what its step waits for, a join at the attempt the core
+// raised. A move written here ends the wait of the step the task stood at (record.MoveTask), so a
+// step that waits for nothing after one has no wait left to write. A move into a running step at
+// another place whose step waits for nothing, or into verifying at the merge by a merge already
+// made, is its carrier's (owe_task, take_merge), which enters the place through the engine's own
+// move (deferMove), else written as any move where no carrier enters it. A take at the place the
+// task already stands is the boot's conversion of a task an earlier release held for its children at
+// its merge (EventConvertLegacyMerge, after the engine wrote the row running there): its carrier
+// enters the merge the same way, so Save leaves that move to it too. A move past the task's last
+// step is kept for the apply's settle, which starts each task it made ready (queueReady). The task
+// of a run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
-	standing, awaiting := "", false
+	standing := ""
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
@@ -180,8 +174,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			continue
 		}
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
-			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
-				task.State == workflow.TaskAwaitingChildren); err != nil {
+			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1]); err != nil {
 				return "", err
 			}
 		}
@@ -201,19 +194,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) &&
+				(task.At != before.At || task.State == workflow.TaskVerifying && before.State == workflow.TaskRunning) &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
-			case task.State == workflow.TaskHeldForChildren:
-				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
-					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
-				}
-				waitEnded = true
-			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At, task.State)
-				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -221,10 +205,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			if err != nil {
 				return "", err
 			}
-			switch {
-			case task.State == workflow.TaskAwaitingChildren:
-				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID):
+			if standing == "" && !deferredMove(ctx, task.ID) {
 				standing = task.ID
 			}
 			// A move past the task's last step starts, at the apply's settle, each task of the plan
@@ -238,9 +219,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 					return "", err
 				}
 			}
-		}
-		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return "", err
 		}
 		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
@@ -267,9 +245,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-	}
-	if awaiting {
-		return "", nil
 	}
 	return standing, nil
 }
@@ -301,37 +276,6 @@ func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task 
 		since = &at
 	}
 	return c.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.ID, record.StepWait(task.Wait), since)
-}
-
-// saveRetroHeld marks, for the latest run of task's retro, its entry into the hold for its
-// children and each hold of the retro newly told (retro-held-entered, retro-held-told), as the
-// engine's tellRetroHeld marks them.
-func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
-	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
-	var told []string
-	for _, code := range task.RetroHeldTold {
-		if !slices.Contains(before.RetroHeldTold, code) {
-			told = append(told, code)
-		}
-	}
-	if !entered && len(told) == 0 {
-		return nil
-	}
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return err
-	}
-	if entered {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
-			return err
-		}
-	}
-	for _, code := range told {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-told", run+":"+code); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // saveEvidence writes each attestation of next that was does not hold as it stands

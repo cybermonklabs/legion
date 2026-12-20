@@ -28,7 +28,7 @@ func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 		t.Fatal("the record's running-agent snapshot is not marked authoritative")
 	}
 	if len(s.RunningAgents) != 1 || s.RunningAgents[0].Task != "default" || s.RunningAgents[0].Agent != "reviewer" ||
-		s.RunningAgents[0].ClaimAgent != "implementer" || s.RunningAgents[0].ChildrenHeld {
-		t.Fatalf("running agents = %+v, want the unheld default task with reviewer/implementer identities", s.RunningAgents)
+		s.RunningAgents[0].ClaimAgent != "implementer" {
+		t.Fatalf("running agents = %+v, want the default task with reviewer/implementer identities", s.RunningAgents)
 	}
 }

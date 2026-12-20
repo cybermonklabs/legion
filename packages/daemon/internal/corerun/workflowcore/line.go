@@ -180,34 +180,34 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	return steps, nil
 }
 
-// state is where l's task stands as the core reads it. A task held for its children before its
-// retro (record.HoldForChildren) is held for them; a task the record holds for any other cause, its
-// worker's failed claim among them, and a task the record holds stopped (record.TaskStopped, or
-// held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
-// stopped state. A running task whose start the issue's wait on its children holds
-// (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
+// state is where l's task stands as the core reads it. A task the record holds stopped
+// (record.TaskStopped) is held, where no role works, for the cause of its stop (stopCause): the core
+// keeps no stopped state of its own. So is the legacy merge row held for its children that the boot
+// converts, which the record reads as a stop of unknown cause (record.StopUnknown): held, never
+// restarted on its own, and told to the controller once. A task the record holds for any other
+// cause (record.TaskHeld: its worker's failed claim, or that claim's escalation) refuses no start,
+// so it runs at its place, as record.TaskState.RunningOrHeld reads it. A task left by its issue reads
+// as done, and the done task that merges reads as verifying while its issue's close waits
+// (record.StandingOfTask). With no plan rows the issue's one task runs, whatever hold its issue
+// stands in.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
-		switch {
-		case issue.OwnState == record.IssueDone:
+		switch issue.OwnState {
+		case record.IssueDone:
 			return workflow.TaskDone
-		case issue.OwnState == record.IssueVerifying:
+		case record.IssueVerifying:
 			return workflow.TaskVerifying
-		case issue.Hold != nil:
-			return workflow.TaskHeld
 		}
 		return workflow.TaskRunning
 	}
 	switch l.task.State {
-	case record.TaskHeld:
-		if l.task.HoldReason == record.HoldForChildren {
-			return workflow.TaskHeldForChildren
-		}
-		return workflow.TaskHeld
 	case record.TaskStopped:
 		return workflow.TaskHeld
+	case record.TaskHeld:
+		if l.task.StopCause == record.StopUnknown {
+			return workflow.TaskHeld
+		}
+		return workflow.TaskRunning
 	case record.TaskPassed:
 		return workflow.TaskPassed
 	case record.TaskDone:
@@ -218,10 +218,29 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 	case record.TaskLeft:
 		return workflow.TaskDone
 	}
-	if at := l.place(l.task.Place); at != 0 && issue.WaitHolds(l.task, l.phases[at-1]) {
-		return workflow.TaskAwaitingChildren
-	}
 	return workflow.TaskRunning
+}
+
+// stopCause is the cause the core holds l's task for (workflow.Task.StopCause): for a task the
+// record holds stopped, or the legacy merge row read as an unknown stop, its owner's, a lost role's
+// or model's, or unknown where the record knows no cause; "" for every other task.
+func (l line) stopCause() string {
+	if !l.planned {
+		return ""
+	}
+	switch {
+	case l.task.State == record.TaskStopped:
+	case l.task.State == record.TaskHeld && l.task.StopCause == record.StopUnknown:
+	default:
+		return ""
+	}
+	switch l.task.StopCause {
+	case record.StopOwner:
+		return workflow.StopOwner
+	case record.StopLostRole:
+		return workflow.StopLostRole
+	}
+	return workflow.StopUnknown
 }
 
 // at is the core's place of l's task: its plan place, and for a run with no plan rows the place of
