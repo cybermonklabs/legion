@@ -488,9 +488,9 @@ func TestAReportOfAPublishTheListenerRefusedReadsNothingOfTheStore(t *testing.T)
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: closed,
 		dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	key := record.OutboxPublishKey(7, time.Now())
-	report := laneReport{"evt-unclaimed", "unclaimed", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, key, ""}
+	report := laneReport{"evt-unclaimed", "unclaimed", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, ""}
 	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 		t.Fatalf("rehold the report of a publish the listener refused, under %s = %v; want nil: such a report is answered before any read of the store", key, err)
 	}
@@ -513,9 +513,9 @@ func TestAReportUnderAKeyThisStoreNeverKeptQueuesNothingAndSaysSoAtDebug(t *test
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
 		dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	key := record.OutboxPublishKey(7, time.Now())
-	report := laneReport{"evt-unkept", "delivery_failed", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, key, "ses_live"}
+	report := laneReport{"evt-unkept", "delivery_failed", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, "ses_live"}
 	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 		t.Fatalf("rehold the report under %s, a key this store never kept = %v; want nil", key, err)
 	}
@@ -560,7 +560,7 @@ func TestAReportThatComesBeforeItsPublishAnswersIsHeldAgain(t *testing.T) {
 	publisher := &reportingPublisher{t: t}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 	publisher.runner = runner
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 	key := rowKey(t, pool, row.ID)
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -573,7 +573,7 @@ func TestAReportThatComesBeforeItsPublishAnswersIsHeldAgain(t *testing.T) {
 	if err := publisher.reported[0]; err != nil {
 		t.Fatalf("rehold the report that came before its publish answered: %v", err)
 	}
-	want := fmt.Sprintf(`LEGION-2 {"kind": "pr-blocked", "role": "architect", "reason": "review_round_cap", "resends": 1, "resend_of": %d}`, row.ID)
+	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
 	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
 		t.Fatalf("the report under %s that came before its publish answered queued %v; want the row and its copy %s: the key is kept before the publish",
 			key, got, want)
@@ -594,7 +594,7 @@ func TestAReportOfAKeyNeverKeptOrKeptPast72HoursQueuesNothingAndThePruneDeletesI
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 	id := noticeRowID(t, pool)
 	key := rowKey(t, pool, id)
