@@ -303,12 +303,13 @@ func (s *documentSpeller) restore(state spellerState) {
 }
 
 // spelling is the document as the speller stores it. Both parses read the whole rendering:
-// ParseRendering's reading is the WrittenReadBack, and each block whose reading there runs past
-// none of its bytes and that takes its last rung, or that read back on its own but not there, is
-// the block that parse gives. A block that read back on its own but not there, and one whose bytes
-// read otherwise and that is stored as its nodes' rungs write it, since its reading runs into a
-// later block or no parse gives one, are each logged at Error and returned in missed: a case its
-// own reading missed.
+// ParseRendering's reading is the WrittenReadBack, and each block whose own tree is not what that
+// reading gives for its bytes - it does not read back there, a node of it stands at a rung that
+// writes it otherwise than as written, or it took its last rung - is stored as that reading gives
+// it, where the reading runs past none of its bytes. A block that read back on its own but not
+// there, and one whose bytes read otherwise and that is stored as its nodes' rungs write it, since
+// its reading runs into a later block or no parse gives one, are each logged at Error and returned
+// in missed: a case its own reading missed.
 func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, err error) {
 	markdown := s.r.b.String()
 	spellCopyWork.Add(uint64(len(markdown)))
@@ -321,12 +322,15 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 	taken := map[int][]*Node{}
 	for index, b := range s.blocks {
 		at := s.rendered[index]
-		if b == nil || at < 0 || !b.reading.done {
+		if b == nil || at < 0 {
 			continue
 		}
 		readsBack, parsed, crossing := reading.block(at)
 		miss := b.reading.readsBack && !readsBack
-		take := (miss || b.reading.parsed) && !crossing && reading.tree != nil
+		// A node at a rung that writes it otherwise than as written can read as another tree than
+		// the block's own: two texts the parse joins stay two nodes there, and a block a stop at the
+		// work bound cut or left unread holds nodes no reading confirmed.
+		take := (!readsBack || !b.unchanged() || b.reading.parsed) && !crossing && reading.tree != nil
 		if take {
 			taken[index] = parsed
 		}
@@ -350,8 +354,9 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 
 // storedTree is the tree whose rendering the speller stores: each block holding no ladder node as
 // written, each whose nodes all stand as written as written too, with its id, each taken from the
-// parse in taken as the parse gives it, its first block with the block's id, and each other block
-// as its nodes' rungs write it. It is the document itself where every block is.
+// parse in taken as the parse gives it, its first block with the block's id and the ids of the
+// blocks inside it where they pair (pairedBlockIDs), and each other block as its nodes' rungs write
+// it. It is the document itself where every block is.
 func (s *documentSpeller) storedTree(taken map[int][]*Node) *Node {
 	children := make([]*Node, 0, len(s.doc.Children))
 	changed := false
@@ -364,8 +369,11 @@ func (s *documentSpeller) storedTree(taken map[int][]*Node) *Node {
 			changed = true
 		case take:
 			for at, node := range parsed {
+				if at == 0 {
+					node = pairedBlockIDs(node, b.tree)
+				}
 				copied := *node
-				if id := block.ID(); at == 0 && id != "" {
+				if id := block.ID(); at == 0 && id != "" && copied.ID() != id {
 					copied.Attrs = cloneAttrs(node.Attrs)
 					copied.Attrs.BlockID = Some(id)
 				}
@@ -386,4 +394,26 @@ func (s *documentSpeller) storedTree(taken map[int][]*Node) *Node {
 		children = []*Node{{Type: "paragraph"}}
 	}
 	return &Node{Type: "doc", Attrs: s.doc.Attrs, Text: s.doc.Text, Marks: s.doc.Marks, Children: children}
+}
+
+// pairedBlockIDs is parsed, a block the whole reading gave, with the id of built, the block as the
+// speller wrote it, and of each block inside built that stands where parsed holds a block of its
+// kind among as many siblings: the parse mints fresh ids, and the blocks a write keeps keep theirs.
+// It copies each block it pairs and shares every other node with parsed.
+func pairedBlockIDs(parsed, built *Node) *Node {
+	if parsed.Type != built.Type || isInlineNodeType(parsed.Type) {
+		return parsed
+	}
+	copied := *parsed
+	if id, ok := storedBlockID(built); ok && id != parsed.ID() {
+		copied.Attrs = cloneAttrs(parsed.Attrs)
+		copied.Attrs.BlockID = Some(id)
+	}
+	if len(parsed.Children) == len(built.Children) {
+		copied.Children = make([]*Node, len(parsed.Children))
+		for index, child := range parsed.Children {
+			copied.Children[index] = pairedBlockIDs(child, built.Children[index])
+		}
+	}
+	return &copied
 }

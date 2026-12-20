@@ -103,6 +103,40 @@ func TestTheWorkBoundStopsTheCraftedParagraph(t *testing.T) {
 	}
 }
 
+// A spelling the work bound stopped stores the tree its bytes parse to: its tree is the write parse
+// of its markdown, block for block, ids aside, with and without the room one byte under its first
+// choice, the crafted paragraph the stop cut among them.
+func TestAStoppedSpellingsTreeIsTheParseOfItsBytes(t *testing.T) {
+	t.Parallel()
+	doc := craftedDocument()
+	first := firstChoiceSize(t, doc)
+	for _, room := range []int{0, first - 1} {
+		spelling, _, _ := spelledWith(t, doc, room)
+		if !spelling.Stopped {
+			t.Fatalf("room=%d: the crafted paragraph's spelling did not stop", room)
+		}
+		requireTreeIsTheWriteParse(t, fmt.Sprintf("room=%d", room), spelling)
+	}
+}
+
+// requireTreeIsTheWriteParse fails unless spelling's tree is the write parse of its markdown, block
+// for block, ids aside.
+func requireTreeIsTheWriteParse(t *testing.T, name string, spelling DocumentSpelling) {
+	t.Helper()
+	parsed, err := parseForWrite(spelling.Markdown, nil, NewWriteBudget())
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if len(spelling.Tree.Children) != len(parsed.Children) {
+		t.Fatalf("%s: the tree holds %d blocks, its bytes parse to %d", name, len(spelling.Tree.Children), len(parsed.Children))
+	}
+	for index, block := range parsed.Children {
+		if !spelling.Tree.Children[index].Equal(block) {
+			t.Fatalf("%s: block %d of the tree is not the parse of its bytes", name, index)
+		}
+	}
+}
+
 // A crafted row the work bound stops runs past its bound to its end with no bound: the bound, not
 // the row, is what stops it.
 func TestASpellingWithNoWorkBoundRunsPastIt(t *testing.T) {

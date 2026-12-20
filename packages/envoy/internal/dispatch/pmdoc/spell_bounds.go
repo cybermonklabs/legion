@@ -119,6 +119,15 @@ func SlowSpellingsForTest(d time.Duration) (restore func()) {
 // slowSpellings is the wait SlowSpellingsForTest set, in nanoseconds.
 var slowSpellings atomic.Int64
 
+// FitSearchesAfterStopForTest is how many searches the room's fit (documentSpeller.fit) made in this
+// process after the work bound stopped its spelling, which none should: each reading of a block
+// beyond its first, and each trial of its halving (fewestThatFit), which after the stop would write
+// the blocks again for nothing, since no block is read. It is a test switch: no server path calls
+// it.
+func FitSearchesAfterStopForTest() uint64 { return fitSearchesAfterStop.Load() }
+
+var fitSearchesAfterStop atomic.Uint64
+
 // errHoldBound unwinds a spelling whose place reached its deadline, which then takes the hold path
 // (holdSpelling).
 var errHoldBound = errors.New("pmdoc: the spelling's place reached its deadline")
@@ -141,13 +150,16 @@ type spellBudget struct {
 	seen                                 map[*Node]bool
 	// unread writes each block at the rungs its nodes start at and reads none back; firstChoice
 	// starts every node at its first choice. The unsearched renders read nothing, and the hold
-	// path, past its place's deadline (hold), only its own whole readings.
-	unread, firstChoice, hold bool
+	// path, past its place's deadline (hold), only its own whole readings. stopsAtDeadline stops a
+	// write's searching render (Spellings) at its place's deadline as at its work bound, since such
+	// a render has no hold path to take.
+	unread, firstChoice, hold, stopsAtDeadline bool
 	// readings is every reading of a block or of the document, its blocks' first readings among
 	// them, and searches those beyond the first; guarded is whether the path-wide check recorded
-	// this search already.
+	// this search already; fitting is whether the room's fit is running, whose searches after the
+	// stop FitSearchesAfterStopForTest counts.
 	readings, searches int
-	guarded            bool
+	guarded, fitting   bool
 }
 
 // newSpellBudget is the budget of one spelling within place (nil for none), with no bound until
@@ -205,7 +217,8 @@ func (u *spellBudget) exclude(mark uint64) {
 	}
 }
 
-// over reports whether the work passed the bound.
+// over reports whether the work passed the bound, or, for a budget that stops at its deadline,
+// whether that deadline has passed.
 func (u *spellBudget) over() bool {
 	if u == nil {
 		return false
@@ -217,14 +230,22 @@ func (u *spellBudget) over() bool {
 			u.under = unit
 		}
 	}
+	if !u.stopped && u.stopsAtDeadline && u.pastDeadline() {
+		u.stopped, u.atStop = true, u.unit()
+	}
 	return u.stopped
+}
+
+func (u *spellBudget) pastDeadline() bool {
+	return !u.deadline.IsZero() && !time.Now().Before(u.deadline)
 }
 
 func (u *spellBudget) isUnread() bool { return u != nil && u.unread }
 
-// atDeadline is errHoldBound where the place's deadline has passed and the hold path has not begun.
+// atDeadline is errHoldBound where the place's deadline has passed and the hold path has not begun,
+// for a budget that does not stop there instead (stopsAtDeadline).
 func (u *spellBudget) atDeadline() error {
-	if u != nil && !u.hold && !u.deadline.IsZero() && !time.Now().Before(u.deadline) {
+	if u != nil && !u.hold && !u.stopsAtDeadline && u.pastDeadline() {
 		return errHoldBound
 	}
 	return nil
@@ -270,6 +291,9 @@ func (u *spellBudget) searching() error {
 	}
 	u.readings++
 	u.searches++
+	if u.fitting && u.stopped {
+		fitSearchesAfterStop.Add(1)
+	}
 	if u.place == nil {
 		u.guardWithoutPlace()
 	} else if err := u.place.Searching(); err != nil {

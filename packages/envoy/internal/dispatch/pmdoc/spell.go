@@ -165,14 +165,28 @@ type unboundRendering struct {
 // write spelled holds none, so a write that stores a rendering holding one names a writer that did
 // not spell (docs' applyLiveOperation).
 func NearestLosses(doc *Node) []Loss {
+	losses, _ := nearestLossesIn(doc, nil)
+	return losses
+}
+
+// nearestLossesIn is NearestLosses making its search through q (searcher), with the search's
+// failure, which NearestLosses answers as no loss.
+func nearestLossesIn(doc *Node, q *searcher) ([]Loss, error) {
 	if doc == nil || !HoldsCandidate(doc) {
-		return nil
+		return nil, nil
+	}
+	if q != nil {
+		searched, err := q.settled(doc, maxSpanCells)
+		if err != nil {
+			return nil, err
+		}
+		return searched.speller.losses(), nil
 	}
 	s, err := spellDocument(doc, maxSpanCells, false)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return s.losses()
+	return s.losses(), nil
 }
 
 // Within is f with room, the bytes a write's rendering may hold (Spell): 0 for no bound.
@@ -238,23 +252,37 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 // of an edit), never stored: a write that leaves a node no markdown spells is refused where, and in
 // the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven, nil)
+	return lossyAsBaseBytesIn(tree, nil)
+}
+
+// lossyAsBaseBytesIn is LossyAsBaseBytes making its search through q (searcher).
+func lossyAsBaseBytesIn(tree *Node, q *searcher) (string, error) {
+	r, err := renderDocumentWithIn(tree, maxSpanCells, true, false, renderAsGiven, nil, q)
 	if err != nil {
 		return "", err
 	}
 	return r.b.String(), nil
 }
 
-// asGivenRungs is the rung Spell writes each faithful node of tree at, for a render of tree as
-// given (renderAsGiven); nil where tree holds no candidate, or is no valid document, which the
-// render then refuses.
-func asGivenRungs(tree *Node, spanCells int) (*spellRungs, error) {
+// asGivenRungsIn is the rung Spell writes each faithful node of tree at, for a render of tree as
+// given (renderAsGiven), searched through q (searcher); nil where tree holds no candidate, or is no
+// valid document, which the render then refuses.
+func asGivenRungsIn(tree *Node, spanCells int, q *searcher) (*spellRungs, error) {
 	if tree == nil || tree.Type != "doc" || tree.Validate() != nil || !HoldsCandidate(tree) {
 		return nil, nil
 	}
-	s, err := spellDocument(tree, spanCells, false)
-	if err != nil {
-		return nil, err
+	var s *documentSpeller
+	if q != nil {
+		searched, err := q.settled(tree, spanCells)
+		if err != nil {
+			return nil, err
+		}
+		s = searched.speller
+	} else {
+		var err error
+		if s, err = spellDocument(tree, spanCells, false); err != nil {
+			return nil, err
+		}
 	}
 	rungs := &spellRungs{}
 	for index, b := range s.blocks {

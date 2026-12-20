@@ -96,9 +96,25 @@ const nearBoundMargin = 6 * 1024
 // bound allows, whose budget follows the whole document. The Job rows write it with 25 and 40.
 func NearBoundDocument(t testing.TB, crafted int) *pmdoc.Node {
 	t.Helper()
+	return craftedWithin(t, crafted, pmdoc.MaxDocumentBytes-nearBoundMargin)
+}
+
+// PastBoundDocument is NearBoundDocument whose plain paragraphs bring its first choice within one
+// of them under past bytes beyond pmdoc.MaxDocumentBytes: a write within that bound spells it with
+// the fit's fallbacks, and the work bound stops its search and its fit together.
+func PastBoundDocument(t testing.TB, crafted, past int) *pmdoc.Node {
+	t.Helper()
+	return craftedWithin(t, crafted, pmdoc.MaxDocumentBytes+past)
+}
+
+// craftedWithin is a blank empty code block, then crafted crafted paragraphs, each after plain
+// paragraphs, as many in all as bring the document's first choice within one plain paragraph under
+// size bytes, its block ids stamped.
+func craftedWithin(t testing.TB, crafted, size int) *pmdoc.Node {
+	t.Helper()
 	blank, one, plain := blockFirstChoice(t, BlankEmptyCode()), blockFirstChoice(t, CraftedParagraph()), blockFirstChoice(t, PlainParagraph())
 	// The first choice writes each block, a blank line between two, and a line feed after the last.
-	plains := (pmdoc.MaxDocumentBytes - nearBoundMargin - blank - 1 - crafted*(one+2)) / (plain + 2)
+	plains := (size - blank - 1 - crafted*(one+2)) / (plain + 2)
 	blocks := []*pmdoc.Node{BlankEmptyCode()}
 	for index := range crafted {
 		for range plains / crafted {

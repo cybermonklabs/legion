@@ -22,6 +22,26 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
+// setAside is s without the misreads of the blocks whose ids cut holds, the blocks a stop at a work
+// bound or deadline left in their nearest spelling: a difference whose every misread is theirs is
+// none. A difference no block pairs with stays.
+func (s storedReading) setAside(cut map[string]bool) storedReading {
+	if len(cut) == 0 || len(s.found) == 0 {
+		return s
+	}
+	var kept []misread
+	for _, found := range s.found {
+		if !cut[found.id] {
+			kept = append(kept, found)
+		}
+	}
+	if len(kept) == 0 {
+		s.difference = ""
+	}
+	s.found = kept
+	return s
+}
+
 // storedMisread compares the exact stored text with the tree it was written from.
 // Uploads and edits use this same comparison, including text, marks and attributes.
 func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {

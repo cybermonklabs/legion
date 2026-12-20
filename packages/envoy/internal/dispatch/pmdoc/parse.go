@@ -314,19 +314,33 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // it stands for is no document in particular, so it carries no id onto a block the markdown leaves
 // unchanged (carryBlockIDs), and a block naming none is minted one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+	doc, err := parseAsReplacement(markdown)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	EnsureBlockIDs(doc)
 	return withWrittenReadBack(doc)
+}
+
+// parseAsReplacement is ParseWrittenAsReplacement's parse, before its read-back.
+func parseAsReplacement(markdown string) (*Node, error) {
+	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
 }
 
 // withWrittenReadBack is doc, the tree a write parsed, with the read-back of the markdown it is
 // stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
 // (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share.
 func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+	return withWrittenReadBackIn(doc, nil)
+}
+
+// withWrittenReadBackIn is withWrittenReadBack making its search through q (searcher).
+func withWrittenReadBackIn(doc *Node, q *searcher) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisreadIn(doc, q)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -1016,7 +1030,13 @@ type BlockReadBack struct {
 // back wider wherever a span covers a cell. A block the renderer or the parser refuses has that
 // refusal as both verdicts: its markdown reads back as nothing to compare.
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := readBlockAlone(block)
+	return readBackBlockIn(block, nil)
+}
+
+// readBackBlockIn is ReadBackBlock making its search through q (searcher), whose failure is both
+// verdicts as a refusal is.
+func readBackBlockIn(block *Node, q *searcher) BlockReadBack {
+	doc, back, err := readBlockAloneIn(block, q)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -1030,13 +1050,13 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-// readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
-// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
-// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
-// block nests (renderedNesting).
-func readBlockAlone(block *Node) (alone, back *Node, err error) {
+// readBlockAloneIn is block's markdown read back on its own: the document it is read in
+// (readAlone), written spanless, its search made through q (searcher), and what that markdown reads
+// back as (ParseRendering). err is the renderer's refusal, or the parser's, a refusal of blocks
+// nested past the bound told by how many blocks block nests (renderedNesting).
+func readBlockAloneIn(block *Node, q *searcher) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	markdown, err := renderSpanlessIn(alone, q)
 	if err != nil {
 		return alone, nil, err
 	}

@@ -62,6 +62,8 @@ func takeStop(candidates []fitCandidate, fallback int, later []fitCandidate, exc
 }
 
 func (s *documentSpeller) fit(room int) (bool, error) {
+	s.budget.fitting = true
+	defer func() { s.budget.fitting = false }()
 	trial := newBoundRendering(s)
 	if err := trial.restoreRawTitles(room); err != nil {
 		return false, err
@@ -293,6 +295,9 @@ func (s *documentSpeller) fewestThatFit(all int, apply func(count int) (bool, er
 	for enough-fewer > 1 && !s.budget.over() {
 		if err := s.budget.atDeadline(); err != nil {
 			return err
+		}
+		if s.budget.stopped {
+			fitSearchesAfterStop.Add(1)
 		}
 		last = (fewer + enough) / 2
 		fits, err := apply(last)

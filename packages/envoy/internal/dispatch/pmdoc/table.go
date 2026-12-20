@@ -123,6 +123,22 @@ func NewWriteBudget() *WriteBudget {
 	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
 }
 
+// writeBudgetState is what a parse reads and spends of a WriteBudget, by which a write's Spellings
+// keys a parse it keeps and which it puts back on the budget when the parse is asked again.
+type writeBudgetState struct {
+	cells, tables, limit int
+	scope                string
+	elements             elementCount
+}
+
+func (b *WriteBudget) state() writeBudgetState {
+	return writeBudgetState{cells: b.cells, tables: b.tables, limit: b.limit, scope: b.scope, elements: b.elements}
+}
+
+func (b *WriteBudget) setState(state writeBudgetState) {
+	b.cells, b.tables, b.limit, b.scope, b.elements = state.cells, state.tables, state.limit, state.scope, state.elements
+}
+
 // readBackBudget is the budget of one parse of a rendering. The renderer writes a row short
 // where its table's spans are left unwritten (renderSpanless) or past the cells its spans may add
 // (maxSpanCells), or where the tree holds a short row, so the cells its parse pads are the tree's

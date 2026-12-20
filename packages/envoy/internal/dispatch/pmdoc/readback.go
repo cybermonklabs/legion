@@ -145,7 +145,12 @@ func readBack(doc *Node, spanCells int) (*Node, error) {
 // readBackWritten is readBack with the markdown it read back, so a caller that stores that
 // markdown shares this reading of it.
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	r, err := render(doc, spanCells)
+	return readBackWrittenIn(doc, spanCells, nil)
+}
+
+// readBackWrittenIn is readBackWritten making its search through q (searcher).
+func readBackWrittenIn(doc *Node, spanCells int, q *searcher) (WrittenReadBack, error) {
+	r, err := renderIn(doc, spanCells, q)
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
@@ -180,18 +185,28 @@ func NewMisread(before, after *Node) (string, error) {
 // newMisread is NewMisread reading before and after back with their tables' spans adding at most
 // spanCells cells each, returning the zero misread when there is none.
 func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+	return newMisreadIn(before, after, spanCells, nil)
+}
+
+// newMisreadIn is newMisread making its searches through q (searcher). A block of after that a
+// stop at q's work bound or deadline left in its nearest spelling is not judged (searcher.cut): the
+// write's spelling stores it with that loss.
+func newMisreadIn(before, after *Node, spanCells int, q *searcher) (misread, error) {
+	readAfter, err := readBackWrittenIn(after, spanCells, q)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
+	backAfter := readAfter.Tree
 	written := asWritten(after)
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	cut := q.cut(after, spanCells)
+	readBefore, beforeErr := readBackWrittenIn(before, spanCells, q)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
+	backBefore := readBefore.Tree
 	if errors.Is(beforeErr, ErrTablePadding) {
 		return refusedMisread(beforeErr), nil
 	}
@@ -208,6 +223,9 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 		known[sameMisread{stale.id, stale.differs}] = true
 	}
 	for _, found := range misreads(written, backAfter, drift) {
+		if cut[found.id] {
+			continue
+		}
 		if found.id == "" || !known[sameMisread{found.id, found.differs}] {
 			return found, nil
 		}
@@ -228,7 +246,14 @@ func refusedMisread(refused error) misread {
 // error. It answers the read-back it judged as well, which is the zero value where it made none,
 // so a write that stores that rendering shares the one parse of it (WrittenReadBack).
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	return documentMisreadIn(doc, nil)
+}
+
+// documentMisreadIn is documentMisread making its search through q (searcher). A block that a stop
+// at q's work bound or deadline left in its nearest spelling is not judged (searcher.cut): the
+// write's spelling stores it with that loss.
+func documentMisreadIn(doc *Node, q *searcher) (read WrittenReadBack, found misread, refused error, err error) {
+	r, err := renderIn(doc, maxSpanCells, q)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -236,7 +261,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		return WrittenReadBack{}, misread{}, nil, err
 	}
 	reading, refused, err := storedMisread(doc, r.b.String())
-	return reading.read, reading.misread(), refused, err
+	return reading.read, reading.setAside(q.cut(doc, maxSpanCells)).misread(), refused, err
 }
 
 type sameMisread struct{ id, differs string }

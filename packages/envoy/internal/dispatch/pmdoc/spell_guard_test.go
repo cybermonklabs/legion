@@ -61,6 +61,26 @@ func TestThePathWideCheckRecordsASearchWithNoPlaceFromOutsideTheTests(t *testing
 	}
 }
 
+// A search a write's Spellings makes with no place in its form, started from code outside the
+// tests, is recorded as Spell's is, and one within a place is not; a lookup-only view's miss makes
+// none to record.
+//
+// Not parallel: SearchViolations is the process's.
+func TestThePathWideCheckRecordsASpellingsSearchWithNoPlace(t *testing.T) {
+	SearchViolations()
+	doc := misreadingTitle()
+	callFromOutsideTheTests((&Spellings{}).NearestLosses, Form{}, doc)
+	got := SearchViolations()
+	if len(got) != 1 || !strings.Contains(got[0], "with no place") || !strings.Contains(got[0], "pmdoc.(*Spellings).NearestLosses") {
+		t.Fatalf("a Spellings search with no place recorded %q, want one violation with its stack", got)
+	}
+	callFromOutsideTheTests((&Spellings{}).NearestLosses, Form{}.In(&testPlace{deadline: time.Now().Add(time.Hour)}), doc)
+	callFromOutsideTheTests((&Spellings{}).LookupOnly().NearestLosses, Form{}, doc)
+	if got := SearchViolations(); len(got) != 0 {
+		t.Fatalf("a Spellings search within a place or a lookup-only miss was recorded: %q", got)
+	}
+}
+
 // The census, which counts the spellings that stop at the work bound over the stored documents, is
 // exempt by name.
 func TestThePathWideCheckExemptsTheCensusByName(t *testing.T) {

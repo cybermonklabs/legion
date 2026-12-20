@@ -193,7 +193,12 @@ func Render(doc *Node) (string, error) {
 // spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
 // the release before wrote it, so a write that leaves one is refused where that release refuses it.
 func renderSpanless(doc *Node) (string, error) {
-	r, err := renderDocumentWith(doc, 0, true, false, renderAsGiven, nil)
+	return renderSpanlessIn(doc, nil)
+}
+
+// renderSpanlessIn is renderSpanless making its search through q (searcher).
+func renderSpanlessIn(doc *Node, q *searcher) (string, error) {
+	r, err := renderDocumentWithIn(doc, 0, true, false, renderAsGiven, nil, q)
 	if err != nil {
 		return "", err
 	}
@@ -241,6 +246,11 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
+// renderIn is render making its search through q (searcher).
+func renderIn(doc *Node, spanCells int, q *searcher) (*renderer, error) {
+	return renderDocumentIn(doc, spanCells, true, false, q)
+}
+
 // renderMode is how a render writes the five writers that write their text as they stand.
 type renderMode int
 
@@ -266,31 +276,50 @@ const (
 // other tree in one render. A nil or non-doc tree is refused either way, every refusal of the
 // renderer's own runs either way, and a panic is an ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+	return renderDocumentIn(doc, spanCells, validate, recordLayout, nil)
+}
+
+// renderDocumentIn is renderDocument making its search through q (searcher): the renderer it
+// answers is the one q's memo keeps where q is a write's, which the caller only reads.
+func renderDocumentIn(doc *Node, spanCells int, validate, recordLayout bool, q *searcher) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {
 		return nil, err
 	}
-	if HoldsCandidate(doc) {
-		s := newDocumentSpeller(doc, spanCells, recordLayout)
-		if err := s.settle(); err != nil {
+	if !HoldsCandidate(doc) {
+		return writeDocument(doc, spanCells, recordLayout, renderSpelled, nil)
+	}
+	if q != nil {
+		searched, err := q.settled(doc, spanCells)
+		if err != nil {
 			return nil, err
 		}
-		return s.r, nil
+		return searched.speller.r, nil
 	}
-	return writeDocument(doc, spanCells, recordLayout, renderSpelled, nil)
+	s := newDocumentSpeller(doc, spanCells, recordLayout)
+	if err := s.settle(); err != nil {
+		return nil, err
+	}
+	return s.r, nil
 }
 
 // renderDocumentWith is renderDocument writing doc once, the five writers as mode says: a render of
 // a tree as given (renderAsGiven) at the rungs Spell writes its faithful nodes at (asGivenRungs).
 // The spelling u, where a spelling's judgement renders doc, counts what the render writes and reads.
 func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget) (r *renderer, err error) {
+	return renderDocumentWithIn(doc, spanCells, validate, recordLayout, mode, u, nil)
+}
+
+// renderDocumentWithIn is renderDocumentWith making the search for a tree's rungs as given through
+// q (searcher).
+func renderDocumentWithIn(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget, q *searcher) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {
 		return nil, err
 	}
 	var rungs *spellRungs
 	if mode == renderAsGiven {
-		if rungs, err = asGivenRungs(doc, spanCells); err != nil {
+		if rungs, err = asGivenRungsIn(doc, spanCells, q); err != nil {
 			return nil, err
 		}
 	}

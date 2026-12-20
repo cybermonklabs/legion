@@ -1,0 +1,424 @@
+package pmdoc
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func farPlace() *testPlace { return &testPlace{deadline: time.Now().Add(time.Hour)} }
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// writeCalls is each function a write path calls under its owner's lock that searches or mints ids,
+// as the package's functions answer it or as a write's Spellings does.
+type writeCalls struct {
+	render               func(ValidDocument) (string, []BlockOffset, *Layout, error)
+	nearestLosses        func(*Node) ([]Loss, error)
+	lossyAsBaseBytes     func(*Node) (string, error)
+	readBackBlock        func(*Node) BlockReadBack
+	refuseMisreadWrite   func(before, after *Node) error
+	newMisread           func(before, after *Node) (string, error)
+	parseWritten         func(markdown string, live *Node) (*Node, WrittenReadBack, error)
+	parseForWrite        func(markdown string, live *Node) (*Node, error)
+	parseAsReplacement   func(markdown string) (*Node, WrittenReadBack, error)
+	parse                func(markdown string) (*Node, error)
+	parseRendering       func(markdown string) (*Node, error)
+	parseFragment        func(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error)
+	parseFragmentHolding func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
+	parseFragmentInto    func(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error)
+}
+
+func functionCalls() writeCalls {
+	return writeCalls{
+		render:               func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return d.RenderWithLayout() },
+		nearestLosses:        func(doc *Node) ([]Loss, error) { return NearestLosses(doc), nil },
+		lossyAsBaseBytes:     LossyAsBaseBytes,
+		readBackBlock:        ReadBackBlock,
+		refuseMisreadWrite:   RefuseMisreadWrite,
+		newMisread:           NewMisread,
+		parseWritten:         ParseWritten,
+		parseForWrite:        ParseForWrite,
+		parseAsReplacement:   ParseWrittenAsReplacement,
+		parse:                Parse,
+		parseRendering:       ParseRendering,
+		parseFragment:        ParseFragment,
+		parseFragmentHolding: ParseFragmentHolding,
+		parseFragmentInto:    ParseFragmentInto,
+	}
+}
+
+func spellingsCalls(s *Spellings, form Form) writeCalls {
+	return writeCalls{
+		render:             func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return s.Render(form, d) },
+		nearestLosses:      func(doc *Node) ([]Loss, error) { return s.NearestLosses(form, doc) },
+		lossyAsBaseBytes:   func(tree *Node) (string, error) { return s.LossyAsBaseBytes(form, tree) },
+		readBackBlock:      func(block *Node) BlockReadBack { return s.ReadBackBlock(form, block) },
+		refuseMisreadWrite: func(before, after *Node) error { return s.RefuseMisreadWrite(form, before, after) },
+		newMisread:         func(before, after *Node) (string, error) { return s.NewMisread(form, before, after) },
+		parseWritten: func(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+			return s.ParseWritten(form, markdown, live)
+		},
+		parseForWrite: func(markdown string, live *Node) (*Node, error) { return s.ParseForWrite(form, markdown, live) },
+		parseAsReplacement: func(markdown string) (*Node, WrittenReadBack, error) {
+			return s.ParseWrittenAsReplacement(form, markdown)
+		},
+		parse:                s.Parse,
+		parseRendering:       s.ParseRendering,
+		parseFragment:        s.ParseFragment,
+		parseFragmentHolding: s.ParseFragmentHolding,
+		parseFragmentInto:    s.ParseFragmentInto,
+	}
+}
+
+// writeAnswer is one call's answer: its bytes, verdicts and errors (values), and the trees a parse
+// made (trees), whose minted ids a fresh parse makes again otherwise.
+type writeAnswer struct {
+	call   string
+	values []any
+	trees  []*Node
+}
+
+// answers is every call of c of tree, written over before where a call takes two documents, and of
+// tree's rendering where it parses.
+func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
+	t.Helper()
+	markdown, offsets, layout, err := c.render(mustValid(t, tree))
+	answers := []writeAnswer{{call: "Render", values: []any{markdown, offsets, layout, errText(err)}}}
+	losses, err := c.nearestLosses(tree)
+	answers = append(answers, writeAnswer{call: "NearestLosses", values: []any{losses, errText(err)}})
+	lossy, err := c.lossyAsBaseBytes(tree)
+	answers = append(answers, writeAnswer{call: "LossyAsBaseBytes", values: []any{lossy, errText(err)}})
+	for index, block := range tree.Children {
+		read := c.readBackBlock(block)
+		answers = append(answers, writeAnswer{call: fmt.Sprintf("ReadBackBlock(%d)", index), values: []any{errText(read.Read), errText(read.Shape)}, trees: []*Node{read.Block}})
+	}
+	answers = append(answers, writeAnswer{call: "RefuseMisreadWrite", values: []any{errText(c.refuseMisreadWrite(before, tree))}})
+	reason, err := c.newMisread(before, tree)
+	answers = append(answers, writeAnswer{call: "NewMisread", values: []any{reason, errText(err)}})
+	doc, read, err := c.parseWritten(markdown, nil)
+	answers = append(answers, writeAnswer{call: "ParseWritten", values: []any{read.Markdown, errText(err)}, trees: []*Node{doc, read.Tree}})
+	doc, err = c.parseForWrite(markdown, tree)
+	answers = append(answers, writeAnswer{call: "ParseForWrite", values: []any{errText(err)}, trees: []*Node{doc}})
+	doc, read, err = c.parseAsReplacement(markdown)
+	answers = append(answers, writeAnswer{call: "ParseWrittenAsReplacement", values: []any{read.Markdown, errText(err)}, trees: []*Node{doc, read.Tree}})
+	doc, err = c.parse(markdown)
+	answers = append(answers, writeAnswer{call: "Parse", values: []any{errText(err)}, trees: []*Node{doc}})
+	doc, err = c.parseRendering(markdown)
+	answers = append(answers, writeAnswer{call: "ParseRendering", values: []any{errText(err)}, trees: []*Node{doc}})
+	budget := NewWriteBudget()
+	doc, err = c.parseFragment(markdown, true, budget)
+	answers = append(answers, writeAnswer{call: "ParseFragment", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
+	budget = NewWriteBudget()
+	doc, err = c.parseFragmentHolding(markdown, false, budget, tree)
+	answers = append(answers, writeAnswer{call: "ParseFragmentHolding", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
+	budget = NewWriteBudget()
+	doc, err = c.parseFragmentInto(markdown, "blockquote", budget, tree)
+	answers = append(answers, writeAnswer{call: "ParseFragmentInto", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
+	return answers
+}
+
+// requireSameAnswers fails unless got and want answer alike, their trees compared as equal holds
+// them (Node.Equal or Node.EqualWithBlockIDs).
+func requireSameAnswers(t *testing.T, name string, got, want []writeAnswer, equal func(a, b *Node) bool) {
+	t.Helper()
+	for index := range want {
+		if !reflect.DeepEqual(got[index].values, want[index].values) {
+			t.Fatalf("%s: %s answers %#v, want %#v", name, want[index].call, got[index].values, want[index].values)
+		}
+		for tree := range want[index].trees {
+			if !equal(got[index].trees[tree], want[index].trees[tree]) {
+				t.Fatalf("%s: %s's tree %d differs", name, want[index].call, tree)
+			}
+		}
+	}
+}
+
+// spellingsRows is the trees a write's Spellings is held to the package's functions on: each
+// generated tree holding a candidate, and the crafted paragraph as a write of its stored bytes reads
+// it (every title and code span seeded) and as a room holds it (no node seeded), whose render
+// searches within its bound.
+func spellingsRows(t *testing.T) []seededTree {
+	t.Helper()
+	var rows []seededTree
+	for _, row := range seededTrees(t) {
+		if HoldsCandidate(row.tree) {
+			EnsureBlockIDs(row.tree)
+			rows = append(rows, row)
+		}
+	}
+	stored, _, _ := spelledWith(t, craftedDocument(), 0)
+	written, err := ParseForWrite(stored.Markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(rows, seededTree{name: "the crafted paragraph as written", tree: written}, seededTree{name: "the crafted paragraph in a room", tree: roomTreeOf(t, stored.Markdown)})
+}
+
+// Each call a write path makes under its owner's lock answers through a write's Spellings as the
+// package's function answers it, bytes and verdicts alike, where no stop cuts its search; made again
+// it searches nothing, telling its place of no search, and answers the same, each parse's tree with
+// the same ids.
+func TestEachSpellingsCallAnswersAsItsFunction(t *testing.T) {
+	t.Parallel()
+	var before *Node
+	for _, row := range spellingsRows(t) {
+		name := row.group + "/" + row.name
+		want := functionCalls().answers(t, before, row.tree)
+		place := farPlace()
+		var s Spellings
+		calls := spellingsCalls(&s, Form{}.In(place))
+		got := calls.answers(t, before, row.tree)
+		requireSameAnswers(t, name, got, want, (*Node).Equal)
+		for _, searched := range s.memo.searched {
+			if searched.cut != nil {
+				t.Fatalf("%s: a stop cut the search of a tree within its bound", name)
+			}
+		}
+		searches := place.searches
+		requireSameAnswers(t, name+" again", calls.answers(t, before, row.tree), got, (*Node).EqualWithBlockIDs)
+		if place.searches != searches {
+			t.Fatalf("%s: made again, the calls told their place of %d more searches, want none", name, place.searches-searches)
+		}
+		before = row.tree
+	}
+}
+
+// lookupCall is one call through a write's Spellings, its answer as text, and a lookup-only view's
+// *NeedsSpelling as its error.
+type lookupCall struct {
+	name   string
+	parses bool
+	call   func(s *Spellings, form Form) (string, error)
+}
+
+// needsSpelling is err where it is a lookup-only view's *NeedsSpelling, and nil otherwise: the
+// answer of a call that searched is its text.
+func needsSpelling(err error) (*NeedsSpelling, error) {
+	need := (*NeedsSpelling)(nil)
+	if errors.As(err, &need) {
+		return need, err
+	}
+	return nil, nil
+}
+
+func lookupCalls(t *testing.T, before, tree *Node, markdown string) []lookupCall {
+	valid := mustValid(t, tree)
+	return []lookupCall{
+		{name: "Render", call: func(s *Spellings, form Form) (string, error) {
+			markdown, offsets, _, err := s.Render(form, valid)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return fmt.Sprint(markdown, offsets, errText(err)), nil
+		}},
+		{name: "NearestLosses", call: func(s *Spellings, form Form) (string, error) {
+			losses, err := s.NearestLosses(form, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return fmt.Sprint(losses, errText(err)), nil
+		}},
+		{name: "LossyAsBaseBytes", call: func(s *Spellings, form Form) (string, error) {
+			lossy, err := s.LossyAsBaseBytes(form, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return lossy + errText(err), nil
+		}},
+		{name: "ReadBackBlock", call: func(s *Spellings, form Form) (string, error) {
+			read := s.ReadBackBlock(form, tree.Children[0])
+			if need, err := needsSpelling(read.Read); need != nil {
+				return "", err
+			}
+			return errText(read.Read) + "|" + errText(read.Shape), nil
+		}},
+		{name: "RefuseMisreadWrite", call: func(s *Spellings, form Form) (string, error) {
+			err := s.RefuseMisreadWrite(form, before, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return errText(err), nil
+		}},
+		{name: "NewMisread", call: func(s *Spellings, form Form) (string, error) {
+			reason, err := s.NewMisread(form, before, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return reason + errText(err), nil
+		}},
+		{name: "ParseWritten", parses: true, call: func(s *Spellings, form Form) (string, error) {
+			_, read, err := s.ParseWritten(form, markdown, nil)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return read.Markdown + errText(err), nil
+		}},
+		{name: "ParseForWrite", parses: true, call: func(s *Spellings, form Form) (string, error) {
+			_, err := s.ParseForWrite(form, markdown, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return errText(err), nil
+		}},
+		{name: "ParseWrittenAsReplacement", parses: true, call: func(s *Spellings, form Form) (string, error) {
+			_, read, err := s.ParseWrittenAsReplacement(form, markdown)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return read.Markdown + errText(err), nil
+		}},
+		{name: "Spell", call: func(s *Spellings, form Form) (string, error) {
+			spelling, err := s.Spell(form, tree)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			return spelling.Markdown + errText(err), nil
+		}},
+	}
+}
+
+// A lookup-only view searches nothing: each call whose search its memo lacks answers *NeedsSpelling,
+// telling its place of no search and rendering nothing, and parsing nothing but the write's own
+// markdown; Fill makes the search within the place it is given, and the call after it answers from
+// the memo as the call through a full Spellings answers, telling its place of no search.
+//
+// Not parallel: it reads the process's work counters (spellWorkSnapshot).
+func TestALookupOnlyViewSearchesNothingAndFillMakesTheNextCallAHit(t *testing.T) {
+	tree := manyCandidateTrees()[0].tree
+	EnsureBlockIDs(tree)
+	before := roundTripDoc(seededParagraph(seededText("before")))
+	EnsureBlockIDs(before)
+	markdown, err := Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range lookupCalls(t, before, tree, markdown) {
+		var full Spellings
+		want, err := row.call(&full, Form{}.In(farPlace()))
+		if err != nil {
+			t.Fatalf("%s through a full Spellings: %v", row.name, err)
+		}
+		var s Spellings
+		view := s.LookupOnly()
+		place := farPlace()
+		form := Form{}.In(place)
+		work := spellWorkSnapshot()
+		_, err = row.call(view, form)
+		spent := spellWorkSnapshot().minus(work)
+		need, _ := needsSpelling(err)
+		switch {
+		case need == nil:
+			t.Fatalf("%s through a lookup-only view answered %v, want *NeedsSpelling", row.name, err)
+		case place.searches != 0 || spent.rendered != 0 || !row.parses && spent.parsed != 0:
+			t.Fatalf("%s's miss told its place of %d searches, rendered %d bytes and parsed %d, want none", row.name, place.searches, spent.rendered, spent.parsed)
+		}
+		filled := 0
+		for need != nil {
+			if filled++; filled > 3 {
+				t.Fatalf("%s still answers %v after 3 fills", row.name, need)
+			}
+			fill := farPlace()
+			kept := len(s.memo.searched) + len(s.memo.spelled)
+			if err := s.Fill(need, Form{}.In(fill)); err != nil {
+				t.Fatal(err)
+			}
+			// The write parse seeds each node at the rung its markdown wrote it at, so its read-back
+			// reads each block once; the tree as given misreads at its first reading.
+			if len(s.memo.searched)+len(s.memo.spelled) != kept+1 || !row.parses && fill.searches == 0 {
+				t.Fatalf("%s: Fill kept %d searches and told its place of %d, want one kept, searching where the tree misreads", row.name, len(s.memo.searched)+len(s.memo.spelled)-kept, fill.searches)
+			}
+			var got string
+			got, err = row.call(view, form)
+			if need, _ = needsSpelling(err); need == nil && got != want {
+				t.Fatalf("%s after Fill answers %q, want %q", row.name, got, want)
+			}
+		}
+		searched := len(s.memo.searched)
+		if got, err := row.call(view, form); err != nil || got != want || place.searches != 0 || len(s.memo.searched) != searched {
+			t.Fatalf("%s's hit answers %q (%v) and told its place of %d searches, want %q and none", row.name, got, err, place.searches, want)
+		}
+	}
+}
+
+// A write's search stops at its work bound: the crafted paragraph's nearest losses through a write's
+// Spellings stop at the first check past the bound of the document's first choice, after telling
+// the place of each search, and name the nodes the stop left in their nearest spelling with cause
+// work-bound, which the function, running no bound, names none of; a write's read-back judges
+// nothing in the block the stop cut, which the function refuses.
+func TestAWritesSearchStopsAtItsWorkBound(t *testing.T) {
+	t.Parallel()
+	doc := craftedDocument()
+	first := firstChoiceSize(t, doc)
+	place := farPlace()
+	var s Spellings
+	losses, err := s.NearestLosses(Form{}.In(place), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := s.memo.searched[0].speller.budget
+	if !budget.stopped || budget.bound != WorkBound(first) || budget.under > budget.bound || budget.atStop <= budget.bound || budget.atStop-budget.under > workBoundSlack(first) {
+		t.Fatalf("Stopped=%v Bound=%d last checked within it at %d, stopped at %d, want stopped at the first check past %d by a step within %d",
+			budget.stopped, budget.bound, budget.under, budget.atStop, WorkBound(first), workBoundSlack(first))
+	}
+	if place.searches == 0 || place.searches != budget.searches {
+		t.Fatalf("the place was told of %d searches, want the search's %d", place.searches, budget.searches)
+	}
+	cut := 0
+	for _, loss := range losses {
+		if loss.Cause == CauseWorkBound {
+			cut++
+		}
+	}
+	for _, loss := range NearestLosses(doc) {
+		if loss.Cause == CauseWorkBound {
+			t.Fatalf("the function names %v, a loss of a bound it does not run", loss)
+		}
+	}
+	if cut == 0 {
+		t.Fatalf("the stopped search names %v, want losses with cause work-bound", losses)
+	}
+	before := roundTripDoc(doc.Children[1])
+	if err := RefuseMisreadWrite(before, doc); err == nil {
+		t.Fatal("RefuseMisreadWrite of the crafted paragraph refuses nothing, want the refusal the stop sets aside")
+	}
+	if err := s.RefuseMisreadWrite(Form{}.In(farPlace()), before, doc); err != nil {
+		t.Fatalf("a write's read-back of the crafted paragraph its stop cut refuses it: %v", err)
+	}
+}
+
+// A write's search stops at its place's deadline as at its work bound, and the write parse it reads
+// back takes the block the stop cut: the crafted paragraph's stored bytes, each title's line feed
+// written as a hexadecimal reference, which no title's seed reaches, read back within a place whose
+// deadline has passed stop at the first check, and within one whose deadline is far do not.
+func TestAWritesSearchStopsAtItsPlacesDeadline(t *testing.T) {
+	t.Parallel()
+	stored, _, _ := spelledWith(t, craftedDocument(), 0)
+	markdown := strings.NewReplacer("&#10;", "&#xA;", "&#13;", "&#xD;").Replace(stored.Markdown)
+	for _, row := range []struct {
+		name     string
+		deadline time.Duration
+		stopped  bool
+	}{{"far", time.Hour, false}, {"passed", -time.Second, true}} {
+		place := &testPlace{deadline: time.Now().Add(row.deadline)}
+		var s Spellings
+		if _, _, err := s.ParseWritten(Form{}.In(place), markdown, nil); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		budget := s.memo.searched[0].speller.budget
+		if budget.stopped != row.stopped || row.stopped && place.searches > budget.searches {
+			t.Fatalf("%s: Stopped=%v after %d searches, want %v", row.name, budget.stopped, place.searches, row.stopped)
+		}
+		if !row.stopped && place.searches == 0 {
+			t.Fatalf("%s: the read-back told its place of no search, want the searches its unseeded titles make", row.name)
+		}
+	}
+}

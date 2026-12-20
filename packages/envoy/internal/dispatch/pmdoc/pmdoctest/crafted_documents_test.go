@@ -52,3 +52,69 @@ func TestTheCraftedDocumentsStandAtTheirSizes(t *testing.T) {
 	}
 	nearBound("the titled links", links)
 }
+
+// A crafted document whose first choice passes pmdoc.MaxDocumentBytes by about 3 KiB, spelled within
+// that room, stops at its work bound before its fit, which then reads no block beyond its first
+// reading: the spelling stores a rendering within the room, naming the nodes the stop left in their
+// nearest spelling with cause work-bound and those the fit took to their fallback with cause bound,
+// and its tree is the parse of its bytes.
+//
+// Not parallel: pmdoc.FitSearchesAfterStopForTest counts every fit of the process.
+func TestAPastBoundDocumentStopsItsSearchAndItsFitTogether(t *testing.T) {
+	const past = 3 * 1024
+	doc := PastBoundDocument(t, 40, past)
+	if size := len(FirstChoice(t, doc)); size <= pmdoc.MaxDocumentBytes || size > pmdoc.MaxDocumentBytes+past {
+		t.Fatalf("%d bytes at its first choice, want past %d by at most %d", size, pmdoc.MaxDocumentBytes, past)
+	}
+	searched := pmdoc.FitSearchesAfterStopForTest()
+	spelling, err := pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes).Spell(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	causes := map[string]int{}
+	for _, loss := range spelling.Losses {
+		causes[loss.Cause]++
+	}
+	switch searched = pmdoc.FitSearchesAfterStopForTest() - searched; {
+	case !spelling.Stopped || spelling.Work <= spelling.Bound:
+		t.Fatalf("Stopped=%v Work=%d Bound=%d, want stopped past its bound", spelling.Stopped, spelling.Work, spelling.Bound)
+	case searched != 0:
+		t.Fatalf("the fit searched %d times after the stop, want none", searched)
+	case causes[pmdoc.CauseWorkBound] == 0 || causes[pmdoc.CauseBound] == 0:
+		t.Fatalf("losses by cause %v, want losses of the work bound and of the room's fit", causes)
+	case !spelling.Fits || len(spelling.Markdown) > pmdoc.MaxDocumentBytes:
+		t.Fatalf("Fits=%v with %d bytes, want a rendering within %d", spelling.Fits, len(spelling.Markdown), pmdoc.MaxDocumentBytes)
+	}
+	requireTreeIsTheWriteParse(t, spelling)
+}
+
+// A near-bound document's spelling, which the work bound stops, stores the tree its bytes parse to.
+func TestANearBoundDocumentsStoppedTreeIsTheParseOfItsBytes(t *testing.T) {
+	t.Parallel()
+	spelling, err := pmdoc.Form{}.Spell(NearBoundDocument(t, 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !spelling.Stopped {
+		t.Fatal("the near-bound document's spelling did not stop")
+	}
+	requireTreeIsTheWriteParse(t, spelling)
+}
+
+// requireTreeIsTheWriteParse fails unless spelling's tree is the write parse of its markdown
+// (pmdoc.ParseForWrite), block for block, ids aside.
+func requireTreeIsTheWriteParse(t *testing.T, spelling pmdoc.DocumentSpelling) {
+	t.Helper()
+	parsed, err := pmdoc.ParseForWrite(spelling.Markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spelling.Tree.Children) != len(parsed.Children) {
+		t.Fatalf("the tree holds %d blocks, its bytes parse to %d", len(spelling.Tree.Children), len(parsed.Children))
+	}
+	for index, block := range parsed.Children {
+		if !spelling.Tree.Children[index].Equal(block) {
+			t.Fatalf("block %d of the tree is not the parse of its bytes", index)
+		}
+	}
+}
