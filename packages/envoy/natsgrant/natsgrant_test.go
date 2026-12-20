@@ -121,11 +121,11 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withDispatchCIDurable,
+// withRoomSubjects), added to the Dispatch set alone, and the selection bucket. The listener's two
+// sets end their publish list with the selection bucket's reads and writes (withSelectionBucket),
+// which the fresh consumer naming mode needs, while Host, Dispatch, the session's set and the
+// daemon's gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -137,7 +137,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withDispatchCIDurable(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -147,7 +147,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci"), natsgrant.DispatchDurables())
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
@@ -166,6 +166,22 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withDispatchCIDurable adds the CI intake's four calls after the Legion state durable.
+func withDispatchCIDurable(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no legion-state-events acknowledgement")
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 		),
 		Subscribe: dispatch.Subscribe,
 	}
@@ -1399,7 +1415,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 var copiedBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
 
 // operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads only, no snapshot and
-// no stream create, each of which writes a subject its requester chooses.
+// no stream create, each of which writes a subject its requester chooses, and no purge.
 func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
@@ -1428,7 +1444,8 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before.
+// snapshot and the create of ENVOY_MEASURE, which released held before, and the notification
+// stream's stored-message get and purge, which envoy-dispatch ci-purge sends under a writer hold.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1468,6 +1485,8 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
 	)
 	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
 		publish = append(publish,

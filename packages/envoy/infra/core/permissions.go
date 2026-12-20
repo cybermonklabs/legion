@@ -60,15 +60,14 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	return rules(grant), nil
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id (natsgrant.DispatchDurables).
+// DispatchDurables names the fixed durables Dispatch binds, which a hub reserves for one Dispatch user.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open.
+// envoy-listener beside it share (natsgrant.Dispatch). It keeps Dispatch's lane, GitHub's lane and
+// the CI lane open, and denies the listener's resume lane alone.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }
