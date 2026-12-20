@@ -120,7 +120,8 @@ export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | un
  *
  * The `agent_end` handler of `packages/pi-legion/extensions/legion.ts` is the one caller: a
  * settled turn a content filter ended is what the plugin records with Oh My Pi as a failure of
- * the model that served it (`packages/pi-legion/src/model-fallback.ts`).
+ * the model that served it, OpenAI's `cyber_policy` refusal apart
+ * (`packages/pi-legion/src/model-fallback.ts`, `recordable`).
  */
 export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
   return classifyProviderTurn(lastAssistantMessage(event));

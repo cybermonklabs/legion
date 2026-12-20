@@ -85,6 +85,10 @@ describe("a provider's own refusal text", () => {
     expect(
       classifyProviderTurn(errorTurn("Generation failed with finish reason: SAFETY (cyber_policy)"))
     ).toEqual({ kind: "content-filter", category: "SAFETY" });
+    // A finish reason outside the filter set is Google's text and no filter, whatever it names.
+    expect(
+      classifyProviderTurn(errorTurn("Generation failed with finish reason: OTHER (cyber_policy)"))
+    ).toEqual({ kind: "provider-error" });
   });
 
   test("Amazon Bedrock's filters and guardrails are a content filter", () => {
