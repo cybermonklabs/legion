@@ -175,13 +175,16 @@ func TestAgentInputCycleOtherInputKeepsTheTester(t *testing.T) {
 	mustTake(t, "the owner's plan", applyFactsRaw(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 	firstStep(t, pool, engine, root.Key)
 	assertAttestationRun(t, pool, root.Key, root.Generation)
+	// u works on the root's pull request (42, at head); v on a pull request of its own branch, at head-v.
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 47,
+		Branch: "legion/" + root.Key + ".v", HeadSHA: "head-v", Failing: []string{}})
 	for _, task := range []struct {
-		id  string
-		key claim.Agent
-	}{{"u", "k"}, {"v", "kv"}} {
+		id, head string
+		key      claim.Agent
+	}{{"u", "head", "k"}, {"v", "head-v", "kv"}} {
 		start := deliverStart(t, pool, root.Key, task.id, claim.RoleImplementer)
 		done := completedBy(t, root.Key, claim.RoleImplementer, task.key, task.id, "")
-		done.Claim, done.Commit = startClaim(t, root.Key, start), "head-"+task.id
+		done.Claim, done.Commit = startClaim(t, root.Key, start), task.head
 		done.Entry = taskRoleRun(t, pool, engine, root.Key, task.id, claim.RoleImplementer).Entry.Entry
 		mustTake(t, task.id+"'s implementation", complete(t, pool, engine, "implemented-"+task.id, done))
 	}

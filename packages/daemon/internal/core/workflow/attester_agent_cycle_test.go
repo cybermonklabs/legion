@@ -96,7 +96,7 @@ func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 		{name: "another input", edit: func(s *State) {
 			s.Tasks[1].Needs = []string{"v"}
 			s.Tasks[1].JoinedInputs = []Input{{Key: "v", Head: "v0"}}
-			s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskPassed, At: 1, Pass: 1, PassedHead: "v0",
+			s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskDone, At: 1, Pass: 1, PassedHead: "v0",
 				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "cv", Agent: "kv", Implements: true}}})
 		}},
 		{name: "no open run", edit: func(s *State) { s.OpenRuns = nil }},
@@ -120,15 +120,31 @@ func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 			}
 			joins, ends := countOf(effects, joinOf("w")), countOf(effects, endOf("w"))
 			heldW := slices.ContainsFunc(reloaded(got).RunningAgents, func(o AgentOccupant) bool { return o.Task == "w" })
-			runW := slices.ContainsFunc(got.OpenRuns, func(r OpenRun) bool { return r.Task == "w" })
-			if tc.wantRelease {
-				if joins != 1 || ends != 1 || heldW || runW || len(got.Owed) != 0 {
-					t.Fatalf("w's release: joins=%d ends=%d holds k=%t open run=%t owed=%+v, want one join, one end, k and "+
-						"its run let go and its owed task withdrawn; effects=%+v", joins, ends, heldW, runW, got.Owed, effects)
+			ofW := func(s State) ([]OpenRun, []Owed) {
+				var runs []OpenRun
+				var owed []Owed
+				for _, r := range s.OpenRuns {
+					if r.Task == "w" {
+						runs = append(runs, r)
+					}
 				}
-			} else if joins != 0 || ends != 0 || !heldW || !runW || !reflect.DeepEqual(got.Owed, s.Owed) {
-				t.Fatalf("w kept: joins=%d ends=%d holds k=%t open run=%t owed=%+v, want w's run, its hold of k and its "+
-					"owed task untouched; effects=%+v", joins, ends, heldW, runW, got.Owed, effects)
+				for _, o := range s.Owed {
+					if o.Task == "w" {
+						owed = append(owed, o)
+					}
+				}
+				return runs, owed
+			}
+			runsW, owedW := ofW(got)
+			runsIn, owedIn := ofW(s)
+			if tc.wantRelease {
+				if joins != 1 || ends != 1 || heldW || len(runsW) != 0 || len(owedW) != 0 {
+					t.Fatalf("w's release: joins=%d ends=%d holds k=%t open runs=%+v owed=%+v, want one join, one end, k and "+
+						"its run let go and its owed task withdrawn; effects=%+v", joins, ends, heldW, runsW, owedW, effects)
+				}
+			} else if joins != 0 || ends != 0 || !heldW || !reflect.DeepEqual(runsW, runsIn) || !reflect.DeepEqual(owedW, owedIn) {
+				t.Fatalf("w kept: joins=%d ends=%d holds k=%t open runs=%+v owed=%+v, want w's runs, its hold of k and its "+
+					"owed task untouched; effects=%+v", joins, ends, heldW, runsW, owedW, effects)
 			}
 			again, repeated := Step(got, NewSettle(300))
 			if !reflect.DeepEqual(again.Tasks[1], got.Tasks[1]) || countOf(repeated, joinOf("w")) != 0 || countOf(repeated, endOf("w")) != 0 {
