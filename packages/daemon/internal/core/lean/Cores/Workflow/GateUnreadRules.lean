@@ -81,9 +81,12 @@ def gateRejoins (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
-/-- The pass's rejoin case is the case of 08:05Z or the decided case. -/
-theorem rejoinsUnread_iff (s : State) (t : Task) : rejoinsUnread s t = (passedRejoins s t || gateRejoins s t) := by
+/-- The pass's rejoin case is the case of 08:05Z or the decided case, where the task's pass did not go stale
+(`passMoved`). -/
+theorem rejoinsUnread_iff (s : State) (t : Task) (hm : passMoved s t = false) :
+    rejoinsUnread s t = (passedRejoins s t || gateRejoins s t) := by
   unfold rejoinsUnread passedRejoins gateRejoins
+  rw [hm, Bool.or_false]
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   generalize s.attests = a
   generalize s.lingers = l
@@ -138,9 +141,11 @@ theorem passedRejoinPass_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- From every stepping no task of which is in the decided case, the settle's last pass is the pass before the
-decision: the same state and the same effects. -/
-theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
+/-- From every stepping no task of which is in the decided case, stale, or waiting for the read of whether only merges
+of main lead to its pull request's head, the settle's last pass is the pass before the decision: the same
+state and the same effects. -/
+theorem returnLacking_gate_frame (st : Stepping)
+    (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false ∧ passMoved st.s t = false ∧ (forwardWaits st.s t).2 = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
   by_cases hg : (!st.s.attests || st.s.lingers) = true
@@ -148,7 +153,8 @@ theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gate
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep passedRejoinStep
-    rw [rejoinsUnread_iff, h t ht, Bool.or_false]
+    simp only [rejoinsUnread_iff _ _ (h t ht).2.1, (h t ht).1, Bool.or_false, (h t ht).2.2, Bool.false_eq_true,
+      ↓reduceIte]
 
 /-! ## A task whose own pull request merged to main -/
 
