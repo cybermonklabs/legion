@@ -1354,7 +1354,12 @@ func TestABootRelaunchRefusedBesideAnotherRequestsRetryLeavesThatRetryTheRequest
 	h.wantStarts(testToken, 1)
 }
 
-// A half-open retry keeps one attempt after an admitted launch's lifecycle check goes unanswered.
+// A retry asked in the window after a refused claim write is admitted once, at the window's end,
+// and its budget stays one attempt short of the limit. Where the lifecycle check after that
+// admission goes unanswered, the admitted retry waits as an unfinished launch: the store records it
+// launching for agent-b at every step — a second unanswered check, an unanswered read of the
+// start's work, a later claim write — no second admission writes the failed state back over it,
+// and a restart reads it as a launch to make. The launch is made once the store answers.
 func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -1381,37 +1386,119 @@ func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T)
 	if err := h.handle(RequestRetry{Claim: testToken, OneAttemptLeft: true, Start: start}); err != nil {
 		t.Fatalf("retry in window: %v", err)
 	}
+	wantWaitingLaunch := func(when string) {
+		t.Helper()
+		h.wantStarts(testToken, 0)
+		if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
+			t.Fatalf("%s the launch failure count is %d, want one short of the limit", when, got)
+		}
+		stored := h.store.load(testToken)
+		if !stored.UnfinishedLaunch() || stored.SessionAgent != "agent-b" {
+			t.Fatalf("%s the store holds the admitted retry %s (failure %q) with agent %q, want an unfinished launch of agent-b",
+				when, stored.State, stored.Failure, stored.SessionAgent)
+		}
+		admissions := len(slices.DeleteFunc(s.since(0), func(call string) bool { return call != "AdmitClaim" }))
+		if admissions != 1 {
+			t.Fatalf("%s the store was asked %d admissions, want the one that landed", when, admissions)
+		}
+	}
 	h.store.fail("CheckLaunch", context.DeadlineExceeded)
 	h.advance(until.Sub(h.clock.Now()))
-	h.wantStarts(testToken, 0)
-	if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
-		t.Fatalf("after admission the launch failure count is %d, want one short of the limit", got)
-	}
-	// A later unanswered read must not make the admitted retry unadmitted again.
+	wantWaitingLaunch("after the admission whose lifecycle check went unanswered,")
+	h.advance(testProbe)
+	wantWaitingLaunch("after a second unanswered lifecycle check,")
+	h.store.fail("CheckLaunch", nil)
 	readFails = true
 	h.advance(testProbe)
-	h.wantStarts(testToken, 0)
-	// A later claim write after admission must not restore the pre-admission failed state.
+	wantWaitingLaunch("after an unanswered read of the start's work,")
 	h.m.mu.Lock()
 	err := h.m.persist(h.ctx)
 	h.m.unlock()
 	if err != nil {
 		t.Fatalf("writing the admitted retry: %v", err)
 	}
-	if stored := h.store.load(testToken); stored.State != StateLaunching {
-		t.Fatalf("the admitted retry is stored %s, want its launching state", stored.State)
-	}
+	wantWaitingLaunch("after a later claim write,")
 	restarted, quiet := h.rowMachine()
 	defer quiet()
-	if got := restarted.Claim(); got.State != StateLaunching || got.SessionAgent != "agent-b" {
-		t.Fatalf("after restart the admitted retry is %s with agent %q, want launching for agent-b", got.State, got.SessionAgent)
+	if got := restarted.Claim(); !got.UnfinishedLaunch() || got.SessionAgent != "agent-b" {
+		t.Fatalf("after restart the admitted retry is %s with agent %q, want an unfinished launch of agent-b", got.State, got.SessionAgent)
 	}
 	readFails = false
-	h.store.fail("CheckLaunch", nil)
 	h.advance(testProbe)
 	h.wantStarts(testToken, 1)
 	if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
 		t.Fatalf("after retry the launch failure count is %d, want one short of the limit", got)
+	}
+}
+
+// A start asked in the window after a refused claim write is admitted at the window's end, and
+// where the lifecycle check after that admission goes unanswered, its launch waits with no process.
+// The issue then leaves the start's work. Where the wait ends, the launch is judged as every launch
+// that waited is (startLeftWhileParked): a claim holding a newer task of work its issue still holds,
+// which the outbox delivered to the launching claim, launches for that task; a claim holding no task
+// starts no process, ends its session and is left queued with its start cleared, in memory and in
+// the store alike.
+func TestWindowStartLeftAfterAdmissionIsJudgedAsAWaitingLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		task bool
+	}{
+		{"the claim holds a newer task of work its issue still holds", true},
+		{"the claim holds no task", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			startHolds := true
+			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
+				h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+					if d.Phase == phase.Testing {
+						return startHolds, nil
+					}
+					return true, nil
+				}
+			})
+			until := h.clock.Now().Add(testProbe)
+			s.refuseCalls("PutClaim")
+			if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
+				t.Fatalf("opening the window: %v", err)
+			}
+			s.refuseWhere(nil)
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); err != nil {
+				t.Fatalf("start in window: %v", err)
+			}
+			h.store.fail("CheckLaunch", context.DeadlineExceeded)
+			h.advance(until.Sub(h.clock.Now()))
+			h.wantStarts(testToken, 0)
+
+			startHolds = false
+			newer := RequestDeliver{Claim: testToken, ID: "outbox:41", Row: 41, Task: "implement what the tester returned",
+				Phase: phase.Implementing, Generation: 1}
+			if tc.task {
+				if err := h.handle(newer); err != nil {
+					t.Fatalf("delivering the newer task: %v", err)
+				}
+				if p := h.claim().Pending; p == nil || p.ID != newer.ID {
+					t.Fatalf("the launching claim holds %+v, want the newer task %s pending", p, newer.ID)
+				}
+			}
+			h.store.fail("CheckLaunch", nil)
+			h.advance(testProbe)
+
+			got, stored := h.claim(), h.store.load(testToken)
+			if tc.task {
+				h.wantStarts(testToken, 1)
+				if got.State != StateLaunching || got.Pending == nil || got.Pending.ID != newer.ID {
+					t.Fatalf("the claim after the wait = %s holding %+v, want launching for the newer task %s", got.State, got.Pending, newer.ID)
+				}
+				return
+			}
+			h.wantStarts(testToken, 0)
+			if got.State != StateQueued || got.Start.Phase != "" || stored.State != StateQueued || stored.Start.Phase != "" {
+				t.Fatalf("the claim after the wait = %s with start %+v, stored %s with start %+v; want queued with no start in both",
+					got.State, got.Start, stored.State, stored.Start)
+			}
+		})
 	}
 }
 
