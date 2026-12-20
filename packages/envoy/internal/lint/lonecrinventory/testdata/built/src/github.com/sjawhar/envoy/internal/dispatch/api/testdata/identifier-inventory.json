@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {"id": "r01-base-actor", "row": 1, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "actor.id", "branch": "json", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r02-base-session", "row": 2, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "?session", "branch": "query", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r02-base-act", "row": 2, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "actor.id", "branch": "act", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r06-base-label", "row": 6, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "?label", "branch": "query", "class": "compat", "keyed": true, "testHook": false},
+    {"id": "r18-base-turn-id", "row": 18, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "turn_id", "branch": "json", "class": "refuses", "keyed": true, "testHook": false}
+  ],
+  "notInventoried": [
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/outages", "version": 2, "field": "actor.id", "reason": "the project's daemon alone writes, under an actor the server builds from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/members/{name}/outages", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/members/{name}/outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v2/items/{id}/outages/{key}", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/items/{id}/outages/{key}", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "GET", "pattern": "/api/v2/projects/{key}/outage", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "GET", "pattern": "/api/v2/projects/{key}/outage", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/unguarded-outages", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/unguarded-outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/ignored-outages", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/ignored-outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v1/records/decoded", "version": 1, "field": "actor.id", "reason": "listed as building the actor it decodes"},
+    {"method": "POST", "pattern": "/api/v1/records/decoded", "version": 1, "field": "labels", "reason": "listed as naming no label of its body"},
+    {"method": "POST", "pattern": "/api/v1/records/copied", "version": 1, "field": "actor.id", "reason": "listed as building an actor it copies from its body"},
+    {"method": "POST", "pattern": "/api/v1/records/copied", "version": 1, "field": "labels", "reason": "listed as naming no label it copies from its body"},
+    {"method": "POST", "pattern": "/api/v1/system", "version": 1, "reason": "postSystem hands requestWriter a nil actor"},
+    {"method": "POST", "pattern": "/api/v1/quiet", "version": 1, "field": "actor.id", "reason": "a route that no longer reaches the body-actor entry points"},
+    {"method": "POST", "pattern": "/api/v1/quiet", "version": 1, "field": "labels", "reason": "a route that no longer reaches the labels' refusal"}
+  ]
+}
