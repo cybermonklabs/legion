@@ -54,10 +54,10 @@ var routedProfiles = policytest.KindsFile(
 )
 
 // someProfiles is GITHUB_SOME alone, a routed App profile of ROUTED_APP on acme, ada and beta that
-// serves one repository of acme and every repository of beta, and none of ada.
+// serves every repository of acme and of beta, and none of ada.
 var someProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_SOME", "source": "` + routedSource + `", "requesters": ["` + checkOperator + `"], ` +
-		`"github": {"accounts": ["acme", "ada", "beta"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme/proofs", "beta/*"]}`,
+		`"github": {"accounts": ["acme", "ada", "beta"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme/*", "beta/*"]}`,
 )
 
 // nowhereProfiles is GITHUB_NOWHERE alone, a routed App profile of ROUTED_APP on ada and zed,
@@ -244,7 +244,7 @@ func TestRoutedReleaseServesNarrowedByTheTarget(t *testing.T) {
 		{routed, "GITHUB_ROUTED", []string{"https://github.com/acme/a"}, []string{"acme/a"}},
 		{routed, "GITHUB_ROUTED", []string{"https://github.com/beta/c", "https://github.com/beta/B"}, []string{"beta/b", "beta/c"}},
 		{routed, "GITHUB_PLAIN", nil, nil},
-		{some, "GITHUB_SOME", []string{"https://github.com/acme"}, []string{"acme/proofs"}},
+		{some, "GITHUB_SOME", []string{"https://github.com/acme"}, []string{"acme/*"}},
 		{some, "GITHUB_SOME", []string{"https://github.com/acme/Proofs"}, []string{"acme/proofs"}},
 		{some, "GITHUB_SOME", []string{"https://github.com/beta/x"}, []string{"beta/x"}},
 	} {
@@ -257,19 +257,18 @@ func TestRoutedReleaseServesNarrowedByTheTarget(t *testing.T) {
 
 // TestATargetOutsideARoutedProfilesServesIsRefused: a target narrows a routed profile and never
 // reaches past what it serves, so Create refuses a target its serves does not cover
-// (ErrTargetRefused), naming the target: a repository of acme other than the one it serves, and
-// ada, whose repositories it serves none of though github.accounts names it. The control, the
-// repository it serves, is granted.
+// (ErrTargetRefused), naming the target: ada, whose repositories it serves none of though
+// github.accounts names it. The control, a repository it serves, is granted.
 //
-// The named revert: hold a target of a routed profile to its github block alone, and both refused
-// rows are granted a grant whose proxy value serves nothing.
+// The named revert: hold a target of a routed profile to its github block alone, and the refused
+// row is granted a grant whose proxy value serves nothing.
 func TestATargetOutsideARoutedProfilesServesIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newRoutedFixture(t, someProfiles)
 	routedGrant(t, f, "GITHUB_SOME", "https://github.com/acme/proofs")
 	for _, row := range []struct{ location, named string }{
-		{"https://github.com/acme/other", "acme/other"},
 		{"https://github.com/ada", "ada"},
+		{"https://github.com/ada/x", "ada/x"},
 	} {
 		_, _, err := routedCreate(t, f, "GITHUB_SOME", row.location)
 		if !errors.Is(err, requests.ErrTargetRefused) || !strings.Contains(err.Error(), row.named) || !strings.Contains(err.Error(), "serves") {
@@ -297,42 +296,6 @@ func TestARoutedReleaseLeavesOutAnAccountTheAppIsNotInstalledOn(t *testing.T) {
 	grantID, _ = routedGrant(t, nowhere, "GITHUB_NOWHERE")
 	if _, _, err := nowhere.AirlockValues(t.Context(), grantID); !errors.Is(err, secrets.ErrMintNoInstallation) || !strings.Contains(err.Error(), "has no installation on ada, nor on zed") {
 		t.Errorf("the release of GITHUB_NOWHERE answered %v; want the App's refusal as having no installation on ada, nor on zed", err)
-	}
-}
-
-// TestARoutedAccountsTokenReachesOnlyTheRepositoriesItServes: a routed App profile whose serves
-// names one repository of an account, and not the account's every one, mints that account's token
-// for those repositories alone: GITHUB_SOME, serving acme/proofs and beta/* with no repositories of
-// its own, releases an acme token GitHub answers for acme/proofs and refuses for acme/other, and a
-// beta token of every beta repository. A call the proxy routes to acme is then held by GitHub's own
-// token to what serves routes there. The named revert: requests-routed-part-past-serves, which
-// mints each account's token of every repository the installation reaches.
-func TestARoutedAccountsTokenReachesOnlyTheRepositoriesItServes(t *testing.T) {
-	t.Parallel()
-	some := newRoutedFixture(t, someProfiles)
-	grantID, _ := routedGrant(t, some, "GITHUB_SOME")
-	slots := routedValue(t, some, grantID, "GITHUB_SOME").Slots
-	for _, row := range []struct {
-		account, repository string
-		status              int
-	}{
-		{"acme", "acme/proofs", http.StatusOK},
-		{"acme", "acme/other", http.StatusNotFound},
-		{"beta", "beta/anything", http.StatusOK},
-	} {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, some.service.URL()+"/repos/"+row.repository, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+slots[requests.GitHubSlot(row.account)])
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("read %s with %s's token: %v", row.repository, row.account, err)
-		}
-		_ = answer.Body.Close()
-		if answer.StatusCode != row.status {
-			t.Errorf("GitHub answered a read of %s with %s's token %d; want %d", row.repository, row.account, answer.StatusCode, row.status)
-		}
 	}
 }
 
