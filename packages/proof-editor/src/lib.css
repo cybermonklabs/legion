@@ -3,6 +3,7 @@
  * Host applications import this file alongside the browser entry point.
  */
 @import "./outliner.css";
+@import "./nesting-room.css";
 
 .proof-editor {
   --sab: env(safe-area-inset-bottom, 0px);
