@@ -19,6 +19,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { ServerResponse } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -48,6 +49,9 @@ interface ProxyRun {
 
 /** Every run a row started, ended by the hook below whatever the row's outcome. */
 const running = new Set<ProxyRun>();
+// The call-through spy that records each queued response the proxy destroys (destroyedQueued),
+// made for each row and taken off once its proxy runs exited, so no other file's server meets it.
+let destroying: { mockRestore(): void } | undefined;
 
 // Registered before the directories' removal and the stand-ins' cleanup, so it runs first: each
 // run's command ends while the file it waits for can still be made, and the proxy exits before
@@ -65,6 +69,7 @@ afterEach(async () => {
     4_000,
     "every proxy run this row started exited"
   ).catch(() => undefined);
+  destroying?.mockRestore();
 });
 
 /** Each directory is `mkdtemp` under `os.tmpdir()`: a socket at `<it>/d.sock` is short of the
@@ -128,6 +133,18 @@ beforeEach(() => {
   stateDir = makeDirectory("state");
   toolRead.bytes = Buffer.alloc(0);
   toolRead.watchers.clear();
+  destroyedQueued.clear();
+  const destroy = ServerResponse.prototype.destroy;
+  destroying = spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
+    this: ServerResponse,
+    error?: Error
+  ) {
+    if (!this.socket) {
+      destroyedQueued.add(this.req?.url ?? "");
+      for (const watcher of [...toolRead.watchers]) watcher();
+    }
+    return destroy.call(this, error);
+  });
 });
 
 type Environment = Record<string, string | undefined>;
@@ -423,8 +440,13 @@ interface ToolSide {
 
 /** Everything the tools of the running row read from the proxy's socket ({@link untilClosed}), and
  *  the gates of the hand-written Dispatch ({@link Gate}) that watch it, each called once more bytes
- *  came or a Dispatch connection closed. */
+ *  came, a Dispatch connection closed or the proxy destroyed a queued response. */
 const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
+
+/** The request target of each response the proxy destroyed while it still waited behind an
+ *  earlier answer on its connection for a socket: the act of the proxy's catch on a queued answer
+ *  that broke off, which no byte on any connection shows. */
+const destroyedQueued = new Set<string>();
 
 /**
  * The bytes the proxy writes on one connection up to the connection's close, for `requests`
@@ -743,12 +765,13 @@ function onTheWire(
 /** A wait in a hand-written answer for a fact rather than for time: until the tools of the row
  *  have read `toolRead` from the proxy's socket ({@link untilClosed}), until Dispatch's request
  *  for the target `asked` has come and its answer's steps up to their first wait are written,
- *  until Dispatch's connection for the target `ended` has closed, or until the proxy hangs up the
+ *  until the proxy has destroyed its response to the target `destroyedQueued` while that response
+ *  still waited for its socket ({@link destroyedQueued}), or until the proxy hangs up the
  *  connection it waits on. */
 type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
-  | { readonly ended: string }
+  | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
 
 /** One step of an answer the hand-written Dispatch writes: bytes as they stand, a {@link Gate}, or
@@ -772,7 +795,6 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   const cutShort: string[] = [];
   const closings: Promise<void>[] = [];
   const sockets = new Set<Socket>();
-  const closedTargets = new Set<string>();
   /** Settles once `gate` holds for the connection `socket`, or once the proxy hangs it up. */
   const passed = (socket: Socket, gate: Gate): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -783,7 +805,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "ended" in gate && closedTargets.has(gate.ended));
+            : "destroyedQueued" in gate && destroyedQueued.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -811,7 +833,6 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
     let done = false;
     socket.on("close", () => {
       if (target !== undefined && !done) cutShort.push(target);
-      if (target !== undefined) closedTargets.add(target);
       closing.resolve();
       for (const watcher of [...toolRead.watchers]) watcher();
     });
@@ -1539,8 +1560,10 @@ const SECOND_STEPS: readonly Step[] = [
 
 /** A slow answer of 15 bytes in five writes, which a pipelined request's answer queues behind: it
  *  starts once the queued request has reached Dispatch, writes each three bytes once the tool has
- *  read the ones before them, and holds its last six until Dispatch's connection for the queued
- *  request has closed, so that answer breaks off while it is still queued. */
+ *  read the ones before them, and holds its last six until the proxy has destroyed the queued
+ *  answer for its break-off. Dispatch's close of the queued request's connection comes before
+ *  that, and a slow answer that ended in between would hand the queued answer its socket, so the
+ *  queued answer would break off no longer queued. */
 const SLOW_STEPS: readonly Step[] = [
   onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
   { asked: FRAMED },
@@ -1549,7 +1572,7 @@ const SLOW_STEPS: readonly Step[] = [
   "bbb",
   { toolRead: "aaabbb" },
   "ccc",
-  { ended: FRAMED },
+  { destroyedQueued: FRAMED },
   "ddd",
   "eee",
 ];
