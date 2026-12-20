@@ -343,6 +343,7 @@ func runRegistryCredentialMirror(t *testing.T, cfg config.Config, credential lis
 // credential, the stand-in refuses it, and requireRegistryWrites fails at once, while the bearer
 // cases still pass.
 func TestRegistryMirrorPresentsTheDaemonListenerCredential(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		bearer bool
@@ -396,6 +397,7 @@ func TestRegistryMirrorPresentsTheDaemonListenerCredential(t *testing.T) {
 // refused re-trade's own log line, or on a second write in any form, so a token transport that
 // sends the write anyway fails the count below within moments.
 func TestRegistryMirrorSendsNothingWhenRetradeIsRefused(t *testing.T) {
+	t.Parallel()
 	const (
 		transportFailure = "legion daemon could not write to the agent registry; trying again"
 		batchRefused     = "the Envoy listener refuses the daemon's credential on " + http.MethodPut + " " + registryBatchPath + ";"
@@ -442,6 +444,7 @@ func TestRegistryMirrorSendsNothingWhenRetradeIsRefused(t *testing.T) {
 // transport that kept presenting the boot token is refused on its second write, which ends the wait
 // at once and fails requireRegistryWrites.
 func TestRegistryMirrorRetradesAnInactiveToken(t *testing.T) {
+	t.Parallel()
 	broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
 		if n == 0 {
 			return mintsTheDaemonsToken(n)
