@@ -58,7 +58,7 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 // merged or closed, under which the done of the first row opens the check of the cleared #43 or
 // #6990; and a link whose clear's read recorded nothing that still counts as a read owed
 // (setHolds), under which the member of the second row waits in merging for ever.
-func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
+func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.T) {
 	t.Parallel()
 	const (
 		child = "LEGION-209"

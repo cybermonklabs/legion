@@ -4418,7 +4418,7 @@ func (m *Machine) closeRefusal(ctx context.Context) error {
 	}
 	if !closable {
 		return &RefusedError{State: m.claim.State, Request: "close",
-			Err: fmt.Errorf("%s is a workflow issue's tree, which closes when its linger expires", m.claim.Tree)}
+			Err: fmt.Errorf("%s is a workflow issue's tree, which the workflow closes after its root leaves the workflow", m.claim.Tree)}
 	}
 	return nil
 }

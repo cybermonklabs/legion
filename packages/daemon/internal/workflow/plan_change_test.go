@@ -168,8 +168,8 @@ func architectOf(t *testing.T) claim.Token {
 // task, also while the task runs: the held plan is read as its block was given, not from its steps.
 // The version taken while the task runs queues one row, the run's plan node at that version.
 // An issue that started its work before Legion took plans is refused and walks today's line, and
-// so is a plan given at a generation the issue has left, and one given to a member of a lingering
-// tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
+// so is a plan given at a generation the issue has left; each refusal writes nothing and leaves
+// the fact unspent.
 // The twin: a root given no plan opens to planning, the first of the default steps, in the rows of
 // the task default that its first step writes.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {

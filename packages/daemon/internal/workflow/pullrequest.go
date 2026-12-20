@@ -2053,14 +2053,16 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	return issue, pr, why, err
 }
 
-// StoppedAncestor identifies a recorded ancestor whose status stops background work.
+// StoppedAncestor identifies a recorded ancestor in the issue's own tree whose status stops
+// background work. An ancestor of another tree is not read: an orphan admission carried into a
+// tree of its own keeps its Dispatch parent, which stands in the tree the orphan left.
 func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (string, error) {
 	ancestors, err := store.AncestorsOf(ctx, tx, issue.Project, []string{issue.Key})
 	if err != nil {
 		return "", err
 	}
 	for _, ancestor := range ancestors {
-		if ancestor.Key == issue.Key {
+		if ancestor.Key == issue.Key || ancestor.Tree != issue.Tree {
 			continue
 		}
 		if !ancestor.HandedOver {

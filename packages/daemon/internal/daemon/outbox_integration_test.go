@@ -285,9 +285,6 @@ func (d *blockingDispatch) SetAcceptanceStatus(ctx context.Context, write dispat
 func (d *blockingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("blockingDispatch takes no hand-over")
-}
 func (d *blockingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("blockingDispatch releases no claim")
 }
@@ -508,9 +505,6 @@ func (d *refusingDispatch) SetAcceptanceStatus(ctx context.Context, write dispat
 func (d *refusingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("refusingDispatch takes no hand-over")
-}
 func (d *refusingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("refusingDispatch releases no claim")
 }
@@ -598,9 +592,6 @@ func (d *boardDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.
 }
 func (d *boardDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
-}
-func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("boardDispatch takes no hand-over")
 }
 func (d *boardDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("boardDispatch releases no claim")
@@ -1294,7 +1285,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	// The operator's close of a tree a workflow issue backs is refused, and changes nothing.
 	operatorClose := machine.Handle(context.Background(), supervise.RequestOperatorClose{Claim: token})
 	var refused *supervise.RefusedError
-	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
+	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "which the workflow closes after its root leaves the workflow") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
 	if got := machine.Claim().State; got == supervise.StateRetired {

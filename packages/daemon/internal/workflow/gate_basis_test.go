@@ -65,7 +65,7 @@ func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // seedAncestorOnTheBacklog records LEGION-100 as a move to the backlog leaves a root (workflow's
-// leave, beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
+// leave, stopTree): at phase done with its tree stopped, and with the status Dispatch showed,
 // backlog. R1 counts such an ancestor as not accepted.
 func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()

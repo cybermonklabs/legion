@@ -40,8 +40,7 @@ const stopsBy = "task a of LEGION-208 was stopped by its owner"
 // stopped at its merge puts the issue in `verifying`, where its close waits for its checks, as it
 // does an upgraded default task held from merging. A stopped task whose issue then leaves the
 // workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
-// only the default task, so a stop of another task changes nothing. A stop of a member of a
-// lingering tree, whose phase and running task the linger keeps, also changes nothing.
+// only the default task, so a stop of another task changes nothing.
 func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at testing", func(t *testing.T) {

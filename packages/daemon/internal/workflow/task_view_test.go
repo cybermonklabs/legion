@@ -156,7 +156,7 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // A's last-step pass queues C's join in the same transaction, before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
+// issue stays in the workflow with no done status. Done, A cannot return: a later
 // failing attestation of A by C, through the return of an attestation failure (returnAttested),
 // leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {

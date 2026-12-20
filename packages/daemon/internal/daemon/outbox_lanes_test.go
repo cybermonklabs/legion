@@ -184,9 +184,6 @@ func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatc
 func (d *postingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("postingDispatch takes no hand-over")
-}
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
@@ -296,9 +293,6 @@ func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.Acce
 }
 func (d *laneBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
-}
-func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("laneBoard takes no hand-over")
 }
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")

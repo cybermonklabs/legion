@@ -47,7 +47,7 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 // as a held issue's hold goes with its leave: the record ties the held start to the phase
 // (record.Issue.ChildrenWait, the shape check of migration 20261114232555), so a leave that wrote
 // the phase done and kept the start would be refused by the database and the person's move would
-// never be recorded. A root a person moves to the backlog lingers at done (it leaves the workflow
+// never be recorded. A root a person moves to the backlog stands at done (it leaves the workflow
 // like any root moved to the backlog), and a child a person closes stands at done. The fact of
 // the run that outlives the phase, the moment of the wait, stays as it was.
 func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T) {

@@ -114,10 +114,7 @@ func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.Acce
 func (d *gatePublishDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("gatePublishDispatch takes no hand-over")
-}
+func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil

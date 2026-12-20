@@ -253,8 +253,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt, which at step is the role the plan names), and the phase is not
-//     merging with its pull request merged
+//     record.Issue.RunningAt, which at step is the role the plan names), the tree's root is in the
+//     workflow (completionPosition.rootOut: a parked or closed root's tree runs nothing, and its
+//     members stand where its leave stopped them, so a completion there moves nothing), and the
+//     phase is not merging with its pull request merged
 //     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
 //     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
 //     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
@@ -320,7 +322,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
-	if !works || notTheStepsWorker {
+	if position.rootOut || !works || notTheStepsWorker {
 		return nothing
 	}
 	entered := position.roleEntry(role).Entry.Entry

@@ -711,7 +711,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	seedTreeLifecycle(t, pool, "LEGION-209")
 	// The old root's own rows, and the copies the hand-over left on the new root: the Verification
-	// document took a new version while the old tree lingered, so that step's copy is closed.
+	// document took a new version after the old tree's root closed, so that step's copy is closed.
 	for _, issue := range []string{gatedRoot, "LEGION-209"} {
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(1)})
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})

@@ -515,10 +515,6 @@ type keyedAnswer struct {
 	err   error
 }
 
-func (r *statusRecorder) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("the architect routes hand nothing over")
-}
-
 func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
@@ -1427,7 +1423,7 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 // move's path through the workflow, which starts the child's next run under the live tree
 // (reenterChild), without waiting for the event. The tree root is never a child, a running child
 // is refused until its owning architect writes backlog on it, an issue of another tree is outside
-// the architect's, a lingering tree runs nothing more, and a refused write applies nothing.
+// the architect's, and a refused write applies nothing.
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")

@@ -138,7 +138,7 @@ func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 }
 
 // A woken role's wake text is true (dispatch://INFRA-3589, R4): a cancel of an idle release keeps
-// the wake's start of a role whose claim a close, a linger or an operator took over, and the role
+// the wake's start of a role whose claim a close, a tree's stop or an operator took over, and the role
 // reads that start's task when the operator resumes it. The release took no pod. So the task
 // becomes the same wake and detail under a cancelled release's words: its preamble says that the
 // release did not finish and the role goes on in the same pod, a message wake says the message

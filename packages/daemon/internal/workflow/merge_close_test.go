@@ -174,7 +174,7 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 }
 
 // A root's merge while a child runs records the merge and waits in verifying: the status testing
-// and no done written to Dispatch, no linger deadline and no member suspended, and its architect is
+// and no done written to Dispatch, no tree close row and no member suspended, and its architect is
 // told once, by name, which issue the close waits for. The merged root holds no slot while it
 // waits, since verifying keeps none (record.KeepsSlot), and the merge takes none from the running
 // child.
@@ -254,7 +254,7 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 // finds nothing else holding it, however the child leaves: that child's own merge and its own close
 // on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
 // The close is the one a merge made before the wait: done written to Dispatch over testing, no
-// linger deadline armed, and every claim of the tree suspended.
+// tree close row queued, and every claim of the tree suspended.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

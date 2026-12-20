@@ -213,8 +213,8 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 }
 
 // A held root moved out of the workflow ends its hold, and an escalation with it: its phase is
-// done with no hold reason, so the state never shows a closed root escalated, and its close arms
-// no linger deadline.
+// done with no hold reason, so the state never shows a closed root escalated, and its close queues
+// no tree close row.
 func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -381,7 +381,7 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
+// A todo written on a held root whose tree runs releases the hold, which is the
 // effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
 // the hold came from, the hold is cleared, and that phase's role is started with its task,
 // carrying the daemon's own reason, which names the status write that made the release — no

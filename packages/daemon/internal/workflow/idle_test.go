@@ -84,7 +84,7 @@ func idleRetroChild() pods.IdleView {
 	return view
 }
 
-// idleRetroRoot is a root closed as done that does not linger, whose tree takes the wake of a
+// idleRetroRoot is a root closed as done, whose tree takes the wake of a
 // retro's finding (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the
 // last one ended within the hour), with its architect and its tester live and idle as
 // idleRetroChild's roles are. Only the retro's hold keeps it live as well.

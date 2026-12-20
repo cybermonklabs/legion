@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"testing"
 )
 
@@ -74,5 +75,46 @@ func TestLingerRemovalWayBackCanRollForwardAgain(t *testing.T) {
 	}
 	if column != 0 || table != 0 || version != 1 {
 		t.Fatalf("after roll forward: column=%d table=%d version=%d; want 0,0,1", column, table, version)
+	}
+}
+
+// The step's run witness (step_run_witness) answers on this release's schema, which holds no linger
+// deadline: its lingers key reads whether the tree's root has left the workflow (record.Stopped,
+// its phase done or a status out of the workflow), and is false under a root that runs or that the
+// record does not hold. The way back gives every done root a deadline again and writes the witness
+// as 20261204000400_tree_run wrote it, so after it the key reads that deadline, and the store is the
+// one the release before migrated, the witness's definition included.
+func TestTheStepRunWitnessAnswersOnEverySchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('ACME-1', 'ACME-1', 'ACME', 'a closed root', 'done', 2, 'done', 'A', 1),
+		('ACME-2', 'ACME-1', 'ACME', 'its member', 'implementing', 1, 'in_progress', 'B', 1),
+		('ACME-3', 'ACME-3', 'ACME', 'a root moved to the backlog', 'implementing', 1, 'backlog', 'C', 1),
+		('ACME-4', 'ACME-3', 'ACME', 'its member', 'implementing', 1, 'in_progress', 'D', 1),
+		('ACME-5', 'ACME-5', 'ACME', 'a running root', 'implementing', 1, 'in_progress', 'E', 1),
+		('ACME-6', 'ACME-5', 'ACME', 'its member', 'implementing', 1, 'in_progress', 'F', 1),
+		('ACME-7', 'ACME-9', 'ACME', 'a member of a root the record does not hold', 'implementing', 1, 'in_progress', 'G', 1)`)
+	const lingers = `select issue || ' ' || (step_run_witness(issue, tree) ->> 'lingers')
+		from (values ('ACME-2', 'ACME-1'), ('ACME-4', 'ACME-3'), ('ACME-6', 'ACME-5'), ('ACME-7', 'ACME-9')) as w (issue, tree) order by issue`
+	if got, want := rowsAsText(t, st, lingers), []string{"ACME-2 true", "ACME-4 true", "ACME-6 false", "ACME-7 false"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the witness's lingers on this release's schema = %q, want %q", got, want)
+	}
+
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, noLingerVersion, noLingerRelease)); err != nil {
+		t.Fatalf("the way back: %v", err)
+	}
+	if got, want := rowsAsText(t, st, lingers), []string{"ACME-2 true", "ACME-4 false", "ACME-6 false", "ACME-7 false"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the witness's lingers after the way back = %q, want %q: only the done root has a deadline", got, want)
+	}
+	released := emptyStore(t)
+	migrateThrough(t, released, noLingerVersion-1)
+	if got, want := schemaShape(t, st), schemaShape(t, released); !reflect.DeepEqual(got, want) {
+		extra, missing := shapeDiff(got, want)
+		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 }

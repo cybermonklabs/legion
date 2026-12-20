@@ -2600,6 +2600,76 @@ func TestAStartOnAClosedTreeResumesNothing(t *testing.T) {
 	}
 }
 
+// An ancestor stops the starts of an issue only inside the issue's own tree
+// (workflow.StoppedAncestor). A carried orphan — a child a person's labelled todo carried into a
+// tree of its own while its old root stood parked (admission's orphan carry) — keeps that root as
+// its Dispatch parent, which stands in another tree, so its start resumes its worker. A member
+// whose parent in its own tree stands parked in the backlog is stopped: its start finishes without
+// resuming the worker, naming that parent.
+func TestOnlyAnAncestorInTheIssuesOwnTreeStopsItsStart(t *testing.T) {
+	t.Parallel()
+	issue := func(key, tree string, parent *string, at phase.Phase, status string) record.Issue {
+		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: tree,
+			Parent: parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: key, HandedOver: true}
+	}
+	for _, tc := range []struct {
+		name string
+		// above are the records above the started issue, the started issue last.
+		above   []record.Issue
+		resumes bool
+		// says is what the log names of a start that finished without acting.
+		says string
+	}{
+		{name: "a carried orphan under its parked old root", above: []record.Issue{
+			issue("LEGION-208", "LEGION-208", nil, phase.Done, "backlog"),
+			issue("LEGION-209", "LEGION-209", new("LEGION-208"), phase.Testing, "testing"),
+		}, resumes: true},
+		{name: "a member under a parked parent of its own tree", above: []record.Issue{
+			issue("LEGION-208", "LEGION-208", nil, phase.Implementing, "in_progress"),
+			issue("LEGION-210", "LEGION-208", new("LEGION-208"), phase.Done, "backlog"),
+			issue("LEGION-209", "LEGION-208", new("LEGION-210"), phase.Testing, "testing"),
+		}, says: "ancestor LEGION-210 is out of the workflow at status backlog in done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			for _, recorded := range tc.above {
+				putOutboxIssue(t, pool, records, recorded)
+			}
+			started := tc.above[len(tc.above)-1]
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token, err := claim.NewToken("legion", started.Key, claim.RoleTester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: started.Tree, Issue: started.Key, Role: claim.RoleTester, Generation: 1,
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logged syncBuffer
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			start := mustOutboxRow(t, started.Key, record.SuperviseRequest{Op: "start", Tree: started.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Carry on testing."}, time.Now())
+			start.ID = 58
+
+			if err := runner.execute(ctx, start); err != nil {
+				t.Fatalf("the start of %s's tester = %v, want it run", started.Key, err)
+			}
+			got := machine.Claim()
+			if resumed := got.LastStartRow == start.ID && len(rt.CallsOf("Resume")) == 1; resumed != tc.resumes {
+				t.Fatalf("the tester of %s after its start = %s with last start %d and %d resumes, want resumed %t; the log:\n%s",
+					started.Key, got.State, got.LastStartRow, len(rt.CallsOf("Resume")), tc.resumes, logged.String())
+			}
+			if !tc.resumes && !strings.Contains(logged.String(), tc.says) {
+				t.Fatalf("the outbox logged %q, want the start finished naming %q", logged.String(), tc.says)
+			}
+		})
+	}
+}
+
 // The architect's retry of a held phase enqueues a start for the claim that failed. The executor
 // relaunches it; before, it went straight to the delivery, which a failed claim refuses, and the row
 // retried forever while the issue sat in its phase with no worker.
