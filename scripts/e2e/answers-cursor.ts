@@ -62,7 +62,14 @@
 // Each step's after read is read twice more with the same cursor once its change shows, and must
 // name the same change each time: what changed since a cursor does not change with the reading.
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
-import { devSignIn, dispatchCall, issuePath, type Json, note, psql } from "./lib/dispatch-results-rig";
+import {
+  devSignIn,
+  dispatchCall,
+  issuePath,
+  type Json,
+  note,
+  psql,
+} from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, serverLog] = process.argv.slice(2);
 const agentToken = process.env.ANSWERS_CURSOR_E2E_AGENT_TOKEN ?? "";
@@ -105,7 +112,8 @@ const settlementActor = { id: "document-settlement", kind: "system" };
 /** OwnerLockNamespace of store/ownerlock.go ("OWNR"), the first key of every owner lock. */
 const ownerLockNamespace = 0x4f574e52;
 /** The five event types that carry a person's words: model.PersonWordsEventTypesSQL. */
-const personWordsTypes = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')";
+const personWordsTypes =
+  "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')";
 
 const firstAnswerText = "Postgres 18, beside the event log.";
 const secondAnswerText = "SQLite for the local cache.";
@@ -162,7 +170,13 @@ const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown)
 
 /** The person's write: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body: Json): Promise<unknown> {
-  return dispatchCall(dispatchUrl as string, method, path, { Cookie: personCookie, Origin: origin }, body);
+  return dispatchCall(
+    dispatchUrl as string,
+    method,
+    path,
+    { Cookie: personCookie, Origin: origin },
+    body
+  );
 }
 
 /** One read of the session's answers with the agent token, as an agent host reads them, `query`
@@ -181,13 +195,23 @@ async function readAnswers(label: string, query = "", group = label): Promise<Re
   } catch {
     body = undefined;
   }
-  const read = { after: query.includes("after="), agent, body, group, label, status: response.status, text };
+  const read = {
+    after: query.includes("after="),
+    agent,
+    body,
+    group,
+    label,
+    status: response.status,
+    text,
+  };
   reads.push(read);
   return read;
 }
 
 function membersOf(body: unknown): string {
-  return typeof body === "object" && body !== null ? Object.keys(body).sort().join(", ") : "(no object)";
+  return typeof body === "object" && body !== null
+    ? Object.keys(body).sort().join(", ")
+    : "(no object)";
 }
 
 /** The full read's answer, requiring 200. */
@@ -199,9 +223,13 @@ async function fullRead(label: string): Promise<FullRead> {
 
 /** The item of kind `kind` and id `id` a full read renders now, which must be exactly one. */
 async function listedItem(kind: string, id: string, label: string): Promise<SessionAnswer> {
-  const listed = (await fullRead(label)).items.filter((item) => item.kind === kind && item.id === id);
+  const listed = (await fullRead(label)).items.filter(
+    (item) => item.kind === kind && item.id === id
+  );
   if (listed.length !== 1) {
-    throw new Error(`a full read lists ${listed.length} item(s) of kind ${kind} and id ${id}, want 1`);
+    throw new Error(
+      `a full read lists ${listed.length} item(s) of kind ${kind} and id ${id}, want 1`
+    );
   }
   return listed[0] as SessionAnswer;
 }
@@ -253,7 +281,9 @@ async function changesAfter(cursor: string, label: string, what: string): Promis
     }
     const members = membersOf(answered.body);
     if (members !== "changed, cursor, removed, session_id") {
-      throw new Error(`the read after ${cursor} answers the members ${members}, want changed, cursor, removed, session_id`);
+      throw new Error(
+        `the read after ${cursor} answers the members ${members}, want changed, cursor, removed, session_id`
+      );
     }
     return answered.body as Changes;
   };
@@ -266,7 +296,10 @@ async function changesAfter(cursor: string, label: string, what: string): Promis
       );
       for (let again = 2; again <= timedReads; again++) {
         const repeated = await read(`${label}-again-${again}`);
-        if (!Bun.deepEquals(repeated.changed, changes.changed, true) || !Bun.deepEquals(repeated.removed, changes.removed, true)) {
+        if (
+          !Bun.deepEquals(repeated.changed, changes.changed, true) ||
+          !Bun.deepEquals(repeated.removed, changes.removed, true)
+        ) {
           throw new Error(
             `read ${again} of the same cursor ${cursor} names changed ${JSON.stringify(repeated.changed)} and removed ${JSON.stringify(repeated.removed)}, want the first read's change`
           );
@@ -276,7 +309,9 @@ async function changesAfter(cursor: string, label: string, what: string): Promis
       return changes;
     }
     if (Date.now() - started >= changeWaitMs) {
-      throw new Error(`${attempt} reads after ${cursor} in ${changeWaitMs / 1_000} s named nothing, want ${what}`);
+      throw new Error(
+        `${attempt} reads after ${cursor} in ${changeWaitMs / 1_000} s named nothing, want ${what}`
+      );
     }
     await Bun.sleep(pollMs);
   }
@@ -287,13 +322,19 @@ async function changesAfter(cursor: string, label: string, what: string): Promis
 function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
   const names = `${listed.kind} ${listed.id}`;
   if (changes.session_id !== session) {
-    throw new Error(`the after read answers session_id ${JSON.stringify(changes.session_id)}, want ${session}`);
+    throw new Error(
+      `the after read answers session_id ${JSON.stringify(changes.session_id)}, want ${session}`
+    );
   }
   if (typeof changes.cursor !== "string" || changes.cursor === "") {
-    throw new Error(`the after read answers cursor ${JSON.stringify(changes.cursor)}, want the next read's`);
+    throw new Error(
+      `the after read answers cursor ${JSON.stringify(changes.cursor)}, want the next read's`
+    );
   }
   if (changes.removed.length !== 0) {
-    throw new Error(`the after read names ${JSON.stringify(changes.removed)} removed, want nothing`);
+    throw new Error(
+      `the after read names ${JSON.stringify(changes.removed)} removed, want nothing`
+    );
   }
   if (changes.changed.length !== 1 || !Bun.deepEquals(changes.changed[0], listed, true)) {
     throw new Error(
@@ -425,7 +466,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The id a write answered, which the driver later writes into SQL, so it must be a UUID. */
 function createdID(created: unknown, what: string): string {
   const id = String((created as Json | undefined)?.id ?? "");
-  if (!uuid.test(id)) setupFailed(what, `the write answered the id ${JSON.stringify(id)}, which is no UUID`);
+  if (!uuid.test(id))
+    setupFailed(what, `the write answered the id ${JSON.stringify(id)}, which is no UUID`);
   return id;
 }
 
@@ -516,22 +558,36 @@ await step("full-read", async () => {
       `the full read of the present with no max_chars answers no cursor (members ${membersOf(full)}), want one`
     );
   }
-  const want = new Set([`answer ${secondAsk}`, `comment ${olderComment}`, ...seeded.map((id) => `comment ${id}`)]);
+  const want = new Set([
+    `answer ${secondAsk}`,
+    `comment ${olderComment}`,
+    ...seeded.map((id) => `comment ${id}`),
+  ]);
   const got = new Set(full.items.map((item) => `${item.kind} ${item.id}`));
   const missing = [...want].filter((name) => !got.has(name));
   const extra = [...got].filter((name) => !want.has(name));
-  if (full.total !== want.size || full.items.length !== want.size || missing.length > 0 || extra.length > 0) {
+  if (
+    full.total !== want.size ||
+    full.items.length !== want.size ||
+    missing.length > 0 ||
+    extra.length > 0
+  ) {
     throw new Error(
       `the full read lists ${full.items.length} items, total ${full.total}, want exactly ${want.size}: missing ${missing.slice(0, 5).join(", ") || "none"}, extra ${extra.slice(0, 5).join(", ") || "none"}`
     );
   }
-  note(`it lists exactly the answer to ${secondAsk}, the older comment and the ${seeded.length} seeded comments`);
+  note(
+    `it lists exactly the answer to ${secondAsk}, the older comment and the ${seeded.length} seeded comments`
+  );
   for (let again = 2; again <= timedReads; again++) {
     const repeated = await readAnswers(`full-read-again-${again}`, "", "full-read");
     const items = (repeated.body as FullRead | undefined)?.items ?? [];
-    const same = items.length === want.size && items.every((item) => want.has(`${item.kind} ${item.id}`));
+    const same =
+      items.length === want.size && items.every((item) => want.has(`${item.kind} ${item.id}`));
     if (repeated.status !== 200 || !same) {
-      throw new Error(`full read ${again} answered ${repeated.status} with ${items.length} items, want 200 with the same ${want.size}`);
+      throw new Error(
+        `full read ${again} answered ${repeated.status} with ${items.length} items, want 200 with the same ${want.size}`
+      );
     }
   }
   note(`${timedReads - 1} more full reads list the same ${want.size} items`);
@@ -550,7 +606,9 @@ await step("answer", async () => {
   const listed = await listedItem("answer", firstAsk, "full-read-answer");
   requireOnlyChanged(changes, listed);
   if (listed.text !== firstAnswerText) {
-    throw new Error(`the answer to ${firstAsk} reads ${JSON.stringify(listed.text)}, want ${JSON.stringify(firstAnswerText)}`);
+    throw new Error(
+      `the answer to ${firstAsk} reads ${JSON.stringify(listed.text)}, want ${JSON.stringify(firstAnswerText)}`
+    );
   }
   cursor = changes.cursor;
 });
@@ -563,7 +621,9 @@ await step("edit", async () => {
   const listed = await listedItem("comment", olderComment, "full-read-edit");
   requireOnlyChanged(changes, listed);
   if (listed.text !== editedCommentText) {
-    throw new Error(`comment ${olderComment} reads ${JSON.stringify(listed.text)}, want its new words ${JSON.stringify(editedCommentText)}`);
+    throw new Error(
+      `comment ${olderComment} reads ${JSON.stringify(listed.text)}, want its new words ${JSON.stringify(editedCommentText)}`
+    );
   }
   note(`it reads its new words, ${JSON.stringify(listed.text)}`);
   cursor = changes.cursor;
@@ -571,21 +631,32 @@ await step("edit", async () => {
 
 await step("retraction", async () => {
   const appended = await retractSecondAnswer(secondAsk);
-  note(`one transaction retracted the answer to ${secondAsk}: its row resolved with no answer, and ask.resolved as ${appended}`);
+  note(
+    `one transaction retracted the answer to ${secondAsk}: its row resolved with no answer, and ask.resolved as ${appended}`
+  );
   await awaitOutbox("the retraction");
-  const changes = await changesAfter(cursor, "after-retraction", `the retraction of the answer to ${secondAsk}`);
+  const changes = await changesAfter(
+    cursor,
+    "after-retraction",
+    `the retraction of the answer to ${secondAsk}`
+  );
   const want = [{ id: secondAsk, kind: "answer" }];
   if (changes.changed.length !== 0) {
-    throw new Error(`the after read names changed ${JSON.stringify(changes.changed)}, want nothing`);
+    throw new Error(
+      `the after read names changed ${JSON.stringify(changes.changed)}, want nothing`
+    );
   }
   if (!Bun.deepEquals(changes.removed, want, true)) {
-    throw new Error(`the after read names removed ${JSON.stringify(changes.removed)}, want exactly ${JSON.stringify(want)}`);
+    throw new Error(
+      `the after read names removed ${JSON.stringify(changes.removed)}, want exactly ${JSON.stringify(want)}`
+    );
   }
   note(`removed is exactly ${JSON.stringify(want)}; changed is empty`);
   const still = (await fullRead("full-read-retraction")).items.filter(
     (item) => item.kind === "answer" && item.id === secondAsk
   );
-  if (still.length !== 0) throw new Error(`a full read still lists the answer to ${secondAsk}: ${JSON.stringify(still)}`);
+  if (still.length !== 0)
+    throw new Error(`a full read still lists the answer to ${secondAsk}: ${JSON.stringify(still)}`);
   note(`a full read no longer lists the answer to ${secondAsk}`);
   cursor = changes.cursor;
 });
@@ -594,12 +665,19 @@ await step("nothing-new", async () => {
   await awaitOutbox("the retraction's read");
   let next = "";
   for (let read = 1; read <= timedReads; read++) {
-    const answered = await readAnswers(`after-nothing-new-${read}`, `?after=${encodeURIComponent(cursor)}`, "after-nothing-new");
-    if (answered.status !== 200) throw new Error(`the read after ${cursor} answered ${answered.status}: ${answered.text}`);
+    const answered = await readAnswers(
+      `after-nothing-new-${read}`,
+      `?after=${encodeURIComponent(cursor)}`,
+      "after-nothing-new"
+    );
+    if (answered.status !== 200)
+      throw new Error(`the read after ${cursor} answered ${answered.status}: ${answered.text}`);
     const changes = answered.body as Changes;
     if (read === 1) note(`the read after ${cursor} (${answered.agent}) answers ${answered.text}`);
     if (changes.changed.length !== 0 || changes.removed.length !== 0) {
-      throw new Error(`read ${read} with nothing new names changed ${JSON.stringify(changes.changed)} and removed ${JSON.stringify(changes.removed)}, want nothing`);
+      throw new Error(
+        `read ${read} with nothing new names changed ${JSON.stringify(changes.changed)} and removed ${JSON.stringify(changes.removed)}, want nothing`
+      );
     }
     next = changes.cursor;
   }
@@ -609,24 +687,40 @@ await step("nothing-new", async () => {
 
 await step("stale-cursor", async () => {
   const [id, createdAt] = cursor.split(".");
-  if (id === undefined || createdAt === undefined || !/^\d+$/.test(id) || !/^\d+$/.test(createdAt)) {
+  if (
+    id === undefined ||
+    createdAt === undefined ||
+    !/^\d+$/.test(id) ||
+    !/^\d+$/.test(createdAt)
+  ) {
     throw new Error(`the cursor ${cursor} is no <event id>.<created_at> the run can forge from`);
   }
   const forged = `${id}.${BigInt(createdAt) + 1n}`;
   const read = await readAnswers("after-stale-cursor", `?after=${encodeURIComponent(forged)}`);
   const code = (read.body as Json | undefined)?.code;
-  note(`the read after ${forged}, event ${id} one microsecond later (${read.agent}), answers ${read.status} ${read.text}`);
+  note(
+    `the read after ${forged}, event ${id} one microsecond later (${read.agent}), answers ${read.status} ${read.text}`
+  );
   if (read.status !== 409 || code !== "ANSWERS_CURSOR_STALE") {
-    throw new Error(`the read after the forged cursor ${forged} answered ${read.status} ${read.text}, want 409 ANSWERS_CURSOR_STALE`);
+    throw new Error(
+      `the read after the forged cursor ${forged} answered ${read.status} ${read.text}, want 409 ANSWERS_CURSOR_STALE`
+    );
   }
 });
 
 await step("after-with-max-chars", async () => {
-  const read = await readAnswers("after-with-max-chars", `?after=${encodeURIComponent(cursor)}&max_chars=1000`);
+  const read = await readAnswers(
+    "after-with-max-chars",
+    `?after=${encodeURIComponent(cursor)}&max_chars=1000`
+  );
   const code = (read.body as Json | undefined)?.code;
-  note(`the read after ${cursor} with max_chars=1000 (${read.agent}) answers ${read.status} ${read.text}`);
+  note(
+    `the read after ${cursor} with max_chars=1000 (${read.agent}) answers ${read.status} ${read.text}`
+  );
   if (read.status !== 400 || code !== "INVALID_QUERY") {
-    throw new Error(`after beside max_chars answered ${read.status} ${read.text}, want 400 INVALID_QUERY`);
+    throw new Error(
+      `after beside max_chars answered ${read.status} ${read.text}, want 400 INVALID_QUERY`
+    );
   }
 });
 
@@ -644,25 +738,36 @@ await step("db-ms", async () => {
       .filter((read) => includeAnswersTiming(read, group))
       .map((read) => Number(lines.get(read.agent)?.get("db_ms")));
     if (values.length === 0 || values.some((ms) => !Number.isFinite(ms))) {
-      throw new Error(`the reads of ${group} answered no 200 that rendered its change whose line carries db_ms`);
+      throw new Error(
+        `the reads of ${group} answered no 200 that rendered its change whose line carries db_ms`
+      );
     }
     return { count: values.length, ms: Math.min(...values) };
   };
   const full = least("full-read");
   note(`the full read: the least db_ms of its ${full.count} reads is ${full.ms}`);
-  const groups = [...new Set(reads.filter((read) => read.after && read.status === 200).map((read) => read.group))];
-  if (groups.length === 0) throw new Error("the run made no after read that answered 200, so it compared nothing");
+  const groups = [
+    ...new Set(reads.filter((read) => read.after && read.status === 200).map((read) => read.group)),
+  ];
+  if (groups.length === 0)
+    throw new Error("the run made no after read that answered 200, so it compared nothing");
   const over: string[] = [];
   for (const group of groups) {
     const after = least(group);
     const under = after.ms < full.ms;
-    note(`${group}: the least db_ms of its ${after.count} reads is ${after.ms}, ${under ? "under" : "not under"} the full read's ${full.ms}`);
+    note(
+      `${group}: the least db_ms of its ${after.count} reads is ${after.ms}, ${under ? "under" : "not under"} the full read's ${full.ms}`
+    );
     if (!under) over.push(`${group} ${after.ms}`);
   }
   if (over.length > 0) {
-    throw new Error(`${over.length} of ${groups.length} after steps did not read in less database time than the full read's ${full.ms} ms: ${over.join(", ")}`);
+    throw new Error(
+      `${over.length} of ${groups.length} after steps did not read in less database time than the full read's ${full.ms} ms: ${over.join(", ")}`
+    );
   }
-  note(`each of the ${groups.length} after steps read in less database time than the full read's ${full.ms} ms`);
+  note(
+    `each of the ${groups.length} after steps read in less database time than the full read's ${full.ms} ms`
+  );
 });
 
 process.exit(0);
