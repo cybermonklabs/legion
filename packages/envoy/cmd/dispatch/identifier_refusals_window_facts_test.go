@@ -603,9 +603,23 @@ func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 			t.Errorf("the reading %q does not name %q", pending, want)
 		}
 	}
-	if err := producer.Close(ctx); err != nil {
-		t.Fatal(err)
+	// Close sends the backend its Terminate and returns; the advisory lock goes only when that
+	// backend exits, which pg_stat_activity shows.
+	closeBackend := func(name string, conn *pgx.Conn) {
+		t.Helper()
+		pid := conn.PgConn().PID()
+		if err := conn.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the closed "+name+"'s backend to exit", func() (string, bool) {
+			var alive bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1)`, pid).Scan(&alive); err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprintf("backend %d alive=%t", pid, alive), !alive
+		})
 	}
+	closeBackend("producer", producer)
 	if took, err := r4TryHoldTextTreeFill(ctx, reader); err != nil || !took {
 		t.Fatalf("take the lease after the producer drains: took=%t %v", took, err)
 	}
@@ -621,18 +635,7 @@ func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 		t.Fatalf("a later startup tick must not enter the measured read: took=%t %v", took, err)
 	}
 	pid := reader.PgConn().PID()
-	if err := reader.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// Close sends the backend its Terminate and returns; the advisory lock goes only when that
-	// backend exits, which pg_stat_activity shows.
-	testwait.Until(t, "the closed reader's backend to exit", func() (string, bool) {
-		var alive bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1)`, pid).Scan(&alive); err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("backend %d alive=%t", pid, alive), !alive
-	})
+	closeBackend("reader", reader)
 	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, pid); err != nil || !strings.Contains(pending, "the measured read does not hold") {
 		t.Errorf("the opening check with a lost fill lease reads %q (%v), want a named refusal", pending, err)
 	}
