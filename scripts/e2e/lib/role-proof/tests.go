@@ -467,6 +467,10 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		}
 		selected = "its test binary links " + strings.Join(changed, ", ")
 	}
+	if only := os.Getenv("ROLE_PROOF_ONLY"); only != "" && !strings.Contains(","+only+",", ","+importPath+",") {
+		return nil
+	}
+	explainSide = r.side
 	name := importPath + ".test"
 	if build := l.build.String(); build != "" {
 		name += " (" + build + ")"
