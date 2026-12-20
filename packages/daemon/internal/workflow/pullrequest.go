@@ -1196,7 +1196,9 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 }
 
 // stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it
-// reads the issue's own pull request on an issue branch, else the first row in every state.
+// reads the issue's own pull request on a branch Legion makes for an issue (claim.MadeBranchIssue,
+// as OtherIssueBase reads a base), else the first row in every state. Its caller passes a join
+// branch as the branch it is merged into (claim.JoinedBranch), since no pull request is on a join.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
 	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
 	if err != nil {
@@ -1215,7 +1217,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	if carrier != nil {
 		return carrier, nil
 	}
-	if key, named := claim.BranchIssue(branch); named {
+	if key, named := claim.MadeBranchIssue(branch); named {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
 		if err != nil || own != nil {
 			return own, err
@@ -1282,24 +1284,28 @@ type stackedCheckPath struct {
 // another issue's branch, or a branch still needs to merge. Strictly increasing merge times
 // also stop a cycle. Every hop reads its carrier by time (stackedBaseRow).
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
-// for that branch to merge again.
+// for that branch to merge again. A base that is the join branch of another issue's branch
+// (claim.JoinBranchSuffix) carries no pull request: the task_branch row merges it into that
+// branch (claim.JoinedBranch), so each hop reads, and the wait names, that branch, whose merge
+// carries the change on (openStackedChecks advances a wait on the merged branch alone).
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if !pr.MergedIntoIssueBase {
 			return stackedCheckPath{carrier: pr}, nil
 		}
-		next, err := e.stackedBaseRow(ctx, tx, pr.Repo, pr.Base, pr.MergedAt)
+		base := claim.JoinedBranch(pr.Base)
+		next, err := e.stackedBaseRow(ctx, tx, pr.Repo, base, pr.MergedAt)
 		if err != nil {
 			return stackedCheckPath{}, err
 		}
 		if next == nil || next.State != record.PullRequestMerged {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
+			return stackedCheckPath{waitFor: base, after: pr.MergedAt}, nil
 		}
 		if !next.MergedAt.IsZero() && next.MergedAt.Before(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, older: true}, nil
+			return stackedCheckPath{waitFor: base, after: pr.MergedAt, older: true}, nil
 		}
 		if !next.MergedAt.After(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, unordered: true}, nil
+			return stackedCheckPath{waitFor: base, after: pr.MergedAt, unordered: true}, nil
 		}
 		pr = next
 	}

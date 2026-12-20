@@ -133,3 +133,22 @@ func TestEveryBranchLegionMakesForAnIssueNamesIt(t *testing.T) {
 		}
 	}
 }
+
+// A join branch is merged into the branch it was made of (JoinedBranch), so a change merged into
+// the join reaches the default branch with that branch's merge; every other branch, a join suffix
+// on no Legion branch among them, is itself.
+func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
+	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), TaskBranchOfGive("ACME-1", "d", 2)} {
+		if got := JoinedBranch(branch + JoinBranchSuffix); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want %q", branch+JoinBranchSuffix, got, branch)
+		}
+		if got := JoinedBranch(branch); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
+		}
+	}
+	for _, branch := range []string{"main", "release.join", "legion/ACME-1.join.join", "legion/acme-1.join"} {
+		if got := JoinedBranch(branch); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
+		}
+	}
+}
