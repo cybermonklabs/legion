@@ -1146,7 +1146,11 @@ func (s *server) threadReplacedSession(r *http.Request, read messageRead, sessio
 		return "", nil
 	}
 	actor.Kind, actor.ID = "session", session
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
 	if err != nil || !resolution.allows(route) {
 		return "", err
 	}

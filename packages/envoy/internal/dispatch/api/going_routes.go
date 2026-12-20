@@ -148,7 +148,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// PROJECT_NOT_FOUND for that project, and for a project that does not exist, with one body for
 	// both, so it cannot tell the two apart. A credential that names no project is answered as
 	// before: its question of a project no row holds is recorded.
-	if covers, scoped := s.callerProject(r); scoped && project != "" {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

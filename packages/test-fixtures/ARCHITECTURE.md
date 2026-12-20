@@ -40,4 +40,4 @@ Its own suite is `bun run test`; "A Bun test waits for its fact, and its command
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root describes this package.
+- `.dispatch/architecture/test-fixtures.md` at the repository root: the Bun tests' shared helpers.

@@ -1,0 +1,259 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// callOf is what callerRuleTable reads of kind's request send to target on the mount, and false
+// where its credential resolves to nobody (optionalActor).
+func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
+	t.Helper()
+	presented := kind.present(t, w, send.rekeyed(), target)
+	actor, human, err := w.served.optionalActor(presented)
+	if err != nil {
+		return callerCall{}, false
+	}
+	call := callerCall{actor: actor, human: human, path: mount.pathValues(send.target)}
+	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
+		var body struct {
+			Actor *model.Actor `json:"actor"`
+		}
+		raw, err := io.ReadAll(presented.Body)
+		call.json = err == nil && json.Unmarshal(raw, &body) == nil
+		call.supplied = body.Actor
+	}
+	return call, true
+}
+
+// admission is callerRuleTable's answer for the call on the mount, which refuses it early where the
+// table states no rule of the mount's kind (pass (d) names that).
+func (call callerCall) admission(w *callerWorld, mount callerMount) callerAdmission {
+	if rule, stated := callerRuleTable[mount.rule().Kind]; stated {
+		return rule(w, mount, call)
+	}
+	return callerRefusesEarly
+}
+
+// The early refusal is the zero value, so a credential the table was never asked of is admitted
+// by no reader.
+type callerAdmission int
+
+const (
+	callerRefusesEarly callerAdmission = iota
+	callerRefusesLate
+	callerAdmits
+)
+
+func (admission callerAdmission) String() string {
+	switch admission {
+	case callerAdmits:
+		return "admits the caller"
+	case callerRefusesLate:
+		return "refuses it in its late part"
+	}
+	return "refuses it in its early part"
+}
+
+// callerCall is what callerRuleTable reads of one caller's request: the actor its credential
+// resolves to and whether it is a person at a browser, the writer its JSON body names (nil for
+// none) and whether its body is one JSON object, and the values of the mount's path.
+type callerCall struct {
+	actor    model.Actor
+	human    bool
+	supplied *model.Actor
+	json     bool
+	path     map[string]string
+}
+
+// proves is the session the caller's credential proved, "" for a credential that proves none.
+func (call callerCall) proves() string {
+	if call.actor.Kind != "session" {
+		return ""
+	}
+	return call.actor.ID
+}
+
+// credential is the caller's credential, the zero credential where it carries none.
+func (call callerCall) credential() model.Credential {
+	if call.actor.Credential == nil {
+		return model.Credential{}
+	}
+	return *call.actor.Credential
+}
+
+// holds is whether the caller's credential holds scope.
+func (call callerCall) holds(scope string) bool { return call.actor.Credential.Holds(scope) }
+
+// project is the one project the caller's broker token names, "" for none.
+func (call callerCall) project() string {
+	if call.actor.Project == nil {
+		return ""
+	}
+	return *call.actor.Project
+}
+
+// writer is the session a write of the caller records as its writer, and false where the body's
+// actor is refused: the session a broker token proved, where the body names it or no writer;
+// otherwise the session the body names.
+func (call callerCall) writer() (string, bool) {
+	named := call.supplied != nil && (strings.TrimSpace(call.supplied.ID) != "" || strings.TrimSpace(call.supplied.Kind) != "")
+	if proved := call.proves(); proved != "" {
+		if named && (call.supplied.Kind != "session" || strings.TrimSpace(call.supplied.ID) != proved) {
+			return "", false
+		}
+		return proved, true
+	}
+	if call.supplied == nil || call.supplied.Kind != "session" || strings.TrimSpace(call.supplied.ID) == "" {
+		return "", false
+	}
+	return call.supplied.ID, true
+}
+
+// callerRuleTable is the test's own statement of each kind's rule: which callers it admits, read
+// off the facts each caller's credential and request carry, and where it refuses the others. The
+// judge reads it, never the head's rule, so a rule that admits a caller the base refused on its
+// credential alone is no excuse for that caller's refusal; pass (d) holds the head's rule to it.
+var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, call callerCall) callerAdmission{
+	callerNone:          func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerSignedIn:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerPerson:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerPersonApprove: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	// A person at a browser is refused a bearer's route, and every other caller a browser's.
+	callerBearer: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(!call.human, false)
+	},
+	callerBrowser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.human, false)
+	},
+	// A broker token that proved a session writes into that session alone, and, on a route the
+	// decoder does not read, as that session alone where its JSON body names a writer.
+	callerOwnSession: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+		proved := call.proves()
+		switch {
+		case proved != "" && call.path["session_id"] != proved:
+			return callerRefusesEarly
+		case proved != "" && !mount.route.decoded() && call.json:
+			if _, ok := call.writer(); !ok {
+				return callerRefusesLate
+			}
+		}
+		return callerAdmits
+	},
+	callerLegionDaemon:     callerDaemonRule,
+	callerRoleHolderDaemon: callerDaemonRule,
+	// A CI job's results token, which names the run it was minted for.
+	callerResultsToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.credential().ResultsOnly && call.credential().CI != nil, true)
+	},
+	// A credential that names an author: a person, an id of a kind that is no session or a session
+	// its credential proved, or a service.
+	callerAuthor: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		recorded := call.actor.Recorded()
+		author := recorded.Owner != nil && *recorded.Owner != "" || recorded.Kind == "user" && recorded.ID != "" ||
+			recorded.ID != "" && (recorded.Kind != "session" || recorded.Proven) || recorded.Service != nil && *recorded.Service != ""
+		return callerExpect(author, false)
+	},
+	callerFollower:            callerPathSessionRule,
+	callerSubscriptionRemover: callerPathSessionRule,
+	// A verified service-account token whose issuer and subject the world's readers list.
+	callerProjectRepositoryReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		listed := call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
+			slices.Contains(callerProjectRepositoryReaders, ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
+		return callerExpect(listed, false)
+	},
+	// A credential that names a service and no person: a verified service-account token, or an
+	// account entry's broker token that names no project.
+	callerServiceAlone: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
+			(credential.ServiceAccount || credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0)
+		return callerExpect(service, false)
+	},
+	// A credential that names no one project.
+	callerUnscoped: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.project() == "", false)
+	},
+	// A credential that holds person, or the broker token of the Legion daemon of the path's project.
+	callerProjectController: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		key := call.path["key"]
+		daemon := call.proves() == legionDaemonSessionPrefix+key && call.actor.Proven && call.project() == key &&
+			call.holds(model.ScopeLegionStatus)
+		return callerExpect(call.holds(model.ScopePerson) || daemon, true)
+	},
+	// With the issue-create scope on, a credential that holds person or issue-create; every
+	// signed-in caller with it off.
+	callerIssueCreator: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(!w.server.issueCreateScope || call.holds(model.ScopePerson) || call.holds(model.ScopeIssueCreate), false)
+	},
+}
+
+// callerExpect is the rule admitting the caller, or refusing it in its late part where late, else
+// in its early part.
+func callerExpect(admits, late bool) callerAdmission {
+	switch {
+	case admits:
+		return callerAdmits
+	case late:
+		return callerRefusesLate
+	}
+	return callerRefusesEarly
+}
+
+// callerDaemonRule is the rule of the Legion daemon's writes of an issue: a credential that holds
+// person is refused before anything is read. Every other caller is refused once its body is read
+// unless its writer is a Legion daemon's session it may write as: the daemon of the path's issue's
+// project, which its broker token proved with legion-status or which a credential acting for no
+// person names in its body, or another project's daemon whose own broker token names that project
+// and holds legion-status.
+func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	if call.holds(model.ScopePerson) {
+		return callerRefusesEarly
+	}
+	writer, ok := call.writer()
+	if !ok {
+		return callerRefusesLate
+	}
+	project, _, _ := strings.Cut(call.path["key"], "-")
+	proved := call.proves()
+	switch {
+	case writer == legionDaemonSessionPrefix+project && proved != "":
+		return callerExpect(writer == proved && call.holds(model.ScopeLegionStatus), true)
+	case writer == legionDaemonSessionPrefix+project:
+		return callerExpect(call.actor.Owner == nil, true)
+	case strings.HasPrefix(writer, legionDaemonSessionPrefix):
+		return callerExpect(proved == writer && call.project() == strings.TrimPrefix(writer, legionDaemonSessionPrefix) &&
+			call.holds(model.ScopeLegionStatus), true)
+	}
+	return callerRefusesLate
+}
+
+// callerPathSessionRule is the rule of a session's follow and of a subscriber's removal: a person
+// at a browser and a credential that holds person act for any session. Every other caller is
+// refused, once its body is read, a session other than the one the path names; an issue's removal
+// first answers a caller whose credential lists no project of the path's issue that the issue is
+// not found, before the rule judges it. A body whose writer is refused is left to the handler.
+func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+	if call.human || call.holds(model.ScopePerson) {
+		return callerAdmits
+	}
+	if key, issue := call.path["key"]; issue && mount.rule().Kind == callerSubscriptionRemover {
+		project, _, _ := strings.Cut(key, "-")
+		if !slices.Contains(call.credential().Projects, project) {
+			return callerRefusesLate
+		}
+	}
+	writer, ok := call.writer()
+	path := call.path["session_id"]
+	if mount.rule().Kind == callerFollower {
+		path = strings.TrimSpace(path)
+	}
+	return callerExpect(!ok || writer == path, true)
+}

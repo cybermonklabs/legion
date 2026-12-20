@@ -384,7 +384,10 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
 		return "", nil
 	}
-	principal := s.callerPrincipal(r)
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
 	if principal == "" {
 		return "", nil
 	}

@@ -156,7 +156,12 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	_, required, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me.SignInRequired = required
 	WriteJSON(w, http.StatusOK, me)
 }
 

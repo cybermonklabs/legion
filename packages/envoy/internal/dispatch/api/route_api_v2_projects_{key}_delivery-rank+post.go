@@ -88,7 +88,11 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, scoped := s.callerProject(r)
+	caller, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The generic project gate covers public projects. This decision is for the caller's own line.
 	if scoped && caller != key {
 		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can request delivery rank only for its own project")

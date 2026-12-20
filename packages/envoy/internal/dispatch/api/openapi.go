@@ -1007,7 +1007,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
-	if route.Caller.Kind != callerNone || gated {
+	if !route.Caller.Kind.facts().noCredential || gated {
 		codes = append(codes, callerCodes...)
 	}
 	if query, err := compileV2Query(route.Query); err == nil {

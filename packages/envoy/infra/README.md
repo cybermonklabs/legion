@@ -2275,7 +2275,9 @@ Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispa
 workload that can get a token for that audience under that issuer. Such a caller is a service actor
 that names no person, holds no scope and proves no session, so it reaches every route whose caller
 rule admits a credential that names no person: `callerNone` and `callerSignedIn`, which admit every
-caller that resolves, the writes among them (an issue's create and status, a message);
+caller that resolves, the writes among them (an issue's status, a message); `callerIssueCreator`,
+an issue's create, which admits every caller with `DISPATCH_ISSUE_CREATE_SCOPE` off, and with it on
+only a credential that holds `person` or `issue-create`, which such a token never holds;
 `callerUnscoped`, which refuses only a credential that names one project; `callerBearer`, which
 refuses only a person at a browser; `callerAuthor`, since a workload names an author;
 `callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body

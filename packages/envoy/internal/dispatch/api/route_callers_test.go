@@ -582,3 +582,17 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	})(httptest.NewRecorder(), r)
 	return admits, early && !admits
 }
+
+// refusalIsLate is whether the rule gives its own refusal (refusalCode) of a caller in the late
+// part of the gate (gateCallerRuleLate) rather than the early part (gateCallerRule), for a caller
+// whose credential holds person or not, as its kind's facts mount the two parts
+// (callerKindFacts.refuses, lateGate): the late part for a kind that states a late gate and no
+// early test, the results token's rule, the follower rule, the subscription remover's rule and
+// the project controller's rule, since the project check, and for an issue's removal the check of
+// the issue the caller sees, answers first; for the two Legion daemon rules, which state both, the
+// early part for a credential that holds person and the late part for every other, which is judged
+// by the writer its body names; and the early part for every other kind.
+func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
+	facts := rule.Kind.facts()
+	return facts.lateGate != nil && (facts.refuses == nil || !holdsPerson)
+}

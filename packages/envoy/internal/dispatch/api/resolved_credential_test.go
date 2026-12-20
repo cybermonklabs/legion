@@ -61,7 +61,7 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // route's caller gate that reads a limited credential, to hold it to less than its route or to admit
 // a CI job's results token alone (gateResultsToken), or that decides on the project or the service
 // a broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
-// to the caller the gate admitted (admittedCredential, admittedCaller): sent a request whose caller
+// to the caller the gate admitted (admittedCredential, brokerCredentialActor): sent a request whose caller
 // a layer outside the gate decided (resolvedCallerKey), and which carries no caller the gate
 // admitted, each answers the server's own fault, 500, and runs nothing behind it, never the
 // refusal or the admission that decided caller would earn. The as_of gate of a row that admits no
@@ -142,6 +142,44 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return served.withinProjectScope(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Scope: scopeDeployment}}, next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
+		{"the project check of a write whose path names a project, for a broker token that names one project",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.withinProjectScope(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}",
+					Caller: callerRule{Kind: callerSignedIn}, Scope: scopeProject, ProjectOf: projectPathProject}}, next)
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/projects/ACME") }},
+		{"the project check of a write whose path names no project, for a broker token that names one project",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.withinProjectScope(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets",
+					Caller: callerRule{Kind: callerSignedIn}, Scope: scopeProject}}, next)
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
+		{"the project check of a write the deployment owns, with no admitted caller and no DPoP presentation",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.withinProjectScope(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets",
+					Caller: callerRule{Kind: callerSignedIn}, Scope: scopeDeployment}}, next)
+			},
+			func() *http.Request { return decided(nil, http.MethodPost, "/api/v1/widgets") }},
+		{"the session check of a write, for a broker token that proves a session",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if !served.refusesSessionOtherThanProved(w, r, http.MethodPost, "/api/v1/agents/{session_id}/artifacts", "s-job") {
+						next(w, r)
+					}
+				}
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/agents/s-job/artifacts") }},
+		{"the caller principal read, for a broker token that names one project",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if _, err := served.callerPrincipal(r); err != nil {
+						served.writeHandlerError(w, r, err)
+						return
+					}
+					next(w, r)
+				}
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the sign-in check of a write, for a machine's broker token that names a service and no person",
 			func(next http.HandlerFunc) http.HandlerFunc { return served.writeNeedsASignedInPerson(next) },
 			func() *http.Request { return presented(machineToken, http.MethodPost, "/api/v1/widgets") }},
@@ -163,6 +201,22 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}
 		})
 	}
+	t.Run("an admitted non-broker caller names no project or proved session and needs no broker sign-in", func(t *testing.T) {
+		t.Parallel()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/widgets", nil)
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{
+			actor: model.Actor{Kind: "user", ID: "alice"},
+			human: true,
+		}))
+		for _, read := range []func(*http.Request) (string, bool, error){served.callerProject, served.callerSession, served.signInRequired} {
+			if value, found, err := read(request); value != "" || found || err != nil {
+				t.Errorf("an admitted non-broker caller answered %q, %t, %v; want empty, false, nil", value, found, err)
+			}
+		}
+		if principal, err := served.callerPrincipal(request); principal != "" || err != nil {
+			t.Errorf("an admitted non-broker caller's principal is %q, %v; want empty, nil", principal, err)
+		}
+	})
 	t.Run("the as_of gate of a row that admits no credential, for a read-only token that carries a cut", func(t *testing.T) {
 		t.Parallel()
 		ran, atCut := 0, false

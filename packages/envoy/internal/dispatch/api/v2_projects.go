@@ -215,7 +215,12 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[patchProjectV2Input](r)
-	if covers, scoped := s.callerProject(r); scoped && len(body.DefaultRepository) > 0 {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && len(body.DefaultRepository) > 0 {
 		writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
 			"this request's credential names project %s, and a project's default_repository belongs to the deployment rather than to a project",
 			covers))

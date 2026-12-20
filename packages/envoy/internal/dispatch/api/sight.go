@@ -499,7 +499,7 @@ func viewerReadRefusal(err error) error {
 // answer tells the two apart. (The outer drain still reads what is left of the body while the
 // answer is written, alike for both.) That write branch reads the project the credential names
 // from the caller the route's caller gate admitted (callerProject), and answers 500 a request that
-// carries none (admittedCaller): it is mounted on writes alone, inside the gate's scope part, so
+// carries none (errNoAdmittedCaller): it is mounted on writes alone, inside the gate's scope part, so
 // every request that reaches it passed the gate.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
@@ -507,10 +507,12 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, _, ok := s.admittedCaller(w, r); !ok {
+		listed, scoped, err := s.callerProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		if listed, scoped := s.callerProject(r); scoped {
+		if scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -749,7 +751,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": no sight class (its declaration's Sight)")
 		case route.Sight == sightPath && !addressed:
 			refused = append(refused, name+": classed sightPath, and its path names no row whose sight is read (ProjectOf)")
-		case route.Caller.Kind == callerNone && route.Sight != sightDeployment:
+		case route.Caller.Kind.facts().noCredential && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:

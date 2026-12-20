@@ -293,9 +293,12 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	if !daemon {
 		return false
 	}
-	session, proved := s.callerSession(r)
-	named, ok := s.callerProject(r)
-	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+	session, proved, err := s.callerSession(r)
+	if err != nil {
+		return false
+	}
+	named, ok, err := s.callerProject(r)
+	return err == nil && proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
 }
 
 // provesIssueDaemon is whether credential is the own broker token of the Legion daemon of the

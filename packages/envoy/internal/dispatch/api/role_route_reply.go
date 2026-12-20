@@ -55,7 +55,11 @@ func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query
 	if err != nil {
 		return roleHolderReply{}, fmt.Errorf("read the route and the attempt that the reply to %s answers: %w", id, err)
 	}
-	return s.lookUpRoleHolderReply(r.Context(), route, attemptSession, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return roleHolderReply{}, err
+	}
+	return s.lookUpRoleHolderReply(r.Context(), route, attemptSession, actor, principal)
 }
 
 // callerPrincipal is the principal this request's broker token acts for, in the form that names
@@ -63,12 +67,15 @@ func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query
 // token and never from a body), and "" for every other credential: the actor a handler holds is
 // the recorded one, which carries no credential (model.Actor.Recorded), so the request's own is
 // read again here, as callerProject reads its project.
-func (s *server) callerPrincipal(r *http.Request) string {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Credential == nil {
-		return ""
+func (s *server) callerPrincipal(r *http.Request) (string, error) {
+	actor, resolved, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return "", err
 	}
-	return actor.Credential.Principal
+	if !resolved || actor.Credential == nil {
+		return "", nil
+	}
+	return actor.Credential.Principal, nil
 }
 
 // lookUpRoleHolderReply asks the listener whether actor may answer an attempt that names another

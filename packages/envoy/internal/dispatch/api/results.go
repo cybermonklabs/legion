@@ -407,7 +407,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// below. A credential scoped to one project does not see a check of a private project that it
 	// does not name, which resolveCheck leaves out before it counts the matches: a private check
 	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return refused(err)
+	}
 	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
 	if err != nil {
 		return refused(err)

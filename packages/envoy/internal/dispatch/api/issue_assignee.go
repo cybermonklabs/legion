@@ -302,7 +302,11 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
-	_, signInRequired := s.signInRequired(r)
+	_, signInRequired, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",

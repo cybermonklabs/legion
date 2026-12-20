@@ -100,7 +100,11 @@ func (s *server) retractCheckResultAs(
 	// asks again below, once it has read the result and before it takes the owner lock of the
 	// check's issue (refuseRetractionOfUncoveredCheck).
 	person := s.callerHoldsScope(r, model.ScopePerson)
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

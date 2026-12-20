@@ -2481,13 +2481,15 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
 	gated := !route.Caller.Kind.facts().noCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		credential := resolvedCredential(r.Context())
+		var credential *model.Credential
 		if gated {
 			admitted, ok := s.admittedCredential(w, r)
 			if !ok {
 				return
 			}
 			credential = admitted
+		} else {
+			credential = resolvedCredential(r.Context())
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {

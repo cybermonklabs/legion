@@ -120,30 +120,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// brokerCredentialActor is the caller an access token the secrets broker issued decided, as the
-// route's caller gate admitted it (admittedCallerOf), and whether this request presents one the
-// gate admitted at all. Every other credential answers false without reading the caller: a
-// browser cookie, a personal agent token, a Kubernetes service-account token and the shared token
-// each name no project and prove no session, so a request presenting no DPoP-bound token is
-// outside both checks.
-func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
-	if _, presented := ciphertoken.Presented(r); !presented {
-		return model.Actor{}, false
-	}
+// brokerCredentialActor reads the caller the route's caller gate admitted before deciding whether
+// the request presents a broker token: a missing admitted caller is the server's own fault, not a
+// credential that names no project or proves no session (errNoAdmittedCaller). Every other
+// credential answers false because only a broker-issued token names a project or proves a session.
+func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool, error) {
 	actor, _, ok := admittedCallerOf(r)
-	return actor, ok
+	if !ok {
+		return model.Actor{}, false, errNoAdmittedCaller
+	}
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return model.Actor{}, false, nil
+	}
+	return actor, true, nil
 }
 
 // callerProject is the one project this request's credential names, and whether it names one
 // at all. Only an access token the secrets broker issued for a named project carries one
 // (model.Actor.Project, set by brokerTokenActor from the token and never from a body). Such a
 // caller writes every project that access.CredentialCovers covers, not only the one it names.
-func (s *server) callerProject(r *http.Request) (string, bool) {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Project == nil || *actor.Project == "" {
-		return "", false
+func (s *server) callerProject(r *http.Request) (string, bool, error) {
+	actor, broker, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return "", false, err
 	}
-	return *actor.Project, true
+	if !broker || actor.Project == nil || *actor.Project == "" {
+		return "", false, nil
+	}
+	return *actor.Project, true, nil
 }
 
 // callerSession is the session this request's credential proved, and whether it proved one at
@@ -151,12 +155,15 @@ func (s *server) callerProject(r *http.Request) (string, bool) {
 // session and brokerTokenActor takes that session from the token, never from a body. Every
 // other credential proves none — a cookie, a personal token, a Kubernetes service-account token
 // and the shared token each leave the session to the body — and is outside this check.
-func (s *server) callerSession(r *http.Request) (string, bool) {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Kind != "session" || actor.ID == "" {
-		return "", false
+func (s *server) callerSession(r *http.Request) (string, bool, error) {
+	actor, broker, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return "", false, err
 	}
-	return actor.ID, true
+	if !broker || actor.Kind != "session" || actor.ID == "" {
+		return "", false, nil
+	}
+	return actor.ID, true, nil
 }
 
 // projectResolver answers the project a request's addressed object belongs to, and whether that
@@ -458,7 +465,7 @@ func unaddressed(err error) bool {
 // class is decided once here, at mount: a class this check does not cover returns the handler
 // unchanged, so no route it leaves alone pays for it.
 //
-// For a caller whose credential names no project, a covered route costs one header read and
+// For a caller whose credential names no project, a covered route reads the admitted caller and
 // calls the handler. For one that names a project, the check resolves the target's project and
 // that project's visibility. A target of a project that access.CredentialCovers covers reaches
 // the handler, whichever project the credential names. A results token's credential is read as
@@ -472,8 +479,8 @@ func unaddressed(err error) bool {
 // not list is refused as one outside its scope.
 //
 // The project a credential names is read from the caller the route's caller gate admitted
-// (callerProject), and a request that carries none is answered 500 before any decision
-// (admittedCaller), never taken for a credential that names no project. The check runs on writes
+// (brokerCredentialActor), and a request that carries none is answered 500 before any decision
+// (errNoAdmittedCaller), never taken for a credential that names no project. The check runs on writes
 // alone, inside the gate's scope part, and no write admits a request with no credential
 // (callerRuleRefusals), so every request that reaches it passed the gate.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -488,10 +495,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// what stands between that caller and a write nothing judged is this check rather
 			// than a panic somewhere else.
 			return func(w http.ResponseWriter, r *http.Request) {
-				if _, _, ok := s.admittedCaller(w, r); !ok {
+				covers, scoped, err := s.callerProject(r)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
 					return
 				}
-				covers, scoped := s.callerProject(r)
 				if !scoped {
 					handler(w, r)
 					return
@@ -500,15 +508,16 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
-			if _, _, ok := s.admittedCaller(w, r); !ok {
+			caller, broker, err := s.brokerCredentialActor(r)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
-			covers, scoped := s.callerProject(r)
-			if !scoped {
+			if !broker || caller.Project == nil || *caller.Project == "" {
 				handler(w, r)
 				return
 			}
-			caller, _ := s.brokerCredentialActor(r)
+			covers := *caller.Project
 			r = requestWithViewer(r, caller)
 			viewer, err := s.requestViewer(r.Context())
 			if err != nil {
@@ -520,8 +529,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// CI run of one project, and that run writes the results of its own project alone
 			// (routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
 			// too, as its person reads the projects it is listed on alone. Any other named token's
-			// list narrows the private projects alone, as the file comment says. caller is the one
-			// the route's caller gate admitted, as callerProject read it (brokerCredentialActor).
+			// list narrows the private projects alone, as the file comment says.
 			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
@@ -559,10 +567,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		}
 	case scopeDeployment:
 		return func(w http.ResponseWriter, r *http.Request) {
-			if _, _, ok := s.admittedCaller(w, r); !ok {
+			covers, scoped, err := s.callerProject(r)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
-			covers, scoped := s.callerProject(r)
 			if !scoped {
 				handler(w, r)
 				return
@@ -621,7 +630,11 @@ func outsideProjectScopeError(covers string) *apiError {
 // register refuses a row whose path names a session and whose rule is neither of those nor
 // callerOwnSession (callerRuleRefusals), so no such row is left to no session check.
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {
-	proved, provedOne := s.callerSession(r)
+	proved, provedOne, err := s.callerSession(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
 	if !provedOne || addressed == proved {
 		return false
 	}
@@ -676,20 +689,20 @@ func addressesOneSession(route apiRoute) bool {
 // signing a person in does not change what a read-only credential can do.
 //
 // Every other credential is unaffected: a cookie, a personal token, a service-account token, the
-// shared token and a broker token that does name a person each reach the handler as before, at
-// the cost of the one header read brokerCredentialActor makes.
+// shared token and a broker token that does name a person each reach the handler as before.
 //
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
 // client reads it from Dispatch rather than guessing it from the shape of who it is. It reads the
 // caller the route's caller gate admitted, and answers 500 a request that carries none
-// (admittedCaller): it runs on writes alone, inside the gate's scope part, so every request that
+// (errNoAdmittedCaller): it runs on writes alone, inside the gate's scope part, so every request that
 // reaches it passed the gate.
 func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, _, ok := s.admittedCaller(w, r); !ok {
+		service, required, err := s.signInRequired(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
 			return
@@ -712,12 +725,15 @@ func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.Handle
 // layers on any write except a caller-introspection POST, where a read-only token can reach those
 // layers and this function returns false. Whoami lists read among the token's scopes rather than
 // telling it a person must sign in.
-func (s *server) signInRequired(r *http.Request) (string, bool) {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false
+func (s *server) signInRequired(r *http.Request) (string, bool, error) {
+	actor, broker, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return "", false, err
 	}
-	return *actor.Service, true
+	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return "", false, nil
+	}
+	return *actor.Service, true, nil
 }
 
 // writingServiceScopes holds the project scopes under which a broker-issued token that names a
