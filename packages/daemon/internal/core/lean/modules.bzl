@@ -143,12 +143,10 @@ MODULES = {
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.RefusalReceipt",
-        "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
-        "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -551,7 +549,6 @@ MODULES = {
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
         "Cores.Workflow.Faults.RefusalReceipt",
-        "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
@@ -570,7 +567,6 @@ MODULES = {
         "Cores.Workflow.Faults.RunEndOwnEnds",
         "Cores.Workflow.Faults.SettleGateFaults",
         "Cores.Workflow.Faults.SettleLeavesComplete",
-        "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SilentAnswers",
@@ -789,6 +785,9 @@ MODULES = {
     "Cores.Workflow.Faults.Compare": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Faults.CurrentNoPlace": [
+        "Cores.Workflow.Faults.HoldsToday",
+    ],
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
     ],
@@ -858,8 +857,36 @@ MODULES = {
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
     ],
+    "Cores.Workflow.Faults.HoldAgentChildren": [
+        "Cores.Workflow.Faults.HoldsToday",
+    ],
+    "Cores.Workflow.Faults.HoldAwaitChildren": [
+        "Cores.Workflow.Faults.HoldsToday",
+    ],
+    "Cores.Workflow.Faults.HoldHeldState": [
+        "Cores.Workflow.Faults.HoldRetroChildren",
+    ],
+    "Cores.Workflow.Faults.HoldLinger": [
+        "Cores.Workflow.Faults.HoldAgentChildren",
+    ],
+    "Cores.Workflow.Faults.HoldRestingRoots": [
+        "Cores.Workflow.Faults.HoldRetroChildren",
+    ],
+    "Cores.Workflow.Faults.HoldRetroChildren": [
+        "Cores.Workflow.Faults.HoldsToday",
+    ],
+    "Cores.Workflow.Faults.HoldTreeWaits": [
+        "Cores.Workflow.Faults.HoldRetroChildren",
+    ],
+    "Cores.Workflow.Faults.HoldsToday": [
+        "Cores.Workflow.NoObsoleteHold",
+    ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.JoinKeepsOwed": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.Faults.HoldsToday",
     ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
@@ -878,6 +905,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.LegacyMergeUnmatched": [
+        "Cores.Workflow.LegacyMerge",
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
@@ -997,9 +1027,6 @@ MODULES = {
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
-    "Cores.Workflow.Faults.ReleaseKeepsOwed": [
-        "Cores.Workflow.C5Settle",
-    ],
     "Cores.Workflow.Faults.RerunWithdrawsOwe": [
         "Cores.Workflow.SettleRerun",
     ],
@@ -1059,9 +1086,6 @@ MODULES = {
     "Cores.Workflow.Faults.SettleLeavesComplete": [
         "Cores.Workflow.SettleAttest",
     ],
-    "Cores.Workflow.Faults.SettleReleaseFirst": [
-        "Cores.Workflow.SettlePasses",
-    ],
     "Cores.Workflow.Faults.SettleStartOpens": [
         "Cores.Workflow.C5",
     ],
@@ -1093,6 +1117,10 @@ MODULES = {
     "Cores.Workflow.Faults.StartWhileBusy": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.Faults.StopUnreturned": [
+        "Cores.Workflow.Faults.HoldsToday",
+        "Cores.Workflow.Witnesses.NoFailedInputs",
     ],
     "Cores.Workflow.Faults.UnreadJoinUnready": [
         "Cores.Workflow.Main9982Rules",
@@ -1128,6 +1156,10 @@ MODULES = {
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.LegacyMerge": [
+        "Cores.Workflow.NoObsoleteHold",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.LegacyWaits": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1181,6 +1213,71 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.NoObsoleteHold": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.NoObsoleteHoldCompose": [
+        "Cores.Workflow.NoObsoleteHold",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContract": [
+        "Cores.Workflow.NoObsoleteHoldContractAgents",
+        "Cores.Workflow.NoObsoleteHoldContractReport",
+        "Cores.Workflow.NoObsoleteHoldContractSettlePass",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractAgents": [
+        "Cores.Workflow.NoObsoleteHoldContractEnter",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractEnter": [
+        "Cores.Workflow.NoObsoleteHoldContractFns",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractFns": [
+        "Cores.Workflow.NoObsoleteHoldContractWalk",
+        "Cores.Workflow.StartAgentStep",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractReport": [
+        "Cores.Workflow.NoObsoleteHoldContractEnter",
+        "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractSettlePass": [
+        "Cores.Workflow.NoObsoleteHoldContractEnter",
+    ],
+    "Cores.Workflow.NoObsoleteHoldContractWalk": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.NoObsoleteHoldCompose",
+    ],
+    "Cores.Workflow.NoObsoleteHoldHand": [
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.NoObsoleteHoldCompose",
+        "Cores.Workflow.NoObsoleteHoldHandLoop",
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.NoObsoleteHoldHandLoop": [
+        "Cores.Workflow.NoObsoleteHoldHandReads",
+        "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.NoObsoleteHoldHandReads": [
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.NoObsoleteHold",
+        "Cores.Workflow.OwnHeadRead",
+    ],
+    "Cores.Workflow.NoObsoleteHoldProof": [
+        "Cores.Workflow.NoObsoleteHoldContract",
+        "Cores.Workflow.NoObsoleteHoldHand",
+        "Cores.Workflow.NoObsoleteHoldSettle",
+    ],
+    "Cores.Workflow.NoObsoleteHoldSettle": [
+        "Cores.Workflow.NoObsoleteHoldSettleFrame",
+    ],
+    "Cores.Workflow.NoObsoleteHoldSettleFrame": [
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.LackingRules",
+        "Cores.Workflow.NoObsoleteHoldCompose",
+        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.SettleAttest",
@@ -1754,12 +1851,23 @@ ENTRIES = {
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.CurrentNoPlace",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.HoldAgentChildren",
+            "Cores.Workflow.Faults.HoldAwaitChildren",
+            "Cores.Workflow.Faults.HoldHeldState",
+            "Cores.Workflow.Faults.HoldLinger",
+            "Cores.Workflow.Faults.HoldRestingRoots",
+            "Cores.Workflow.Faults.HoldRetroChildren",
+            "Cores.Workflow.Faults.HoldTreeWaits",
+            "Cores.Workflow.Faults.HoldsToday",
+            "Cores.Workflow.Faults.JoinKeepsOwed",
+            "Cores.Workflow.Faults.LegacyMergeUnmatched",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -1775,9 +1883,17 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.Faults.StopUnreturned",
             "Cores.Workflow.HeldRelease",
+            "Cores.Workflow.LegacyMerge",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.NoObsoleteHold",
+            "Cores.Workflow.NoObsoleteHoldCompose",
+            "Cores.Workflow.NoObsoleteHoldContract",
+            "Cores.Workflow.NoObsoleteHoldHand",
+            "Cores.Workflow.NoObsoleteHoldProof",
+            "Cores.Workflow.NoObsoleteHoldSettle",
             "Cores.Workflow.Progress",
             "Cores.Workflow.ProgressAttestPass",
             "Cores.Workflow.ProgressAvailable",

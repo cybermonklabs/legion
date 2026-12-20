@@ -505,7 +505,7 @@ theorem Keeps.drop {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P s
     (hd : ∀ x ∈ P, x ∈ Q ∨ ∀ u ∈ st.s.tasks, u.id ≠ x.1) : Keeps Q st :=
   h.step (Grows.refl _) fun hI => by
     have hc := (invAt_iff.mp hI).1
-    refine Or.inr ⟨hc.contract, hc.noHolds, ledger_mk (Ledger.always hc.ledger)
+    refine Or.inr ⟨hc.contract, hc.noOwnerStop, ledger_mk (Ledger.always hc.ledger)
       (fun u hu _ => Ledger.waits hc.ledger u hu) fun u hu hq =>
       Ledger.carried hc.ledger u hu fun hp => ?_, hc.occupants⟩
     rcases hd _ hp with h | h
