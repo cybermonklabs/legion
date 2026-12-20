@@ -25,6 +25,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"flag"
@@ -35,6 +36,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -427,15 +429,74 @@ func (r *runner) judge() (rows, string) {
 	}, verdict
 }
 
+// writeReport writes rep as json.Encoder does with SetIndent("", "  ") and no HTML escaping, one
+// top-level field and one element of each list at a time: the test inventory of a real range runs
+// to gigabytes, and the whole file never has to be in memory.
 func writeReport(file string, rep *report) error {
+	f, err := os.Create(file)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriterSize(f, 1<<20)
+	err = encodeReport(w, rep)
+	if err == nil {
+		err = w.Flush()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("write architecture.json: %w", err)
+	}
+	return nil
+}
+
+// encodeReport writes each field of report under its json tag, at the depth Indent gives it in
+// the whole object, and a list that holds an element one element to a line.
+func encodeReport(w *bufio.Writer, rep *report) error {
+	v := reflect.ValueOf(rep).Elem()
+	w.WriteString("{\n")
+	for i := range v.NumField() {
+		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+		fmt.Fprintf(w, "  %q: ", name)
+		field := v.Field(i)
+		if field.Kind() == reflect.Slice && field.Len() > 0 {
+			w.WriteString("[\n")
+			for j := range field.Len() {
+				w.WriteString("    ")
+				if err := encodeIndented(w, field.Index(j).Interface(), "    "); err != nil {
+					return err
+				}
+				if j < field.Len()-1 {
+					w.WriteString(",")
+				}
+				w.WriteString("\n")
+			}
+			w.WriteString("  ]")
+		} else if err := encodeIndented(w, field.Interface(), "  "); err != nil {
+			return err
+		}
+		if i < v.NumField()-1 {
+			w.WriteString(",")
+		}
+		w.WriteString("\n")
+	}
+	_, err := w.WriteString("}\n")
+	return err
+}
+
+// encodeIndented writes one value as json.Encoder does with SetIndent(prefix, "  ") and no HTML
+// escaping, without the newline Encode ends with.
+func encodeIndented(w *bufio.Writer, value any, prefix string) error {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(rep); err != nil {
-		return fmt.Errorf("encode architecture.json: %w", err)
+	encoder.SetIndent(prefix, "  ")
+	if err := encoder.Encode(value); err != nil {
+		return err
 	}
-	return os.WriteFile(file, buf.Bytes(), 0o644)
+	_, err := w.Write(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	return err
 }
 
 // writeLog writes one log file under the out directory's logs/.

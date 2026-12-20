@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // natsPath is the NATS client's import path; jetstream and its other packages are below it.
@@ -204,6 +205,15 @@ type program struct {
 	places  map[*node][]string
 	nodes   int
 	funcs   int
+	// bodies is every body index made, and built says each has its template. The per-test
+	// fixpoints of a binary run at once once every template is built, and nodesMu (vars, elems,
+	// places, nodes), objMu (objects, typeObjs) and memoMu (carriers, holders) guard the maps
+	// they still fill.
+	bodies  []*funcNode
+	built   bool
+	nodesMu sync.RWMutex
+	objMu   sync.RWMutex
+	memoMu  sync.RWMutex
 }
 
 // newProgram indexes every repository package the listing type-checked: each function body,
@@ -311,6 +321,8 @@ func (p *program) markAltered(files, specs, lits map[string]map[string]bool) {
 // and, where its address is taken, a pointer's target of its type. The index is rebuilt whenever
 // the program has made nodes of variables or elements since it was built.
 func (p *program) placesOf(n *node) []string {
+	p.nodesMu.Lock()
+	defer p.nodesMu.Unlock()
 	if len(p.places) != len(p.vars)+len(p.elems) {
 		p.places = map[*node][]string{}
 		for v, vn := range p.vars {
@@ -331,7 +343,22 @@ func (p *program) placesOf(n *node) []string {
 
 func (p *program) newFunc(t *typedPkg, outer *funcNode) *funcNode {
 	p.funcs++
-	return &funcNode{id: p.funcs, pkg: t, outer: outer}
+	n := &funcNode{id: p.funcs, pkg: t, outer: outer}
+	p.bodies = append(p.bodies, n)
+	return n
+}
+
+// buildTemplates builds every body's template, once, before a binary's per-test fixpoints run at
+// once: building one fills the program's maps, and a template a fixpoint reads is never half
+// built. A template built for a body no test reaches changes nothing a test's reach reads.
+func (p *program) buildTemplates() {
+	if p.built {
+		return
+	}
+	for _, n := range p.bodies {
+		p.template(n)
+	}
+	p.built = true
 }
 
 func (p *program) index(t *typedPkg) {
@@ -475,12 +502,24 @@ func (p *program) newNode(t types.Type) *node {
 }
 
 func (p *program) varNode(v *types.Var) *node {
+	if n := p.varNodeOf(v); n != nil {
+		return n
+	}
+	p.nodesMu.Lock()
+	defer p.nodesMu.Unlock()
 	n, ok := p.vars[v]
 	if !ok {
 		n = p.newNode(v.Type())
 		p.vars[v] = n
 	}
 	return n
+}
+
+// varNodeOf is the node of a variable some body already gave one, or nil.
+func (p *program) varNodeOf(v *types.Var) *node {
+	p.nodesMu.RLock()
+	defer p.nodesMu.RUnlock()
+	return p.vars[v]
 }
 
 // elemNode is the node of every element, or every key, of type elem of a container, when the
@@ -490,8 +529,15 @@ func (p *program) elemNode(elem types.Type) *node {
 		return nil
 	}
 	key := types.TypeString(elem, nil)
+	p.nodesMu.RLock()
 	n, ok := p.elems[key]
-	if !ok {
+	p.nodesMu.RUnlock()
+	if ok {
+		return n
+	}
+	p.nodesMu.Lock()
+	defer p.nodesMu.Unlock()
+	if n, ok = p.elems[key]; !ok {
 		n = p.newNode(elem)
 		p.elems[key] = n
 	}
@@ -532,8 +578,15 @@ func mapKey(t types.Type) types.Type {
 }
 
 func (p *program) obj(k objKey) *object {
+	p.objMu.RLock()
 	o, ok := p.objects[k]
-	if !ok {
+	p.objMu.RUnlock()
+	if ok {
+		return o
+	}
+	p.objMu.Lock()
+	defer p.objMu.Unlock()
+	if o, ok = p.objects[k]; !ok {
 		o = &object{kind: k.kind, fn: k.fn, lit: k.lit, site: k.site, why: k.why}
 		p.objects[k] = o
 	}
@@ -569,6 +622,8 @@ func (p *program) made(fn *types.Func, site *callSite) *object {
 
 func (p *program) typeObj(t types.Type) *object {
 	key := types.TypeString(t, nil)
+	p.objMu.Lock()
+	defer p.objMu.Unlock()
 	for _, o := range p.typeObjs[key] {
 		if types.Identical(o.typ, t) {
 			return o
@@ -729,10 +784,13 @@ func (p *program) carriesSocket(t types.Type) bool {
 	if t == nil {
 		return false
 	}
-	if carries, ok := p.carriers[t]; ok {
+	p.memoMu.RLock()
+	carries, ok := p.carriers[t]
+	p.memoMu.RUnlock()
+	if ok {
 		return carries
 	}
-	carries := false
+	carries = false
 	switch u := types.Unalias(t).(type) {
 	case *types.TypeParam:
 	case *types.Pointer:
@@ -743,7 +801,9 @@ func (p *program) carriesSocket(t types.Type) bool {
 		_, iface := t.Underlying().(*types.Interface)
 		carries = iface && !quiet(t)
 	}
+	p.memoMu.Lock()
 	p.carriers[t] = carries
+	p.memoMu.Unlock()
 	return carries
 }
 
@@ -770,14 +830,19 @@ func (p *program) couldHoldSocket(t types.Type) bool {
 	if !p.carriesSocket(t) {
 		return false
 	}
-	if holds, ok := p.holders[t]; ok {
+	p.memoMu.RLock()
+	holds, ok := p.holders[t]
+	p.memoMu.RUnlock()
+	if ok {
 		return holds
 	}
-	holds := false
+	holds = false
 	if iface, ok := t.Underlying().(*types.Interface); ok {
 		holds = slices.ContainsFunc(p.socketTypes, func(st types.Type) bool { return types.Implements(st, iface) })
 	}
+	p.memoMu.Lock()
 	p.holders[t] = holds
+	p.memoMu.Unlock()
 	return holds
 }
 

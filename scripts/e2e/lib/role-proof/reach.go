@@ -714,7 +714,7 @@ func writesTo(st *state, places map[string]bool) []string {
 				}
 				params := f.sig.Params()
 				for i := range params.Len() {
-					pn := p.vars[params.At(i).Origin()]
+					pn := p.varNodeOf(params.At(i).Origin())
 					if pn == nil || i >= len(site.args) || len(site.args[i]) == 0 {
 						continue
 					}
@@ -836,7 +836,10 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 
 // startsBubble reports whether a body reaches testing/synctest's Test or Run: by a call of one,
 // or by naming one as a value, in itself or in a body it reaches through its direct calls, the
-// function values it names, and the calls the test's fixpoint resolved.
+// function values it names, and the calls the test's fixpoint resolved. A search that finds none
+// has walked all a body reaches, so no body it saw reaches one either; and a body that reaches an
+// answered body has that body's answer among its own, so a search stops there. The state is
+// settled before its evidence is read, so each answer holds for the state's life.
 func (s *state) startsBubble(n *funcNode) bool {
 	if found, ok := s.startsMemo[n]; ok {
 		return found
@@ -844,19 +847,25 @@ func (s *state) startsBubble(n *funcNode) bool {
 	seen := map[*funcNode]bool{n: true}
 	queue := []*funcNode{n}
 	found := false
+	push := func(next *funcNode) {
+		if next == nil || seen[next] {
+			return
+		}
+		if known, ok := s.startsMemo[next]; ok {
+			found = found || known
+			return
+		}
+		seen[next] = true
+		queue = append(queue, next)
+	}
 	visit := func(o *object) {
-		var next *funcNode
 		switch {
 		case o.kind == objFunc && isSynctestStart(o.fn):
 			found = true
 		case o.kind == objFunc:
-			next = s.p.decls[o.fn]
+			push(s.p.decls[o.fn])
 		case o.kind == objLit:
-			next = o.lit
-		}
-		if next != nil && !seen[next] {
-			seen[next] = true
-			queue = append(queue, next)
+			push(o.lit)
 		}
 	}
 	for len(queue) > 0 && !found {
@@ -868,10 +877,7 @@ func (s *state) startsBubble(n *funcNode) bool {
 			break
 		}
 		for _, use := range t.uses {
-			if !seen[use] {
-				seen[use] = true
-				queue = append(queue, use)
-			}
+			push(use)
 		}
 		for _, site := range t.calls {
 			for _, src := range site.callee {
@@ -879,19 +885,26 @@ func (s *state) startsBubble(n *funcNode) bool {
 					visit(src.obj)
 				}
 			}
-			for _, o := range s.siteCallees(site) {
-				visit(o)
+			for l := s; l != nil; l = l.parent {
+				for _, o := range l.callees[site] {
+					visit(o)
+				}
 			}
 		}
-		for _, next := range s.successors(fn) {
-			if !seen[next] {
-				seen[next] = true
-				queue = append(queue, next)
+		for l := s; l != nil; l = l.parent {
+			for next := range l.edges[fn] {
+				push(next)
 			}
 		}
 	}
-	s.startsMemo[n] = found
-	return found
+	if found {
+		s.startsMemo[n] = true
+		return true
+	}
+	for fn := range seen {
+		s.startsMemo[fn] = false
+	}
+	return false
 }
 
 // classify reads one call of the reach: a callee the walk cannot see, an interface value whose

@@ -179,6 +179,15 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	return read.reachOf(test, s.reachable())
 }
 
+// prepareTestFixpoints builds, before the binary's per-test fixpoints run at once, what each of
+// them reads and would otherwise fill on its first use: every body's template, the binary's seed,
+// and the places of its shared package state.
+func (b *binary) prepareTestFixpoints() {
+	b.p.buildTemplates()
+	b.seed()
+	b.sharedPlaces(nil)
+}
+
 // sharedRead reads the evidence of the binary's seed, the bodies every test of the binary runs
 // with, which no test's own reach holds.
 func (b *binary) sharedRead() reached {
