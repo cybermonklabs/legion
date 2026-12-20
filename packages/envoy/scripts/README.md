@@ -2575,6 +2575,7 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 The file is production data: it is written with mode 600 and never committed. The test loads it
 into a fresh test database under each issue's own key, with its latest title and spec, and closes
 each issue that is done on the server (`DISPATCH_RECALL_LOAD_OPEN=1` loads every issue open).
+It then analyzes the database: a test database keeps no statistics of `search_items` on its own.
 For each pair it sets the target's title and spec to their text at the query's filing, takes the
 query out of the search, runs the check's old 40-word OR query and its keyword search over the
 query's text, then puts both issues back. It prints each pair's wording, direction, the target's
@@ -2585,6 +2586,8 @@ old query.
 `DISPATCH_RECALL_OPEN_FLOOR`, a share such as `0.475`, fails it where the keyword search lists the
 target for less than that share of the pairs whose target is open, or where the old query lists it
 for no less, since that run would not tell the two apart.
+A pair whose old query ends with an error, such as its statement bound, is printed with it and
+counted as listed by the old query for both settings, and the run goes on.
 A load of a production export takes hours. `DISPATCH_RECALL_TEMPLATE`, a database name, keeps the
 load on the test server under that name the first time and copies it each time after: each copy's
 row counts and digests, and the export's SHA-256, must equal what the load recorded, and the copy is

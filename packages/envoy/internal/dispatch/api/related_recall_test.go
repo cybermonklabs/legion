@@ -282,18 +282,35 @@ func recallCensusOf(t *testing.T, database *store.Store, corpus string) recallCe
 	return census
 }
 
-// recallLoaded answers the loaded corpus: loadRecallCorpus's load, or, where
-// DISPATCH_RECALL_TEMPLATE names a database on the test server, a copy of a load kept under that
-// name, so a run at a later head skips the hours a load takes. A run that finds no such database
-// loads the corpus, drains the search items queue as the first search would, records the load's
-// census in it (recall_load.census) and keeps it under that name; every run then works on its own
-// copy. The copy's census, read before anything writes to it, must equal the load's, the corpus
-// file included; then this tree's migrations and search indexes go onto it.
+// recallSettle drains the search items queue as the first search would, then analyzes the
+// database. A test database copies storetest's template, which turns autovacuum off for
+// search_items (searchItemsStatistics), so a load holds that table with no statistics, which no
+// production table lacks, and the planner prices each search of it without them.
+func recallSettle(t *testing.T, srv *server, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
+		t.Fatalf("drain the search items queue of the load: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the load: %v", err)
+	}
+}
+
+// recallLoaded answers the loaded corpus, settled (recallSettle): loadRecallCorpus's load, or,
+// where DISPATCH_RECALL_TEMPLATE names a database on the test server, a copy of a load kept under
+// that name, so a run at a later head skips the hours a load takes. A run that finds no such
+// database loads and settles the corpus, records the load's census in it (recall_load.census) and
+// keeps it under that name; every run then works on its own copy, which keeps the load's
+// statistics. The copy's census, read before anything writes to it, must equal the load's, the
+// corpus file included; then this tree's migrations and search indexes go onto it.
 func recallLoaded(t *testing.T, corpus recallCorpus) (*server, *store.Store) {
 	t.Helper()
 	kept := os.Getenv("DISPATCH_RECALL_TEMPLATE")
 	if kept == "" {
-		return loadRecallCorpus(t, corpus)
+		srv, database := loadRecallCorpus(t, corpus)
+		recallSettle(t, srv, database)
+		return srv, database
 	}
 	ctx := context.Background()
 	adminURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -375,7 +392,7 @@ func recallLoaded(t *testing.T, corpus recallCorpus) (*server, *store.Store) {
 	return directServer(deps), database
 }
 
-// recallKeepLoad loads the corpus, drains the search items queue, records the load's census in it
+// recallKeepLoad loads and settles the corpus (recallSettle), records the load's census in it
 // and keeps it on admin's server as kept. Postgres copies only a database no session is connected
 // to, so the load's own sessions are ended first, and its server is not used again.
 func recallKeepLoad(t *testing.T, admin *pgx.Conn, corpus recallCorpus, kept string) {
@@ -383,9 +400,7 @@ func recallKeepLoad(t *testing.T, admin *pgx.Conn, corpus recallCorpus, kept str
 	ctx := context.Background()
 	started := time.Now()
 	srv, database := loadRecallCorpus(t, corpus)
-	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
-		t.Fatalf("drain the search items queue of the load: %v", err)
-	}
+	recallSettle(t, srv, database)
 	census := recallCensusOf(t, database, corpus.digest)
 	recorded, err := json.Marshal(census)
 	if err != nil {
@@ -749,6 +764,8 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 // query lists the target for less than that share of the pairs whose target is open, and where
 // the old query lists it for no less, since the floor then tells the two queries apart on this
 // export no more and the run decides nothing.
+// A pair whose old query ends with an error is printed with it and counted apart, and both rules
+// count it as listed by the old query.
 // DISPATCH_RECALL_TEMPLATE runs it on a copy of a load kept on the test server (recallLoaded).
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
@@ -782,6 +799,11 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	everyPair := make([]int, 2)
 	// done counts the replayed pairs R1 leaves out: those whose target is already closed.
 	done := 0
+	// unanswered counts the pairs whose old query ended with an error, such as its statement bound,
+	// and unansweredOpen those of them whose target is open: the head's count goes on past them,
+	// and every judgement of the floor counts them as listed by the old query, so a control that
+	// did not answer never makes the check's query look better than it is.
+	unanswered, unansweredOpen := 0, 0
 	for _, pair := range corpus.pairs {
 		restore := recallStagePair(t, database, corpus, pair)
 		text := corpus.queryText(pair)
@@ -790,8 +812,12 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 			t.Fatalf("pick terms for %s: %v", pair.Query, err)
 		}
 		searches := make([][]displaymodel.SearchResult, len(rankings))
-		if searches[0], err = recallOldSearch(ctx, srv, corpus.project, text); err != nil {
-			t.Fatalf("old query for %s: %v", pair.Query, err)
+		var oldErr error
+		if searches[0], oldErr = recallOldSearch(ctx, srv, corpus.project, text); oldErr != nil {
+			unanswered++
+			if corpus.issues[pair.Target].Status != "done" {
+				unansweredOpen++
+			}
 		}
 		if searches[1], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
 			t.Fatalf("the check's keyword query for %s: %v", pair.Query, err)
@@ -808,6 +834,10 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		}
 		var report []string
 		for index, results := range searches {
+			if index == 0 && oldErr != nil {
+				report = append(report, fmt.Sprintf("%s: did not answer: %v", rankings[index], oldErr))
+				continue
+			}
 			rank := "absent"
 			if position := recallRank(results, pair.Target); position > 0 {
 				rank = fmt.Sprintf("%d of %d", position, len(results))
@@ -855,10 +885,11 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	counted := len(corpus.pairs) - done
 	totals("every pair whose target is open", total, counted)
 	totals("every pair, as a run at main counts them", everyPair, len(corpus.pairs))
-	t.Logf("pairs replayed: %d; counted (target open): %d; left out (target done): %d",
-		len(corpus.pairs), counted, done)
-	if os.Getenv("DISPATCH_RECALL_REQUIRE_NO_LOSS") == "1" && total[1] < total[0] {
-		t.Fatalf("the check's ranking lists %d targets, the old query %d", total[1], total[0])
+	t.Logf("pairs replayed: %d; counted (target open): %d; left out (target done): %d; the old query did not answer %d, %d of them with an open target",
+		len(corpus.pairs), counted, done, unanswered, unansweredOpen)
+	oldAtMost := total[0] + unansweredOpen
+	if os.Getenv("DISPATCH_RECALL_REQUIRE_NO_LOSS") == "1" && total[1] < oldAtMost {
+		t.Fatalf("the check's ranking lists %d targets, the old query %d, and %d more where it did not answer", total[1], total[0], unansweredOpen)
 	}
 	if floor > 0 {
 		share := func(listed int) float64 { return float64(listed) / float64(max(counted, 1)) }
@@ -866,9 +897,9 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 			t.Errorf("the check's keyword query lists the target for %d of the %d pairs whose target is open, %.1f%%, under the floor of %.1f%%",
 				total[1], counted, 100*share(total[1]), 100*floor)
 		}
-		if share(total[0]) >= floor {
-			t.Errorf("the old 40-word OR query lists the target for %d of the %d pairs whose target is open, %.1f%%, no less than the floor of %.1f%%, so this export does not tell the two apart and the run decides nothing",
-				total[0], counted, 100*share(total[0]), 100*floor)
+		if share(oldAtMost) >= floor {
+			t.Errorf("the old 40-word OR query lists the target for %d of the %d pairs whose target is open, and did not answer %d more, %.1f%% together, no less than the floor of %.1f%%, so this export does not tell the two apart and the run decides nothing",
+				total[0], counted, unansweredOpen, 100*share(oldAtMost), 100*floor)
 		}
 	}
 }
