@@ -235,10 +235,10 @@ instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
 /-- **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)").** An
 open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's own
 approval (`WorkUnstood`): the core's settle skips it (the unstood `continue`), and no case of `NextMove` reads it but
-through its inputs. One part of this state now moves: a task that implements nothing with no joined head is rejoined
-in that skip (`GateRules.RejoinsUnjoined`, `SettleAttest.unjoined_rejoins`; LEGION 2026-12-19 11:30:16Z). The class
-still holds that part, so `Excluded.workNotStanding` excludes it with the rest; the stall is the rest (a task that
-implements, or one with a joined head). After-cutover PR: the review handler as an engine write
+through its inputs. The class also holds a task that implements nothing and has no joined head, which the settle
+rejoins in that skip (`GateRules.RejoinsUnjoined`, `FirstJoinRules.unjoined_in`; LEGION 2026-12-19 11:30:16Z), so
+`Excluded.workNotStanding` excludes that part with the rest; the stall is the rest (a task that implements, or one with
+a joined head). After-cutover PR: the review handler as an engine write
 (`infra-6532/review-handler`, its unstood rejoin). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧

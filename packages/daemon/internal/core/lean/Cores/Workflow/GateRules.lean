@@ -318,6 +318,17 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
+/-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
+idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
+waiting with no joined head at a step whose work does not stand (`RejoinsUnjoined`). -/
+def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
+
+instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
+
+theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
+theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
+theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
+
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/
 def Rejoined (t : Task) : Task :=

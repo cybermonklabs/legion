@@ -713,7 +713,8 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
       have hmv : SettleAttest.MovesOn Z.s v :=
-        ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr (Or.inl ⟨h.1, hws, h.2⟩))).symm.trans hfaV),
+        ⟨hws, fun h => Bool.false_ne_true
+          ((hrule.2.1 (SettleAttest.Rejoins.waiting ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
@@ -782,8 +783,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
-    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr (Or.inl h))) (by decide),
-      r3⟩
+    exact ⟨r1, fun h => absurd (r2 (SettleAttest.Rejoins.idle h)) (by decide),
+      fun h => absurd (r2 (SettleAttest.Rejoins.waiting h)) (by decide), r3⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)

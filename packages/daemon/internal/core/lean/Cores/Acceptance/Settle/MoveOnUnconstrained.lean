@@ -139,9 +139,7 @@ theorem junkOut_is_not_a_settle :
     ¬ AttestationsSettled completeCase junkOut ∧ ¬ SettleMovesFor (patched completeCase junkOut) := by
   have hlen : (finishedTasks completeCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle completeCase.s (completeCase.s.tasks.getD k default) ∨
-        RejoinsWaiting completeCase.s (completeCase.s.tasks.getD k default) ∨
-        RejoinsUnjoined completeCase.s (completeCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins completeCase.s (completeCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
   have key : SettleChain completeCase junkOut → False := by
     intro hc

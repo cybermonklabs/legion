@@ -7778,9 +7778,9 @@
       "test": "TestLean_Progress_Stalls_workNotStanding_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.workNotStanding_unjoined_rejoins",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_workNotStanding_unjoined_rejoins"
+      "name": "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins",
+      "module": "Cores.Workflow.ProgressCloseCx",
+      "test": "TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins"
     },
     {
       "name": "Workflow.Progress.Stalls.headsUnrecorded_stalls",
@@ -8001,11 +8001,6 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
-    },
-    {
-      "name": "Workflow.SettleAttest.unjoined_rejoins",
-      "module": "Cores.Workflow.SettleAttest",
-      "test": "TestLean_SettleAttest_unjoined_rejoins"
     },
     {
       "name": "Workflow.FirstJoinRules.unjoined_in",

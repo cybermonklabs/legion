@@ -41,9 +41,7 @@ theorem doneOut_is_not_a_settle :
     ¬ AttestationsSettled incompleteCase doneOut ∧ ¬ SettleMovesFor (patched incompleteCase doneOut) := by
   have hlen : (finishedTasks incompleteCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle incompleteCase.s (incompleteCase.s.tasks.getD k default) ∨
-        RejoinsWaiting incompleteCase.s (incompleteCase.s.tasks.getD k default) ∨
-        RejoinsUnjoined incompleteCase.s (incompleteCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins incompleteCase.s (incompleteCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
   have hne : doneOut.s.tasks ≠ finishedTasks incompleteCase.s := by decide +kernel
   have key : SettleChain incompleteCase doneOut → False := fun hc =>
@@ -81,9 +79,7 @@ theorem runOut_is_not_a_settle :
     ¬ AttestationsSettled runCase runOut ∧ ¬ SettleMovesFor (patched runCase runOut) := by
   have hlen : (finishedTasks runCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle runCase.s (runCase.s.tasks.getD k default) ∨
-        RejoinsWaiting runCase.s (runCase.s.tasks.getD k default) ∨
-        RejoinsUnjoined runCase.s (runCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins runCase.s (runCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
   have hne : runOut.s.tasks ≠ finishedTasks runCase.s := by decide +kernel
   have key : SettleChain runCase runOut → False := fun hc =>

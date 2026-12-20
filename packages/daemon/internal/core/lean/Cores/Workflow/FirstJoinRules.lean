@@ -3,7 +3,7 @@ import Cores.Workflow.SettleAttest
 /-!
 # A wait for attestation before a first join is rejoined (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532)
 
-ClassifyJoinWait's case (iii), ProgressProof's `fj_moves` (`scratch/ReportG2/FJ.lean` on `infra-6532/progress-e`): a
+ClassifyJoinWait's case (iii), ProgressProof's `fj_moves`: a
 maintainer requests changes at an attester's first join. `x` implements nothing and waits for its first join, with no
 run of its reviewer, so the fail evidence of its input `a` is written at entry 0, `a` goes back to its implementation,
 and the attestation wait replaces `x`'s join wait (`returnAttested`), its joined head "". After `a` passes again, the
@@ -14,7 +14,7 @@ held behind the join. LEGION ruled option (a): once its inputs pass again, the s
 attestation with no joined head (`RejoinsUnjoined`, `Step.lean`'s `settleAttestations`): before its first join, as
 `x`, or after a pass that recorded no head. It does not change what a rejection does to the waiting task.
 
-- `UnjoinedIn p`: the rule over a pass `p`. The copy's pass keeps it (`unjoined_in`, from `SettleAttest.unjoined_rejoins`).
+- `UnjoinedIn p`: the rule over a pass `p`. The copy's pass keeps it (`unjoined_in`, from `SettleAttest.settle_rule`).
 - `fjCase`: `fj_moves`'s state in the copy's words after the request for changes and `a`'s pass again (`fjState`). The
   pass rejoins `x` at its review, running, waiting for its join at attempt 2 with its pass counted, and asks the join
   (`fj_rejoins`); the whole settle, Go's `Settle` event (`settle`), does the same (`fj_settle_rejoins`).
@@ -42,8 +42,11 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
         ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
 
 /-- The copy's pass keeps the rule. -/
-theorem unjoined_in : UnjoinedIn settleAttestations := fun st hN ha hl j hj hR hok =>
-  unjoined_rejoins st hN ha hl j hj hR hok
+theorem unjoined_in : UnjoinedIn settleAttestations := by
+  intro st hN ha hl j hj hR hok
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
+  exact ⟨h1, m, hm, h2⟩
 
 /-! ## `fj_moves`'s state, `a` passed again -/
 

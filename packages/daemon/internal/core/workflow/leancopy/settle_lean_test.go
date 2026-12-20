@@ -321,8 +321,7 @@ func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
 	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
 	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other",
-	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step",
-	"Workflow.SettleAttest.unjoined_rejoins")
+	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step")
 
 func TestLean_SettleAttest_settle_chain(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
@@ -341,9 +340,6 @@ func TestLean_SettleAttest_before_first_step_not_rejoined(t *testing.T) {
 }
 func TestLean_SettleAttest_step_before_first_step(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.step_before_first_step")
-}
-func TestLean_SettleAttest_unjoined_rejoins(t *testing.T) {
-	settleAttest.Check(t, "Workflow.SettleAttest.unjoined_rejoins")
 }
 
 var firstStartRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstStartRejoin",

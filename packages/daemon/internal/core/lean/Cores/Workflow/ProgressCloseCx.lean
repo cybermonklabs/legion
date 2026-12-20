@@ -22,8 +22,9 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 - `gate_cycle`, `gate_no_moves`: the deadlock of `Stalls.gateDeadlock` (the stall `StaleOwnEvidence`).
 - The controls of rules #10082 carries, each read by the kernel: `gate_stale_control` (the settle's stale-join rejoin),
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
-  (the gate-unreadable rejoin of the merge task), and `pullMoved_answer_refused` (E1's guard refuses a read answer at a
-  head the task's pull request has left).
+  (the gate-unreadable rejoin of the merge task), `pullMoved_answer_refused` (E1's guard refuses a read answer at a
+  head the task's pull request has left), and `cx_mainUnjoined_rejoins` and `workNotStanding_unjoined_rejoins` (the
+  settle rejoins a wait whose work does not stand with no joined head, `SettleAttest.RejoinsUnjoined`, on main and off).
 
 Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
 in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
@@ -360,17 +361,17 @@ theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
   exact not_progressing_of (t := mainWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
-/-- The counterexample's task as 124b950f stated it: `m` before its first join, its joined head "". -/
+/-- `m` of `cx_workNotStandingMain` with no joined head: the case `SettleAttest.RejoinsUnjoined`. -/
 def mainUnjoinedWaits : Task := { mainWaits with joinedHead := "", joinAttempt := 0 }
 
 def mainUnjoined : State :=
   { (default : State) with
     attests := true, owner := "L-1/architect", tasks := [mainUnjoinedWaits], runningAgentsKnown := true }
 
-/-- **124b950f's counterexample is the ruled case** (LEGION 2026-12-19 11:30:16Z, option (a), `FirstJoinRules`): with
-no joined head, `m` waits for attestation before its first join (`SettleAttest.RejoinsUnjoined`), whether or not its
-work is on main, so the close's settle rejoins it at its test, waiting for its join at the next attempt with its pass
-counted: no stall. -/
+/-- **The part of `WorkNotStanding` that the settle moves, on main** (LEGION 2026-12-19 11:30:16Z, option (a),
+`FirstJoinRules`): with no joined head, `m` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, whether or
+not its work is on main, so the close's settle rejoins it at its test, waiting for its join at the next attempt with its
+pass counted: no stall. -/
 theorem cx_mainUnjoined_rejoins :
     SettleAttest.RejoinsUnjoined mainUnjoined mainUnjoinedWaits ∧ WorkNotStanding mainUnjoined ∧
       onMain mainUnjoinedWaits = true ∧
@@ -379,6 +380,24 @@ theorem cx_mainUnjoined_rejoins :
       ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).wait = WaitJoin ∧
       ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).joinAttempt = 1 ∧
       ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).pass = 1 := by
+  decide +kernel
+
+/-- `w` of `Stalls.workNotStanding_stalls` with no joined head: the case `SettleAttest.RejoinsUnjoined`. -/
+def unjoinedWait : Task := { unstoodWait with joinedHead := "", joinedInputs := [], joinAttempt := 0 }
+
+def workUnjoined : State :=
+  { (default : State) with attests := true, tasks := [doneImpl, unjoinedWait], runningAgentsKnown := true }
+
+/-- **The part of `WorkNotStanding` that the settle moves, off main** (LEGION 2026-12-19 11:30:16Z, option (a),
+`FirstJoinRules`): with no joined head, `w` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, so the
+close's settle rejoins it at its test, waiting for its join at the next attempt with its pass counted: no stall. -/
+theorem workNotStanding_unjoined_rejoins :
+    SettleAttest.RejoinsUnjoined workUnjoined unjoinedWait ∧ WorkNotStanding workUnjoined ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).«at» = 1 ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).joinAttempt = 1 ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).pass = 1 := by
   decide +kernel
 
 /-! ## The axioms check -/
@@ -427,6 +446,10 @@ info: 'Workflow.Progress.Close.Cx.cx_workNotStandingMain' depends on axioms: [pr
 #guard_msgs in #print axioms cx_workNotStandingMain
 /-- info: 'Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cx_mainUnjoined_rejoins
+/--
+info: 'Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms workNotStanding_unjoined_rejoins
 
 end Cx
 end Close

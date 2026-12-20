@@ -82,7 +82,7 @@ attestation and that the waiting rejoin takes, and keeps its merged work: `settl
 theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settleAttestations := by
   intro st hN ha hl j hj _ hR hok
   obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
-  rw [((hA j hj).2.1 (Or.inr (Or.inl hR)) hok).1]
+  rw [((hA j hj).2.1 (Rejoins.waiting hR) hok).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/

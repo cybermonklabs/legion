@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -23,28 +22,12 @@ import (
 // ruled on 2026-12-19 at 11:30:16Z. Once A passes again, the settle joins X again: X has no report of its
 // own that could ever make its work stand, since its reviewer's start was the one held behind the join.
 
-// joinWaitFactAnswered applies fact under id as applyFactsRaw does, but answers its error rather than
-// failing the test on it.
-func joinWaitFactAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
-	t.Helper()
-	bootBefore(t, pool, engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
-}
-
 // settleOnce runs the workflow core's Settle of key once, in a transaction of its own.
 func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
 	})
-}
-
-// reviewDecision names the review decision row holds, "none" where it holds none.
-func reviewDecision(row record.PhaseRow) string {
-	if row.Decision == nil {
-		return "none"
-	}
-	return fmt.Sprintf("%s at %s (person %t)", row.Decision.State, row.Decision.Head, row.Decision.Person)
 }
 
 // firstJoin is an attesting plan of two tasks. A implements. X implements nothing, needs A, and its
@@ -109,7 +92,7 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	if app {
 		review.Author, review.AuthorCanWrite = testReviewApp, false
 	}
-	result, err := joinWaitFactAnswered(t, j.f.pool, j.f.engine, "review-x", review)
+	result, err := factAnswered(t, j.f, "review-x", review)
 	after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 	var evidence []record.Attestation
 	seedRecord(t, j.f.pool, func(tx pgx.Tx) (err error) {
@@ -120,7 +103,7 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	x := after["x"]
 	t.Logf("the review: error %v; refusal %+v; A = state %s, pass %d; X = state %s, place %+v, wait %q, join attempt %d, joined head %q; X's task_branch rows' attempts %v; X's reviewer's row: completed %t, decision %s; evidence %+v",
 		err, result.Refusal, after["a"].State, after["a"].Counts.Pass, x.State, x.Place, x.StepWait, x.JoinAttempt, x.JoinedHead,
-		joinRowAttempts(t, j.f.pool, j.key, "x"), row.Completed(), reviewDecision(row), evidence)
+		joinRowAttempts(t, j.f.pool, j.key, "x"), row.Completed(), joinWaitDecision(row), evidence)
 	if err != nil {
 		t.Fatalf("the request for changes: %v", err)
 	}
@@ -141,7 +124,7 @@ func (j firstJoin) passAAgain(t *testing.T) map[string]record.PlanTask {
 	x := later["x"]
 	t.Logf("after A passed again: A = state %s, passed head %q; X = state %s, place %+v, wait %q, join attempt %d, pass %d, joined head %q; X's task_branch rows' attempts %v; X's reviewer's row: completed %t, decision %s; X's starts %d",
 		later["a"].State, later["a"].PassedHead, x.State, x.Place, x.StepWait, x.JoinAttempt, x.Counts.Pass, x.JoinedHead, attempts,
-		row.Completed(), reviewDecision(row), len(taskStarts(t, j.f.pool, j.key, "x")))
+		row.Completed(), joinWaitDecision(row), len(taskStarts(t, j.f.pool, j.key, "x")))
 	return later
 }
 
