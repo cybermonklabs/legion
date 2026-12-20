@@ -738,7 +738,9 @@ type userAgentTransport struct {
 
 func (t userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	marked := req.Clone(req.Context())
-	marked.Header.Set("User-Agent", t.agent)
+	if !strings.HasSuffix(req.URL.Path, "/access_tokens") {
+		marked.Header.Set("User-Agent", t.agent)
+	}
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport
