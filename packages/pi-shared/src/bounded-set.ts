@@ -5,8 +5,6 @@
 //
 // What is not here is a queue: a list of work still in flight, where the oldest entry is dropped
 // as the cap that keeps it from growing for ever, not as the record of something seen.
-// claude-envoy's `ClaudePlacement` `#held` is such a list: it sends its oldest row past its cap
-// (`AGENT_STREAM_HELD_ROWS_MAX`) where it is kept, rather than forgetting it.
 
 /**
  * Remember `value`, dropping the oldest entries until the record is back inside `max`.

@@ -134,7 +134,9 @@ export class ClaudePlacement {
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
   /** The rows the mod appended that wait for the follower to place them, by the row's uuid, the
    *  oldest first, each with the number it was reported under (`reported`) and the timer that
-   *  sends them when the bound passes (`AGENT_STREAM_HELD_ROW_MS`). */
+   *  sends them when the bound passes (`AGENT_STREAM_HELD_ROW_MS`). A queue of rows in flight, not
+   *  a bounded record (`@legion/pi-shared/bounded-set`): past its cap its oldest row is sent where
+   *  it is kept, never forgotten. */
   readonly #held = new Map<
     string,
     {
