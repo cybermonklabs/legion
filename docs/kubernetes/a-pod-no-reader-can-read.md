@@ -252,5 +252,5 @@ The daemon deletes none of these records, and keeps them after the pod and the d
 Its operator twin, `GET /legion/v1/operator/issues/pod-release-records?issue=<KEY>`, takes the operator's bearer, and `legion issue pod-release-records <KEY>` prints its answer from an operator's shell.
 The daemon API contract entry `20261207043452_workspace-release-confirmation` adds the routes and the key.
 An older client never calls the routes, an older daemon answers each of them 404, and a caller whose plugin declares a contract before that entry's is served every issue without the key.
-The entry `20261211012043_pause-stopped-pod-confirmation` adds the warn-first header for the recorded-stop case, without changing the success body.
+The entry `20261220091612_pause-stopped-pod-confirmation` adds the warn-first header for the recorded-stop case, without changing the success body.
 An older daemon records the confirmation without that warning; an older client ignores the header and still reads the success body.
