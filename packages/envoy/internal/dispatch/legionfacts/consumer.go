@@ -981,6 +981,11 @@ type projectPass struct {
 // a project is read whole where an input no feed names can have moved, a release's phase-work
 // rule, an observation the previous release committed below the cursor or a hand edit of the
 // log among them (legionProjects), and the inputs kept of its issues may be those it moved.
+//
+// The tree links of the feeds' keys and the population of the rows to compute are each read by
+// the walk of their keys' trees, or whole where the keys are so many that the walk would cost more
+// (projectSize.readsWhole): a move of the admission block owes every open row, whose trees are
+// most of the project.
 func computeProjectWork(ctx context.Context, pool *store.Pool, project string, work *projectWork, now time.Time, kept *metrics.Kept) (projectPass, error) {
 	if work.backfill {
 		kept.ForgetProject(project)
@@ -994,8 +999,18 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 			taken:   work.taken,
 		}, nil
 	}
+	size := projectSize{project: project}
 	named := slices.Sorted(maps.Keys(work.keys))
-	above, err := metrics.TreeLinksOf(ctx, pool, project, named)
+	whole, err := size.readsWhole(ctx, pool, len(named))
+	if err != nil {
+		return projectPass{}, err
+	}
+	var above map[string]string
+	if whole {
+		above, err = metrics.ProjectTreeLinks(ctx, pool, project)
+	} else {
+		above, err = metrics.TreeLinksOf(ctx, pool, project, named)
+	}
 	if err != nil {
 		return projectPass{}, err
 	}
@@ -1007,7 +1022,13 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	if err != nil {
 		return projectPass{}, err
 	}
-	rows, filings, err := computeKeys(ctx, pool, project, keys, filed, now, kept)
+	read := metrics.ReadIssues
+	if whole, err = size.readsWhole(ctx, pool, len(keys)); err != nil {
+		return projectPass{}, err
+	} else if whole {
+		read = metrics.ReadIssuesWhole
+	}
+	rows, filings, err := computeKeysWith(ctx, read, pool, project, keys, filed, now, kept)
 	if err != nil {
 		return projectPass{}, err
 	}
@@ -1015,6 +1036,45 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 		facts:   ProjectWrite{Project: project, Stated: keys, Rows: rows, Yielded: work.yielded},
 		filings: FilingsWrite{Project: project, Stated: filed, Filings: filings, Yielded: work.yielded},
 	}, nil
+}
+
+// wholeReadFloor and wholeReadShare are where a computation's walk of its keys' trees costs more
+// than reading the project whole (projectSize.readsWhole). TestTheScopeWalkCrossesMainsWholeReads
+// measures both on INFRA's size (legiontest.Seed, 9,192 issues in trees of six): the walk costs
+// each issue it reaches several index probes, the whole reads a scan of the project's issues and
+// of the daemon's report, and the two meet near a key for every 30 rows the project holds. Below
+// 64 keys a walk reaches a few hundred issues at most, under the whole reads of any project large
+// enough for the choice to matter.
+const (
+	wholeReadFloor = 64
+	wholeReadShare = 32
+)
+
+// projectSize is how many rows a project's last whole read answered (issue_facts_computed's
+// computed_rows), read once for a computation and only where its keys reach wholeReadFloor, which
+// a computation's keys are measured against (readsWhole).
+type projectSize struct {
+	project string
+	rows    int64
+	read    bool
+}
+
+// readsWhole is whether a computation of keys keys reads the project whole rather than walk their
+// trees: keys at or above wholeReadFloor and at or above one wholeReadShare-th of the project's
+// rows. The rows are those of the project's last whole read, so a project that has grown since
+// is measured smaller than it is, and the choice falls to the whole read a little sooner.
+func (s *projectSize) readsWhole(ctx context.Context, q store.Queryer, keys int) (bool, error) {
+	if keys < wholeReadFloor {
+		return false, nil
+	}
+	if !s.read {
+		if err := q.QueryRow(ctx, `select coalesce((select computed_rows from issue_facts_computed where project_key = $1), 0)`,
+			s.project).Scan(&s.rows); err != nil {
+			return false, fmt.Errorf("read the rows of %s's last whole read: %w", s.project, err)
+		}
+		s.read = true
+	}
+	return int64(keys)*wholeReadShare >= s.rows, nil
 }
 
 // writePass writes every project's rows and filings under the build self runs in, deletes the

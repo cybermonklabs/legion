@@ -83,10 +83,13 @@ var factsReads = []factsRead{
 // observations are the cold reads of a tree: ten at least, one for each tree's first observation,
 // and one more each time the process that computes a tree no longer holds its inputs.
 //
-// It then measures, with no bound, five moves of the admission block, each the waiting line of the
-// first 200 open issues turned by one more place: a page that reads such a move recomputes the tree
-// of every open issue (openRows), so its scope is every tree of the rig, the case where the walk of
-// the touched trees reads the most. The same lines are logged for the moves.
+// It then writes five moves of the admission block, each the waiting line of the first 200 open
+// issues turned by one more place: a page that reads such a move recomputes the tree of every open
+// issue (openRows), so its scope is every tree of the rig, where the walk of the touched trees costs
+// more than main's whole reads (TestTheScopeWalkCrossesMainsWholeReads). The same lines are logged
+// for the moves, and the test fails unless their computations sent no walk of the trees: the
+// consumer reads such a project whole (projectSize.readsWhole). On main, which never walks, the
+// bound holds trivially; main's arm fails the observations' bound above.
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN, and never reads zero.
@@ -141,7 +144,11 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 		moves[index] = workloadWrite{name: fmt.Sprintf("admission move %d", index+1), issue: legion.AdmissionKey,
 			field: legion.FieldAdmission, value: legion.Admission{Waiting: turned}}
 	}
-	runWorkload(t, pool, fixture.Project, "admission", moves)
+	admission := runWorkload(t, pool, fixture.Project, "admission", moves)
+	if walked := admission["the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)"]; walked.calls > 0 {
+		t.Errorf("the moves of the admission block sent %d walks of the trees, %.1f ms, where every open row's tree is read cheaper whole",
+			walked.calls, walked.ms)
+	}
 }
 
 // workloadWrite is one observation a workload writes: the issue and field it observes, the value

@@ -1170,7 +1170,9 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 // legion.AdmissionKey, and the two walks of the scope (metrics.TreeLinksOf and the narrow read's
 // issues), known by their text, each answer the tree's 50 issues: the tree the pass computed. A
 // pass that read the project whole would answer the project's 200 issues and every row of its
-// daemon's report.
+// daemon's report. Then a move of the admission block, which owes every open row, is read whole
+// (projectSize.readsWhole): one whole read of the issues and one of the report, no walk for the
+// issues, and the stored rows the whole computation (wholeDifference).
 func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	run := newConsumer(t, 2)
 	project, rootA, rootB := run.fixture.Project, run.fixture.Roots[0], run.fixture.Roots[1]
@@ -1249,6 +1251,32 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	}
 	t.Logf("the pass sent %d statements; the walks answered %v, the widest read of issues answered %d rows of the project's %d, and legion_current's bound was %d rows",
 		len(statements), walks, widest, projectIssues, currentRows)
+
+	// The other side of the choice (projectSize.readsWhole): a move of the admission block owes
+	// every open row, most of the project's 200 issues, past wholeReadFloor and past a
+	// wholeReadShare-th of the project's rows, so the pass reads the project's issues and the
+	// daemon's report whole, walks no tree for them, and writes what the whole computation answers.
+	run.at = run.at.Add(time.Minute)
+	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{Waiting: []string{rootB, rootA}}, run.at.Add(-time.Second))
+	statements, _ = tracedPass(t, run)
+	var wholeIssues, wholeCurrent, walked int
+	for _, statement := range statements {
+		switch compact := compactSQL(statement.SQL); {
+		case compact == "selectkey,parent_key,created_at,closed_atfromissueswhereproject_key=$1orderbykey":
+			wholeIssues++
+		case strings.HasPrefix(compact, "selectissue_key,field,nullif(value,'null'::jsonb),observed_atfromlegion_currentwhereproject=$1and(value"):
+			wholeCurrent++
+		case strings.HasPrefix(compact, "withrecursiveclimbed") && strings.HasSuffix(compact, "fromparentsorderbykey"):
+			walked++
+		}
+	}
+	if wholeIssues != 1 || wholeCurrent != 1 || walked != 0 {
+		t.Errorf("the pass after a move of the admission block read the project's issues whole %d times and the daemon's report whole %d times, and walked the trees for its issues %d times; want 1, 1 and 0",
+			wholeIssues, wholeCurrent, walked)
+	}
+	if difference := wholeDifference(t, run); difference != "" {
+		t.Errorf("after the pass that read the project whole for a move of the admission block, the stored rows are not the whole computation:\n%s", difference)
+	}
 }
 
 // stampedTestBuild is a build a release stamped (releaseCommit), which an idle pass needs: a build
@@ -1419,8 +1447,21 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	untilIdle(t, run, "after the event")
 
 	run.observe(t, open, legion.FieldPhase, legion.PhaseReviewing, run.at.Add(time.Hour))
-	requireNotIdle(t, run, "after an observation newer than the pass's moment")
-	requireNotIdle(t, run, "while the observation is held")
+	// A pass that holds an observation says so (pass's held), which consumer.pass refuses, so these
+	// two run the pass themselves: each must read a page, its cursor rows stamped, and hold the row.
+	for _, what := range []string{"after an observation newer than the pass's moment", "while the observation is held"} {
+		run.at = run.at.Add(time.Minute)
+		before := run.cursors(t)
+		if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
+			t.Fatalf("await the event log's safe horizon: %v", err)
+		}
+		if _, held, err := pass(t.Context(), run.deps, run.sched); err != nil || !held {
+			t.Errorf("%s: the pass answered held=%t (%v), want a pass that holds the observation", what, held, err)
+		}
+		if sameCursorRows(run.cursors(t), before) {
+			t.Errorf("%s: the pass left every cursor row as it stood, so it read no page", what)
+		}
+	}
 	run.at = run.at.Add(2 * time.Hour)
 	untilIdle(t, run, "after the clock passed the held observation")
 

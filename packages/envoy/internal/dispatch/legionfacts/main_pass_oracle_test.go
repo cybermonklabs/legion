@@ -201,7 +201,7 @@ var addedReads = []addedRead{
 		from legion_current
 		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)`), times: 1,
 		why: "the daemon's report of the issues the computation holds, where main read every issue's (legion.ReadCurrent)"},
-	{read: "legionfacts' readSettingsMark", head: normalizedSQL(`select count(*), max(updated_at) from legion_settings`), times: 1,
+	{read: "legionfacts' readSettingsMark", head: normalizedSQL(`select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`), times: 1,
 		why: "the first page of the pass, which carries the work no feed names"},
 }
 

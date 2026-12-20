@@ -337,14 +337,33 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 // tree. A narrow read of the issue then puts the issue under no tree of the project, as a whole
 // read does, since no issue has that key.
 //
-// Control: the same write in a rolled-back transaction, with the index the plan first named, a
-// B-tree of the project and the tree's text, in place of the hash index, fails, as the intake's
-// write would.
+// Control, first, on the history before the write: the same write in a rolled-back transaction,
+// with the index the plan first named, a B-tree of the project and the tree's text, in place of
+// the hash index, fails, as the intake's write would.
 func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	database := scopeHistory(t, 0)
 	ctx := t.Context()
 	const write = `insert into legion_observations (project, issue_key, field, value, observed_at)
 		values ('TREES', 'T-9', 'tree', to_jsonb((select string_agg(md5(n::text), '') from generate_series(1, 313) as n)), $1)`
+	func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the control's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `create index legion_current_tree_above on legion_current (project, (value #>> '{}')) where field = 'tree'`); err != nil {
+			t.Fatalf("build the B-tree for the control: %v", err)
+		}
+		if _, err := tx.Exec(ctx, write, after(40)); err == nil {
+			t.Fatal("the control recorded a tree of 10,016 characters under a B-tree of its text, so the test cannot tell the hash index from it")
+		} else {
+			t.Logf("the control's write under a B-tree of the tree's text fails as the intake's would: %v", err)
+		}
+	}()
+
 	if _, err := database.Pool.Exec(ctx, write, after(40)); err != nil {
 		t.Fatalf("record a tree of 10,016 characters: %v", err)
 	}
@@ -364,23 +383,6 @@ func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	if got, want := narrow.TreeRoot("T-9"), whole.TreeRoot("T-9"); got != want {
 		t.Errorf("the narrow read puts T-9 under %.40q, and the whole read under %.40q", got, want)
 	}
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the control's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
-		t.Fatalf("drop legion_current_tree_above for the control: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `create index legion_current_tree_above on legion_current (project, (value #>> '{}')) where field = 'tree'`); err != nil {
-		t.Fatalf("build the B-tree for the control: %v", err)
-	}
-	_, err = tx.Exec(ctx, strings.Replace(write, "'T-9'", "'T-5'", 1), after(41))
-	if err == nil {
-		t.Fatal("the control recorded a tree of 10,016 characters under a B-tree of its text, so the test cannot tell the hash index from it")
-	}
-	t.Logf("the control's write under a B-tree of the tree's text fails as the intake's would: %v", err)
 }
 
 // TestTheDepthOfAnIssueCountsAParentOutsideItsTree: an issue's depth in its tree counts the parent

@@ -280,10 +280,26 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 // An issue's inputs come out the same either way, so the population, and the facts and filings
 // computed from it, are the ones a computation that keeps nothing reads (Kept, "rows").
 func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
+	return readIssuesOf(ctx, pool, project, keys, filed, now, kept, false)
+}
+
+// ReadIssuesWhole is ReadIssues of the same keys, filings and kept inputs, with the project's
+// issues and the daemon's report of them read whole (readIssues, legion.ReadCurrent) in place of
+// the walk of the keys' trees: the population holds every issue of the project, and its scope,
+// its phase work and the facts and filings computed from it are ReadIssues'. It is the read a
+// computation of so many keys takes that the walk of their trees would cost more than the two
+// whole reads (legionfacts' readsWhole): each issue the walk reaches costs it several index
+// probes, and a whole read of the project's issues one scan.
+func ReadIssuesWhole(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
+	return readIssuesOf(ctx, pool, project, keys, filed, now, kept, true)
+}
+
+// readIssuesOf is ReadIssues, and ReadIssuesWhole where whole is true.
+func readIssuesOf(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept, whole bool) (*Population, error) {
 	// seeds is what both scope walks start from, the keys and each filing's filer: the walk in the
 	// database that chooses the issues the read holds, and treeScopeKeys over those issues.
 	seeds := func(p *Population) []string { return slices.Concat(keys, p.filerKeys()) }
-	return read(ctx, pool, project, now, kept, readers{
+	of := readers{
 		filed: func(ctx context.Context, p *Population) error {
 			return p.readFiledIssues(ctx, pool, project, filed)
 		},
@@ -298,7 +314,14 @@ func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, fil
 		phaseWork: func(ctx context.Context, placed []string) (map[string]struct{}, error) {
 			return legion.PhaseWorkOf(ctx, pool, placed)
 		},
-	})
+	}
+	if whole {
+		of.issues = func(ctx context.Context, tx pgx.Tx, p *Population) error { return p.readIssues(ctx, tx, project) }
+		of.current = func(ctx context.Context, tx pgx.Tx, _ *Population) (legion.Current, error) {
+			return legion.ReadCurrent(ctx, tx, project)
+		}
+	}
+	return read(ctx, pool, project, now, kept, of)
 }
 
 // readers is what the two readers tell their shared body (read): filed reads the population's
@@ -883,6 +906,44 @@ func TreeLinksOf(ctx context.Context, q store.Queryer, project string, keys []st
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the tree links of %d issues of %s: %w", len(keys), project, err)
+	}
+	return above, nil
+}
+
+// ProjectTreeLinks is every issue of the project by the issue above it by the one tree step
+// (legion.TreeAbove), and "" for an issue nothing stands above: the links TreeLinksOf answers for
+// the trees of its keys, of every tree of the project. It is what the Legion facts consumer reads
+// where its keys are so many that the walk of their trees would cost more than two whole reads
+// (legionfacts' readsWhole). An issue the project does not hold has no entry, so a walk that
+// reaches one stops.
+//
+// It makes two reads, one for each fact the step reads: what the daemon reports of every issue
+// of the project (legion.ReadCurrent's Reported), and the project's issues with the parent link
+// Dispatch records.
+func ProjectTreeLinks(ctx context.Context, q store.Queryer, project string) (map[string]string, error) {
+	current, err := legion.ReadCurrent(ctx, q, project)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, `
+		select key, coalesce(parent_key, '')
+		from issues
+		where project_key = $1
+	`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the tree links of %s: %w", project, err)
+	}
+	defer rows.Close()
+	above := map[string]string{}
+	for rows.Next() {
+		var key, parent string
+		if err := rows.Scan(&key, &parent); err != nil {
+			return nil, fmt.Errorf("read a tree link of %s: %w", project, err)
+		}
+		above[key], _ = legion.TreeAbove(key, legion.TreeNode{Tree: current.Reported[key], Parent: parent})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the tree links of %s: %w", project, err)
 	}
 	return above, nil
 }
