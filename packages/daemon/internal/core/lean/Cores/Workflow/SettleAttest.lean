@@ -494,6 +494,10 @@ theorem RowsOf.trans {id : String} {a b c : Stepping} (h1 : RowsOf id a b) (h2 :
 theorem RowsOf.of_eq {id : String} {a b : Stepping} (h : b.s.rows = a.s.rows) : RowsOf id a b :=
   fun p r => by rw [h]
 
+/-- A write of the tasks alone keeps the rows. -/
+theorem RowsOf.with_tasks {id : String} {a b : Stepping} (h : RowsOf id a b) (ts : List Task) :
+    RowsOf id a { b with s.tasks := ts } := h
+
 theorem RowsOf.put {id : String} {a b : Stepping} {row : Row} (h : b.s.rows = putRow a.s.rows row)
     (hne : row.task ≠ id) : RowsOf id a b :=
   fun p r => by rw [h, rowOf_putRow_ne hne]
@@ -633,6 +637,14 @@ theorem rowsOf_holdRerun {id : String} (st : Stepping) (view : Task) (step : Lin
   · exact RowsOf.put rfl (by rw [enteredRow_task]; exact hid)
   · exact RowsOf.refl _ _
 
+/-- S3 (points 1-3): the start of a stale step at its own place writes the rows of the task it views only. -/
+theorem rowsOf_rerunStart {id : String} (X : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (hid : view.id ≠ id) : RowsOf id X (rerunStart X view step claim reason) := by
+  unfold rerunStart
+  split
+  · exact rowsOf_holdRerun _ _ _ _ _ hid
+  · exact rowsOf_enterReady _ _ _ _ _ hid
+
 /-- S3 (points 1-3): the start of a stale step writes the rows of its task only. -/
 theorem rowsOf_oweRerun {id : String} (st : Stepping) (ti : Nat) (why : String)
     (hid : (st.s.tasks.getD ti default).id ≠ id) : RowsOf id st (oweRerun st ti why) := by
@@ -641,14 +653,7 @@ theorem rowsOf_oweRerun {id : String} (st : Stepping) (ti : Nat) (why : String)
   split
   · exact RowsOf.refl _ _
   · split
-    · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
-      rw [hr]
-      intro p r
-      dsimp only
-      unfold rerunStart
-      split
-      · exact rowsOf_holdRerun _ _ _ _ _ hid p r
-      · exact rowsOf_enterReady _ _ _ _ _ hid p r
+    · exact RowsOf.with_tasks ((RowsOf.of_eq (rows_forget st _)).trans (rowsOf_rerunStart _ _ _ _ _ hid)) _
     · exact RowsOf.refl _ _
 
 /-- S3 (R1): what follows an entry of `t` writes the rows of the task `t`'s id finds only. -/

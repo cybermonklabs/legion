@@ -71,6 +71,13 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
   | pullRequest T commit pr _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | ite _ _ iha ihb => split <;> assumption
 
+/-- A rerun's report (`Case.rerun`): its task stands at its merge, in every stepping rule 17's writes reach. -/
+theorem rerun_unreserved {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp : C5Reach.Pre s t r st)
+    (hr : Case.rerun s r = true) : (standing (st.s.tasks.getD (Case.index s r) default) == Merging) = true := by
+  rw [C5Reach.standing_of_places (C5Reach.Pre.kept hp).1]
+  simp only [Case.rerun, Bool.and_eq_true] at hr
+  exact hr.1.1.1.1.1
+
 /-- Every stepping a taken report reaches before the attestations settle keeps the invariant. -/
 theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hT : Taken s r)
     (hX : C5Reach.ReachAt s t r X) (h : AgentInv s) : AgentInv X.s := by
@@ -87,7 +94,7 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     simp only [clearRound, putTask, List.length_set]
     rw [SettleFrame.length_of_ids hp.kept.ids]
     exact hlt
-  | rerunPassed place w hp hr => exact rerunPassed_keeps _ _ place w (pre_keeps hp h) (rerun_unreserved hT hp hr)
+  | rerunPassed place w hp hr => exact rerunPassed_keeps _ _ place w (pre_keeps hp h) (rerun_unreserved hp hr)
   | rerunReturn c reason n w hp =>
     refine returnWork_keeps _ _ _ c reason n w ?_ (clearReruns_keeps _ _ (pre_keeps hp h))
     simp only [clearReruns, putTask, List.length_set]

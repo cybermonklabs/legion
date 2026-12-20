@@ -249,6 +249,21 @@ theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (h : Taken s r) 
 def Places (l : List Task) : List (String × Int64 × List LineStep × TaskState × String) :=
   l.map fun t => (t.id, t.«at», t.line, t.state, t.wait)
 
+/-- Two lists of the same `Places` agree on what each task stands at. -/
+theorem standing_of_places {a b : List Task} (h : Places a = Places b) (i : Nat) :
+    standing (a.getD i default) = standing (b.getD i default) := by
+  have h1 := congrArg (fun l => l[i]?) h
+  simp only [Places, List.getElem?_map] at h1
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD]
+  cases ha : a[i]? <;> cases hb : b[i]? <;> simp only [ha, hb, Option.map] at h1
+  · rfl
+  · cases h1
+  · cases h1
+  · simp only [Option.getD_some, Option.some.injEq, Prod.mk.injEq] at h1 ⊢
+    obtain ⟨-, e2, e3, e4, -⟩ := h1
+    unfold standing stepAt
+    rw [e2, e3, e4]
+
 theorem forIn_keep {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
     (h0 : P init) (hf : ∀ a ∈ l, ∀ b, P b → P (Id.run (f a b)).value) : P (Id.run (forIn l init f)) := by
   induction l generalizing init with

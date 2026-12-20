@@ -403,7 +403,7 @@ theorem passed_review_on_main (s : State) (t : Core.Time) (p : PullRequestEvent)
   rw [hs]
   unfold roundEvent
   simp only [Id.run, taskIndex_named hn, hc, hm, hp, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
-    Bool.and_self, Bool.false_eq_true, ↓reduceIte]
+    Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   all_goals rfl
 
 /-- **A review event of a passed task not on main goes to the round** (R13: a step whose pass went stale while the task
@@ -421,7 +421,7 @@ theorem passed_review_off_main (s : State) (t : Core.Time) (p : PullRequestEvent
   rw [hs]
   unfold roundEvent
   simp only [Id.run, taskIndex_named hn, hc, hm, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
-    Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+    Bool.false_and, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · exact ⟨_, Or.inl rfl, rfl⟩
   · exact ⟨_, Or.inr rfl, rfl⟩
