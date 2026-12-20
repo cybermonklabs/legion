@@ -515,38 +515,37 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // stands in implementing or at its merge, under the key of kind's observation of pr at at, GitHub's
 // clock of the fact (pullRequestEventKey), which is also the event's source time. In implementing
 // the core moves the task on its implementer's held completion where pr is that task's own pull
-// request (ownOfTask) at that completion's commit, and tells the architect of another head where
-// tells. At its merge pr answers the task's merger where it is the task's own pull request
-// (ownAtMerge): open, it is told to the open run of the merger, which is given pr's work
-// (renameMergeRun), and with no such run it starts the merger on it; merged into another issue's
-// branch, it ends that run. Another pull request on the branch, and a linked pull request, move
-// nothing.
+// request (ownOf) at that completion's commit, and tells the architect of another head where tells.
+// At its merge pr answers the task's merger where it is the task's own pull request: open, it gives
+// the open run of the merger its work (the core's run_pull_request, RunPullRequest) and tells its
+// merger, and with no such run it starts the merger on it; merged into another issue's branch, it
+// ends that run. Another pull request on the branch, and a linked pull request, move nothing.
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
-	merging := s.at() == phase.Merging
-	ownOf := e.ownOfTask
-	if merging {
-		ownOf = e.ownAtMerge
-	}
-	own, err := ownOf(ctx, tx, s, pr)
+	own, err := e.ownOf(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
-	if err := e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at); err != nil {
-		return err
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
+}
+
+// ownOf says whether pr is the own pull request of s's task as a fact of pr reads it where the task
+// stands: at its merge ownAtMerge, elsewhere ownOfTask. The merge of pr (merged) and the workflow
+// core's pull_request event (ownPullRequestReady) read it here alike.
+func (e *Engine) ownOf(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
+	if s.at() == phase.Merging {
+		return e.ownAtMerge(ctx, tx, s, pr)
 	}
-	if !merging || !own || pr.State != record.PullRequestOpen {
-		return nil
-	}
-	return e.renameMergeRun(ctx, tx, s, pr)
+	return e.ownOfTask(ctx, tx, s, pr)
 }
 
 // ownAtMerge says whether pr is the own pull request of s's task, which stands at its merge: the one
 // the record ranks for the task (record.Store.PullRequestRowOfTask), which a start of its merger
-// names (startPull), whatever an ended run of the merger named. An open run of the merger names that
-// one already, since each write of a pull request names its branch's own on the branch's open runs
-// (record.Store.PutPullRequest). A run that ended keeps the pull request it ran on, which the merge
-// of that pull request into another issue's branch ended, and a pull request of the task that opens
-// after takes its place, as the merger's next start does. A run with no plan rows reads the issue's
+// names (startPull) and the workflow core's loader reads as the task's (workflowcore's task),
+// whatever an ended run of the merger named. An open run of the merger names that one already,
+// since each write of a pull request names its branch's own on the branch's open runs
+// (record.Store.PutPullRequest). A run that ended, as the merge of its pull request into another
+// issue's branch ends it, keeps the pull request it ran on, and a pull request of the task that
+// takes the place of that one after is the task's own. A run with no plan rows reads the issue's
 // own pull request, as ownOfTask does for it with no run.
 func (e *Engine) ownAtMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
 	if s.taskID == (record.TaskID{}) {
@@ -557,36 +556,6 @@ func (e *Engine) ownAtMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr reco
 		return false, err
 	}
 	return e.samePullRequest(*own, pr), nil
-}
-
-// renameMergeRun gives the open run of the merger of s's task, which stands at its merge, the work
-// of pr, open and the task's own pull request now, where the run's task names another: the task a
-// start of the merger on pr composes with no report and no reason, as the start the workflow core
-// makes on a new pull request of the task's own does (record.Store.RewriteRunTask). The core tells
-// the run's merger of pr; the rewrite is what a claim behind the run's entry is sent again
-// (sendOwedEntry) and what the admission pass holds for it (entryWork), so neither hands the merger
-// the pull request its run started on. A merger's task takes no decoration of a send:
-// withBaseMergeRun reads testing alone, and the round's sentences are the reviewer's. s's run is the
-// open run of its place as the fact read it before the core's event, which ends no run at an open
-// pull request. A run that raised no entry holds no task to rewrite.
-func (e *Engine) renameMergeRun(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {
-	if s.run == (record.StepRef{}) {
-		return nil
-	}
-	run, found, err := e.store.Run(ctx, tx, s.run)
-	if err != nil || !found || run.Entry.Entry == 0 {
-		return err
-	}
-	given := run.Entry.GivenPull
-	if given.Known && e.samePullRequest(record.PullRequest{Repo: given.Repo, Number: given.Number}, pr) {
-		return nil
-	}
-	pull := decidedPull(&pr)
-	at, err := e.standingPart(ctx, tx, s, nil, pull)
-	if err != nil {
-		return err
-	}
-	return e.store.RewriteRunTask(ctx, tx, s.run, task(s.issue, at, record.PhaseRow{}, ""), pull.snapshot())
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -1100,7 +1069,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	issue = &s.issue
-	own, err := e.ownOfTask(ctx, tx, s, *pr)
+	own, err := e.ownOf(ctx, tx, s, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1112,8 +1081,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The merge of the task's own pull request, and not into another issue's branch, is the task's
 	// own merge, and its row records so (record.PullRequest.MergedAsOwn). own is read here, over the
-	// row written merged above, and never again: a pull request of the branch that opens or reopens
-	// after this merge, onto any base, takes its place in nothing (record's pickOwnRow).
+	// row written merged above, as the core's pull_request event reads it where the task stands
+	// (ownOf), and never again: a pull request of the branch that opens or reopens after this merge,
+	// onto any base, takes its place in nothing (record's pickOwnRow).
 	if own && !pr.MergedIntoIssueBase {
 		pr.MergedAsOwn = true
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {

@@ -71,7 +71,7 @@ var ErrRunEnded = errors.New("the run is no longer open, and it keeps the task i
 // the text a claim behind that entry is sent again (RunEntry.Task, workflow's sendOwedEntry) and the
 // task its role was given for it (RunEntry.Given), the two alike, with the selection composed with
 // it (RunEntry.GivenPull). It is for a run whose work changed while it runs: a merger's, whose
-// task's own pull request changed at its merge (workflow's renameMergeRun), whose task its role is
+// task's own pull request changed at its merge (workflow's RunPullRequest), whose task its role is
 // sent as it stands. It writes nothing else of the run. A run that is no longer open keeps the task
 // it ran on: the write changes nothing and answers ErrRunEnded. A run the store does not hold is
 // refused.

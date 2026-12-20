@@ -74,6 +74,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.RateRetro(ctx, tx, on.issue, f.Step.Task, record.PlanRating{Rating: int(f.Step.Rating), Reason: f.Step.Reason})
 	}},
+	workflow.EffectRunPullRequest: {carry: Core.runPullRequest},
 	workflow.EffectJudgeClose: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
@@ -740,22 +741,52 @@ func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workf
 	if err != nil {
 		return err
 	}
+	run, open, err := c.openRunNamed(ctx, tx, issue, s)
+	if err != nil || !open {
+		return err
+	}
+	return c.flow.EndRun(ctx, tx, issue, run)
+}
+
+// openRunNamed is the open run of issue that s names, and true: the one whose generation, task,
+// place, role, claim and entry are s's as the core reads open runs (openRunOf); false where none is.
+func (c Core) openRunNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, s workflow.StepRecord) (record.Run, bool, error) {
 	rows, err := c.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
-		return err
+		return record.Run{}, false, err
 	}
 	reads := newOpenRunReads()
 	for _, row := range rows {
 		run, err := c.openRunOf(ctx, tx, issue, row, reads)
 		if err != nil {
-			return err
+			return record.Run{}, false, err
 		}
 		if run.Generation == s.Generation && run.Task == s.Task && run.Place == s.Place && run.Role == s.Role && run.Claim == s.Claim &&
 			run.Entry == s.Entry {
-			return c.flow.EndRun(ctx, tx, issue, row)
+			return row, true, nil
 		}
 	}
-	return nil
+	return record.Run{}, false, nil
+}
+
+// runPullRequest gives the open run f.Step names (openRunNamed) the work of the pull request f.Merge
+// names, its task's own (Engine.RunPullRequest). The core gives that work only to a run open in the
+// state it loaded from these records in this transaction, so a run they hold open no more fails the
+// apply.
+func (c Core) runPullRequest(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	run, open, err := c.openRunNamed(ctx, tx, issue, f.Step)
+	if err != nil {
+		return err
+	}
+	if !open {
+		return fmt.Errorf("carry effect %d (%s) of %s: no run of task %s at place %d by %s at entry %d is open", f.ID, f.Kind, subject,
+			f.Step.Task, f.Step.Place, f.Step.Claim, f.Step.Entry)
+	}
+	return c.flow.RunPullRequest(ctx, tx, issue, run, f.Merge.Repo, int(f.Merge.Number))
 }
 
 // reportStep adds s's handoff record to the record of the run of s's claim, role and entry, which

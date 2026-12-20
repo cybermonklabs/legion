@@ -378,6 +378,59 @@ func (e *Engine) RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	return e.rateRetro(ctx, tx, s, rating)
 }
 
+// RunPullRequest gives run, the open run of the merger of a task of issue, the work of repo#number,
+// the task's own pull request that opened while the run works the task's merge (the workflow core's
+// run_pull_request, which it emits only where it tells that run's merger of it): the run's task
+// names that pull request in place of the one its start named, keeping the rest of what its start
+// told (renamedTask), and its selection names repo#number (record.Store.RewriteRunTask). So a claim
+// behind the run's entry, sent that entry's task again (sendOwedEntry), and the admission pass's hold
+// of it (entryWork) carry the pull request the merger is now to merge. A run whose selection names
+// repo#number has its work already. A run whose start named no pull request, or kept no selection
+// (record.PullRequestSnapshot.Known), holds no line of one to replace: its task stays as it is,
+// logged, and the core's role message tells its merger.
+func (e *Engine) RunPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, repo string, number int) error {
+	pr, err := e.store.PullRequestRowByNumber(ctx, tx, repo, number)
+	if err != nil {
+		return err
+	}
+	if pr == nil {
+		return fmt.Errorf("give the merger's run of task %s of %s the work of %s: the record holds no such pull request", run.Ref.Task(), issue.Key, prName(repo, number))
+	}
+	given := run.Entry.GivenPull
+	if given.Known && e.samePullRequest(record.PullRequest{Repo: given.Repo, Number: given.Number}, *pr) {
+		return nil
+	}
+	left := func(why string) error {
+		e.logOnCommit(ctx, "workflow: a merger's run is given its task's new pull request's work and its task stays as it is", "issue", issue.Key,
+			"task", run.Ref.Task().String(), "entry", run.Entry.Entry, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
+		return nil
+	}
+	if !given.Known || given.Number == 0 {
+		return left("its start named no pull request it kept")
+	}
+	old, err := e.store.PullRequestRowByNumber(ctx, tx, given.Repo, given.Number)
+	if err != nil {
+		return err
+	}
+	if old == nil {
+		old = &record.PullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	oldNotes, err := pullRequestNotes(issue, phase.Merging, old)
+	if err != nil {
+		return err
+	}
+	notes, err := pullRequestNotes(issue, phase.Merging, pr)
+	if err != nil {
+		return err
+	}
+	task, ok := renamedTask(run.Entry.Task, pullRequestPart(phase.Merging, old, scopedPulls{}), oldNotes,
+		pullRequestPart(phase.Merging, pr, scopedPulls{}), notes, run.StartCommit)
+	if !ok {
+		return left("its task holds no line of the pull request its start named, " + prName(old.Repo, old.Number))
+	}
+	return e.store.RewriteRunTask(ctx, tx, run.Ref, task, record.PullRequestSnapshot{Known: true, Repo: pr.Repo, Number: pr.Number})
+}
+
 // ReadMergeStateOnCommit asks GitHub's merge state of the pull request repo#number once the
 // transaction on ctx commits, as a reviewer's completion whose read is owed asks it; nothing where
 // the deployment reads none.

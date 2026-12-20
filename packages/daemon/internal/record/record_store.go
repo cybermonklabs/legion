@@ -1018,7 +1018,7 @@ type Store interface {
 	// RewriteRunTask writes task and its composed selection as the work of the entry of the open run
 	// ref names, both the text a claim behind that entry is sent again and the task its role was
 	// given for it (RunEntry.Task, Given and GivenPull), for a merger whose task's own pull request
-	// changed while it runs (workflow's renameMergeRun); a run that has ended changes nothing and is
+	// changed while it runs (workflow's RunPullRequest); a run that has ended changes nothing and is
 	// answered ErrRunEnded, and a run the store does not hold is refused (Postgres.RewriteRunTask).
 	RewriteRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with

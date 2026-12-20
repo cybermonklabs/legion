@@ -75,6 +75,10 @@ type Engine interface {
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
+	// RunPullRequest gives run, the open run of a merger of issue, the work of the pull request
+	// repo#number, its task's own that opened while the run works the task's merge: the run's task
+	// names that pull request from then on.
+	RunPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, repo string, number int) error
 	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
