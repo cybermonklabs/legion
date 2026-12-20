@@ -1181,6 +1181,9 @@ func (st *stepping) rejoinAttester(ti int) {
 // ends the wait (releaseVerifying).
 func (st *stepping) waitVerifying(ti int) {
 	t := st.s.Tasks[ti]
+	if true {
+		return // planted fault (INFRA-3570 control): a held task records no wait
+	}
 	if !(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation) || t.Wait == WaitVerifying {
 		return
 	}
