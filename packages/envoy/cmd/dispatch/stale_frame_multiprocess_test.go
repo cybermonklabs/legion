@@ -661,7 +661,6 @@ func checkLaggingRoom(t *testing.T, s *staleFrameStack, resident bool) {
 	a.holdPersistence(t, c.id, 10*time.Minute)
 	list, client, clock := addList(t, producer)
 	awaitHolds(t, onA, client, clock)
-	t.Log("order: A's room applied the list and sent it to bob's page on A; its append is held")
 	if !c.stale.settle(t) {
 		t.Errorf("the stale page's socket on A stayed open after A's room applied the list")
 	}
@@ -677,10 +676,9 @@ func checkLaggingRoom(t *testing.T, s *staleFrameStack, resident bool) {
 		t.Fatalf("B's resident rooms %v, want the document's resident %t", rooms, resident)
 	}
 	fields := c.reconnectRefused(t, b, held)
-	t.Log("order: B refused the stale page's reconnect while A's append of the list was held")
 	if fields != nil {
-		if room, err := strconv.Atoi(fields["room_version"]); err != nil || room >= s.since {
-			t.Errorf("B's refusal names room_version %q, want B's own room below the list's read version %d", fields["room_version"], s.since)
+		if content, err := strconv.Atoi(fields["content_since"]); err != nil || content >= s.since {
+			t.Errorf("B's refusal names content_since %q, want B's own room's content below the list's read version %d", fields["content_since"], s.since)
 		}
 		if fields["read_floor"] != strconv.Itoa(s.since) {
 			t.Errorf("B's refusal names read_floor %q, want %d, which A stored before its commit", fields["read_floor"], s.since)
@@ -701,8 +699,13 @@ func checkLaggingRoom(t *testing.T, s *staleFrameStack, resident bool) {
 	if state := producer.answer(t, list); state != editAcknowledged {
 		t.Errorf("the room answered the producer's list %s once A's hold was released, want acknowledged", state)
 	}
-	t.Log("order: A stored the list once its hold was released")
 	c.expectWidenedEverywhere(t, "after A's hold was released")
 	c.expectNoRecheck(t)
+	// The order is what the assertions above prove, so a case where one failed logs none of it.
+	if !t.Failed() {
+		t.Log("order: A's room applied the list and sent it to bob's page on A; its append was held")
+		t.Log("order: B refused the stale page's reconnect while A's append of the list was held")
+		t.Log("order: A stored the list once its hold was released")
+	}
 	c.logGateLines(t)
 }
