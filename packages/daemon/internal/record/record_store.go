@@ -101,9 +101,9 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
-	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
-	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), the stop of a task (stopTask) and the move of a task that leaves the issue
+	// held for another task's hold
 	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
@@ -704,18 +704,6 @@ type Store interface {
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	// ReadmittedApproval is the pair root keeps, in any state, zeros when it keeps none.
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
-	// TellChildrenFirst marks that the architect that owns issue has been told, for the run
-	// generation of tree, that the issue's own first phase waits for the Dispatch children under
-	// it, and reports whether this call is the telling. That architect is the root's own for a
-	// root. For a child it is the architect above it, since the child's own starts only with that
-	// first phase, unless a person set the child back to todo while it ran or was held: that
-	// re-entry starts and stops nothing (workflow's ReenterChild), so a child's own architect that
-	// held its role still holds it and is the one told. The wait itself is never stored, so that a
-	// stale mirror row costs one pass; the telling is, so that the next pass (the pass rule on
-	// admit's Admission.Apply, and the boot's) does not tell it again. A re-admission opens a new
-	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
-	// tree of its own.
-	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
 	// for the run its generation names of its tree, and answers, at each index of stalls,
 	// whether this call is the telling of that one: a stall already marked, or one an earlier
@@ -723,8 +711,8 @@ type Store interface {
 	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
 	// other. Each arm is told once, because the pass that raises them runs again and again (the
 	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
-	// controller's topic. A re-admission opens a new generation and tells it anew, as
-	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
+	// controller's topic. A re-admission opens a new generation and tells it anew, and the tree is
+	// in the key because a generation names a
 	// run within one tree alone. It is one statement however many stalls it marks, and none for no
 	// stall, since every pass of the project calls it
 	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
@@ -1182,7 +1170,7 @@ type Store interface {
 	// stands, ending a hold's reason, its step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string, cause StopCause) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
-	// failed claim, HoldEscalated or HoldForChildren.
+	// failed claim, or HoldEscalated.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
 	// ReleaseTask releases a held task at its place: waiting at no act, running at an act. It
 	// clears the hold reason and unknown-origin mark.

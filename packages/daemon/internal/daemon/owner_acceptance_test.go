@@ -663,11 +663,17 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// childrenHoldsMigration drops the columns of an issue's wait on its open children
+// (20261219223719_children_holds), which the step runs read, so it applies only after the step
+// runs; the release before writes those columns.
+const childrenHoldsMigration = 20261219223719
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it, and the linger removal, noLingerMigration, last),
+// 20261210084214 and 20261215102522 after it, then the children holds' drop, childrenHoldsMigration,
+// and the linger removal, noLingerMigration, last),
 // and each issue goes on: the silent pass queues the accepting issue's owner-step;
 // the test then marks it told on the new columns, as the outbox does at a publish
 // (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
@@ -690,7 +696,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == noLingerMigration
+			migration.Version == noLingerMigration || migration.Version == childrenHoldsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

@@ -15,11 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -199,64 +196,15 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
-		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
-		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
-			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
+		// The tree's root, in planning, stands there: an open child holds none of its parent's phases,
+		// and W, waiting on its blocker, takes no slot.
+		if got := recordedPhase(t, w, tree); got != phase.Planning {
+			t.Fatalf("%s after the adoption = %s, want planning still: an open child holds nothing of its parent", tree, got)
 		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
+		if slotted := tickSlotted(t, pool); slices.Contains(slotted, waiter) {
+			t.Fatalf("slots = %v, want none of %s: it waits on %s, which is in progress", slotted, waiter, blocker)
 		}
 	})
-}
-
-// An event that moves a child to another parent is in the copy before that same event's decisions
-// read it: P is a root at admitted whose design gate is open, and its one open child C, in backlog
-// under P in the copy at 5, holds P's first phase by the children-first rule
-// (record.ChildrenFirstCandidates, record.ChildWaitsOf), with a slot free. A fact that changes
-// nothing leaves P waiting. C's event at 6 shows C under another parent, and after that one fact P
-// has started its first phase: the event's own admission pass read C under its new parent, so the
-// wait ended in that pass and not at a later fact. With the mirror after admission in the handler
-// list, P would still wait after the event, so the test holds the order of the handlers.
-func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
-	t.Parallel()
-	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
-	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
-	holdSlot(t, pool, root)
-	openTree(t, pool, "CAPTURE", root)
-	seedTickMirror(t, pool, root, "in_progress", 1)
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
-			Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
-	}); err != nil {
-		t.Fatalf("seed the copy's row of %s: %v", child, err)
-	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
-	if got := recordedPhase(t, w, root); got != phase.Admitted {
-		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
-	}
-
-	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
-		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, elsewhere)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
-
-	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
-		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
-	}
-	if got := recordedPhase(t, w, root); got != phase.Planning {
-		t.Fatalf("%s after the event that moved %s = %s, want it planning: that event's own admission pass reads %s under %s",
-			root, child, got, child, elsewhere)
-	}
 }
 
 // copyRuntime is the boot's own workflow runtime (openWorkflow) over pool, as bootedTickWorkflow

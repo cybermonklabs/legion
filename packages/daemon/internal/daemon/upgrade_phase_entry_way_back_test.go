@@ -136,7 +136,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{stopCauseMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
+	for _, version := range []int{childrenHoldsMigration, stopCauseMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
 		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}
@@ -293,12 +293,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of task_stop_cause, no_round_count, core_runner, handoff_report, plan_run_generation_bounds,
-	// step_runs, task_held, claim_session_agent, reviewed_head and phase_entry deletes its own version,
-	// so the roll-forward must apply all ten again.
-	if recorded != len(allMigrations)-10 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the ten ways back each delete one version",
-			recorded, len(allMigrations)-10)
+	// Each of children_holds, task_stop_cause, no_round_count, core_runner, handoff_report,
+	// plan_run_generation_bounds, step_runs, task_held, claim_session_agent, reviewed_head and
+	// phase_entry deletes its own version, so the roll-forward must apply all eleven again.
+	if recorded != len(allMigrations)-11 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the eleven ways back each delete one version",
+			recorded, len(allMigrations)-11)
 	}
 }
 
@@ -386,8 +386,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 10 {
-		t.Fatalf("the roll-forward applied %d migrations, want the ten rolled-back migrations run a second time: each way back deletes its version row",
+	if applied != 11 {
+		t.Fatalf("the roll-forward applied %d migrations, want the eleven rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64

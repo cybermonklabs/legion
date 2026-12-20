@@ -1094,8 +1094,8 @@ const phaseEntriesContract = 94
 // that takes the key off takes those values off too, with no strip of their own. The two words
 // OwnerPlanContract added arrived after the key and ride a value strip
 // (withoutUnadmittedHeldWords; answers.go's heldReasons), and so does `awaiting_children`, which
-// gateBasisContract added, which that strip serves as `children_first`. It changed no request a
-// plugin sends.
+// gateBasisContract added and no daemon writes since the children-holds-gone entry. It changed no
+// request a plugin sends.
 const heldContract = 98
 
 // processReadContract is the daemon contract at which the two claim recoveries read the claim's
@@ -1642,8 +1642,7 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 // at. `verifying` is served as `merging`: a merged issue whose close waits stood in merging before
 // verifyingContract gave the wait its own phase, and every reader before it knows that word.
 // Every other phase the table holds back is served as `admitted`, the status that names no
-// worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader that knows no
-// awaiting_children.
+// worker's phase.
 func phaseStandIn(at phase.Phase) phase.Phase {
 	if at == phase.Verifying {
 		return phase.Merging
@@ -1652,20 +1651,15 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 }
 
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
-// reason, and false where no older word stands in for it. `awaiting_children` is served as
-// `children_first`: a started parent waiting on its open children is the wait that word named
-// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
-// `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
-// wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
-// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
-// is served as `unclassified` (withoutUnadmittedHeldWords).
+// reason, and false where no older word stands in for it. `close_waits` is served as `at_work`:
+// the word a merged issue whose close waits read before defectCallsContract gave the wait its own
+// word, in `merging`, the phase a reader below verifyingContract is served for it (phaseStandIn),
+// and in `verifying` from that entry on. `at_work` arrived with the field at heldContract, so no
+// reader that knows `admission.held` refuses it (fieldArrivals.heldBack). Every other word the
+// table holds back has no older word of its own and is served as `unclassified`
+// (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
-	switch reason {
-	case record.HeldAwaitingChildren:
-		return record.HeldChildrenFirst, true
-	case record.HeldCloseWaits:
+	if reason == record.HeldCloseWaits {
 		return record.HeldAtWork, true
 	}
 	return "", false
@@ -2201,14 +2195,13 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
-// (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own. Every other such word is
-// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
-// read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
-// row is served as that reader read it before, and every other row as it stands.
+// (heldReasonStandIn): `close_waits` as `at_work`, the word a merged issue whose close waits read
+// before defectCallsContract gave the wait its own. Every other such word is served as
+// `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added read
+// `unclassified` at every daemon before that contract, and a word no row of the table declares is
+// no word any older reader is known to admit. `unclassified` and `at_work` both arrived with the
+// field, so every reader that knows the field admits them. So the row is served as that reader read
+// it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
 // rows are copied before one is written, so the state the source answered is left as it was. It
@@ -2482,6 +2475,22 @@ func withLegacyRootRank(issue Issue) Issue {
 		view.showRootRank = true
 		issue.WaitingLine = &view
 	}
+	return issue
+}
+
+// withLegacyTaskHoldReason serves each task the record holds for a reason that reason as its
+// `holdReason`, the key childrenHoldsGoneContract took off the task view, to a caller below that
+// entry, as the release before it served the key. The task list is copied, so the state the
+// source answered is left as it was.
+func withLegacyTaskHoldReason(issue Issue) Issue {
+	if !slices.ContainsFunc(issue.Tasks, func(task TaskView) bool { return task.LegacyHoldReason != "" }) {
+		return issue
+	}
+	tasks := slices.Clone(issue.Tasks)
+	for place := range tasks {
+		tasks[place].showHoldReason = tasks[place].LegacyHoldReason != ""
+	}
+	issue.Tasks = tasks
 	return issue
 }
 

@@ -2111,30 +2111,6 @@ func TestAnUnresolvedDefectHoldsAProductionChangeWhoseChecksPass(t *testing.T) {
 	}
 }
 
-// A parent's next change held in awaiting_children (D10 holds it there while a child's change is
-// open) ends with no pull request when its check passes, as any change does, and the issue stands
-// in verifying with nothing of the hold left. endChange cleared the hold but left ChildrenWait set,
-// which issues_children_wait_shape refuses outside awaiting_children, so the row could not be
-// written: every read fact failed and the end with no pull request (B08) never came.
-func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
-	rig.started(waitRoot, changeGeneration, 1)
-	held := rig.issue(waitRoot)
-	held.Phase = phase.AwaitingChildren
-	held.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "T1", Reason: "children", Since: rig.now, Children: []string{"LEGION-999"}})
-	seedAt(t, rig.pool, held, phase.AwaitingChildren)
-
-	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	if got := rig.issue(waitRoot); got.NextChange != 0 || got.ChildrenWait != nil || got.Awaiting != nil {
-		t.Fatalf("%s after the end = next change %d, children wait %+v, awaiting %+v; want none of them", waitRoot, got.NextChange, got.ChildrenWait, got.Awaiting)
-	}
-}
-
 // A next change starts on a reported defect, whose owner withdraws it, and the change ends with no
 // pull request at the next read of its own generation: the read that started it is of the
 // generation before, so the withdrawal alone leaves the change open. One new production check of
@@ -2670,7 +2646,6 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 ||
 					got.NextChangeFollows != recorded.Number || got.Merge != recorded ||
 					got.Phase != active.Phase || got.Status != active.Status || got.TreeRun() != active.TreeRun() ||
-					!reflect.DeepEqual(got.ChildrenWait, active.ChildrenWait) ||
 					!reflect.DeepEqual(issuePhaseRow(t, rig, waitRoot, claim.RolePlanner), planner) ||
 					!reflect.DeepEqual(rig.stored(waitRoot).NextChange, carried) ||
 					!reflect.DeepEqual(rig.defectRows(waitRoot), defects) {
@@ -3230,7 +3205,7 @@ func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
 				t.Fatalf("a result consumed while open reopened on redelivery: %+v, want floor 30 separate from spent sequence 31", got)
 			}
 			if got := rig.issue(waitRoot); got.Phase != work.Phase || got.Generation != work.Generation ||
-				got.NextChange != work.NextChange || !reflect.DeepEqual(got.ChildrenWait, work.ChildrenWait) {
+				got.NextChange != work.NextChange {
 				t.Fatalf("failure-result delivery changed unfinished work: before %+v, after %+v", work, got)
 			}
 			deliver(32, "c-after", "pass")

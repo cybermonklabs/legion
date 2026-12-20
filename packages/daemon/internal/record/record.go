@@ -214,15 +214,6 @@ type Issue struct {
 	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
 	// carries none.
 	ViewOf string
-	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
-	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
-	// while that task waits and no other task of its plan runs; another task's work puts it where
-	// that work stands, beside the wait (workflow's derivedStanding).
-	ChildrenWait *ChildrenWait
-	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
-	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
-	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
 	// members reopened at done, are still to be brought back. admit's
@@ -340,12 +331,10 @@ type Issue struct {
 	// close (the daily notice), nil for never.
 	StandingToldAt *time.Time
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
-	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
-	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
-	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
-	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
-	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
-	// StartHeldRetro).
+	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
+	// PutStanding writes nothing of it, and the workflow reads it again on the issue in hand where it
+	// moves the issue's task (moveTask), and where it sets or clears a hold whose steps are read at
+	// another phase than the hold is from (workflow's arrive).
 	Running []RunningStep
 	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
 	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
@@ -382,8 +371,8 @@ type Issue struct {
 // Dispatch fact holds (Issue.OwnState, issues.issue_state): the one record of whether an issue
 // whose tasks have not started, or whose generation has no plan rows, is admitted or done, and of
 // whether one whose tasks are done waits in verifying for its close. The issue's wait on a person
-// (Awaiting), its wait on its open children (ChildrenWait) and a hold (its tasks' rows) each have
-// a record of their own, and none is written here.
+// (Awaiting) and a hold (its tasks' rows) each have a record of their own, and neither is written
+// here.
 type IssueState string
 
 const (
@@ -458,8 +447,8 @@ func (i Issue) TreeRun() uint64 {
 // re-admission produces carry it (SuperviseRequest.Readmission), and each claim they reach takes it
 // once, where it is newer than every re-admission of its issue the claim took, which starts the hour
 // of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions).
-// A start the re-admission leaves to a later fact keeps it on the wait
-// that holds it (ChildrenWait.Readmission, WaitedStart.Readmission).
+// A start the re-admission leaves to a later fact keeps it on the wait that holds it
+// (WaitedStart.Readmission).
 type Readmission struct {
 	Issue string `json:"issue"`
 	Seq   int64  `json:"seq"`
@@ -717,7 +706,7 @@ func ParentOf(key string) *string {
 // stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
 // (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
-// has not started its task, one at awaiting_person or awaiting_children waits with no step of its
+// has not started its task, one at awaiting_person waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
 // runs as, and one at done has left its task.
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)

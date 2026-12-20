@@ -1,22 +1,18 @@
 package workflow
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -158,13 +154,14 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// A rollback runs the ways back newest first: the round counts', which adds back the columns the
-	// step runs copy, the sign-off moment's, which drops its column of the step runs'
+	// A rollback runs the ways back newest first: the children holds', which adds back the columns
+	// of an issue's wait on its open children the step runs read, the round counts', which adds back
+	// the columns the step runs copy, the sign-off moment's, which drops its column of the step runs'
 	// step_sign_offs, the generation bounds', which puts back the step runs' check on step_starts,
 	// the legacy reviewer runs', which deletes its version row alone, then those of the owner of a
 	// wait on open children and of the waits on step runs, which go back before the step runs do,
 	// then the step runs'.
-	wayBacks := []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	wayBacks := []int{childrenHoldsMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -187,7 +184,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop again",
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the generation bounds, the sign-off moment, the round counts' drop and the children holds' drop again",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
@@ -250,15 +247,6 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	if task := legacyTaskAt(t, pool, released, 3); task.State != record.TaskWaiting || task.HoldOriginUnknown {
 		t.Fatalf("the task of %s copied from its start is %s, its hold's origin unknown %t; want waiting with no hold", released,
 			task.State, task.HoldOriginUnknown)
-	}
-
-	err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.HoldTask(ctx, tx, storedTaskID(t, tx, records, released, 1, defaultTask), record.HoldForChildren)
-	})
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "23514" || refused.ConstraintName != "plan_tasks_hold_origin_unknown_check" {
-		t.Fatalf("a hold for children of the task of %s, whose hold's origin is unknown = %v, want the check plan_tasks_hold_origin_unknown_check to refuse it (23514)",
-			released, err)
 	}
 
 	seedRecord(t, pool, func(tx pgx.Tx) error {

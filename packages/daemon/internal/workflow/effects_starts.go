@@ -33,13 +33,11 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
 // phase the move left, with marks, its caller's beside the round's sentences every start of a step
-// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
-// a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
-// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
-// workflow core makes once a freed agent takes a waiting step (StartWaitedStep), so a move into a
-// phase starts the same things whichever makes it: a held
-// accepting whose pull request merged during the wait goes back on today's path into accepting.
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition, and, through
+// start with no mark, the start of each ready task at its first step (startReady), the start again
+// of a stopped task there (startAtFirstStep) and the start the workflow core makes once a freed
+// agent takes a waiting step (StartWaitedStep), so a move into a phase starts the same things
+// whichever makes it.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -91,8 +89,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
 // (record.WaitedStart.Readmission) — a start that waited for its agent or for the join of its
-// task's needs, the return out of awaiting_children of a start a re-admission's held
-// (ReturnFromChildren), the first step of a task a held root's release left waiting at no act
+// task's needs, the first step of a task a held root's release left waiting at no act
 // (startReady) — else the one a held root's release names on ctx (withReadmission), which begun
 // takes before the join's check, so it keeps it through a wait for the join or for its agent,
 // else, for the first step's start of a generation a re-admission opened — the move out of
@@ -170,7 +167,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		if step.join != "" {
 			// A later step of the join is told a task of its own, composed from begun's report and
 			// reason at its own standing, never the task begun holds as written, which is the
-			// first step's (ReturnFromChildren).
+			// first step's (StartPromotedWorker).
 			stepRole, told.StartTask = step.walk.endingRole(step.walk.placePhase()), ""
 		}
 		if err := e.startOne(ctx, tx, step, stepRole, told, marks, pull); err != nil {
@@ -389,23 +386,14 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // readmission, the re-admission of the tree that brings the member back (startMarks.readmission):
 // a person's or the controller's todo, which starts the hour of the worker's failed launches over
 // once; nil for a caller that brings back no re-admission's member.
-//
-// R9 holds this start as it holds other starts of planning through accepting. It returns held
-// when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
-func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
-	readmission *record.Readmission) (held bool, err error) {
+func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, readmission *record.Readmission) error {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
-		return false, err
+		return err
 	}
 	task, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
 	if err != nil {
-		return false, err
-	}
-	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
-		return held, err
+		return err
 	}
 	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
 	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
@@ -416,11 +404,11 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		// resume task on the entry it raises (enter, started).
 		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 		if err != nil {
-			return false, err
+			return err
 		}
-		return false, e.started(ctx, tx, s, role, sent, entry, marks)
+		return e.started(ctx, tx, s, role, sent, entry, marks)
 	}
-	return false, e.handOff(ctx, s, role, begun, marks, pull)
+	return e.handOff(ctx, s, role, begun, marks, pull)
 }
 
 // StartCarriedAgentWaits makes, at issue's generation, the start of each task whose step waited for
@@ -430,8 +418,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // that wait kept on the task's row at from (record.PlanTask.WaitedStart: the report and reason of
 // the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
 // at that place, and handed to the core, which owes it at once where the step's agent is free and
-// holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds is not made, as the hand-on of a waiting step makes none there.
+// holds it on a wait of the new generation where that agent is busy.
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {
@@ -446,8 +433,7 @@ func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue re
 			return err
 		}
 		w := s.walk
-		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone ||
-			record.StartHeldByChildren(issue, s.plan, row.Task, w.placePhase()) {
+		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone {
 			continue
 		}
 		if err := e.startWaited(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, startMarks{}); err != nil {

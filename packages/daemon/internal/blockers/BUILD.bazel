@@ -28,6 +28,7 @@ go_test(
         "admission_rank_test.go",
         "blockers_test.go",
         "claim_mirror_test.go",
+        "close_root_children_refresh_test.go",
         "main_test.go",
         "mirror_test.go",
         "slots_test.go",

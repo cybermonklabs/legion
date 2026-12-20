@@ -24,11 +24,8 @@ import (
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
-// role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
-// and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
-// back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
+// than starting fresh (supervise's RequestIssueClose); "retire_look" takes back the task of one
+// look of the issue's production check (CheckLook, CheckOpenedAt) once that
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
@@ -248,7 +245,7 @@ type SuperviseRequest struct {
 	// architect and the first step's worker), and each start a person's todo on a held root
 	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
 	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
-	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
+	// (WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
 	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,

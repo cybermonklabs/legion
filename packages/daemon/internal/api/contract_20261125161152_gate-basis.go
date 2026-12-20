@@ -1,7 +1,5 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
-
 // 20261125161152 gate-basis: dispatch://INFRA-3320 -- a root's design-gate step can stand open on an ancestor's
 // approval, or wait, closed, on an ancestor's open approval request: a basis. Three surfaces
 // move.
@@ -193,7 +191,7 @@ func init() {
 			{answer: AnswerState, keyPath: issueKeyPath + "architect.pendingTask.phase", values: awaitingChildren},
 			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.pendingTask.phase", values: awaitingChildren},
 			{answer: AnswerState, keyPath: "admission.held.*.reason", values: []EnumeratedValue{
-				{Value: string(record.HeldAwaitingChildren), Since: gateBasisContract},
+				{Value: "awaiting_children", Since: gateBasisContract},
 			}},
 			{answer: AnswerState, keyPath: issueKeyPath + "gatedSteps.*.status", values: []EnumeratedValue{
 				{Value: string(GatedStepOpenOnBasis), Since: gateBasisContract},

@@ -648,25 +648,7 @@ func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 						when, boundary, started, tasks[started], starts)
 				}
 			}
-			onTask(t, f.pool, f.engine, f.issue.Key, started, func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-				if record.StartHeldByChildren(s.issue, s.plan, started, s.walk.placePhase()) {
-					t.Fatalf("the %s of %s is held by the unbound open child: issue %+v", boundary, started, s.issue.ChildrenWait)
-				}
-				return nil
-			})
 			startedOnce("while the child is open")
-			mirrorChild(t, f.pool, cwChild, f.issue.Key, "done", 2)
-			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := f.engine.store.Issue(ctx, tx, f.issue.Key)
-				if err != nil {
-					return err
-				}
-				return f.engine.ReturnFromChildren(ctx, tx, *issue)
-			})
-			startedOnce("after the child's close")
-			if waiting := issueOf(t, f.pool, f.engine, f.issue.Key); waiting.ChildrenWait != nil {
-				t.Fatalf("%s after the child's close holds the wait %+v, want none", f.issue.Key, waiting.ChildrenWait)
-			}
 		})
 	}
 }

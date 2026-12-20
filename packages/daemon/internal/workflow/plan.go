@@ -425,40 +425,38 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 }
 
 // planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
-// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
-// acceptance, it waits in place of its retro while a hold on its acceptance holds it
-// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
-// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
-// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
-// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
-// run with no plan rows holds no task, so no plan holds it.
+// it (record.HoldTaskStopped), read on the task's own standing, or an earlier release held it for
+// its children at its merge (legacyHeldMerge), which the record reads as a stop of unknown cause
+// until the boot converts it. No path that resumes the work of a held task resumes such a hold: a
+// later version of the plan or a person's todo on a root ends a task's stop (startAtFirstStep, or
+// waitForFirstStep for a task stopped before its first step), and the boot's conversion releases
+// the legacy row. So no step of either stands (standingStep), and the boot opens no run there
+// (OpenUncountedRuns) that the conversion would read as a merger already started. A run with no
+// plan rows holds no task, so no plan holds it.
 func planHold(s TaskScope) bool {
 	if !s.walk.Stored {
 		return false
 	}
 	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) || legacyHeldMerge(s.walk.planTask())
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
 // (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
 // from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
-// for its children why it still waits (heldParentWait's refusal).
+// again: a later version of its plan (RetryOfStoppedTask), or, for a merge an earlier release held
+// for its children, the boot's conversion (convertLegacyMerges).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
 	if !planHold(s) {
 		return nil, nil
 	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
+	if legacyHeldMerge(s.walk.planTask()) {
+		return &intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
+			"task %s of %s is a merge an earlier release held for its children; the daemon's next boot starts its merger again. This retry changed nothing.",
+			s.walk.Task, s.issue.Key)}, nil
 	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return intake.RetryOfStoppedTask(s.issue.Key, s.walk.Task, s.walk.StoppedReason), nil
 }
 
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting

@@ -316,15 +316,6 @@ func slotRuleReaders() []slotRuleReader {
 						issue.Hold = &record.Hold{From: effective}
 					}
 				}
-				if stands == phase.AwaitingChildren {
-					// The phase's shape check holds its held start beside it, and an open child
-					// keeps the parent waiting through the pass, which would otherwise take it back.
-					waiting = func(issue *record.Issue) {
-						issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Implement " + key + ".",
-							Reason: "a child is open", Since: fixedNow.Add(-time.Hour)}
-					}
-					openChild(t, pool, "ACME-11", key)
-				}
 				acmeRoot(t, pool, key, stands, statusIn(stands), "a", nil, waiting)
 				bindReaderSlot(t, pool, seed)
 				takeSlot(t, pool, key)

@@ -291,9 +291,7 @@ func (r *versionNewsLive) a3() {
 // are the root's alone, so in the second tree, a5-child, the reviewer that its child's tester's
 // pass starts after its root's checks-only version is approved is prompted with a start task that
 // names no check and no change at all: the same read that found the first root reviewer's change.
-// The child stands in a tree of its own, under a root waiting at admitted, since a root in testing
-// with an open child waits in awaiting_children (dispatch://INFRA-3320 R9) and its tester's pass
-// is refused there.
+// The child stands in a tree of its own, under a root at admitted.
 func (r *versionNewsLive) a5() {
 	tree := r.trees["a5"]
 	key := tree.root().key

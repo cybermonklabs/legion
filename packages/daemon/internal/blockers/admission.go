@@ -103,7 +103,7 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 			Active:    active,
 			Waiting:   waiting,
 			Trees:     slices.Sorted(maps.Keys(live)),
-			Blocked:   Blocked(rows, issues, line, facts),
+			Blocked:   Blocked(rows, issues, line),
 			Held:      record.HeldList(issues, slots, line, dropped, facts),
 			Rank:      admissionRank(facts),
 		},

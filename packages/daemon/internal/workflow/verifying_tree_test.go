@@ -95,8 +95,8 @@ func recordsByKey(members []record.Issue) map[string]record.Issue {
 
 // A child whose own close waits in verifying holds its parent's close and not its sign-off: the
 // parent's head should carry the child's merged work, which it does, so the sign-off is taken,
-// while the parent's own close waits for the child until it closes. The control is the same child
-// at work in implementing, whose sign-off is refused.
+// while the parent's own close waits for the child until it closes. A child at work beneath the
+// parent holds no sign-off either: only the close waits for children.
 func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("the sign-off is taken", func(t *testing.T) {
@@ -111,15 +111,16 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 		rig.stands(waitRoot, phase.Retro, "retro")
 	})
 
-	t.Run("control: a child at work holds the sign-off", func(t *testing.T) {
+	t.Run("a child at work holds no sign-off", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Accepting, "needs_review")
 		rig.seedChild(waitChild, phase.Implementing, "in_progress")
 		result := rig.fact(rootsSignOff(t, rig.pool, rig.engine, waitRoot))
-		if result.Refusal == nil || result.Refusal.Code != signOffChildInWorkflow {
-			t.Fatalf("the sign-off over a child at work = %+v, want %s", result.Refusal, signOffChildInWorkflow)
+		if result.Refusal != nil {
+			t.Fatalf("the sign-off over a child at work = %+v, want it taken", result.Refusal)
 		}
+		rig.stands(waitRoot, phase.Retro, "retro")
 	})
 
 	t.Run("the close waits for it", func(t *testing.T) {

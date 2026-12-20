@@ -157,24 +157,12 @@ gate and asks you nothing. The architect above it reviews each version of the ch
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
-**The children do the work first.** An issue starts no phase of its own while Dispatch shows an
-open child under it, a child the architect has filed and not released yet included. Before its
-first phase, the architect is told so once, with a notice naming each open child and the Dispatch
-status that holds it. A parent's own first phase can start once each of them has left the workflow
-or merged and stands in `verifying`, and its pull request then builds on a base that already
-carries their merges.
+**A parent's phases do not wait on its children.** An open child does not stop the parent's
+current phase or hold its next phase, retro or sign-off. The parent's close still waits for
+its children, including those still in `verifying`. Dispatch can refuse the acceptance status
+write while a child of another project is open.
 
-The rule holds after the first phase too. A child filed under an issue whose phases have started
-holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
-what it has and stop. The issue then waits in `awaiting_children`: it holds no admission slot,
-Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`,
-`request_backward_move` and `stop_task` on it are refused (`WAITING_ON_CHILDREN`). Once no child
-under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
-as the first step of its plan after the implementer's (`testing` on the default steps) unless its
-pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
-return asks for no merge of the base into its branch, which takes its base under the
-rules of any other pull request.
+**Parent evidence.** The architect accepts the parent's work against the parent's own checks.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
 That scratch merge is pushed nowhere.
 Each parent result records the original parent head and identifies the tested base commit.
@@ -187,10 +175,8 @@ If the parent already merged, no backward move is needed merely for its last rou
 Independent evidence must still satisfy each check's current placement rules.
 A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
-The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
-and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+The issue's close waits for every issue beneath it in the workflow, one in `verifying` included
+([the close](#the-close)), and for open Dispatch children.
 
 ## Phase workers
 
@@ -210,13 +196,12 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
-| `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
 | `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
 | `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
@@ -385,16 +370,9 @@ base does not.
 So an issue holds its slot through the other waits in a phase that keeps one: on a person, and on a
 review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
-A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
-after its approval, and comes back through the line.
-A parent that Legion holds for the issues beneath it holds no slot while the hold stands.
-On a new run, that hold is before both the merge and the retro.
-At release, a parent with a live binding takes its slot before the merger's start can be claimed.
-On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
+blocked by an issue that is not `done` holds no admission slot.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
@@ -408,12 +386,7 @@ opened, whose architect is writing the design; and a root that arrived from anot
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
 a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
-Legion tree or by none, or an open child the daemon has released into the tree and runs.
-A wait on an open child the architect filed and has not released is not one, because releasing
-that child is the tree's own work.
-A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
-"The children do the work first" above says.
+Legion tree or by none.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
@@ -594,7 +567,8 @@ Its architect then registers the step on your approval of the ancestor's version
 Where that version still waits for your approval, the step opens when you approve it.
 With a Dispatch that sends a digest verdict, such a step follows Dispatch's verdict on the ancestor's spec, not on the root's own: it closes when Dispatch reports your approval of the ancestor's spec no longer standing for that spec's latest version.
 `legion state` shows such a step as `open_on_basis` or `pending_on_basis` ([Troubleshooting](/legion/legion/troubleshooting/#a-tree-waits-on-a-person)).
-The ancestor's own acceptance, and its root's close, wait until each root that rests on its approval is done or out of the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`) and until no Dispatch child of it is open (`SIGNOFF_CHILD_OPEN`), and the ancestor's architect is told when a root starts or stops resting on it (`resting-root`).
+The ancestor's architect is told when a root starts or stops resting on its approval (`resting-root`).
+The resting root does not hold the ancestor's acceptance or close.
 
 ## Handoffs on the Dispatch issue
 
@@ -724,8 +698,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   up in `merging` and the launch that is up when the issue moves back into `merging` after its
   message ended outside `merging` alike. The architect is told once with a `checks-red` notice
   naming the phase the issue stays in and the role asked. At the task's implementation step only
-  its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
-  back in a phase this rule reads it as any other issue.
+  its agent is told.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
@@ -738,12 +711,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
   moves to is raised, so a completion the role sends for the phase it lost still names the entry
   that phase gave it. Where another role works the phase the issue stands at, the daemon records
-  the first such completion, which moves nothing, unless that entry was raised before the issue's
-  last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
-  on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  the first such completion, which moves nothing, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`.
+  An issue on the backlog, closed, at `admitted` or held refuses even the first.
+  A stopped task with plan rows refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

@@ -293,11 +293,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 		to := plan.RunsAs(step.Role)
-		open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
-		if err != nil {
-			return err
-		}
-		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
+		if err := e.recordPass(ctx, tx, back, s.at(), to, pr); err != nil {
 			return err
 		}
 		reportText := joinedText
@@ -305,13 +301,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			reportText = attestationReport(s.issue, report.row)
 		}
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
-		if len(open) > 0 {
-			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
-				return err
-			}
-			continue
-		}
 		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, report.row, pr, why)
 		if err != nil {
 			return err

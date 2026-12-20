@@ -845,8 +845,6 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
 		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
 		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-		{"retro, for its children", record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{"merging, for its children", record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

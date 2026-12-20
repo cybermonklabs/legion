@@ -161,14 +161,16 @@ type waitingIssue struct {
 }
 
 // A waiting issue is reported waiting and blocked. This half reads the state the daemon serves
-// (GET /legion/v1/state): the two started issues that wait stand in `admission.waiting` and in
-// `admission.blocked`, each with the keys it waits on, and in neither case in `admission.active`,
-// because an issue the daemon started and that waits on another issue holds none of the cap's
-// rows (INFRA-3036). Nor does either stand in `admission.held`, which names no issue the line
-// names (record.HeldList), and each one's `why` reads `waiting`, the state of a member of the
-// line, and not a held word's sentence. What a reader of `legion state` is told of them is the
-// other half, under this name in packages/daemon/cmd/legion: the plain line an operator reads.
-// Neither half reads the other's reader, so neither proves what the other does.
+// (GET /legion/v1/state): the started issue a link holds stands in `admission.waiting` and in
+// `admission.blocked`, with the keys it waits on, and not in `admission.active`, because an issue
+// the daemon started and that waits on another issue holds none of the cap's rows (INFRA-3036). Nor
+// does it stand in `admission.held`, which names no issue the line names (record.HeldList), and its
+// `why` reads `waiting`, the state of a member of the line, and not a held word's sentence. An open
+// Dispatch child holds nothing of its parent: a started root whose gate opened with an open child
+// under it, and a root at work with one, each hold their row in `admission.active`. What a reader of
+// `legion state` is told of them is the other half, under this name in packages/daemon/cmd/legion:
+// the plain line an operator reads. Neither half reads the other's reader, so neither proves what
+// the other does.
 //
 // Beside the two, the readings that must not change. An issue the daemon has not started that a
 // link holds is reported blocked as it always was, and whether it stands in the line is the
@@ -199,8 +201,10 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for _, seed := range []waitingIssue{
 		// An issue the daemon has started, at work, that a Dispatch link holds.
 		{key: startedLink, stands: phase.Implementing, status: "in_progress", tree: startedLink, slotted: true},
-		// A tree's own root the daemon has started whose design gate has opened, so its own
-		// first phase is what waits, and an open Dispatch child under it is what it waits for.
+		// A tree's own root the daemon has started whose design gate has opened, with an open
+		// Dispatch child under it, which gave its row back to wait for that child as the release
+		// before this one made it wait: the child holds nothing of it now, so the pass gives the
+		// row back and starts its first phase.
 		{key: startedChild, stands: phase.Admitted, status: "in_progress", tree: startedChild, slotted: true},
 		// A root the daemon has not started, which a link holds: it stands in the line and the
 		// promotion passes over it.
@@ -208,12 +212,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		// The live tree the held child belongs to, and the child itself, held at admitted by a
 		// link: a child the workflow holds is out of the line altogether. The root was started in
 		// implementing, a phase that keeps a slot, holding the row it was started with
-		// (record.KeepsSlot), and the held child is an open Dispatch child of it, so the admission
-		// pass stops that phase and the root waits in awaiting_children, holding no row
-		// (dispatch://INFRA-3320 R9, R11). A phase R9 does not reach would not keep this case: a
-		// root in retro or merging holds no row either, and admission.active below lists the
-		// issues holding one, so the root is asserted as R9 makes it rather than moved into one of
-		// them.
+		// (record.KeepsSlot), and the held child, an open Dispatch child of it, holds nothing of
+		// that phase.
 		{key: treeRoot, stands: phase.Implementing, status: "in_progress", tree: treeRoot, slotted: true},
 		{key: heldChild, stands: phase.Admitted, status: "in_progress", tree: treeRoot, parent: treeRoot},
 		// An issue a person moved out of the workflow, and one at work waiting on nothing.
@@ -232,8 +232,13 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.ReleaseSlotForWait(ctx, tx, startedChild, waitNow.Add(-time.Hour))
+	}); err != nil {
+		t.Fatalf("release the row of %s for its wait: %v", startedChild, err)
+	}
 	// The design gate of the started root, opened: its architect has handed the work on, so its
-	// own first phase is what the open child holds.
+	// own first phase is what the pass starts.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		approved := 1
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
@@ -293,14 +298,13 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	}
 	admissionView := state.Admission
 
-	// The two issues the daemon started that wait: in the line, in blocked with what each waits
-	// on, and in neither case holding one of the cap's rows.
+	// The issue the daemon started that waits: in the line, in blocked with what it waits on, and
+	// holding none of the cap's rows.
 	for _, waiting := range []struct {
 		key   string
 		waits []string
 	}{
 		{key: startedLink, waits: []string{linkBlocker}},
-		{key: startedChild, waits: []string{openChild}},
 	} {
 		if !slices.Contains(admissionView.Waiting, waiting.key) {
 			t.Errorf("admission.waiting = %v, want %s in it: a started issue that waits stands in the line for the row it gave back",
@@ -355,16 +359,24 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			t.Errorf("admission.%s = %v, want the parked issue %s out of it: nothing of it waits for Legion", list.name, list.keys, parked)
 		}
 	}
-	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{atWork}; !slices.Equal(got, want) {
-		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
+	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{startedChild, atWork, treeRoot}; !slices.Equal(got, want) {
+		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, those with open children among them, and no issue that waits", got, want)
 	}
-	// The tree's root waits on its open child in awaiting_children: out of admission.active,
-	// and held with that child named as what holds it (dispatch://INFRA-3320 R9, R11).
-	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
-		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
+	// The two roots with an open child stand where their own work puts them: the child holds none
+	// of their phases, and neither takes a held row.
+	if got := state.Issues[treeRoot].Phase; got != phase.Implementing {
+		t.Errorf("issues.%s.phase = %s, want implementing: its open child %s holds nothing of its phase", treeRoot, got, heldChild)
 	}
-	if row, named := heldRow(admissionView.Held, treeRoot); !named || row.Reason != record.HeldAwaitingChildren || !slices.Equal(row.HeldBy, []string{heldChild}) {
-		t.Errorf("admission.held names %s as %+v (named %t), want awaiting_children held by %s", treeRoot, row, named, heldChild)
+	if got := state.Issues[startedChild].Phase; got == phase.Admitted {
+		t.Errorf("issues.%s.phase = %s, want its first phase started: its open child %s holds nothing of it", startedChild, got, openChild)
+	}
+	for _, key := range []string{treeRoot, startedChild} {
+		if row, named := heldRow(admissionView.Held, key); named {
+			t.Errorf("admission.held names %s as %+v, want it out of it: an open child holds nothing", key, row)
+		}
+		if got := blockedBy(admissionView.Blocked, key); got != nil {
+			t.Errorf("admission.blocked names %s waiting on %v, want nothing", key, got)
+		}
 	}
 	for _, list := range []struct {
 		name string

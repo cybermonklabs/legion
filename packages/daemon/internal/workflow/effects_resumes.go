@@ -34,15 +34,11 @@ import (
 // text the entry was raised with, which it leaves as the transition wrote it, or empty where a
 // generation's clear emptied it (record.RunEntry.Task): that text is what a claim behind the
 // entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound,
-// reviewedCommitStays). The given task keeps the retry's task on the record once the outbox row
-// and the claim's pending delivery that carried it are gone, so the admission pass's stop of a
-// parent whose start has not reached its worker, or whose worker is in the middle of its phase,
-// holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start
-// sends it decorated: with the base-merge sentence where the issue is a parent in testing
-// (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
-// held start keeps neither, and the return decorates it once. The entry is the one the run of the
-// role's step where the task stands raised (entryRunIn); a role whose runs raised none there hands
-// no entry, and no run keeps the retry's task.
+// reviewedCommitStays). The start sends it decorated: with the base-merge sentence where the issue
+// is a parent in testing (withBaseMergeRun) and, for the reviewer, the round's sentences the queue
+// adds (queuedRow). The entry is the one the run of the role's step where the task stands raised
+// (entryRunIn); a role whose runs raised none there hands no entry, and no run keeps the retry's
+// task.
 //
 // restart sends the held task's work again, using the pull request already read for its retry.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {

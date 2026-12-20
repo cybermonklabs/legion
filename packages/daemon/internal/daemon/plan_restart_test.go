@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The daemon restarts between the start of a step and its completion. An issue's
@@ -193,36 +192,30 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-// The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stop before the second boot as the workflow writes and clears it together
-// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
-// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
-// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
-// then starts the tester again.
-func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
+// The real boot: a task stopped at testing, whose tester the outbox has suspended (step_stop). The
+// daemon stops and a second one boots on the same store: once its boot has applied its resume by
+// rule, the issue has no start queued and no launch, the tester is still suspended by the daemon,
+// and the hold stands. The control clears the stop before the second boot as the workflow writes and
+// clears it together (stopTask, startAtFirstStep), the issue's hold and its task's stopped state:
+// task a running at testing again, the issue standing in testing on it (seedIssueAt), where a
+// stopped task's step is no running step (record.Issue.Running), whatever the issue's phase. The
+// boot's resume by rule then starts the tester again.
+func TestABootResumesNoStoppedStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
-		r.on(r.issues[1].key)
-		parent := r.holdForChildren()
 		r.restartWith(func() {})
 		r.waitBoots(2)
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			for _, key := range []string{stopped, parent} {
-				if launches := r.issueLaunches(key); len(launches) != 0 {
-					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
-				}
-				if starts := r.startsQueued(key); starts != 0 {
-					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-				}
+			if launches := r.issueLaunches(stopped); len(launches) != 0 {
+				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, stopped)
+			}
+			if starts := r.startsQueued(stopped); starts != 0 {
+				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, stopped)
 			}
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		r.holds(parent, record.HoldForChildren)
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
 		}
@@ -277,21 +270,6 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	return r.key
 }
 
-// holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
-// in reviewing (seedChildInReviewing), through its implementer and an approving review: it passes
-// its last step, its plan has no acceptance, and the child is still in the workflow, so Legion holds
-// it before its retro. It answers the issue's key.
-func (r *ownerStepsRig) holdForChildren() string {
-	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	r.seedChildInReviewing()
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Held)
-	r.holds(r.key, record.HoldForChildren)
-	return r.key
-}
-
 // holds fails the test unless key stands held for reason.
 func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 	r.t.Helper()
@@ -342,14 +320,12 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			for _, row := range []struct {
-				name               string
-				held, stops, taken bool
+				name         string
+				stops, taken bool
 			}{
 				{name: "direct restart"},
-				{name: "awaiting children", held: true},
 				{name: "direct restart stopped again before the start is taken", stops: true},
 				{name: "direct restart stopped again after the start is taken", stops: true, taken: true},
-				{name: "awaiting children stopped again before the start is taken", held: true, stops: true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
@@ -436,10 +412,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					}
 					restart := func(what string, version int, markdown, task string, pass int) {
 						t.Helper()
-						var child string
-						if row.held {
-							child = r.restartChild("An open child holding the " + what)
-						}
 						revised := r.upload("plan.md", markdown, r.live(artifact).Token)
 						if revised.id != artifact || revised.version != version {
 							t.Fatalf("the plan of the %s = %+v, want version %d of %s", what, revised, version, artifact)
@@ -462,14 +434,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 							after.plan.Tasks[0].Task != task || after.plan.Tasks[0].Counts.Pass != pass {
 							t.Fatalf("the issue after the %s = %+v with tasks %+v, want generation %d unchanged, task %s pass %d",
 								what, after.issue, after.plan.Tasks, before.issue.Generation, task, pass)
-						}
-						if row.held {
-							if after.issue.Phase != phase.AwaitingChildren || after.issue.ChildrenWait == nil ||
-								after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key) != 0 {
-								t.Fatalf("the %s held for %s = %+v, want awaiting_children holding implementing with no worker start queued", what, child, after.issue)
-							}
-							discloses("the "+what+"'s held task", after.issue.ChildrenWait.Task)
-							r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
 						}
 						r.waitPhase(phase.Implementing)
 					}
@@ -659,44 +623,20 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 		child, defect := r.seedRunningChildChange()
 		r.continueRunningChildChange(child, defect, "a", 3, 0)
 	})
-	for _, held := range []bool{false, true} {
-		name := "free_slot"
-		if held {
-			name = "held_capacity"
+	t.Run("free_slot", func(t *testing.T) {
+		t.Parallel()
+		steps, err := planwords.ParseSteps("implementer reviewer")
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			steps, err := planwords.ParseSteps("implementer reviewer")
-			if err != nil {
-				t.Fatal(err)
-			}
-			natsURL := workflowNATS(t)
-			issues := 1
-			if held {
-				issues = 2
-			}
-			r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
-				issues, config.Project{DefaultSteps: steps})
-			if held {
-				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
-				r.waitBoots(2)
-			}
-			r.givePlan("implementer", "reviewer")
-			r.openGate(phase.Implementing)
-			if held {
-				root := r.key
-				r.restartChild("An open sibling holding the parent's implementation")
-				r.waitPhaseOf(root, phase.AwaitingChildren)
-				r.on(r.issues[1].key)
-				r.givePlan("implementer", "reviewer")
-				r.openGate(phase.Implementing)
-				r.worker(claim.RoleImplementer).take()
-				r.on(root)
-			}
-			child, defect, queuedRead := r.createRunningChildChange(held)
-			r.continueRunningChildChange(child, defect, planwords.DefaultTask, 0, queuedRead)
-		})
-	}
+		natsURL := workflowNATS(t)
+		r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
+			1, config.Project{DefaultSteps: steps})
+		r.givePlan("implementer", "reviewer")
+		r.openGate(phase.Implementing)
+		child, defect, queuedRead := r.createRunningChildChange()
+		r.continueRunningChildChange(child, defect, planwords.DefaultTask, 0, queuedRead)
+	})
 }
 
 // newestIssueEventSeq is the sequence of key's newest issue event in Dispatch's log, decoded as
@@ -921,7 +861,7 @@ func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64,
 
 // createRunningChildChange starts at a settled merge and lets a check read create the change.
 // Status work stays unleased until the real gate opening has promoted the child.
-func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int64) {
+func (r *ownerStepsRig) createRunningChildChange() (string, int64, int64) {
 	t := r.t
 	t.Helper()
 	child, defect := r.seedMergedChildForChange()
@@ -955,36 +895,9 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		}
 		return got
 	}
-	slots := func() []string {
-		t.Helper()
-		rows, err := r.st.Pool().Query(context.Background(), `select issue from slots order by issue`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var keys []string
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				t.Fatal(err)
-			}
-			keys = append(keys, key)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return keys
-	}
-	var holders []string
-	if held {
-		holders = []string{r.issues[1].key}
-		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
-			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
-		}
-	}
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
 	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
-	created := createdIdentity("after the creation read")
+	createdIdentity("after the creation read")
 	var oldReadKept bool
 	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
 		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,
@@ -996,41 +909,6 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo' and lease_until is null`,
 		child).Scan(&todoRows); err != nil || todoRows != 1 {
 		t.Fatalf("the creation's deferred todo rows = %d, %v, want one unleased real status write", todoRows, err)
-	}
-	if held {
-		if created.issue.Phase != phase.Admitted || len(r.stepStartsOfGeneration(child, generation)) != 0 {
-			t.Fatalf("the full-cap creation = %+v, starts %v, want admitted with no implementation start", created.issue, r.stepStartsOfGeneration(child, generation))
-		}
-		const obsoleteTask = "This obsolete planner start must finish before capacity frees."
-		var row int64
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := workflow.StartOrOwe(ctx, tx, r.records, child, record.SuperviseRequest{Op: "start", Tree: r.key,
-				Role: claim.RolePlanner, Generation: generation, Phase: phase.Planning, Task: obsoleteTask, Entry: 1}, time.Now().UTC()); err != nil {
-				return err
-			}
-			return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
-				and payload->>'task' = $2 and payload->>'needsSlot' = 'true' and lease_until is null`, child, obsoleteTask).Scan(&row)
-		}); err != nil {
-			t.Fatalf("queue the exact unleased slot-held planner start: %v", err)
-		}
-		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ControllerTick{})
-		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
-			t.Fatalf("the full-cap admission pass = %+v, %v, want an applied controller fact", result, err)
-		}
-		var remains bool
-		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1)`, row).Scan(&remains); err != nil {
-			t.Fatal(err)
-		}
-		if remains {
-			t.Fatalf("held-capacity exact-row-finished: obsolete planner row %d remains after the full-cap admission pass, before capacity frees", row)
-		}
-		after := createdIdentity("after the full-cap admission pass")
-		if after.issue.Phase != phase.Admitted || !reflect.DeepEqual(after.plan, created.plan) ||
-			!reflect.DeepEqual(after.phases, created.phases) || !reflect.DeepEqual(slots(), holders) || len(r.stepStartsOfGeneration(child, generation)) != 0 {
-			t.Fatalf("the fenced-start repair changed admitted work: issue %+v, plan %+v, phases %+v, slots %v, starts %v",
-				after.issue, after.plan, after.phases, slots(), r.stepStartsOfGeneration(child, generation))
-		}
-		r.person(http.MethodPatch, "/api/v1/issues/"+r.issues[1].key, map[string]string{"status": "done"}, http.StatusOK, nil)
 	}
 	r.waitPhaseOf(child, phase.Implementing)
 	promoted := createdIdentity("after gate opening")

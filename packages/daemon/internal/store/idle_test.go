@@ -948,16 +948,13 @@ func (m keptRoleMessageRow) claimOf(project string) claim.Token {
 	return claim.Token("legion-" + project + "-legion-208-" + string(agent))
 }
 
-// keptRoleMessageRows are the three kinds of row the daemon publishes with keep to a role and no
-// source session, each to a role of rootIssue: a hook prompt to the implementer, a phase-ended
-// message to the tester, and the review round cap's prompt to the implementer, which carries the
-// planner's claim, the worker on the implementer's step when the cap was reached (workflow's
-// capAgents).
+// keptRoleMessageRows are the kinds of row the daemon publishes with keep to a role and no
+// source session, each to a role of rootIssue: a hook prompt to the implementer and the review
+// round cap's prompt to the implementer, which carries the planner's claim, the worker on the
+// implementer's step when the cap was reached (workflow's capAgents).
 var keptRoleMessageRows = []keptRoleMessageRow{
 	{kind: "a hook prompt", role: claim.RoleImplementer, payload: record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-	{kind: "a phase-ended message", role: claim.RoleTester, payload: record.PhaseEnded{Role: claim.RoleTester, From: "testing",
-		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
 	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
 }
@@ -1125,9 +1122,9 @@ func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...roo
 	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
-// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
+// A hook prompt that names no claim is for its role's own claim, whose
 // token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
-// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
+// claim wherever it is not that token (record.HookPrompt.Claim), and the
 // daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
 // can hold one role - a keyed agent on a step of that role beside the role's own claim from an
 // earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
@@ -1304,12 +1301,11 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
-// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
-// works the step of its role when the idle rule reads it. Here the implementer's open run of its
-// step is the run of one numbered agent's claim, `…-implementer-2`, and the row names another's,
-// `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
-// two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
+// A hook prompt that names its claim (record.HookPrompt.Claim) is for that claim, which the daemon
+// delivers it to, not the claim that works the step of its role when the idle rule reads it. Here
+// the implementer's open run of its step is the run of one numbered agent's claim,
+// `…-implementer-2`, and the row names another's, `…-implementer-3`; the two stand in opposite
+// states. The row holds the pod, and cancels a release at its boundary, only
 // while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
 // are each other's control: the first plants the claim the row names failed beside the step's
 // worker idle, and the second the claim it names idle beside the step's worker failed, so a
@@ -1324,8 +1320,6 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}{
 		{"a hook prompt", record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
 			From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-		{"a phase-ended message", record.PhaseEnded{Role: claim.RoleImplementer, Claim: named, From: "implementing",
-			To: "awaiting_children", Reason: "the admission pass stopped the implementer's implementing phase"}},
 	} {
 		for _, tc := range []struct {
 			name                string
@@ -1441,15 +1435,15 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 }
 
 // The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
-// its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
-// for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
-// row. The start holds no pod while no slot stands, whatever the claim, and the phase-ended row
-// holds the pod while the tester's claim is one this pod answers. So with the claim an idle release
-// suspended, the pod is held, by the phase-ended row alone; with the claim the daemon suspended,
+// its issue's admission slot (slotWaitingStart), and a hook prompt to that tester waiting for a
+// session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own row.
+// The start holds no pod while no slot stands, whatever the claim, and the hook prompt's row holds
+// the pod while the tester's claim is one this pod answers. So with the claim an idle release
+// suspended, the pod is held, by the hook prompt's row alone; with the claim the daemon suspended,
 // nothing holds it. Once the slot comes, the start holds the pod too. Each row is the other's
-// control: a predicate that let the slot term exempt the phase-ended row would fail the first, and
-// one that let the claim term hold the start would fail the second.
-func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
+// control: a predicate that let the slot term exempt the kept row would fail the first, and one
+// that let the claim term hold the start would fail the second.
+func TestAKeptMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1474,12 +1468,13 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 				t.Fatal(err)
 			}
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
-				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the phase-ended row tests nothing")
+				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the hook prompt's row tests nothing")
 			}
-			queueWaitingKeptRow(t, st, keptRoleMessageRows[1].payload)
+			queueWaitingKeptRow(t, st, record.HookPrompt{Hook: "back-to-testing", Role: claim.RoleTester,
+				From: "reviewing", To: "testing", Count: 1, Counts: map[string]int{"reviewing-testing": 1}, Prompt: "Read the review."})
 
 			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a phase-ended message, want %t", view.Waiting, tc.name, tc.holds)
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a hook prompt to the tester, want %t", view.Waiting, tc.name, tc.holds)
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rootIssue); err != nil {
 				t.Fatal(err)

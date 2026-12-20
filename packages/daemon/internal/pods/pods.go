@@ -342,8 +342,8 @@ func StepRoleSQL(key, generation string) string {
 // report the join has not taken (plan_tasks.join_reported), each in a row of its own, and for a
 // retro and a merge the task's last step of the type implementation, which runs its retro. That
 // step's agent works a step and a retro. A merge is the merger's own, which no plan step names, and
-// its row carries the step for the one read of a merge as the retro: a parent held for its children
-// before both, which stands at its retro on every line (record.RunningOf). Role, Key, Agent and At
+// its row carries that step all the same, so every place of a task reads one row. Role, Key, Agent
+// and At
 // are that step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
 // Position), and OfAnotherRole whether that step is of another role than its agent's own
 // (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each empty, zero or false where the task has
@@ -591,8 +591,8 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 // of its running steps (RunningColumn): Planned says the issue's run has plan rows, and Running
 // holds one row for each task of them whose step runs. record.IssueStanding reads the issue from
 // it, and record.RunningOf the steps, the issue's open steps among them, whose roles at step no
-// phase names. The read carries no hold reason, so the steps of a held parent read its merge row
-// as the merger's, where the issue's own read gives a parent held for its children its retro.
+// phase names. The read carries no hold reason; the issue's own read of the same rows gives the
+// same steps.
 type StepStanding struct {
 	Phase    phase.Phase
 	HeldFrom phase.Phase

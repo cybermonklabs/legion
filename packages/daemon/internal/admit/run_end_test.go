@@ -144,10 +144,9 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 
 // standsAt is the place of the step issue stands in, as the end rule states it (workflow's
 // standingStep): the step of the phase it stands in (record.StandsAt) on the task default, and none
-// for an issue its plan holds, a stopped task's or a parent held for its children, or for a phase
-// that runs no step.
+// for an issue its plan holds, a stopped task's, or for a phase that runs no step.
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
-	if issue.Hold != nil && (issue.Hold.Reason == record.HoldTaskStopped || issue.Hold.Reason == record.HoldForChildren) {
+	if issue.Hold != nil && issue.Hold.Reason == record.HoldTaskStopped {
 		return record.StepPlace{}, false
 	}
 	place, ok := stepPlaces[record.StandsAt(issue)]
@@ -391,11 +390,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
-			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
-			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
+			// A Dispatch child opened under a member in the middle of its phase holds nothing of
+			// it: an open child holds its parent's close alone, so the member keeps its step.
+			{name: "an open child keeps a member in the middle of its phase in its step", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
-			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
+			}, source: "controller", fact: intake.ControllerTick{}, keeps: planning},
 		},
 	}
 	kinds := appliedFactKinds(t)

@@ -67,9 +67,8 @@ func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 // or its close_root, can commit between that read and this one. Each applies as a fact, under the
 // one lock every fact takes (intake.SerializeFacts), so the two apply in one order: a sign-off or
 // close applied first is read here, the close by the status it wrote on the ancestor's record
-// before Dispatch's event of it comes back, and refuses the registration; one applied after reads
-// the row the registration wrote among the roots that rest on the ancestor (record.RestingRoots)
-// and is refused itself (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). The refusal writes nothing and leaves
+// before Dispatch's event of it comes back, and refuses the registration; one applied after
+// accepts the ancestor with the step resting on it. The refusal writes nothing and leaves
 // the fact unspent (intake.Result.Unspent): its cause can clear, as a move of the ancestor back out
 // of its retro clears it, and a call made again is then judged afresh rather than answered as one
 // already applied. A step the deployment does not gate takes no basis (registeredBasis), so it
@@ -114,8 +113,7 @@ func ancestorLeft(ancestor, why, status string, labelled bool) string {
 // movedAccepted is the act by which the daemon's own move of key into to, retro or merging,
 // accepted it (record.Accepted), as the end of a step's wait on key's approval request names it
 // (ancestorLeft): "The daemon moved LEGION-100 into retro, so LEGION-100 is accepted." The pass of
-// a step into either phase (transition) and the release of a parent held before its retro
-// (StartHeldRetro) end such waits with it.
+// a step into either phase (transition) ends such waits with it.
 func movedAccepted(key string, to phase.Phase) string {
 	return ancestorLeft(key, fmt.Sprintf("The daemon moved %s into %s", key, to), "", true)
 }
@@ -315,8 +313,7 @@ func restingEnded(ask string) restingRootEvent { return "ended:" + restingRootEv
 
 // restingClosed is a resting root's close as done, and restingLeft its leave of the workflow any
 // other way: a move to backlog, icebox or triage, or admission's leave of a root it found with
-// neither a slot nor a place in the line (tellRestingLeft). Either ends the wait of the ancestor's
-// sign-off and close for that root (record.RestingRoots).
+// neither a slot nor a place in the line (tellRestingLeft).
 const (
 	restingClosed restingRootEvent = "closed"
 	restingLeft   restingRootEvent = "left"
@@ -419,9 +416,8 @@ func servesOpening(root, ancestor string) string {
 // says: that daemon runs its tree, and this daemon's outbox takes no row keyed by it, so the
 // ancestor's architect hears no notice of a root of this project (no resting-root, no
 // basis-changes-requested). The ancestor's own daemon still reads such a root's record on the
-// database the daemons share, so the root holds the ancestor's sign-off and close, whose refusals
-// name it, and the ancestor's architect's catch-up names it (record.RestingRoots); where the root is a
-// Dispatch child of the ancestor, its open-child count names it too.
+// database the daemons share; where the root is a Dispatch child of the ancestor, its open-child
+// count names it.
 func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	if e.ofAnotherProject(key) {
 		return false, nil
@@ -482,9 +478,8 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, s
 
 // tellRestingLeft tells the architect of each ancestor that root rests on (R8) that root has left
 // the workflow for status (leaveBases): closed as done (restingClosed), or out of the workflow any
-// other way (restingLeft). gates is root's steps as the leave read them. The ancestor's sign-off
-// and close wait for a resting root while it is in the workflow (record.RestingRoots), so this
-// tells the end of that wait. A step rests on each ancestor a basis opened it on (RestsOn) and on
+// other way (restingLeft). gates is root's steps as the leave read them. A step rests on each
+// ancestor a basis opened it on (RestsOn) and on
 // the ancestor its basis names now, standing or pending (record.DesignGate.RestsOnIssue), so one
 // notice goes to each such ancestor, once per root, generation, ancestor and event
 // (queueRestingRoot), naming each step that rests there and the requirements the root's checks
@@ -493,8 +488,7 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, s
 // names. A step whose basis a new version of the root's own document ended, or a later
 // registration moved to another ancestor, keeps only the rest, so where no step's basis names the
 // ancestor the notice names the ancestor's document for the first step that rests there, no
-// version and no requirement. Each ancestor is named to the fact's settle too, which starts the
-// retro of one held before it that nothing holds any longer (restEnded).
+// version and no requirement.
 func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate, status string) error {
 	type rest struct {
 		steps []record.DesignStep
@@ -541,7 +535,6 @@ func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Iss
 		}
 	}
 	for _, ancestor := range ancestors {
-		e.restEnded(ctx, ancestor)
 		at := rests[ancestor]
 		event, what := restingLeft, fmt.Sprintf("%s left the workflow: its status is %s.", root.Key, status)
 		if status == "done" {
@@ -551,47 +544,12 @@ func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Iss
 		if len(at.steps) > 1 {
 			verb = "rest"
 		}
-		what += fmt.Sprintf(" Its %s %s on the approval of %s. The sign-off and the close of %s, and its retro where its task has no acceptance step, no longer wait for %s.",
-			stepsPhrase(at.steps), verb, ancestor, ancestor, root.Key)
+		what += fmt.Sprintf(" Its %s %s on the approval of %s.", stepsPhrase(at.steps), verb, ancestor)
 		if err := e.queueRestingRoot(ctx, tx, root, at.step, at.basis, event, what); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// restingRootsTask is what the architect of ancestor is told of the roots that rest on its
-// approval and are still in the workflow (record.RestingRoots), "" for none: each one, and that
-// the daemon refuses the ancestor's sign-off and close, and holds its retro where its task has no
-// acceptance step (workflow's retroHeld), while any of them is in the workflow, since the checks
-// of the issues under the ancestor prove its requirements together (R8). Its one reader is
-// ArchitectStartOf (ArchitectStart.Resting).
-func restingRootsTask(ctx context.Context, tx pgx.Tx, store record.Store, ancestor string) (string, error) {
-	roots, err := record.RestingRoots(ctx, tx, store, ancestor)
-	if err != nil || len(roots) == 0 {
-		return "", err
-	}
-	return fmt.Sprintf("These roots rest on the approval of %s and are still in the workflow: %s. "+
-		"The daemon refuses the sign-off and the close of %s, and holds its retro where its task has no acceptance step, while any of them is in the workflow (%s). "+
-		"Each root's own architect, or a person, moves it.", ancestor, restingNames(roots), ancestor, signOffRestingRoot), nil
-}
-
-// restingClause is the clause of a catch-up's reason that names roots, the roots that rest on
-// ancestor's approval and are still in the workflow, to the architect of ancestor's tree
-// (QueueCatchUp).
-func restingClause(ancestor string, roots []record.RestingRoot) string {
-	return fmt.Sprintf("; resting on the approval of %s and still in the workflow: %s (the daemon refuses the sign-off and the close of %s, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)",
-		ancestor, restingNames(roots), ancestor)
-}
-
-// restingNames names each of roots with its steps that rest and the phase it stands in, as the
-// refusals, the start task and the catch-up name them.
-func restingNames(roots []record.RestingRoot) string {
-	names := make([]string, len(roots))
-	for i, root := range roots {
-		names[i] = fmt.Sprintf("%s (its %s, in %s)", root.Key, stepsPhrase(root.Steps), root.Phase)
-	}
-	return strings.Join(names, ", ")
 }
 
 // stepsPhrase names steps as a sentence does: "spec step", "criteria and spec steps".
@@ -609,10 +567,8 @@ func stepsPhrase(steps []record.DesignStep) string {
 // verdict (pendingBasisRead, judgeBasisRead): each event that can change that state
 // (pendingBasisCue) queues the seed. Other ends happen in the transaction of the act that makes
 // them, and queue no seed: an event no session made, of the ancestor's issue, while the copy of
-// Dispatch shows the ancestor in retro (endPendingOnLeave); a parent's move to awaiting its
-// children over an accepting status, which ends the waits on it before its write
-// (awaiting_children.go's endsAcceptedBases); the daemon's own move of the ancestor into retro or
-// merging (endPendingOn); and a newer version or review of the root's own document
+// Dispatch shows the ancestor in retro (endPendingOnLeave); the daemon's own move of the ancestor
+// into retro or merging (endPendingOn); and a newer version or review of the root's own document
 // (applyArtifact). The person's approval of the version, as the latest review of the latest
 // version, opens the step, as a registration on that approval would; a changes request on that
 // version, a newer version of the ancestor's document, the request closed with no approval of
@@ -1010,8 +966,7 @@ func approvesVersion(approval dispatch.Approval, version int) bool {
 // and that read opens or ends the wait (pendingBasisRead), so an event delivered late or replayed
 // is judged by what Dispatch shows when the seed runs. An event no session made, of the ancestor's
 // issue, while the copy of Dispatch shows the ancestor in retro ends the wait itself instead
-// (endPendingOnLeave), as a parent's move to awaiting_children does (endsAcceptedBases), and queues
-// no seed.
+// (endPendingOnLeave), and queues no seed.
 func (e *Engine) readBasisLater(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate) error {
 	basis := *gate.Basis
 	e.logOnCommit(ctx, "workflow: an event is a cue for a step waiting on an ancestor's request, so the step's pending-basis seed reads Dispatch",
@@ -1150,9 +1105,7 @@ func (e *Engine) logEndedUntold(ctx context.Context, key string, step record.Des
 // by the resume as well: what is joined to the answer's detail (basisEndedAfter), and the resume
 // names it after the act that answered the wait. Every other end reaches the root's architect as a
 // basis-ended notice that names the act, the ancestor's document and the version, and who made the
-// act (actor, "" for nobody). The step no longer rests on the ancestor through that wait, so the
-// ancestor is named to the fact's settle, which starts the retro of one held before it that
-// nothing holds any longer (restEnded).
+// act (actor, "" for nobody).
 //
 // The end of the wait of a root out of the workflow (record.Stopped) is
 // told to nobody, as the end the root's leave makes (endPendingUntold): the leave ended every such
@@ -1167,7 +1120,6 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 		e.logEndedUntold(ctx, key, step, basis)
 		return nil
 	}
-	e.restEnded(ctx, basis.Issue)
 	if by == endedByRead {
 		err = e.queueRestingEnded(ctx, tx, *root, step, basis, what)
 	} else {
@@ -1322,8 +1274,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // (endPendingOn).
 //
 // Retro is the one accepting status that a write of the daemon's own can put back: the status
-// repair, at boot or on its tick, writes the phase's status over a person's retro the record holds,
-// and so does the move to awaiting_children, whose waits endsAcceptedBases ends before that write.
+// repair, at boot or on its tick, writes the phase's status over a person's retro the record holds.
 // A seed the outbox runs after such a write reads the ancestor back in its phase's status, finds
 // what the registration's seed found, and ends nothing, and nothing cues the step again. Ending
 // here takes the order of those rows out of the person's move. Done takes the issue out of the

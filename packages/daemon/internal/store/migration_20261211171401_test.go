@@ -66,13 +66,6 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 		t.Helper()
 		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			issue, err := records.Issue(ctx, tx, "LEGION-804")
-			if err != nil {
-				return err
-			}
-			if issue == nil || issue.ChildrenWait == nil || issue.ChildrenWait.TaskPull != want {
-				t.Fatalf("the stored child wait = %+v, want snapshot %+v", issue, want)
-			}
 			planned, err := records.Plan(ctx, tx, "LEGION-804", 1)
 			if err != nil {
 				return err

@@ -361,7 +361,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 			readmitted.HandedOverFrom, readmitted.TakenBack = readmitted.Tree, false
 		}
 		readmitted.Tree, readmitted.HandedOver, readmitted.Ancestry = key, true, nil
-		readmitted.OwnState, readmitted.Awaiting, readmitted.ChildrenWait = record.IssueAdmitted, nil, nil
+		readmitted.OwnState, readmitted.Awaiting = record.IssueAdmitted, nil
 		readmitted.Generation++
 		readmitted.Status, readmitted.DispatchStatus = "todo", "todo"
 		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {
@@ -934,21 +934,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
-		}},
-		row{"c8 a parent held before its retro for its children, a person's done", func(t *testing.T) {
-			r := newRetroRig(t)
-			r.root(t, phase.Admitted)
-			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
-			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
-			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			approveReview(t, r.pool, r.engine)
-			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
-				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
-			}
-			mark := lastOutboxID(t, r.pool)
-			r.person(t, "LEGION-208", "done")
-			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
 		row{"c9 a parent that never started a phase of its own, whose child started, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)

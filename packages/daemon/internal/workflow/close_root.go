@@ -22,21 +22,15 @@ import (
 // after the status (Dispatch takes a message on a closed issue), and closes the tree as any close
 // does; the admission slot is released in the same fact.
 //
-// It is refused, as the sign-off is and with the same code, while any issue beneath the root is
-// still in the workflow (OpenBeneath), a child that waits in verifying included: a parent closes
-// after its children (R41), so the close would end the tree under those issues mid-turn and lose
-// their work, and a child in
-// verifying has its checks and any next change still to happen in that tree (D10). This is wider
-// than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
-// sign-off accepts work and this ends the tree. A root at admitted with children running is
-// exactly the shape children-first creates, so this is the common case rather than a corner of
-// it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
-// dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
-// workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
-// (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only
-// such children closes once each of them is closed or in icebox, which the refusal says. The
-// judgement is CloseRootRefusal's, which the route asks first in a read-only transaction of its
-// own, before it writes done in Dispatch.
+// It is refused CHILD_RUNNING while any issue beneath the root is still in the workflow
+// (OpenBeneath), a child that waits in verifying included: a parent closes after its children
+// (R41), so the close would end the tree under those issues mid-turn and lose their work, and a
+// child in verifying has its checks and any next change still to happen in that tree. Past that,
+// it is refused CHILD_RUNNING while a Dispatch child of the root is open (record.OpenChildren),
+// since a parent closes after its children. A child filed and never released is open, so a root
+// at admitted with only such children closes once each of them is closed or in icebox, which the
+// refusal says. The judgement is CloseRootRefusal's, which the route asks first in a read-only
+// transaction of its own, before it writes done in Dispatch.
 //
 // A root waiting on a person (phase.AwaitingPerson) closes the same way, because it has started
 // no phase either: a root reaches that phase only from admitted, and it is where the answer
@@ -117,18 +111,36 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return nil, err
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
-		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
-		return refusal.Refusal, nil
+		return refused(childRunning, fmt.Sprintf("%s is not closed while these issues beneath it are still in the workflow: %s. ", root.Key, strings.Join(beneath, ", "))+
+			"Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. "+closeChildRules).Refusal, nil
 	}
-	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
-	if err != nil {
+	open, err := record.OpenChildren(ctx, tx, e.store, e.cfg.Project, root)
+	if err != nil || len(open) == 0 {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
-		return refusal.Refusal, nil
+	return refused(childRunning, fmt.Sprintf("%s is not closed while these Dispatch children of it are open: %s. ", root.Key, openChildNames(open))+
+		"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. "+
+		otherProjectChild+" A child that runs as a tree of its own is moved by its own architect or a person. "+closeChildRules).Refusal, nil
+}
+
+// childRunning is close_root's refusal while the root's children still hold its close: an issue
+// beneath it in the workflow or an open Dispatch child. It is the code rerun_child answers for a
+// child still in the workflow, so one code tells the architect that a child still runs.
+const childRunning = "CHILD_RUNNING"
+
+// closeChildRules is what close_root's refusals over children end with: wait for a status write
+// to be taken, end a child by that write (endChildWords), and ask the person about a child that no
+// move fits.
+const closeChildRules = endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the close until they answer."
+
+// openChildNames names each open child with the Dispatch status that holds it, as
+// "LEGION-209 (backlog)", in the order given.
+func openChildNames(open []record.OpenChild) string {
+	names := make([]string, len(open))
+	for i, child := range open {
+		names[i] = fmt.Sprintf("%s (%s)", child.Key, child.Status)
 	}
-	return nil, nil
+	return strings.Join(names, ", ")
 }
 
 // closeRootWriteAhead says whether fact is the event of a close_root's own done write that the

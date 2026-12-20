@@ -890,13 +890,10 @@ type Issue struct {
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren). A hold of either of
-	// the last two is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
-	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
+	// sent it to the controller (record.HoldEscalated), or `task-stopped` once its owner stopped the
+	// task it ran (record.HoldTaskStopped). A later version of the plan starts a stopped task again.
+	// A caller below OwnerPlanContract is served no reason for a stopped task
+	// (withoutUnadmittedHoldReason).
 	// Absent when the hold has no reason.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
@@ -1021,7 +1018,7 @@ type Issue struct {
 	// A root carries them as a child does: the architect works admitted, the phase a root's own
 	// architect works, so the two numbers there are the architect's as they are the implementer's
 	// in implementing. Both are absent together for a phase no role works —
-	// awaiting_person, awaiting_children, done and held — where no run is read and a difference
+	// awaiting_person, done and held — where no run is read and a difference
 	// written for one would never close. GivenEntry alone is absent where it is 0, which is a role
 	// the daemon holds no claim row of — the start is what creates the claim — and one whose claim
 	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role
@@ -1208,6 +1205,13 @@ type Issue struct {
 // task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
 // each other running task, with either number absent where it is 0, as api.Issue's are; a caller
 // below that contract is served the tasks without the three (withoutPhaseEntryRole).
+//
+// LegacyHoldReason is the reason the record holds a held task for, which the issue's
+// children-holds-gone entry took off this view: no hold of this release writes a task's reason,
+// and the one row that still carries one is a merge an earlier release held for its children
+// (`children`) that the boot's conversion has not released yet. A caller below that entry is
+// served it as `holdReason`, as the release before served it (withLegacyTaskHoldReason); every
+// other caller is served no such key.
 type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
@@ -1222,13 +1226,28 @@ type TaskView struct {
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
-	HoldReason     string           `json:"holdReason,omitempty"`
 	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+
+	LegacyHoldReason string `json:"-"`
+	showHoldReason   bool
+}
+
+// MarshalJSON writes `holdReason` only for a caller below the children-holds-gone entry, which
+// the stand-in marks (withLegacyTaskHoldReason), as WaitingLineView.MarshalJSON writes rootRank.
+func (v TaskView) MarshalJSON() ([]byte, error) {
+	type wire TaskView
+	if !v.showHoldReason {
+		return json.Marshal(wire(v))
+	}
+	return json.Marshal(struct {
+		wire
+		HoldReason string `json:"holdReason,omitempty"`
+	}{wire(v), v.LegacyHoldReason})
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one.

@@ -290,7 +290,6 @@ type ReturnCounts struct {
 // Merges and StepsByDefault are what that version's block says. Dispatch owns the block's part,
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
-// The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent.
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
@@ -366,7 +365,8 @@ type PlanTask struct {
 // from it reads the verdict and summary in the standing it is composed with.
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
-// composed, the task the return out of awaiting_children hands its start. StartPull keeps the
+// composed, the resume task a promoted worker's start hands (workflow's StartPromotedWorker).
+// StartPull keeps the
 // selection composed with that work; its zero value is unknown for legacy work. StartFirst marks
 // a task's first start, whose text names no own pull request and whose actual start resolves it.
 // It is false for legacy work, whatever phase StepWaitFrom names. Readmission is the

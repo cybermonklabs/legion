@@ -439,13 +439,12 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 // does not hold the ancestor accepted (signOffWriteAhead): it queues no pending-basis seed, whose
 // read in the window before the write back would end the wait on an ancestor nobody accepted. Here
 // a registration pending on the ancestor's request came between the sign-off's judgement and its
-// fact, and the fact is refused for that resting root, whose wait still stands. A fact the workflow
-// takes moves the ancestor into retro, which ends the wait itself
+// fact. A fact the workflow takes moves the ancestor into retro, which ends the wait itself
 // (TestTheAncestorsMoveIntoMergingEndsAPendingBasis's transition). The same retro written by a
 // person, or by a session, is a cue, and the seed it queues ends the wait.
 func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *testing.T) {
 	t.Parallel()
-	pool, engine, apply := registeredPending(t)
+	pool, _, apply := registeredPending(t)
 	ancestorStandsIn(t, pool, phase.Accepting)
 	seeds := pendingSeeds(t, pool, gatedRoot)
 
@@ -459,14 +458,6 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 	}
 	if got := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(got) != 0 {
 		t.Fatalf("basis-ended notices = %#v, want none before the daemon records the acceptance", got)
-	}
-
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
-	if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" {
-		t.Fatalf("the sign-off of %s = %+v, %v; want SIGNOFF_RESTING_ROOT_IN_WORKFLOW for %s", basisAncestor, result.Refusal, err, gatedRoot)
-	}
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
-		t.Fatalf("the spec step after the refused sign-off = %#v, want it still pending on ask-100: the acceptance is written back", gate)
 	}
 
 	// The control: the same retro written by a person is a cue, and queues the step's seed.

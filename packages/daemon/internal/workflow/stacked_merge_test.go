@@ -491,12 +491,11 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
-// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
-// release of a parent held for its child before its merge and its retro, once the child leaves
-// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
-// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
+// closes nothing at the merge itself (startMove, mergeClosesAtMove): the pass of the last step of
+// a parent, with an issue beneath it in the workflow or with nothing beneath it, since an open
+// child holds nothing of its parent's retro. The parent stays in merging, not done, and the task
+// of the retro beside the merge that the move gives does not say the issue is closed, and says
+// that only a person writes done on the parent, a root (retroStackedMergeTask).
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
@@ -558,24 +557,15 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		}
 	}
 
-	t.Run("the release of a parent held for its child", func(t *testing.T) {
+	t.Run("the pass of the last step with a child beneath", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewing(t, true)
-		// heldFromMerging fails unless key is held from merging for its children, after when.
-		heldFromMerging := func(when string) {
-			t.Helper()
-			if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
-				t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
-			}
-		}
-		approveReview(t, pool, engine)
-		heldFromMerging("the review")
 		mergesIntoOther(t, pool, engine)
-		heldFromMerging("its merge")
+		issueStandsIn(t, pool, key, phase.Reviewing)
 
 		mark := lastOutboxID(t, pool)
-		childLeavesDone(t, pool, engine)
-		staysInMerging(t, pool, engine, mark, "the release of its hold")
+		approveReview(t, pool, engine)
+		staysInMerging(t, pool, engine, mark, "the pass of its review with a child beneath")
 	})
 
 	t.Run("the pass of the last step", func(t *testing.T) {

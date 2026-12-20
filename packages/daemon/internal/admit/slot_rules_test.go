@@ -196,7 +196,7 @@ func assertRowHolders(t *testing.T, pool *pgxpool.Pool, want ...string) {
 // here.
 //
 // The first reading gives one started issue each phase and reads the rows one admission pass
-// leaves. The root gives up its row for an open child, and the unbound members in accepting,
+// leaves. The root gives up its row for its Dispatch blocker, and the unbound members in accepting,
 // retro and merging lose theirs. The other members keep their rows. The second reading
 // makes the three deletions that are left:
 // a phase of done while Dispatch still shows the issue at a running status, a Dispatch status
@@ -223,13 +223,13 @@ func TestSlotPerPhase(t *testing.T) {
 	putIssue(t, pool, root)
 	takeSlot(t, pool, "LEGION-1")
 	// The root's own first phase could start on this very pass — its gate is open, so no cap can
-	// hold it back — which would move it out of the phase this case is about. An open Dispatch
-	// child holds it at admitted instead (record.LineFacts.ChildWaits). That wait is also why it
+	// hold it back — which would move it out of the phase this case is about. A Dispatch blocker
+	// that is not done holds it at admitted instead (blockers.waitsOf). That wait is also why it
 	// is the one started issue here holding no row: an issue the daemon started and that waits
 	// on another issue gives its row back (INFRA-3036), and the state names it under
 	// admission.blocked, read below beside the rows.
-	seedMirror(t, pool, "LEGION-1", "in_progress")
-	seedMirrorChild(t, pool, "LEGION-99", "backlog", "LEGION-1")
+	seedMirror(t, pool, "LEGION-1", "in_progress", "LEGION-99")
+	seedMirror(t, pool, "LEGION-99", "in_progress")
 
 	for _, member := range []struct {
 		key    string
@@ -319,7 +319,7 @@ func TestSlotPerPhase(t *testing.T) {
 	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-9", "LEGION-20",
 		"LEGION-30", "LEGION-32")
 	if want := []record.BlockedIssue{{Issue: "LEGION-1", BlockedBy: []string{"LEGION-99"}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
-		t.Fatalf("blocked = %#v, want %#v: the root waits at admitted for an open Dispatch child, which is why it holds no row",
+		t.Fatalf("blocked = %#v, want %#v: the root waits at admitted for its Dispatch blocker, which is why it holds no row",
 			blockedNow(t, pool, admission), want)
 	}
 

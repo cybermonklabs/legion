@@ -126,9 +126,7 @@ type DesignGate struct {
 	// release never waited on. Nothing else remembers it: classify.DesignGateOpen is
 	// point-in-time, reading the approval against LatestVersion as both stand, and a changes
 	// request clears ApprovedVersion, so a gate that opened and was sent back reads exactly like
-	// one that never opened. Under the children-first rule a root stays at admitted while its
-	// children run, which is the state the later rule must tell from a root still waiting for its
-	// first approval. It lives on the gate row rather than on the issue because a re-admission's
+	// one that never opened. It lives on the gate row rather than on the issue because a re-admission's
 	// clear deletes the gate (Store.ClearTreeGeneration), and a re-admitted root's architect
 	// writes its spec again: the mark belongs to the generation whose release it records.
 	EverOpened bool

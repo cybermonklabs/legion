@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The daemon API's documentation says that a daemon from contract entry `20261219231253` no longer sends the phase `awaiting_children`, the hold reason `children` or the held words `awaiting_children`, `children_first` and `children_before_retro`, that it sends no task `holdReason` to a caller at that entry or later, and that `close_root` refuses a root whose children still hold its close with `CHILD_RUNNING`. The schemas still accept every one of those values and keep a task's `holdReason` optional, so a client parses an older daemon's answers as before.
+time: 2026-12-20T02:56:51Z
+custom:
+    Issue: INFRA-3570

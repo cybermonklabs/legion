@@ -123,9 +123,6 @@ type Pods interface {
 	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
-	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
-	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
-	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
 	// ArmPodBackstop arms token's backstop at armed, due at due, in tx. If the owner's
 	// backstop fires before the owner has been silent long enough, it re-arms for when the
 	// silence bound will be reached (ownerBackstopFired). A claim with an open backstop keeps it.
@@ -685,7 +682,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		return nil, err
 	}
 	scope, steps, selected, err := e.settlementReach(ctx, tx, *issue, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
+	if err != nil {
 		return nil, err
 	}
 	hold := issue.Hold
@@ -1403,7 +1400,7 @@ func (e *Engine) startAlreadyQueued(ctx context.Context, tx pgx.Tx, issue *recor
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
-// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
+// verifying and done), a stopped task's step is no running step, and a held
 // issue's or a held task's steps come back only with a release of the hold. For an issue of one
 // task it answers the one step whose role works the phase it stands in, and none where no worker
 // does. Whether a step takes work is record.Issue.TakesWork.

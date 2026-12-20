@@ -22,10 +22,9 @@ func openGate(root string, opened time.Time) TreeGate {
 func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
-	// A running P1 tree, its gate open, its root holding the row of its run and waiting on its
-	// open child (the children-first wait), so the root itself stands in no line; and its
-	// released P0 child, waiting for its first phase.
-	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), P1)
+	// A running P1 tree, its root at work in implementing, holding the row of its run, so the root
+	// itself stands in no line; and its released P0 child, waiting for its first phase.
+	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Implementing, "M"), P1)
 	child := withPriority(linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"), P0)
 	parent := treeRoot.Key
 	child.Parent = &parent
@@ -40,9 +39,8 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 			"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow},
 			"LEGION-20": {Tree: "LEGION-20", Authority: treelifecycle.AuthorityWorkflow},
 		},
-		Gates:      map[string]TreeGate{"LEGION-10": openGate("LEGION-10", opened), "LEGION-20": openGate("LEGION-20", opened)},
-		Owed:       map[string]OwedStart{"LEGION-20": {Issue: "LEGION-20", ID: 42, CreatedAt: owedAt}},
-		ChildWaits: map[string]ChildWait{"LEGION-10": {Parent: "LEGION-10", Open: []OpenChild{{Key: "LEGION-11", Status: "todo", Released: true}}}},
+		Gates: map[string]TreeGate{"LEGION-10": openGate("LEGION-10", opened), "LEGION-20": openGate("LEGION-20", opened)},
+		Owed:  map[string]OwedStart{"LEGION-20": {Issue: "LEGION-20", ID: 42, CreatedAt: owedAt}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}}
 
@@ -85,9 +83,9 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 // use the decision's order, even when it contradicts the board ranks on their records.
 func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
-	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
-	// and that child, released with no priority of its own.
-	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
+	// A running P0 tree ranked in the middle of the board, its root at work in implementing, and
+	// its child, released with no priority of its own.
+	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Implementing, "M"), P0)
 	child := linePartIssue("LEGION-41", "LEGION-40", "todo", phase.Admitted, "N")
 	parent := treeRoot.Key
 	child.Parent = &parent
@@ -103,7 +101,6 @@ func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-40": {Tree: "LEGION-40", Authority: treelifecycle.AuthorityWorkflow}},
 		Gates:      map[string]TreeGate{"LEGION-40": openGate("LEGION-40", opened)},
-		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", Released: true}}}},
 	}
 	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
 

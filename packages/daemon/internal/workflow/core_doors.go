@@ -403,7 +403,7 @@ func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.recordPass(ctx, tx, s, from, to, pr, false)
+	return e.recordPass(ctx, tx, s, from, to, pr)
 }
 
 // AttestationReport is the report of row, an attesting step's completion, as a return of its failed

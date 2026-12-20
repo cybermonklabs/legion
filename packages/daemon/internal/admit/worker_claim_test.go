@@ -687,7 +687,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -771,7 +771,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -836,37 +836,26 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 	}
 }
 
-// A task's start survives the repair of held starts (finishFencedStarts) while its sibling's start
-// is held by the issue's wait on its open child: the issue's tasks a and b stand at their testing
-// step, a's start of testing held by the wait, whose owner a is (record.ChildrenWait.Owner, read
-// from the store), and b's testing start queued. The repair keeps b's start and the wait on a's.
-func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) {
+// A task's start survives the repair of held starts (finishFencedStarts) while its sibling stands
+// at the same step with no start: the issue's tasks a and b stand at their testing step, b's
+// testing start queued and a's not yet made. The repair keeps b's start, which is its own task's.
+func TestAdmissionKeepsATasksStartBesideASiblingWithNone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
 	const key = "LEGION-315"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
 	putTwoImplementerTasks(t, pool, key)
-	parent := issue(t, pool, key)
 	records := record.NewStore()
 	testB := agentToken(t, key, "test-b")
-	var held record.ChildrenWait
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, task := range []string{"a", "b"} {
 			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 				t.Fatalf("move %s to testing: %v", task, err)
 			}
 		}
-		// b's step runs: its tester's run is open at testing on test-b, as b's start opens it; a's
-		// start is held by the wait, so a has no open run.
 		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 			testB, record.RunEntry{Entry: 3}, fixedNow)
-		held = record.ChildrenWait{Owner: storedTaskID(t, tx, records, key, 1, "a"), Start: phase.Testing, Task: "Test a.",
-			Reason: "a child is open", Since: fixedNow, Children: []string{"LEGION-316"}}
-		parent.SetChildrenWait(&held)
-		if err := recordtest.WriteIssue(ctx, tx, records, parent); err != nil {
-			t.Fatalf("hold a's start for children: %v", err)
-		}
 		if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{
 			Op: "start", Tree: key, Role: claim.RoleTester, Claim: testB,
 			Generation: 1, Phase: phase.Testing, PlanTask: "b", Task: "Test b.", Entry: 3,
@@ -892,11 +881,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("finish fenced starts: %v", err)
 	}
-	if wait := issue(t, pool, key).ChildrenWait; wait == nil || wait.Owner != held.Owner || wait.Start != held.Start || wait.Task != held.Task ||
-		wait.Reason != held.Reason || !slices.Equal(wait.Children, held.Children) {
-		t.Fatalf("the wait after the repair = %+v, want a's held start %+v", wait, held)
-	}
 	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
-		t.Fatalf("tester starts after the repair = %+v, want b's %+v to survive while a waits", got, want)
+		t.Fatalf("tester starts after the repair = %+v, want b's %+v to survive", got, want)
 	}
 }

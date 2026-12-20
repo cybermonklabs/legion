@@ -121,8 +121,8 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 // gives the root's slot back. That holds its first phase too: the root's entry is then
 // record.LineWaitingOnIssue, and this answers its Waits. An issue the daemon started that waits
 // on another issue carries that judgement with it (record.LineEntry.Waits, startedWaits), which
-// is read back here rather than made again: it was made over the rows and the children-first
-// facts of the pass that judged it, and the line's entry is where the pass that promotes it reads
+// is read back here rather than made again: it was made over the rows of the pass that judged it,
+// and the line's entry is where the pass that promotes it reads
 // it. An issue whose work is already under way — a return, an answered root's resume — waits on
 // nothing here, for that same reason.
 //
@@ -154,17 +154,9 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 // admission starts it once Holdable meets nothing Unfinished). A candidate the rule exempts is
 // never judged, as the decider that would admit it does not judge it either (Exempt): what
 // promotion starts whatever its links say is never reported as waiting on them.
-//
-// The waits on a parent's open Dispatch children are judged outside this package and read from
-// facts, the pass's own judgement (ChildRows): the children-first wait and the wait of a parent in
-// awaiting_children. Each rule reads the mirror's parent column against the daemon's records
-// rather than an issue's blocked-by links, so it cannot be made here, and it must still reach the
-// one list a reader reads. A key both deciders name keeps one row, with each one's issues in it —
-// the deciders are independent, and an issue can wait on a link and on a child at once.
-func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
-	more := ChildRows(issues, facts)
-	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
-	at := make(map[string]int, len(line)+len(more))
+func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry) []record.BlockedIssue {
+	blocked := make([]record.BlockedIssue, 0, len(line))
+	at := make(map[string]int, len(line))
 	add := func(key string, waits []string) {
 		if index, named := at[key]; named {
 			for _, wait := range waits {
@@ -187,41 +179,8 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 			add(issue.Key, waits)
 		}
 	}
-	for _, row := range more {
-		add(row.Issue, row.BlockedBy)
-	}
 	slices.SortFunc(blocked, func(a, b record.BlockedIssue) int { return cmp.Compare(a.Issue, b.Issue) })
 	return blocked
-}
-
-// ChildRows is the two waits on a parent's open Dispatch children as the rows Blocked adds to its
-// own, from the one judgement of the pass that the facts carry: the children-first wait of a
-// parent whose own first phase has not started (record.LineFacts.ChildWaits), and the wait of a
-// parent that holds a task's start on its open children (record.LineFacts.StartedParentWaits,
-// dispatch://INFRA-3320 R11). Each is rendered by the one renderer of a children wait
-// (record.ChildWaitRows), so a waiting parent names its open children and a cycle among them
-// names the child and the ancestor its link holds it under.
-//
-// Of the started parents only those that hold a wait (record.Issue.WaitsOnChildren) are rows here,
-// whether they stand in awaiting_children or another task's work puts them where it runs. That is
-// where an open child holds a started parent: the admission pass holds the start of the task of
-// every other started parent an open child holds (admit's childrenWaits), and one it leaves where it
-// stands — held, or with its pull request merged — is not waiting on its children. A blocked_by
-// link adds no row to a parent in awaiting_children: such a parent stands in no line
-// (record.Waiting places none, since the phase keeps no slot), so no link of it is judged, and it
-// waits on its children alone until they are finished (R11).
-func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
-	rows := record.ChildWaitRows(facts.ChildWaits)
-	if len(facts.StartedParentWaits) == 0 {
-		return rows
-	}
-	waiting := make(map[string]record.ChildWait)
-	for _, issue := range issues {
-		if wait, open := facts.StartedParentWaits[issue.Key]; open && issue.WaitsOnChildren() {
-			waiting[issue.Key] = wait
-		}
-	}
-	return append(rows, record.ChildWaitRows(waiting)...)
 }
 
 // Exempt says whether an issue starts whatever its links say, and so is neither held by the
@@ -331,20 +290,17 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // and owing no start has not begun, and what it waits on is the line's own question, judged by
 // the rule of its kind (LineWaitsOn).
 //
-// Three waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
-// counts a blocker the daemon has no row of as not done), and the open children its own first
-// phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once, are
-// its issues (record.StartedWait.Issues). The second is the same judgement the line holds an
-// unstarted parent by: a started parent waits for its children exactly as one that never started
-// does, and only the slot it holds differs. The first counts under the slot rule the facts carry
+// Two waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
+// counts a blocker the daemon has no row of as not done) are its issues
+// (record.StartedWait.Issues). They count under the slot rule the facts carry
 // (record.LineFacts.Rule) only where that rule's link wait gives the slot back
 // (record.SlotRule.LinkWaitGivesBack): a rule whose link wait keeps the slot has its started issue
 // hold its row through that wait, so no release frees it, no mark is written and the line places
-// it in no record.LineWaitingOnIssue entry for it. The third is the declared wait that stands on
+// it in no record.LineWaitingOnIssue entry for it. The second is the declared wait that stands on
 // its worker's run (record.LineFacts.DeclaredWaits), which names no issue and is carried as its
 // text (record.StartedWait.WaitingOn): the worker said it waits, and on what, so the issue is not
-// at work while it does. It counts under every rule, as the children wait does. Under the
-// daemon's own rule all three give the slot back.
+// at work while it does. It counts under every rule. Under the daemon's own rule both give the
+// slot back. An open Dispatch child is no wait: it holds its parent's close alone.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
@@ -386,11 +342,6 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	if rule.LinkWaitGivesBack {
 		waits.Issues = Unfinished(rows, issue.Key)
 	}
-	for _, child := range facts.ChildWaits[issue.Key].Open {
-		if !slices.Contains(waits.Issues, child.Key) {
-			waits.Issues = append(waits.Issues, child.Key)
-		}
-	}
 	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {
 		waits.WaitingOn = declared.WaitingOn
 	}
@@ -421,23 +372,17 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // no line) and of every issue the daemon has started, because the line must leave out every
 // issue whose first phase one of them holds and cannot judge that itself: internal/record may
 // not read this package, so the hold is handed to the line as a fact (record.LineFacts.Held,
-// HeldIssues). The children-first wait is handed to it the same way and for a like reason — the
-// line is given facts rather than a transaction, and that judgement reads the Dispatch mirror
-// against the daemon's own records, which the read of the facts made in the one read of the
-// children it judged the started parents from (record.LineFacts.ChildWaits,
-// record.ChildWaitsOf) — and is judged again on each read of the facts rather than stored
-// anywhere, so a mirror row that has gone stale holds a parent for one pass and no longer. The
-// waits of the issues the daemon has started are judged there too (record.LineFacts.Waits,
-// startedWaits), from those same rows and child waits, because the line stands a started issue
-// that waits in its first part and must be told which issues those are; the set of started
+// HeldIssues). The waits of the issues the daemon has started are judged there too
+// (record.LineFacts.Waits, startedWaits), from those same rows, because the line stands a started
+// issue that waits in its first part and must be told which issues those are; the set of started
 // issues (startedIssues) is judged once here and given to both readings of it. Then the line.
 // Then the rows of the issues the line itself names, which only the line can say.
 //
 // rows is whatever the caller has already read, nil on its first judgement; loadMissing reads
 // only the keys it does not hold, so a pass that reads the line twice makes one mirror read in
-// all. The facts come back with the held set, the child waits and the started issues' waits
-// filled, so the release, the promotion, the architect's notice and the state's `blocked` all
-// answer from the one judgement.
+// all. The facts come back with the held set and the started issues' waits filled, so the
+// release, the promotion, the architect's notice and the state's `blocked` all answer from the one
+// judgement.
 // slots is the project's own slots (record.OwnSlots), which record.Waiting reads as the set of
 // issues already holding one and the stored decision must cover as its holders.
 //
@@ -484,7 +429,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		return rows, facts, nil, nil, err
 	}
 	facts.Held = HeldIssues(rows, issues)
-	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
 	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
@@ -526,7 +470,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	default:
 		facts.RankCurrent = true
 		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
-			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
+			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line)))
 	}
 	if ok {
 		line, facts.RankRanked = ordered, ranked

@@ -1282,6 +1282,19 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
   });
 });
 
+test("close_root preserves the CHILD_RUNNING refusal for a deployed client", async () => {
+  const error = await refusing(409, "CHILD_RUNNING")
+    .rootClose({ grantId: "grant-208", issue: "LEGION-208", reason: "the work is complete" })
+    .catch((reason: unknown) => reason);
+
+  expect(error).toBeInstanceOf(LegionDaemonApiError);
+  expect(error).toMatchObject({
+    status: 409,
+    code: "CHILD_RUNNING",
+    detail: "Dispatch refused the write",
+  });
+});
+
 // An architect's request the daemon read for a generation of the issue, or a run of its step,
 // that no longer stands is refused 409 with one of these codes, and its sentence says to read the
 // record again (`packages/daemon/internal/intake/facts.go`). A plugin a release behind its daemon

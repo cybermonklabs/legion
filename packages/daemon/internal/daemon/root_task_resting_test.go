@@ -14,18 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root architect's start task names the roots that rest on the root's approval apart from the
-// decisions it names (workflow.ArchitectStart.Resting, dispatch://INFRA-3320 R8), so a held task
-// the send narrows of its decisions (the daemon's rootTask) still names those roots, as the record
-// shows them then: a task left naming no decision is sent naming them, beside the approval it kept
-// where it kept one and before the first act where the task is of an entry, and is retired only
-// when no such root is left in the workflow and the task is of no entry either.
-func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testing.T) {
+// A root architect's held task the send narrows of every decision it named (the daemon's rootTask)
+// names nothing of the roots that rest on the root's approval: such a root holds nothing of the
+// root's sign-off, close or retro, so the task tells of none, whether it is in the workflow or done.
+// A task left naming no decision is retired where it is of no entry, and sent as the first act
+// where it is of one, beside the approval it kept where it kept one.
+func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 	t.Parallel()
 	const resting = "LEGION-320"
-	restingTask := "These roots rest on the approval of LEGION-310 and are still in the workflow: LEGION-320 (its spec step, in implementing). " +
-		"The daemon refuses the sign-off and the close of LEGION-310, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-		"Each root's own architect, or a person, moves it."
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
 	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
@@ -44,14 +40,14 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 		want     string
 		kept     bool
 	}{
-		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: restingTask},
+		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: ""},
 		{name: "a resting root in the workflow beside the approval kept", at: phase.Implementing, status: "in_progress", approval: approval,
-			want: restingTask, kept: true},
+			want: "", kept: true},
 		{name: "a resting root that is done", at: phase.Done, status: "done", want: ""},
 		{name: "a resting root in the workflow, the task of an entry", at: phase.Implementing, status: "in_progress", entry: 2,
-			want: restingTask + "\n\n" + firstAct},
+			want: firstAct},
 		{name: "a resting root in the workflow beside the approval kept, the task of an entry", at: phase.Implementing, status: "in_progress",
-			approval: approval, entry: 2, want: restingTask + "\n\n" + firstAct, kept: true},
+			approval: approval, entry: 2, want: firstAct, kept: true},
 		{name: "a resting root that is done, the task of an entry", at: phase.Done, status: "done", entry: 2, want: firstAct},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,8 +78,9 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 				if err := json.Unmarshal(kept, &got); err != nil || got.KeptApproval != tc.approval {
 					t.Fatalf("kept approval = %s (%v), want %+v", kept, err, tc.approval)
 				}
-				notice, remaining, found := strings.Cut(task, "\n\n")
-				if !found || !strings.Contains(notice, "version 2") || !strings.Contains(notice, "version 4") {
+				// The approval's notice comes first, and alone where nothing follows it.
+				notice, remaining, _ := strings.Cut(task, "\n\n")
+				if !strings.Contains(notice, "version 2") || !strings.Contains(notice, "version 4") {
 					t.Fatalf("task does not start with the approval versions: %q", task)
 				}
 				task = remaining

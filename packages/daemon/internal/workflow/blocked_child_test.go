@@ -241,7 +241,7 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool) []record.BlockedIssue {
 		if err != nil {
 			return err
 		}
-		blocked = blockers.Blocked(blockers.Rows(mirrored), issues, nil, record.LineFacts{})
+		blocked = blockers.Blocked(blockers.Rows(mirrored), issues, nil)
 		return nil
 	})
 	return blocked

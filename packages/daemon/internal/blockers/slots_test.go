@@ -78,7 +78,7 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &slotsLine{facts: record.LineFacts{Rule: record.MainRule, Lifecycles: map[string]treelifecycle.Lifecycle{},
-				Gates: map[string]record.TreeGate{}, Roots: map[string]record.Issue{}, ChildWaits: map[string]record.ChildWait{}}}
+				Gates: map[string]record.TreeGate{}, Roots: map[string]record.Issue{}}}
 			f.add(slotsIssue("ACME-1", "todo", phase.Admitted))
 			f.hold(slotsIssue("ACME-3", "in_progress", phase.Implementing))
 			f.hold(slotsIssue("ACME-4", "in_progress", phase.Implementing))
@@ -110,7 +110,7 @@ func TestSlotWaitersIsTheLinesMembersThatWaitForASlotAlone(t *testing.T) {
 	holding, heldBack := entry("ACME-5"), entry("ACME-2")
 	holding.Holds, heldBack.Waits = true, []string{"ACME-9"}
 	line := []record.LineEntry{entry("ACME-6"), holding, heldBack, entry("ACME-1")}
-	got := SlotWaiters(line, Blocked(nil, nil, line, record.LineFacts{}))
+	got := SlotWaiters(line, Blocked(nil, nil, line))
 	if want := []string{"ACME-1", "ACME-6"}; !slices.Equal(got, want) {
 		t.Fatalf("SlotWaiters = %v, want %v", got, want)
 	}

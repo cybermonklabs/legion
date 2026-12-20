@@ -294,9 +294,8 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 
 // childUnderAcceptedParent is what release_children and rerun_child answer for an issue whose
 // ancestor the daemon has already accepted, naming the ancestor and what undoes the refusal.
-// Both routes say one sentence, because they refuse for one reason: a parent is accepted only once
-// no issue beneath it has work still to happen (record.WorkBeneath), so nothing enters the workflow
-// beneath an issue already accepted. The head is the one the last step of the ancestor's task
+// Both routes refuse new work beneath an accepted ancestor because its accepted head cannot
+// carry that work. The head is the one the last step of the ancestor's task
 // passed, which is what record.Accepted means for every plan (a plan with no reviewer step has no
 // reviewed head). operation is what the caller does again once the refusal is undone.
 //
@@ -2492,10 +2491,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 //     phase the record moved the issue to holds no acceptance, so the act's write is written
 //     back: the start of a root a close was judged at admitted on, which the event of the close's
 //     own done leaves in the workflow (workflow's closeRootWriteAhead), among them. A move that
-//     writes a status of its own, the admission pass's move to awaiting_children among them
-//     (workflow's awaitChildren queues PhaseStatus(phase.AwaitingChildren), in_progress, a row that
-//     runs after this write back, under the issue's lock), finds Dispatch back at the status it
-//     read, or the status repair queues it at its next run (workflow's correctStatuses).
+//     writes a status of its own finds Dispatch back at the status it read, or the status repair
+//     queues it at its next run (workflow's correctStatuses).
 //   - Only at the sequence of a read that shows the act's status (writeAtRead), the first being
 //     the act's own write's answer (written), so Dispatch refuses the write back (ISSUE_CHANGED)
 //     where anything was recorded on the issue since. A read at another status is someone's later
@@ -2785,7 +2782,7 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 //
 // It is refused while an ancestor of the child has already been accepted
 // (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let
-// that ancestor merge a head that does not carry it, which is the order children-first keeps.
+// that ancestor merge a head that does not carry it.
 // The ancestor is named with the remedy its record allows (childUnderAcceptedParent), and the
 // chain is walked past a parent already done, so a grandchild under a done parent is refused by
 // whichever issue above it is still merging.

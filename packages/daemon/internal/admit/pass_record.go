@@ -2,9 +2,7 @@ package admit
 
 import (
 	"context"
-	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -79,38 +77,22 @@ const PassMovedSlotsLine = "admission: a pass moved slots"
 
 // releaseReason is the path of releaseSlots that took issue's slot back, by the term of
 // record.LineFacts.NeedsSlot it failed: its tree no longer runs, or the issue has left the
-// workflow; or the issue stands where the pass's rule keeps no slot (record.StandsAt) — in
-// awaiting_children, a started parent that waits on its open children (childrenWaits moves it
-// there before the release), and anywhere else past its review. running is whether its tree is
-// live.
+// workflow; or the issue stands past its review, where the pass's rule keeps no slot
+// (record.StandsAt). running is whether its tree is live.
 func releaseReason(issue record.Issue, running bool) record.SlotTakenReason {
 	switch {
 	case !running || !record.InWorkflow(issue):
 		return record.TakenOutOfWork
-	case record.StandsAt(issue) == phase.AwaitingChildren:
-		return record.TakenChildrenWait
 	}
 	return record.TakenPastReview
 }
 
-// waitReason is the path of releaseSlotsForWaits that took issue's slot back for waits, what it
-// waits on (record.LineFacts.Waits): its worker's declared wait alone, a wait on open children
-// alone, which the issue's own first phase waits for (record.LineFacts.ChildWaits), or a wait on
-// an unfinished Dispatch blocked_by link among them. A rule whose link wait keeps the slot gives it
-// back for the children wait alone (blockers.waitsOf), so its issue waits are of that kind
-// whatever keys they share.
-func waitReason(issue string, waits record.StartedWait, facts record.LineFacts) record.SlotTakenReason {
+// waitReason is the path of releaseSlotsForWaits that took a slot back for waits, what the issue
+// waits on (record.LineFacts.Waits): its worker's declared wait alone, or an unfinished Dispatch
+// blocked_by link.
+func waitReason(waits record.StartedWait) record.SlotTakenReason {
 	if len(waits.Issues) == 0 {
 		return record.TakenDeclaredWait
 	}
-	if !facts.Rule.OrMain().LinkWaitGivesBack {
-		return record.TakenChildrenWait
-	}
-	open := facts.ChildWaits[issue].Open
-	for _, key := range waits.Issues {
-		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
-			return record.TakenLinkWait
-		}
-	}
-	return record.TakenChildrenWait
+	return record.TakenLinkWait
 }

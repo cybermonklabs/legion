@@ -567,7 +567,7 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 			t.Fatalf("the record of %s = %#v, want it in %s's tree at sequence %d", key, recorded, releaseRoot, seq)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
+	assertWaveStartsEachMember(t, h, bottom, middle, top)
 }
 
 // labelledChild is a child of parent carrying the legion label, in Dispatch status status.
@@ -599,7 +599,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, labelled, parent)
+	assertWaveStartsEachMember(t, h, labelled, parent)
 }
 
 // The same holds a level further down: a labelled child Dispatch already showed todo, under a child
@@ -626,34 +626,20 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
+	assertWaveStartsEachMember(t, h, bottom, middle, top)
 }
 
-// The rank read runs after the whole wave commits. Each open child now holds its parent's
-// first phase, so close the leaves in order and require each released member to start.
-func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string) {
+// assertWaveStartsEachMember reads each released member planning once the rank read that runs
+// after the whole wave commits has ordered the line: an open child holds nothing of its parent's
+// first phase, so every member starts, the parents beside their open children.
+func assertWaveStartsEachMember(t *testing.T, h *harness, members ...string) {
 	t.Helper()
-	ctx := context.Background()
-	for idx, key := range leafToTop {
-		started := recordedChild(t, h, key)
-		if started == nil || started.Phase != phase.Planning {
-			t.Fatalf("released child %s = %#v, want planning once its children are closed and the line is ranked", key, started)
+	settleOwedPasses(t, h.store.Pool(), h.rankHandlers...)
+	testrank.Drain(t, h.store.Pool(), h.rankHandlers...)
+	for _, key := range members {
+		if started := recordedChild(t, h, key); started == nil || started.Phase != phase.Planning {
+			t.Fatalf("released member %s = %#v, want planning once the line is ranked: an open child holds nothing of its parent's first phase", key, started)
 		}
-		if idx == len(leafToTop)-1 {
-			break
-		}
-		parent := leafToTop[idx+1]
-		if above := recordedChild(t, h, parent); above == nil || above.Phase != phase.Admitted {
-			t.Fatalf("released parent %s = %#v, want it still at admitted while %s is open", parent, above, key)
-		}
-		if _, err := intake.ApplyFact(ctx, h.store.Pool(), "dispatch", "wave-close-"+key, intake.DispatchIssue{
-			Key: key, Parent: parent, ResolvedRepo: started.Repo, Title: started.Title, Rank: started.Rank,
-			Type: "issue.closed", Status: record.DoneStatus, Seq: started.LastDispatchSeq + 1,
-		}, h.rankHandlers...); err != nil {
-			t.Fatalf("apply close of %s: %v", key, err)
-		}
-		settleOwedPasses(t, h.store.Pool(), h.rankHandlers...)
-		testrank.Drain(t, h.store.Pool(), h.rankHandlers...)
 	}
 }
 

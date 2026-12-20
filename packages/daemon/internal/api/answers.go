@@ -509,10 +509,11 @@ var stateEnumeratedFields = []EnumeratedField{
 	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived
 	// at OwnerPlanContract, after the field, and a row of either word is served as
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
-	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
-	// another in for (shaping.go's heldReasonStandIn).
+	// `awaiting_children` arrived at gateBasisContract; and `close_waits` arrived at
+	// defectCallsContract, and a row of it is served as `at_work` below that contract, the one
+	// word the strip stands another in for (shaping.go's heldReasonStandIn). No daemon writes
+	// `children_before_retro`, `children_first` or `awaiting_children` since the
+	// children-holds-gone entry.
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -665,21 +666,22 @@ var lineKinds = []EnumeratedValue{
 }
 
 // heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
-// eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
-// not the owner's acceptance, held before its retro for the issues beneath it, and
-// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
-// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
-// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
-// reading record.HeldReasons, because a word added to the ladder later arrives at its own
-// contract.
+// eleven words, and its list grew: `children_before_retro`, a parent held before its retro for
+// the issues beneath it, and `task_stopped`, a task its owner stopped, arrived at
+// OwnerPlanContract (version.go's 219). So it is written out value by value, sorted by value, as
+// waitAnswers is. The gate-basis entry adds `awaiting_children`, a parent waiting on its open
+// children, in its own file, and the defect-calls entry adds `close_waits`, a merged issue whose
+// close waits in verifying (record.HeldCloseWaits), in its own file. It names each constant
+// rather than reading record.HeldReasons, because a word added to the ladder later arrives at its
+// own contract. `children_before_retro`, `children_first` and `awaiting_children` are words no
+// held row carries since the children-holds-gone entry, written out as literals: a value, once a
+// contract admits it, stays admitted.
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
-	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
-	{Value: string(record.HeldChildrenFirst), Since: heldContract},
+	{Value: "children_before_retro", Since: OwnerPlanContract},
+	{Value: "children_first", Since: heldContract},
 	{Value: string(record.HeldDesignGate), Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
@@ -691,11 +693,12 @@ var heldReasons = []EnumeratedValue{
 }
 
 // holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
-// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
-// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// than the floor; `children`, a parent waiting before its retro for the issues beneath it, and
+// `task-stopped`, a task its owner stopped, arrived at OwnerPlanContract. No hold carries
+// `children` since the children-holds-gone entry; it stays a literal, as a value once admitted
+// stays. Written out value by value, sorted by value, as waitAnswers is.
 var holdReasons = []EnumeratedValue{
-	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
+	{Value: "children", Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},
 	{Value: string(record.HoldTaskStopped), Since: OwnerPlanContract},
 }

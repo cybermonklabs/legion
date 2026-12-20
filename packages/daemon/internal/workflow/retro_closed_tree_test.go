@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -32,41 +31,6 @@ func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 	}
 	r.at(time.Hour)
 	mergerSendsBack(t, r)
-}
-
-// memberHeldForChildren seeds returnedMember on `implementer reviewer` under the root LEGION-208,
-// which stands in implementing, on the line of the retro beside the merge, or on the line of the
-// release before where oldLine is set. Its review passes with nothing beneath it, which moves it
-// into merging (on the old line through its retro, whose completion moves it there), and an hour
-// later its merger sends the work back (which stops the open retro on the line of the retro beside
-// the merge). LEGION-210 then enters the workflow beneath it, and the next pass of its review, two
-// hours after the first, holds it for its children: from merging on the line of the retro beside
-// the merge, or from retro on the old line; on neither line is any retro open.
-func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
-	t.Helper()
-	r.root(t, phase.Implementing)
-	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
-	seedStepsPlan(t, r.pool, returnedMember, 3, "implementer", "reviewer")
-	firstStep(t, r.pool, r.engine, returnedMember)
-	from := phase.Merging
-	if oldLine {
-		walksTodaysLine(t, r.pool, returnedMember, 3)
-		from = phase.Retro
-	}
-	r.walkTo(t, returnedMember, phase.Reviewing)
-	approvesReviewOf(t, r.pool, r.engine, returnedMember)
-	r.walkTo(t, returnedMember, phase.Merging)
-	r.at(time.Hour)
-	mergerSendsBack(t, r)
-	r.member(t, "LEGION-210", returnedMember, phase.Implementing, 0)
-	move(t, r.pool, r.engine, returnedMember, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	issueStandsIn(t, r.pool, returnedMember, phase.Reviewing)
-	r.at(2 * time.Hour)
-	approvesReviewOf(t, r.pool, r.engine, returnedMember)
-	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
-	if held := issueRecord(t, r.pool, returnedMember); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s after its second review stands in %s with hold %+v, want held %+v", returnedMember, held.Phase, held.Hold, want)
-	}
 }
 
 // mergerSendsBack is returnedMember's merger moving its work back to implementing.
@@ -173,7 +137,6 @@ func TestAReturnedMemberHasNoOpenRetroAndClosesWithTheTreeAtTheRootsPark(t *test
 		seed func(t *testing.T, r *retroRig, oldLine bool)
 	}{
 		{"a member its merger sent back", memberSentBack},
-		{"a member held for its children after its merger sent it back", memberHeldForChildren},
 	} {
 		for _, line := range retroLines {
 			t.Run(member.name+", on the line "+line.name, func(t *testing.T) {

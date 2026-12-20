@@ -82,12 +82,12 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	seed := []record.Issue{
 		root("LEGION-1", "todo", 2, phase.Admitted),
 		root("LEGION-2", "in_progress", 2, phase.Admitted),
-		root("LEGION-3", "todo", 2, phase.Admitted),  // gate opened first, its tree's lifecycle open: owed
-		root("LEGION-31", "todo", 2, phase.Admitted), // spec opened, criteria not yet: owed
-		root("LEGION-4", "todo", 2, phase.Admitted),  // gate opened first, its tree's cleanup reserved: owed
-		root("LEGION-5", "todo", 1, phase.Admitted),  // a root that never ran
-		root("LEGION-6", "todo", 2, phase.Admitted),  // promoted, then set back to todo, holding its slot
-		root("LEGION-62", "todo", 2, phase.Admitted), // promoted, then released for a wait and set back to todo
+		root("LEGION-3", "todo", 2, phase.Admitted),    // gate opened first, its tree's lifecycle open: owed
+		root("LEGION-31", "todo", 2, phase.Admitted),   // spec opened, criteria not yet: owed
+		root("LEGION-4", "todo", 2, phase.Admitted),    // gate opened first, its tree's cleanup reserved: owed
+		root("LEGION-5", "todo", 1, phase.Admitted),    // a root that never ran
+		root("LEGION-6", "todo", 2, phase.Admitted),    // promoted, then set back to todo, holding its slot
+		root("LEGION-62", "todo", 2, phase.Admitted),   // promoted, then released for a wait and set back to todo
 		root("LEGION-7", "backlog", 2, phase.Admitted), // parked again, lingering
 		root("LEGION-8", "todo", 2, phase.Planning),    // its first phase started
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,

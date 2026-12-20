@@ -76,8 +76,8 @@ type Walk struct {
 	// StoppedReason is why a stopped task was stopped (record.PlanTask.StoppedReason), by its owner
 	// or by a failed step; "" for a task that is not stopped.
 	StoppedReason string
-	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
-	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
+	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim
+	// or record.HoldEscalated; "" for a task that is not held.
 	HoldReason record.HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
 	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
@@ -634,10 +634,9 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 // task id order; a run with no plan rows holds none. Each write that ends issue's hold with no task
 // of its own and without a move of its task makes it, in its transaction and before the write of
 // the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
-// generation. The writes that end the hold of one task release that task alone, on its scope: the
+// generation. The write that ends the hold of one task releases that task alone, on its scope: the
 // retry (retryPhase), which takes a task held at no act back into a wait for its first step
-// (waitAtNoAct), and the start of a retro held for children (StartHeldRetro, releaseTask). A move
-// of the task (moveTask) needs none, since a move of a held task ends its hold
+// (waitAtNoAct). A move of the task (moveTask) needs none, since a move of a held task ends its hold
 // (record.Store.MoveTask). So a task held with its issue, as store migration
 // 20261204000100_task_held holds the running task of each issue held at the upgrade, does not stay
 // held once the issue's hold has ended.
@@ -661,9 +660,8 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // handler writes through putScope: the aggregate write of the workflow and of admission, and no
 // other code of either package writes an issue. It gives no phase: it writes the issue where the
 // one function puts it (derivedStanding, over the plan read in the caller's transaction, after any
-// move of a task, and over the issue's own states the caller set: OwnState, Awaiting,
-// ChildrenWait), through the one writer (putStanding), whatever the caller's copy of the phase
-// names.
+// move of a task, and over the issue's own states the caller set: OwnState and Awaiting), through
+// the one writer (putStanding), whatever the caller's copy of the phase names.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := e.writeIssue(ctx, tx, issue)
 	return err

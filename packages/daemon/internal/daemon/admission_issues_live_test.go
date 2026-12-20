@@ -1,6 +1,6 @@
-// The live proof's driver for dispatch://INFRA-980's acceptance line A8: the admission cap counts
-// the issues the daemon has started rather than the trees, and a parent's own phases come after
-// its children's.
+// The live proof's driver for dispatch://INFRA-980's acceptance line A8, as it stands: the admission
+// cap counts the issues the daemon has started rather than the trees. A8's second half, a parent's
+// own phases after its children's, is gone: an open child holds nothing of its parent but its close.
 // It boots the whole daemon on a real Postgres, drives one root with two children and one second
 // tree through the daemon's own intake and routes, and reads GET /legion/v1/state at each step.
 //
@@ -53,9 +53,10 @@ import (
 )
 
 const (
-	// admissionIssuesCap is the cap this proof runs under, in issues: the two children of one tree
-	// fill it between them, which is the count that used to be one tree's single slot.
-	admissionIssuesCap = 2
+	// admissionIssuesCap is the cap this proof runs under, in issues: the root and its two children
+	// fill it between them, three issues of one tree, which is the count that used to be one tree's
+	// single slot.
+	admissionIssuesCap = 3
 	// admissionIssuesCheck is the one required check of the second tree's pull request, which goes
 	// red under it.
 	admissionIssuesCheck = "ci"
@@ -70,8 +71,8 @@ type admissionIssuesLive struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
-	// root is the parent whose phases wait for its children; childOne and childTwo are the two
-	// children Dispatch shows beneath it, filed and not yet released.
+	// root is the parent of childOne and childTwo, the two children Dispatch shows beneath it,
+	// filed and not yet released.
 	root, childOne, childTwo string
 	// accepting is the second tree's root, in accepting on an open pull request: an issue in the
 	// workflow that holds no slot, and the one the red head returns to implementing.
@@ -95,20 +96,19 @@ type admissionIssuesArchitect struct {
 	secret  string
 }
 
-// TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive drives the four steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: two live trees
-// holding no admission row at all, the two released children holding both rows of a cap that
-// counts issues while their parent waits, a red head that returns the second tree's root to
+// TestTheCapCountsIssuesOfOneTreeLive drives the four steps of the proof against one booted
+// daemon, in the order each step's state follows from the last: the root's first phase started on
+// a row though its children are filed, the root and its two released children holding the three
+// rows of a cap that counts issues, a backward move that returns the second tree's root to
 // implementing and leaves its start waiting for a row the full cap has none of, and the owning
-// architect's backlog of the two children, which frees the rows that return and that parent's
-// first phase then take.
-func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
+// architect's backlog of the two children, which frees the rows the return then takes.
+func TestTheCapCountsIssuesOfOneTreeLive(t *testing.T) {
 	t.Parallel()
 	r := newAdmissionIssuesLive(t)
-	r.step("step1-two-live-trees-hold-no-slot", r.liveTreesHoldNoSlot)
-	r.step("step2-the-released-children-hold-both-slots-and-their-parent-waits", r.childrenHoldTheSlots)
+	r.step("step1-the-root-starts-its-first-phase-with-its-children-filed", r.rootStartsBesideItsFiledChildren)
+	r.step("step2-the-released-children-and-their-root-fill-the-cap", r.childrenHoldTheSlots)
 	r.step("step3-a-backward-move-returns-a-waiting-issue-and-its-start-waits-for-a-slot", r.backwardMoveReturnsAWaitingIssue)
-	r.step("step4-the-children-in-backlog-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
+	r.step("step4-the-children-in-backlog-free-the-slots-the-return-takes", r.freedSlotsGoToTheReturn)
 }
 
 // newAdmissionIssuesLive boots the daemon over the package's broker with the two trees already
@@ -191,7 +191,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	r.write("the two trees", func(tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
-			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+			Title: "the parent of two filed children", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
 		}); err != nil {
 			return err
@@ -229,7 +229,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	})
 	// The mirror of Dispatch's board, as the boot listing of the project leaves it: the daemon
 	// reads a parent's children from the mirror rather than from Dispatch, so the two filed
-	// children have a row each naming the parent whose first phase they hold.
+	// children have a row each naming their parent.
 	r.write("the Dispatch mirror of the board", func(tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: r.root, Project: r.cfg.Project, Seq: 1,
@@ -415,37 +415,35 @@ func blockedBy(state api.State, key string) []string {
 	return nil
 }
 
-// Step 1. Two trees are live and neither holds a slot: the root's design gate has opened, so its
-// architect's own turns take none, and the second tree's root is in accepting, where no worker
-// runs. Before this change a slot was one row per root and both of these would hold one; now
-// `admission.trees` is the only member of the state that names them, which is why a reader such as
-// the controller reads the running trees there. The root's own first phase does not start, because
-// Dispatch shows two children filed beneath it, and `admission.blocked` names them.
-func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
+// Step 1. Two trees are live: the second tree's root is in accepting, where no worker runs, and
+// holds no slot, and the root, whose design gate has opened, starts its own first phase on a slot
+// of its own though Dispatch shows two children filed beneath it, since an open child holds
+// nothing of its parent's start. `admission.blocked` names no wait of it, and its architect is
+// told no children-first wait.
+func (r *admissionIssuesLive) rootStartsBesideItsFiledChildren() {
 	t := r.t
-	state := r.waitForState("the two live trees with no slot between them", func(state api.State) bool {
-		return len(state.Admission.Trees) == 2 && len(state.Admission.Active) == 0 && blockedBy(state, r.root) != nil
+	state := r.waitForState("the root planning on a slot beside its filed children", func(state api.State) bool {
+		got := state.Issues[r.root]
+		return len(state.Admission.Trees) == 2 && got.Phase == phase.Planning && got.Slot != nil
 	})
 	if trees := state.Admission.Trees; !slices.Equal(trees, []string{r.root, r.accepting}) {
 		t.Fatalf("admission.trees = %v, want the two live trees %s and %s", trees, r.root, r.accepting)
 	}
-	if holders := holders(state); len(holders) != 0 {
-		t.Fatalf("admission.active = %v, want no issue holding a row: this fixture wrote none for %s or %s, and neither takes one where it stands", holders, r.root, r.accepting)
+	if holders := holders(state); !slices.Equal(holders, []string{r.root}) {
+		t.Fatalf("admission.active = %v, want %s alone: %s takes no row in accepting", holders, r.root, r.accepting)
 	}
-	if want := []string{r.childOne, r.childTwo}; !slices.Equal(blockedBy(state, r.root), want) {
-		t.Fatalf("admission.blocked names %s waiting on %v, want its two filed children %v", r.root, blockedBy(state, r.root), want)
+	if blocked := blockedBy(state, r.root); blocked != nil {
+		t.Fatalf("admission.blocked names %s waiting on %v, want no wait: its filed children hold nothing of its start", r.root, blocked)
 	}
-	if got := state.Issues[r.root]; got.Phase != phase.Admitted || got.Tree != r.root {
-		t.Fatalf("%s is phase %s of tree %s, want admitted in its own tree while its children go first", r.root, got.Phase, got.Tree)
+	if told := r.architectNotices(r.root, "children-first"); len(told) != 0 {
+		t.Fatalf("%s's architect was told %d children-first waits, want none: %+v", r.root, len(told), told)
 	}
-	told := r.waitArchitectNotices(r.root, "children-first", 1)
-	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
+	r.note("read back: %s planning on slot %s with %s and %s filed beneath it, and no wait named", r.root, slotOf(state.Issues[r.root]), r.childOne, r.childTwo)
 }
 
 // Step 2. The architect releases the two children. Each takes a slot of its own and starts
-// planning, which fills a cap of 2 from one tree — the count that was one slot before this change
-// — and their parent still holds none and stays at admitted, because its children are now in the
-// workflow it waits for.
+// planning, which fills a cap of 3 with the root and its two children, all of one tree: the count
+// that was one slot before INFRA-980.
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
@@ -458,8 +456,9 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
 	}
 
-	state := r.waitForState("both children holding a slot", func(state api.State) bool {
-		return slices.Equal(holders(state), []string{r.childOne, r.childTwo})
+	want := []string{r.root, r.childOne, r.childTwo}
+	state := r.waitForState("the root and both children holding a slot", func(state api.State) bool {
+		return slices.Equal(slices.Sorted(slices.Values(holders(state))), want)
 	})
 	for _, child := range []string{r.childOne, r.childTwo} {
 		got := state.Issues[child]
@@ -468,24 +467,21 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 				child, got.Phase, got.Tree, slotOf(got), r.root)
 		}
 	}
-	if got := state.Issues[r.root]; got.Slot != nil || got.Phase != phase.Admitted {
-		t.Fatalf("%s is phase %s holding slot %s, want it still admitted and holding none while its children work", r.root, got.Phase, slotOf(got))
-	}
-	if want := []string{r.childOne, r.childTwo}; !slices.Equal(blockedBy(state, r.root), want) {
-		t.Fatalf("admission.blocked names %s waiting on %v, want its two children %v, now in the workflow", r.root, blockedBy(state, r.root), want)
+	if got := state.Issues[r.root]; got.Slot == nil || got.Phase != phase.Planning {
+		t.Fatalf("%s is phase %s holding slot %s, want it still planning on its own slot while its children work", r.root, got.Phase, slotOf(got))
 	}
 	if !slices.Equal(state.Admission.Trees, []string{r.root, r.accepting}) {
 		t.Fatalf("admission.trees = %v, want the same two live trees: a child's slot is no tree of its own", state.Admission.Trees)
 	}
-	r.note("read back: %d slots of a cap of %d, both of %s's tree, and %s itself holds none",
+	r.note("read back: %d slots of a cap of %d, all of %s's tree: %s and its two children",
 		len(state.Admission.Active), state.Admission.Cap, r.root, r.root)
 }
 
 // Step 3. The second tree's architect sends its issue back from accepting while the cap is full.
 // The transition applies at once — the issue is back in implementing and Dispatch is told
-// in_progress — and the start its implementer is owed waits: the two children hold both slots, so
-// the issue takes none and stands in the admission line instead. Nothing reports its claim as one
-// nothing will wake.
+// in_progress — and the start its implementer is owed waits: the root and its two children hold
+// the three slots, so the issue takes none and stands in the admission line instead. Nothing
+// reports its claim as one nothing will wake.
 //
 // The return is the architect's own, not a red settlement: a CI settlement moves no issue on this
 // release (dispatch://INFRA-714/spec R1), and what the step is about is a return that finds the
@@ -498,10 +494,10 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	})
 	got := state.Issues[r.accepting]
 	if got.Slot != nil {
-		t.Fatalf("%s holds slot %s, want none: the cap of %d is full of %s's children", r.accepting, slotOf(got), state.Admission.Cap, r.root)
+		t.Fatalf("%s holds slot %s, want none: the cap of %d is full of %s's tree", r.accepting, slotOf(got), state.Admission.Cap, r.root)
 	}
-	if !slices.Equal(holders(state), []string{r.childOne, r.childTwo}) {
-		t.Fatalf("admission.active = %v, want the two children still holding the cap", holders(state))
+	if want := []string{r.root, r.childOne, r.childTwo}; !slices.Equal(slices.Sorted(slices.Values(holders(state))), want) {
+		t.Fatalf("admission.active = %v, want %v still holding the cap", holders(state), want)
 	}
 	// The transition writes the status through the daemon's outbox, which delivers it to Dispatch
 	// after the record the state above is read from. So the write is waited for, under the shared
@@ -520,28 +516,24 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 
 // Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
 // workflow and frees the two slots they held: the daemon takes the write of the architect that
-// owns a child as it takes a person's move. The line hands the slots to the returning issue first,
-// whose work came back, and to the parent, whose children have now left: the parent's first phase
-// starts, which is the order children-first keeps, and both issues hold slots of the same cap that
-// held the children.
-func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
+// owns a child as it takes a person's move. The line hands a freed slot to the returning issue,
+// whose work came back, and the root keeps its own.
+func (r *admissionIssuesLive) freedSlotsGoToTheReturn() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.publishStatus(child, "backlog", r.root, r.architect.session)
 	}
 
-	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {
-		return slices.Equal(holders(state), []string{r.accepting, r.root}) || slices.Equal(holders(state), []string{r.root, r.accepting})
+	want := []string{r.root, r.accepting}
+	state := r.waitForState("a freed slot taken by the return, beside the root's", func(state api.State) bool {
+		return slices.Equal(slices.Sorted(slices.Values(holders(state))), want)
 	})
 	returned, parent := state.Issues[r.accepting], state.Issues[r.root]
 	if returned.Slot == nil || returned.Phase != phase.Implementing {
 		t.Fatalf("%s is phase %s holding slot %s, want implementing with the slot its return waited for", r.accepting, returned.Phase, slotOf(returned))
 	}
 	if parent.Slot == nil || parent.Phase != phase.Planning {
-		t.Fatalf("%s is phase %s holding slot %s, want its first phase started once its children left", r.root, parent.Phase, slotOf(parent))
-	}
-	if blocked := blockedBy(state, r.root); blocked != nil {
-		t.Fatalf("admission.blocked still names %s waiting on %v, want the wait over once both children left", r.root, blocked)
+		t.Fatalf("%s is phase %s holding slot %s, want it still planning on its own slot", r.root, parent.Phase, slotOf(parent))
 	}
 	if waiting := state.Admission.Waiting; slices.Contains(waiting, r.accepting) {
 		t.Fatalf("admission.waiting still names %s, want it out of the line with its slot", r.accepting)

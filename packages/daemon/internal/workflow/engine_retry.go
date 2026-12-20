@@ -25,10 +25,8 @@ import (
 // record.Readmission), so each claim those starts reach starts the hour of its failed launches over
 // once for it and launches without waiting that hour out. That is each
 // start this writes, and each start it leaves to a later fact, whose wait keeps the re-admission:
-// the return out of awaiting_children of a root whose open children hold the retried phase
-// (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
-// first step of a stopped task left waiting at no act, which admission or a need's completion
-// starts (waitAtNoAct, startReady).
+// a step that waits for its agent (record.WaitedStart), and the first step of a stopped task left
+// waiting at no act, which admission or a need's completion starts (waitAtNoAct, startReady).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -56,14 +54,7 @@ import (
 // its stopped task ends the stop: a task whose work ran starts again at its first step
 // (startAtFirstStep), and a task stopped before its first step went out waits for that step again
 // (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
-// the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
-// its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
-// holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
-// last step's, over the todo, with the reason the hold still stands posted beside it
-// (heldParentWait's reason), so the person who set the todo reads why the board went back, as the
-// release of any other hold queues the status of the phase it ends in: every later status write of
-// the issue is keyed on the record's status (Engine.status), the retro's that ends the hold among
-// them (StartHeldRetro), and finds the board at it only once this row has put it back.
+// the stop stands instead and the owner is told again (keepLostStop).
 //
 // A todo on a root held before its task's first act went out, from admitted or from no phase the
 // record knows (record.PlanTask.HoldOriginUnknown), ends the hold into the wait for that act, as a
@@ -138,19 +129,6 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 				return err
 			}
 			retried++
-		case s.heldFor(record.HoldForChildren):
-			wait, err := e.heldParentWaitOf(ctx, tx, s.issue, s.placedAt())
-			if err != nil {
-				return err
-			}
-			e.logOnCommit(ctx, "workflow: a todo leaves the hold of a root that waits before its retro; its retro starts once nothing holds it",
-				"issue", issue.Key, "hold", wait.held.code, "holding", wait.held.names)
-			if _, err := e.putScope(ctx, tx, &s); err != nil {
-				return err
-			}
-			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason())); err != nil {
-				return err
-			}
 		default:
 			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
 			switch {
@@ -194,8 +172,9 @@ const restartReason = "the issue was set to todo while its task was stopped"
 // retryOrEscalate is the architect's decision on a held issue: a retry restores the phase the
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
 // `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
-// stopped task or a parent held for its children, is neither one's to release, and both are
-// refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
+// stopped task or a merge an earlier release held for its children (planHold), is neither one's
+// to release, and both are refused (planHoldRefusal) with nothing changed. The decision is of one
+// held task (heldScope),
 // read on its scope with the stored issue, whatever the plan's count of tasks: the task it
 // names, else the one held task of the run. A decision that names no task while two or more are
 // held is refused TASK_REQUIRED, and one that names a task that does not stand held, as no task of
@@ -360,9 +339,8 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // nothing would end is stuck: the reviewer's task says why, so the restarted reviewer decides
 // it. The architect, who ordered the retry, is told nothing: a notice now would read as the
 // reviewer's answer to its request. The pull request the round and the restarted worker's task
-// read is the one of s's task (childrenHoldingSamePhaseStart, scopePullRequest): of one task of a
-// plan of several, that task's own; of a plan of one task, and of a run with no plan rows, the
-// issue's.
+// read is the one of s's task (scopePullRequest): of one task of a plan of several, that task's
+// own; of a plan of one task, and of a run with no plan rows, the issue's.
 //
 // freshSession is the operator's `--fresh-session`: the start it queues retries the claim in a
 // new session rather than the one it recorded. An architect's retry of a held phase asks for
@@ -375,24 +353,15 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // nothing, so it logs a restart of that phase instead and never a release
 // (dispatch://INFRA-5649 R2).
 //
-// A release is a phase start like any other (dispatch://INFRA-3320 R9): a release into planning
-// through accepting of a parent whose Dispatch child is open moves it to awaiting_children instead,
-// holding the retried phase with the task the retry would have given its worker (task) and the
-// retry's reason (awaitChildren), and starts nobody. The round of a reviewing release is not read
-// then: the held reviewing goes back as the first step of its walk after the implementer's
-// (record.ReturnStep), testing on today's line, whatever that round came to. A retry of testing
-// tells the tester of a parent to test the head merged with its base's tip, as every testing task
-// of a parent does: the restart's start ends the task the retry composes with that sentence
-// (restart, withBaseMergeRun).
-// The release restarts the held phase on the entry it was raised on (restart raises none), so a
-// phase whose role stands on an entry a role's move back raised out of retro or merging is
-// restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
-// StopForChildren): the child-wait guard holds only starts from a phase before retro.
+// A retry of testing tells the tester of a parent to test the head merged with its base's tip, as
+// every testing task of a parent does: the restart's start ends the task the retry composes with
+// that sentence (restart, withBaseMergeRun). The release restarts the held phase on the entry it
+// was raised on (restart raises none).
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
-// reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a
-// child holds the start, and otherwise the phase the move took the issue to, read back from the
-// record because the move's own row chose that target (transition).
+// reads (releaseHeldRoot): the phase it works, where nothing moved, and otherwise the phase the
+// move took the issue to, read back from the record because the move's own row chose that target
+// (transition).
 //
 // only is the one role whose step a retry of a join starts again, the operator's retry of that
 // role's worker (restartPhase), and "" for a retry that starts each step of the join whose report
@@ -432,12 +401,10 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	}
 	var err error
 	// The retry moves no task (moveTask): from is the phase the task's place derives
-	// (TaskScope.placedAt) wherever the run has plan rows, since its callers release or refuse a
-	// parent held for its children, the one task whose two phases differ, before they reach here
-	// (releaseHeldRoot, planHoldRefusal), so the task never moved. The held task is released at that
-	// place first (releaseTask), so it runs again there and s stands at from. Its running steps are
-	// read again with the hold gone (Engine.running), so a reader of the issue after the release
-	// reads them as a fresh read gives, none of them held.
+	// (TaskScope.placedAt) wherever the run has plan rows. The held task is released at that place
+	// first (releaseTask), so it runs again there and s stands at from. Its running steps are read
+	// again with the hold gone (Engine.running), so a reader of the issue after the release reads
+	// them as a fresh read gives, none of them held.
 	if held {
 		if err := e.releaseTask(ctx, tx, &s); err != nil {
 			return "", err
@@ -455,21 +422,9 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	} else {
 		e.logOnCommit(ctx, "workflow: a phase its issue stands in is restarted", "issue", issue.Key, "phase", from, "reason", reason)
 	}
-	open, pr, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return "", err
-	}
-	if len(open) > 0 {
-		pull, err := e.startPull(ctx, tx, s, startPullFrom(s, pr))
-		if err != nil {
-			return "", err
-		}
-		at, err := e.standingPart(ctx, tx, s, nil, pull)
-		if err != nil {
-			return "", err
-		}
-		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, from, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err

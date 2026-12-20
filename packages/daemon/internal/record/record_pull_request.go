@@ -307,7 +307,7 @@ type PullRequest struct {
 	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
 	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
 	// What clears it: a move into the task's implementation step (workflow's
-	// mergeForwardOnEntry), a move into awaiting_children, the issue
+	// mergeForwardOnEntry), a move into verifying, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
 	//
@@ -335,7 +335,7 @@ type PullRequest struct {
 	// once, only while its generation, task, repository, number, base, head and identity still
 	// match and the issue still stands in merging.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
-	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
+	// verifying, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
 	//
 	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,

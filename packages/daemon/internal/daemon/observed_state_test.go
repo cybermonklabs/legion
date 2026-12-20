@@ -100,17 +100,15 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
-// words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
-// (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
-// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
-// under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
-// an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
+// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each word of
+// admission.held: a member of a closed tree (LEGION-101) and of a parked tree (LEGION-111), a root
+// whose label is off (LEGION-120), a root whose Dispatch chain reaches another live root
+// (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member under a shut
+// design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an issue past
+// its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor), an issue
+// none of the others is true of (LEGION-174), a parent whose own children are still open
+// (LEGION-181) and a root whose task was stopped in its merge (LEGION-197, task_stopped). Its second
+// part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -134,16 +132,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Since: record.EventMark{Seq: 5}}
 	held := observedIssue("LEGION-306", "LEGION-300", "LEGION-300", "in_progress", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
-	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
-	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
-	// shows at todo under it, is open: it stands in awaiting_children with the held start the
-	// phase requires (issues_children_wait_shape), holding no slot.
-	waitingParent := observedIssue("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
-	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue LEGION-186. Issue: LEGION-186. Phase: implementing.",
-		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	// A child at the step of a role the deployment defines: its task's plan, `implementer
 	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
 	// move into that step opens, so the issue's record reads the checker as its step's role.
@@ -169,11 +159,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-180", "LEGION-180", "", "todo", phase.Admitted),
 		observedIssue("LEGION-181", "LEGION-180", "LEGION-180", "todo", phase.Admitted),
 		answeredRoot,
-		heldParent,
-		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
 		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
-		waitingParent,
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
 		observedIssue("LEGION-301", "LEGION-300", "LEGION-300", "in_progress", phase.Planning),
 		observedIssue("LEGION-302", "LEGION-300", "LEGION-300", "in_progress", phase.Testing),
@@ -243,7 +230,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			{Issue: "LEGION-190", Index: 5, AdmittedAt: observedAt},
 			{Issue: "LEGION-300", Index: 6, AdmittedAt: observedAt},
 			{Issue: "LEGION-302", Index: 7, AdmittedAt: observedAt},
-			{Issue: "LEGION-196", Index: 8, AdmittedAt: observedAt},
 		} {
 			if err := records.PutSlot(ctx, tx, slot); err != nil {
 				return err
@@ -256,7 +242,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-197", "LEGION-300"} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -264,14 +250,14 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-197"), openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
 		}
 		for _, mirrored := range []struct{ key, status, parent string }{
 			{"LEGION-130", "todo", ""}, {"LEGION-171", "todo", "LEGION-170"}, {"LEGION-180", "todo", ""},
-			{"LEGION-182", "backlog", "LEGION-181"}, {"LEGION-187", "todo", "LEGION-186"}, {"LEGION-900", "todo", ""}, {"LEGION-901", "todo", ""}, {"LEGION-903", "todo", ""},
+			{"LEGION-182", "backlog", "LEGION-181"}, {"LEGION-900", "todo", ""}, {"LEGION-901", "todo", ""}, {"LEGION-903", "todo", ""},
 		} {
 			blockers := map[string][]string{"LEGION-130": {"LEGION-903"}, "LEGION-171": {"LEGION-900"}, "LEGION-180": {"LEGION-901"}}[mirrored.key]
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,

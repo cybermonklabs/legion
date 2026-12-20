@@ -41,13 +41,15 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // the architect row names none. The architect's item names agent "", the record this release reads
 // LEGION-3's accepting step's news on (record.DeliveryNewsItem.Agent), and the architect gets no
 // holder record, so its standing credit and then its fold raise LEGION-3's own record. The way back,
-// the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
 // shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
 // every migration, the test runs only the tree run's way back, then this migration's. The first
 // restores the three-argument design_news_current that this block's functions call. All other
 // migration versions remain recorded, including the lower-stamped claim backstop and idle
-// decline migrations; this is not the guide's full release rollback.
+// decline migrations; this is not the guide's full release rollback. Among them stands the
+// children holds' release (20261219223719), which took LEGION-2 out of its wait to the step it
+// held, implementing, so the roll-forward keys LEGION-2's row by the implementer, the agent that
+// holds that phase now.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
@@ -224,7 +226,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
 	const keyed = `select issue || '/' || audience || '/' || agent || '/' || (versions ->> 'spec') from design_news_told order by issue, audience, agent`
-	wantKeyed := []string{"LEGION-1/architect//5", "LEGION-1/holder/reviewer/5", "LEGION-1/holder/tester/5", "LEGION-2/holder//6", "LEGION-3/holder//5"}
+	wantKeyed := []string{"LEGION-1/architect//5", "LEGION-1/holder/reviewer/5", "LEGION-1/holder/tester/5", "LEGION-2/holder/implementer/6", "LEGION-3/holder//5"}
 	if got := rowsAsText(t, st, keyed); !reflect.DeepEqual(got, wantKeyed) {
 		t.Fatalf("the told rows after the roll-forward = %q, want %q", got, wantKeyed)
 	}

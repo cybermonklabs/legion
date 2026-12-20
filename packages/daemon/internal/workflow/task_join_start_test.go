@@ -67,9 +67,8 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 }
 
 // joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
-// in task id order, skipping any task whose start is held by its issue's wait on open Dispatch
-// children (record.StartHeldByChildren), as the outbox applies the end of each join it ran: what a
-// test whose act starts tasks on branches of their own reads once those joins ended.
+// in task id order, as the outbox applies the end of each join it ran: what a test whose act starts
+// tasks on branches of their own reads once those joins ended.
 func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -85,10 +84,6 @@ func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	var waiting []string
 	for _, row := range stored.Tasks {
 		if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
-			continue
-		}
-		s, ok := scopeOn(issue, stored, row.Task)
-		if ok && record.StartHeldByChildren(issue, stored, row.Task, s.walk.placePhase()) {
 			continue
 		}
 		waiting = append(waiting, row.Task)

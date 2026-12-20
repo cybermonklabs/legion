@@ -3,7 +3,6 @@ package blockers
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,36 +22,18 @@ const ReadFanout = 25
 // WaitedOn is the distinct keys of everything project's daemon holds something back for, read in
 // tx, and the parents whose Dispatch children a tick reads as well. The keys are the judgement the
 // deciders themselves make, read rather than remade (Blocked), over every root on the waiting line
-// (record.Waiting), every recorded child a blocker holds at phase.Admitted, every open Dispatch
-// child holding a parent's own first phase (record.ChildWaitsOf), and every open child a parent
-// waiting in awaiting_children waits on (ChildRows), judged under the daemon's own rule
-// (record.ReadLineFacts) with the deployment's gated steps. A candidate the rule exempts is read
-// for nothing, as promotion admits it whatever its links say and nothing consults the answer
-// (Exempt), and the keys come out in that judgement's own order, by the issue waiting on them.
-// Then come the open children of every other started parent (record.LineFacts.StartedParentWaits),
-// which the admission pass moves into awaiting_children or leaves where it stands from the same
-// judgement, and of every parent held before its retro (record.RetroHolds.Open, in
-// record.LineFacts.RetroHolds), whose retro the admission pass starts once none of them is open
-// (admit's childrenWaits). Both kinds of parent are sorted together by key, and each parent's open
-// children are added in that order, a key already added keeping the place it took first.
+// (record.Waiting) and every recorded child a blocker holds at phase.Admitted, judged under the
+// daemon's own rule (record.ReadLineFacts) with the deployment's gated steps. A candidate the rule
+// exempts is read for nothing, as promotion admits it whatever its links say and nothing consults
+// the answer (Exempt), and the keys come out in that judgement's own order, by the issue waiting
+// on them.
 //
-// An open child is in the set because the tick's re-read is what writes its row of the copy
-// again: a reading of all five values, each of which replaces the one an older reading wrote. A
-// child the architect filed and has not released has no event the daemon consumes — it reaches
-// the copy from a reading of Dispatch alone — so without this its row would stand until the next
-// boot, and its move to icebox, to another parent or out from under its parent would not end the
-// wait it holds.
-//
-// parents is every issue whose phases have started (record.StartedParents): one in planning
-// through accepting, held from one of them, owing its worker a start, or waiting in
-// awaiting_children, and every parent held before its retro, which an open Dispatch child holds
-// as well: the keys of record.LineFacts.RetroHolds, which holds an entry for each such parent
-// (record.RetroHeldParents) whatever holds it. A child filed under such an issue is in no mirror
-// row until a read of Dispatch shows it, and the admission pass holds the issue's next start,
-// stops the phase under way, or holds its retro, the moment the mirror does, so the tick reads the
-// children of each of them whatever the number of keys (ReadPlan). parents also holds every issue
-// whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
-// children that rule reads too, and comes out sorted.
+// parents is every root whose close close_root judges over its open Dispatch children
+// (record.ClosableRoots), sorted. A child the architect filed and has not released has no event
+// the daemon consumes — it reaches the mirror from a reading of Dispatch alone — so without the
+// tick's read of these roots' children the mirror would not show it until the next boot, and its
+// move to icebox, to another parent or out from under its root would not reach the close's
+// judgement (ReadPlan).
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -60,7 +41,7 @@ const ReadFanout = 25
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (keys, parents []string, err error) {
-	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+	issues, rows, _, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -72,26 +53,12 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		seen[key] = struct{}{}
 		keys = append(keys, key)
 	}
-	for _, blocked := range Blocked(rows, issues, line, facts) {
+	for _, blocked := range Blocked(rows, issues, line) {
 		for _, blocker := range blocked.BlockedBy {
 			add(blocker)
 		}
 	}
-	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
-	for _, parent := range parents {
-		for _, child := range facts.StartedParentWaits[parent].Open {
-			add(child.Key)
-		}
-		for _, child := range facts.RetroHolds[parent].Open {
-			add(child)
-		}
-	}
-	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
-	return keys, parents, nil
+	return keys, record.ClosableRoots(issues), nil
 }
 
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in

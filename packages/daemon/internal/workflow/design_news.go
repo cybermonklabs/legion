@@ -167,11 +167,6 @@ const (
 	// holds it (its stopped task, the issues beneath it or its failed worker): the release that
 	// moves it back into a phase carries what it is owed then.
 	NewsStopped NewsState = "stopped"
-	// NewsAwaitingChildren is a parent told nothing while it stands in awaiting_children, a
-	// Dispatch child of it open (record.UntoldAwaitingChildren): no restart moves it back, and the
-	// admission pass's return once no child of it is open (ReturnFromChildren) carries what it is
-	// owed then.
-	NewsAwaitingChildren NewsState = "awaiting-children"
 	// NewsDone is a member told nothing because its work is done.
 	NewsDone NewsState = "done"
 	// NewsOutOfWorkflow is a member told nothing because its Dispatch status takes it out of the
@@ -504,9 +499,6 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 		return "told nothing while it waits on a person: no phase holder works it."
 	case NewsStopped:
 		return "told nothing while it is held: the release that moves it back into a phase carries what it is owed then."
-	case NewsAwaitingChildren:
-		return "told nothing while it waits on its open children: the return that moves it back into its phase once no child " +
-			"of it is open carries what it is owed then."
 	case NewsDone:
 		return "told nothing: its work is done."
 	case NewsOutOfWorkflow:

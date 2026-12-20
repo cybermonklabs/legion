@@ -381,6 +381,16 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 	}
 }
 
+// Words a daemon before the children-holds-gone entry served and no daemon serves now. The
+// enumerations still admit them, so a reader of an older daemon parses them, and the state
+// carrying every declared value carries them.
+const (
+	formerAwaitingChildren        = "awaiting_children"
+	formerHoldChildren            = "children"
+	formerHeldChildrenFirst       = "children_first"
+	formerHeldChildrenBeforeRetro = "children_before_retro"
+)
+
 // stateCarryingEveryDeclaredValue is a state body of this case's own. It carries every value
 // answers.go's EnumeratedFields declares above the floor, at every key path of the state the
 // table declares the value at, which the bodies before it in stateFixtures do not carry between
@@ -422,8 +432,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	at := time.Date(2026, 9, 22, 9, 30, 0, 0, time.UTC)
 	// The workflow's phases, which `heldFrom` and `pendingTask.phase` take, step among them, with
 	// `integrating`, which the plugin's enumeration names and no phase.Phase constant spells, and
-	// `awaiting_children`, which that enumeration names and the daemon writes in neither field.
-	phaseWords := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
+	// `awaiting_children`, which that enumeration names and no daemon writes now.
+	phaseWords := []phase.Phase{phase.Admitted, phase.AwaitingPerson, formerAwaitingChildren, phase.Planning,
 		phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging,
 		"integrating", phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
@@ -445,10 +455,10 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
-		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
-		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
+		record.HeldAncestry, record.HeldRootAwaitingPerson, formerAwaitingChildren, record.HeldDesignGate,
+		record.HeldDispatchBlocker, formerHeldChildrenFirst, record.HeldAcceptedAncestor, formerHeldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
-	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
+	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, formerHoldChildren}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
@@ -539,11 +549,12 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				Claim: claim.Token("legion-values-" + key + "-" + string(roleWords[i])), Issue: key, Role: roleWords[i], AskedAt: at})
 		}
 	}
-	// A root that holds its next phase start because an open Dispatch child of it stands under it
-	// (gateBasisContract, dispatch://INFRA-3320 R11): its `phase` is the word that contract added, which
-	// a reader below it is served as `admitted` (shaping.go's withoutUnadmittedPhases).
+	// A root that held its next phase start because an open Dispatch child of it stood under it, as
+	// a daemon before the children-holds-gone entry wrote it: its `phase` is the word
+	// gateBasisContract added, which a reader below it is served as `admitted` (shaping.go's
+	// withoutUnadmittedPhases).
 	issues["VALUES-AWAITING"] = Issue{
-		Key: "VALUES-AWAITING", Generation: 1, Phase: phase.AwaitingChildren, Status: "in_progress",
+		Key: "VALUES-AWAITING", Generation: 1, Phase: formerAwaitingChildren, Status: "in_progress",
 		Tree: "VALUES-AWAITING", Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
 	}
 	// The fourteen held words over the fourteen issues, one word on each.

@@ -674,43 +674,39 @@ type sameReadStanding struct {
 	at     phase.Phase
 	from   phase.Phase
 	status string
-	reason record.HoldReason
 	joins  bool
 }
 
 func sameReadLifecycle(t *testing.T) {
 	rows := []sameReadStanding{
-		{"J16_direct_admitted", phase.Admitted, "", "todo", "", true},
-		{"J16_direct_awaiting_person", phase.AwaitingPerson, "", "in_progress", "", true},
-		{"J16_direct_awaiting_children", phase.AwaitingChildren, "", "in_progress", "", true},
-		{"J16_direct_planning", phase.Planning, "", "in_progress", "", true},
-		{"J16_direct_implementing", phase.Implementing, "", "in_progress", "", true},
-		{"J16_direct_testing", phase.Testing, "", "testing", "", true},
-		{"J16_direct_reviewing", phase.Reviewing, "", "needs_review", "", true},
-		{"J16_direct_step", phase.Step, "", "in_progress", "", true},
-		{"J16_direct_accepting", phase.Accepting, "", "needs_review", "", true},
-		{"J17_direct_retro", phase.Retro, "", "retro", "", false},
-		{"J17_direct_merging", phase.Merging, "", "retro", "", false},
-		{"J16_held_from_admitted", phase.Held, phase.Admitted, "todo", "", true},
-		{"J16_held_from_planning", phase.Held, phase.Planning, "in_progress", "", true},
-		{"J16_held_from_implementing", phase.Held, phase.Implementing, "in_progress", "", true},
-		{"J16_held_from_testing", phase.Held, phase.Testing, "testing", "", true},
-		{"J16_held_from_reviewing", phase.Held, phase.Reviewing, "needs_review", "", true},
-		{"J16_held_from_step", phase.Held, phase.Step, "in_progress", "", true},
-		{"J16_held_from_accepting", phase.Held, phase.Accepting, "needs_review", "", true},
-		{"J17_held_from_retro", phase.Held, phase.Retro, "retro", "", false},
-		{"J17_held_from_merging", phase.Held, phase.Merging, "retro", "", false},
-		{"J16_held_without_From", phase.Held, "", "in_progress", "", true},
-		{"J17_held_for_children_from_retro", phase.Held, phase.Retro, "retro", record.HoldForChildren, false},
-		{"J17_held_for_children_from_merging", phase.Held, phase.Merging, "retro", record.HoldForChildren, false},
+		{"J16_direct_admitted", phase.Admitted, "", "todo", true},
+		{"J16_direct_awaiting_person", phase.AwaitingPerson, "", "in_progress", true},
+		{"J16_direct_planning", phase.Planning, "", "in_progress", true},
+		{"J16_direct_implementing", phase.Implementing, "", "in_progress", true},
+		{"J16_direct_testing", phase.Testing, "", "testing", true},
+		{"J16_direct_reviewing", phase.Reviewing, "", "needs_review", true},
+		{"J16_direct_step", phase.Step, "", "in_progress", true},
+		{"J16_direct_accepting", phase.Accepting, "", "needs_review", true},
+		{"J17_direct_retro", phase.Retro, "", "retro", false},
+		{"J17_direct_merging", phase.Merging, "", "retro", false},
+		{"J16_held_from_admitted", phase.Held, phase.Admitted, "todo", true},
+		{"J16_held_from_planning", phase.Held, phase.Planning, "in_progress", true},
+		{"J16_held_from_implementing", phase.Held, phase.Implementing, "in_progress", true},
+		{"J16_held_from_testing", phase.Held, phase.Testing, "testing", true},
+		{"J16_held_from_reviewing", phase.Held, phase.Reviewing, "needs_review", true},
+		{"J16_held_from_step", phase.Held, phase.Step, "in_progress", true},
+		{"J16_held_from_accepting", phase.Held, phase.Accepting, "needs_review", true},
+		{"J17_held_from_retro", phase.Held, phase.Retro, "retro", false},
+		{"J17_held_from_merging", phase.Held, phase.Merging, "retro", false},
+		{"J16_held_without_From", phase.Held, "", "in_progress", true},
 	}
 	t.Run("phase_All_inventory_guard", func(t *testing.T) {
 		direct, held := map[phase.Phase]bool{}, map[phase.Phase]bool{}
 		for _, row := range rows {
-			if row.at != phase.Held || row.from == "" || row.reason == record.HoldForChildren {
+			if row.at != phase.Held || row.from == "" {
 				direct[row.at] = true
 			}
-			if row.at == phase.Held && row.from != "" && row.reason == "" {
+			if row.at == phase.Held && row.from != "" {
 				held[row.from] = true
 			}
 		}
@@ -719,11 +715,10 @@ func sameReadLifecycle(t *testing.T) {
 			phase.Done:      "an issue on an open change never stands in done",
 		}
 		heldExcluded := map[phase.Phase]string{
-			phase.AwaitingPerson:   "issues_held_from_check refuses awaiting_person",
-			phase.AwaitingChildren: "issues_held_from_check refuses awaiting_children",
-			phase.Verifying:        "issues_held_from_check refuses verifying",
-			phase.Held:             "issues_held_from_check refuses held",
-			phase.Done:             "the schema permits done, but an open change is not held from done",
+			phase.AwaitingPerson: "issues_held_from_check refuses awaiting_person",
+			phase.Verifying:      "issues_held_from_check refuses verifying",
+			phase.Held:           "issues_held_from_check refuses held",
+			phase.Done:           "the schema permits done, but an open change is not held from done",
 		}
 		for _, member := range phase.All {
 			t.Run(string(member), func(t *testing.T) {
@@ -750,10 +745,6 @@ func sameReadLifecycle(t *testing.T) {
 			case row.at == phase.AwaitingPerson:
 				issue.Awaiting = &record.Awaiting{Ask: "waiting-person", Since: record.EventMark{Seq: 1, At: rig.now}}
 				seedAt(t, rig.pool, issue, row.at)
-			case row.at == phase.AwaitingChildren:
-				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "T1", Reason: "children",
-					Since: rig.now, Children: []string{"LEGION-999"}})
-				seedAt(t, rig.pool, issue, row.at)
 			case row.at == phase.Held && (row.from == "" || row.from == phase.Admitted):
 				// Legacy holds at no act retain either an unknown origin or admitted.
 				// Put the task at no act first, then hold it as the step-run upgrade does.
@@ -766,29 +757,9 @@ func sameReadLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				standAsRows(t, rig.pool, waitRoot)
-			case row.reason == record.HoldForChildren:
-				// As retroHeld holds a parent: a last step that is not acceptance, an open child holding
-				// it, and from merging only on the line of the retro beside the merge.
-				if row.from == phase.Merging {
-					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-						return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
-					})
-				}
-				seedStepsPlan(t, rig.pool, waitRoot, changeGeneration, "implementer", "tester")
-				mirrorChild(t, rig.pool, waitChild, waitRoot, "todo", 1)
-				issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
-				seedAt(t, rig.pool, issue, row.at)
-				held := record.TaskPlace{Kind: record.PlaceRetro}
-				if row.from == phase.Merging {
-					held.Kind = record.PlaceMerge
-				}
-				if w := walkOf(t, rig.pool, rig.engine, waitRoot); w.RetroBesideMerge != (row.from == phase.Merging) || w.Place != held ||
-					w.HoldReason != record.HoldForChildren {
-					t.Fatalf("premise: the walk of %s = %+v, want its task held for its children at %+v", waitRoot, w, held)
-				}
 			default:
 				if row.at == phase.Held {
-					issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
+					issue.Hold = &record.Hold{From: row.from}
 				}
 				seedAt(t, rig.pool, issue, row.at)
 			}

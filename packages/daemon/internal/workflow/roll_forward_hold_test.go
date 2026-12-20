@@ -181,38 +181,5 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 				t.Fatalf("%s stands in %s (hold %+v) with %d status writes after the todo (before %d), want testing released with its status written", root.Key, got.Phase, got.Hold, now, statuses)
 			}
 		})
-
-		t.Run("the last child's leave of a parent held for its children"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			walksTodaysLine(t, pool, root.Key, root.Generation)
-			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			approveReview(t, pool, engine)
-			if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
-				t.Fatalf("premise: %s stands in %s hold %+v, want held for children", root.Key, held.Phase, held.Hold)
-			}
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			done := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
-				Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
-				t.Fatalf("the last child's done fails its fact: %v", err)
-			}
-			parent := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if parent.Phase != phase.Retro {
-					t.Fatalf("%s stands in %s after its last child left, want its retro started", root.Key, parent.Phase)
-				}
-				return
-			}
-			if parent.Phase != phase.Held {
-				t.Fatalf("%s stands in %s after its last child left, want it still held: a plain hold starts no retro", root.Key, parent.Phase)
-			}
-		})
 	}
 }

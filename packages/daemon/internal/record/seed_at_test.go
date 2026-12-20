@@ -231,17 +231,9 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 			return seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
 		s = seedStanding{from: issue.Hold.From, state: TaskHeld, reason: issue.Hold.Reason, run: seedOpenRun, hold: issue.Hold, planned: true}
-		switch issue.Hold.Reason {
-		case HoldTaskStopped:
+		if issue.Hold.Reason == HoldTaskStopped {
 			s.state, s.reason, s.run = TaskStopped, "", seedEndedRun
-		case HoldForChildren:
-			s.run = seedNoRun
 		}
-	case phase.AwaitingChildren:
-		if issue.ChildrenWait == nil {
-			return seedStanding{}, errors.New("it names no wait on its children (ChildrenWait)")
-		}
-		s = seedStanding{from: issue.ChildrenWait.Start, state: TaskRunning, run: seedNoRun, planned: true}
 	default:
 		s = seedStanding{from: at, state: TaskRunning, run: seedOpenRun, planned: true}
 	}
@@ -252,8 +244,7 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 }
 
 // seedTasks puts the tasks of issue's plan where s says, with their runs: the default plan written
-// first where the generation has none and s stands on plan rows, and answers issue with the owner of
-// its wait on the children named (recordtest's placeTasks, seedOwnedWait).
+// first where the generation has none and s stands on plan rows (recordtest's placeTasks).
 func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at phase.Phase, s seedStanding) (Issue, error) {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -267,7 +258,7 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 			return issue, err
 		}
 	}
-	if issue, err = seedOwnedWait(issue, stored, at); err != nil || stored == nil {
+	if stored == nil {
 		return issue, err
 	}
 	if len(stored.Tasks) == 1 {
@@ -291,31 +282,6 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	}
 	_, err = seedEndOpenRuns(ctx, tx, records, issue, StepPlace{})
 	return issue, err
-}
-
-// seedOwnedWait is issue with the owner of its wait on its open children named, or why no rows
-// hold that wait (recordtest's ownedWait).
-func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, error) {
-	wait := issue.ChildrenWait
-	switch {
-	case wait == nil:
-		return issue, nil
-	case stored == nil:
-		return issue, errors.New("it waits on its children (ChildrenWait), and a wait holds the start of a task of the plan, of which its generation holds none")
-	case len(stored.Tasks) > 1:
-		if wait.Owner == (TaskID{}) {
-			return issue, errors.New("its wait on its children (ChildrenWait) names no task of its plan of several tasks as its owner: read the owner with TaskOf")
-		}
-		return issue, nil
-	case at != phase.AwaitingChildren:
-		return issue, errors.New("it waits on its children (ChildrenWait), which holds the start of the one task of its plan, and that stands it in awaiting_children alone")
-	}
-	if wait.Owner == (TaskID{}) {
-		owned := *wait
-		owned.Owner = stored.Tasks[0].ID
-		issue.SetChildrenWait(&owned)
-	}
-	return issue, nil
 }
 
 // seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's

@@ -96,12 +96,6 @@ type ArchitectStart struct {
 	// derivation reads it for a root at phase.Admitted alone (its fourth and fifth rules), so the
 	// reader reads it for such a root alone.
 	MembersRun bool
-	// Resting is each root that rests on the root's approval and is still in the workflow, as
-	// restingRootsTask writes it (dispatch://INFRA-3320, R8), empty where there is none. It is a
-	// fact of the record like the gate rows, so the reader fills it for every root: an ancestor
-	// the daemon recorded in no live tree when a root came to rest on its approval was queued no
-	// resting-root notice then (queueRestingRoot), and its start is where it hears of that root.
-	Resting string
 	// Decided is what a person decided on the tree while nobody in it could hear them, as
 	// KeptDecisionsTask writes it, empty where there is nothing.
 	Decided string
@@ -118,8 +112,8 @@ type ArchitectStart struct {
 // its phase is over by its own terminating fact (PhaseFinished) and whether that fact is a merge
 // into another issue's branch (StackedMerge), the design gate rows it holds under steps, the
 // design-gate steps the deployment gates, the run and the phase entry its tree's architect claim
-// last served, the roots that rest on its approval (restingRootsTask) and, for a root at
-// phase.Admitted, whether a member of its tree runs. It is the one reader of them, which every
+// last served and, for a root at phase.Admitted, whether a member of its tree runs. It is the one
+// reader of them, which every
 // derivation of a root architect's task reads them through.
 //
 // Decided is the caller's because it is what tells a task composed now from a held task narrowed.
@@ -165,9 +159,6 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		return ArchitectStart{}, err
 	}
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
-		return ArchitectStart{}, err
-	}
-	if start.Resting, err = restingRootsTask(ctx, tx, store, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
 	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
@@ -237,13 +228,13 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 //  2. The root is past phase.Admitted under its own power. It stands in a working phase, waits on
 //     a person, or stands in accepting, and its work is told by that phase's own role, by the
 //     resume the daemon composes when a person answers, or by the notice that moved it. A
-//     first-act statement would be false of it, so this writes none: the answer is Decided and
-//     Resting alone (architectLead), which is the empty string where a person has decided nothing
-//     and no root rests on its approval, and which carries no closing sentence.
+//     first-act statement would be false of it, so this writes none: the answer is Decided alone,
+//     which is the empty string where a person has decided nothing, and which carries no closing
+//     sentence.
 //  3. The root holds design gate rows. The task reports its gate step by step. Where the gate is
 //     not open it stands part way, and the architect carries it on from there. Where it is open
 //     (record.TreeGate.Open), the root stands at admitted only while its first phase waits, for an
-//     admission slot, an open child under it or an issue it is blocked by (a root released for
+//     admission slot or an issue it is blocked by (a root released for
 //     that wait, record.Issue.ReleasedForWaitAt, among them), and the daemon starts that phase
 //     itself once nothing holds it, so that shape is one of its own.
 //  4. The tree has run before: the root's run has stood in a phase of its own
@@ -321,14 +312,10 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // task carries the first-task instruction is the entry it is of (NarrowRootTask).
 //
 // Decided leads every shape rather than replacing it, since a person's decision is read first and
-// a tree that owes one still has to be taken up. Resting comes after it in every shape, the second
-// rule's among them, and before the shape's own words, so the closing stays the last
-// (architectLead): the roots that rest on the root's approval are no decision of its tree and no
-// part of its first act, and the ancestor's architect is told of them whatever shape it is given
-// (dispatch://INFRA-3320, R8). The text carries no shape's label, so a task still carries the
-// label of its own shape alone.
+// a tree that owes one still has to be taken up. The text carries no shape's label, so a task
+// still carries the label of its own shape alone.
 func ArchitectStartTask(start ArchitectStart) string {
-	lead := architectLead(start)
+	lead := start.Decided
 	carried := start.Carried && start.Root.Phase != phase.Admitted
 	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
 		return lead
@@ -358,19 +345,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		writeFreshTree(&task, start)
 	}
 	return task.String()
-}
-
-// architectLead is what leads every shape of a root architect's task: Decided, then Resting, a
-// blank line between them, either left out where it is empty, and the empty string where both
-// are.
-func architectLead(start ArchitectStart) string {
-	switch {
-	case start.Decided == "":
-		return start.Resting
-	case start.Resting == "":
-		return start.Decided
-	}
-	return start.Decided + "\n\n" + start.Resting
 }
 
 // changeCarriesRequest says whether issue's open next change (record.OnNextChange) carries a request
@@ -591,10 +565,8 @@ func gatedDocuments(steps []record.DesignStep) string {
 // to decided; the shape is derived again from it, so a root that moved between the send and the
 // narrowing is rewritten into the shape it stands in now, and a root that moved past admitted
 // under its own power, which the derivation serves no first act, is rewritten into the kept
-// decisions' own text with no first-task instruction. Every rewrite names the roots that rest on
-// the root's approval as the record shows them then (Resting), after the decisions, as every shape
-// does (architectLead), so a task left naming no decision still names them (dispatch://INFRA-3320,
-// R8). The empty string is a task that names nothing, which its caller retires rather than sends.
+// decisions' own text with no first-task instruction. The empty string is a task that names
+// nothing, which its caller retires rather than sends.
 //
 // entry is the phase entry the held task is of (supervise.Delivery.Entry), and it is what says
 // whether the task was the derivation's, not the task's text. A task that holds kept decisions
@@ -604,11 +576,11 @@ func gatedDocuments(steps []record.DesignStep) string {
 // root (ResumeAwaitedRoot), names no kept decision, so its task is never narrowed. A task of no
 // entry was queued by a release before the architect held an entry, whose start carried a task
 // only where it named decisions, and whose text was those decisions alone, so it is rewritten into
-// the decisions and the resting roots alone.
+// the decisions alone.
 func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {
 	start.Decided = decided
 	if entry == 0 {
-		return architectLead(start)
+		return start.Decided
 	}
 	return ArchitectStartTask(start)
 }

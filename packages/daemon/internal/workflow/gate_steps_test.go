@@ -315,14 +315,12 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			apply("approve-the-closed-step", stepApproval(gatedRoot, tc.closedDoc, tc.closedVersion, record.EventMark{Seq: 8}))
 			// The opening starts no phase itself: admission's pass gives each issue whose first
 			// phase can start the slot it needs (record.Waiting's LineFirstPhase). The child
-			// starts. The root's own first phase waits for that open child (children-first,
-			// record.LineFacts.ChildWaits), so it stays at admitted and gives its row back for the
-			// wait (blockers.waitsOf): the gate's opening is what lets the wait take the row.
+			// starts, and so does the root's own first phase: an open child holds nothing of it.
 			admissionPass(t, pool, engine)
 			if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 				t.Fatalf("the released child = %s once every step is approved, want planning", got)
 			}
-			assertRootWaitsOnItsChild(t, pool, gatedRoot)
+			assertRootStartsBesideItsChild(t, pool, gatedRoot)
 		})
 	}
 
@@ -916,31 +914,28 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 
 	// The pass after the catch-up's release decides the tree on the record as it stands: the spec
 	// row it holds is open, so it starts the child the added step held, and the root's own first
-	// phase waits for that open child (children-first), with its row given back for the wait.
+	// phase beside it.
 	admissionPass(t, pool, off)
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("LEGION-209 after a boot that gates no step = %s, want planning", got)
 	}
-	assertRootWaitsOnItsChild(t, pool, gatedRoot)
+	assertRootStartsBesideItsChild(t, pool, gatedRoot)
 }
 
-// assertRootWaitsOnItsChild is the state the release for a wait leaves a root in once its gate
-// is open and an open child under it holds its first phase: the root stays at admitted, holds no
-// slot row and carries the mark of that release (record.Issue.ReleasedForWaitAt).
-func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
+// assertRootStartsBesideItsChild is the state an open gate leaves a root in while an open child
+// under it runs: an open child holds nothing of its parent but its close, so the root's first
+// phase, planning, has started on a slot row of its own.
+func assertRootStartsBesideItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
-	if got := phaseOf(t, pool, root); got != phase.Admitted {
-		t.Fatalf("the root = %s, want admitted: its first phase waits for its open child", got)
+	if got := phaseOf(t, pool, root); got != phase.Planning {
+		t.Fatalf("the root = %s, want planning: its open child holds nothing of its first phase", got)
 	}
 	var slotted int
 	if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = $1", root).Scan(&slotted); err != nil {
 		t.Fatalf("count the slot rows of %s: %v", root, err)
 	}
-	if slotted != 0 {
-		t.Fatalf("%s holds %d slot rows, want none: it gave its row back for the wait on its child", root, slotted)
-	}
-	if got := issueRecord(t, pool, root); got == nil || got.ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v, want it marked released for a wait", root, got)
+	if slotted != 1 {
+		t.Fatalf("%s holds %d slot rows, want its one", root, slotted)
 	}
 }
 
@@ -1079,7 +1074,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 			if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 				t.Fatalf("LEGION-209 once both documents are approved = %s, want planning", got)
 			}
-			assertRootWaitsOnItsChild(t, pool, gatedRoot)
+			assertRootStartsBesideItsChild(t, pool, gatedRoot)
 			if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 				t.Fatal("the standing gate is closed once both documents are approved, want it open")
 			}

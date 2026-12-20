@@ -678,7 +678,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("read the scope of %s's implementer: %w", issueKey, err)
 			}
-			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
+			if err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, nil); err != nil {
 				return fmt.Errorf("start the implementer of %s again: %w", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {

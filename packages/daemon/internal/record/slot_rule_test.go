@@ -21,15 +21,15 @@ func TestTheDaemonStartsAP0OutsideTheCapAndBeforeP0DoesNot(t *testing.T) {
 }
 
 // The daemon's own rule keeps a slot in accepting, retro and merging only with a live binding of
-// the effective review approval of the issue's head, and a bound parent gives its slot back while
-// held before its retro (BindsPastReview). A rule with that choice off decides by the phase alone,
-// so its list (KeepsSlotIn) is its whole answer there.
+// the effective review approval of the issue's head, held from those phases too
+// (BindsPastReview). A rule with that choice off decides by the phase alone, so its list
+// (KeepsSlotIn) is its whole answer there.
 func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Key: "ACME-1", Tree: "ACME-1", Generation: 1, Phase: phase.Accepting}
 	held := issue
 	held.Phase = phase.Held
-	held.Hold = &Hold{From: phase.Retro, Reason: HoldForChildren}
+	held.Hold = &Hold{From: phase.Retro}
 	byPhase := ruleWith("main with a slot past the review by phase alone", func(rule *SlotRule) { rule.BindsPastReview = false })
 	for _, standing := range []Issue{issue, held} {
 		at := StandsAt(standing)
@@ -49,7 +49,7 @@ func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 		}
 	}
 	held.SlotBinding = binding
-	if MainRule.KeepsSlotAt(held, StandsAt(held)) {
-		t.Error("main keeps the slot of a bound parent held before its retro")
+	if !MainRule.KeepsSlotAt(held, StandsAt(held)) {
+		t.Error("main gives back the slot of a bound issue held from its retro")
 	}
 }

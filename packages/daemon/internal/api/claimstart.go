@@ -110,15 +110,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // while the fresh session has started the agent before it gets here and answers success with
 // the refusal named in it (freshSession). A restart that leaves the issue held relaunched
 // nothing, so it is refused naming the issue
-// rather than reported as a restart. So is one that moved the issue to awaiting_children: a
-// Dispatch child of it is open, so the workflow started no phase of it and holds the start
-// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
-// waits on its children, naming them through the reason the held start keeps, and where the
-// return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
-// first step of its walk after implementing where that step stands at or before that start,
-// testing on today's line, and to that start where the walk holds no such step or its pull
-// request merged during the wait (record.ReturnStep, R12); a held planning or implementing to
-// that start. The answer says this without reading the walk.
+// rather than reported as a restart.
 //
 // A restart that ran can still start nothing yet: the workflow writes the worker's start marked
 // for the issue's admission slot wherever the issue's phase keeps one (workflow.StartOrOwe), and
@@ -180,14 +172,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if after != nil && after.Phase == phase.Held {
 		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s", c.Issue, working, token), nil, true
 	}
-	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
-		back := "the daemon goes back to that start by itself"
-		if record.ReturnsPastImplementing(after.ChildrenWait.Start) {
-			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
-		}
-		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
-			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
-	}
 	if waits != nil {
 		s.log.Info("api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot",
 			"claim", token, "issue", c.Issue, "phase", working, "waitsOn", waits.waitsOn)
@@ -230,15 +214,10 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 // (record.Store.RunOfClaim; a held task's run stays open while its hold stands) where that run is
 // role's (record.Run.Role); and for a claim that runs no open run of role, the one held task whose
 // held step is role's. Which tasks stand held is record.HeldTasks, the rule the owner's
-// retry_or_escalate reads them by, less a stopped task and a task held for its children
-// (record.HoldForChildren). Such a task is held for no claim's failure: the end of its children's
-// work releases it, the workflow refuses its retry (intake.HeldParentWaitsBefore), and its issue
-// stands at its retro on every line (record.StandsAt), where worksPhase reads it, while the hold is
-// from merging on the line of the retro beside the merge and from retro on the other, so a retry
-// that named it would answer the two lines apart. ok is false for an issue the daemon does not
-// record, where its run holds no plan rows, where the claim's open run is of a task that is not so
-// held, and where the claim runs no open run of role and no held task's step, or two or more, are
-// role's: the retry then names no task.
+// retry_or_escalate reads them by, less a stopped task. ok is false for an issue the daemon does
+// not record, where its run holds no plan rows, where the claim's open run is of a task that is
+// not so held, and where the claim runs no open run of role and no held task's step, or two or
+// more, are role's: the retry then names no task.
 func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (held record.HeldTask, ok bool, err error) {
 	if recorded == nil {
 		return record.HeldTask{}, false, nil
@@ -249,7 +228,7 @@ func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, ro
 			return err
 		}
 		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool {
-			return task.Stopped || task.Role != role || task.Reason == record.HoldForChildren
+			return task.Stopped || task.Role != role
 		})
 		run, ran, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
 		if err != nil {

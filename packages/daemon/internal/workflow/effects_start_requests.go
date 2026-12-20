@@ -262,8 +262,7 @@ type startMarks struct {
 // The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
 // writes it once the shim has started the working copy at the branch and before the task reaches
 // the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
+// start, a retry or an owed send of an entry whose start never ran — names the branch, and a
 // start written after it — a later entry of any role, on a working copy that holds the change's
 // work — names none. A copy of the issue read before the mark names the branch once more, which
 // costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
@@ -308,10 +307,9 @@ type readmissionKey struct{}
 // start of a review round the retry settles and the restart of a stopped task at its first step
 // (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
 // failed launches over once for it. A start the move leaves to a later
-// fact keeps r on the wait that holds it, which the start the wait later writes names: the held
-// start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
-// start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
-// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// fact keeps r on the wait that holds it: the start of a step that waits for its agent
+// (start, record.WaitedStart.Readmission) and the first step of a stopped task left waiting at no
+// act (waitAtNoAct, startReady). The re-admission the
 // record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
 // first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {

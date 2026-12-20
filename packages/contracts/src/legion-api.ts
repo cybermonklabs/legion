@@ -75,13 +75,9 @@ export const LegionInstant = timestamp.regex(
  * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
  * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
  * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
- * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
- * starts while such a child stands under it, so the daemon moved it here in place of a phase
- * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
- * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
- * held `step` after the implementer's, as the first step of its walk after the implementer's
- * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
- * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
+ * Older daemons can send `awaiting_children`; it remains accepted for compatibility.
+ * Current daemons do not hold a phase start for an open child.
+ * `step` runs each step of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
  * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
  * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
  * and retro): no worker runs it. The merger merges in `merging`, and an issue whose work merged
@@ -601,6 +597,9 @@ const legionTaskView = z.object({
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
+  /** Why the record holds a held task. A daemon from entry 20261219231253 (children-holds-gone)
+   * writes it to no caller at that entry or later; an older daemon writes it, so it stays
+   * optional. */
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
@@ -1629,14 +1628,10 @@ const legionBlockedIssue = z.object({
 });
 
 /**
- * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
- * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
- * each such row as `unclassified` with no `heldBy` (the daemon's value strip
- * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
- * served each such row as `children_first`. `close_waits` came with entry 20261203053525
- * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
- * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * `record.HeldReason` — the words of `admission.held`. The schema accepts historical values so
+ * that a client can read an older daemon. Current daemons do not send `children_before_retro`,
+ * `children_first` or `awaiting_children`. `close_waits` is served as `at_work` to a caller below
+ * the defect-calls entry (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -1687,9 +1682,8 @@ const legionStateCount = z.object({
  * is doing (`working`, `stopped`, `person`, `issue`, `idle`), which add up to `inUse`, P0 holders
  * included; the two readings of started work that waits without a slot,
  * `waitOnlyForSlot` (the line's returned members holding no slot and in no row of `blocked`) and
- * `startedWithoutSlot` (every returned member holding no slot, and each started parent in
- * `awaiting_children` that holds no slot); `belowFirstWaiting`, how many holders rank below the
- * first issue that waits for a slot, as `count`, and that issue's key as `first`, absent where
+ * `startedWithoutSlot` (every returned member holding no slot); `belowFirstWaiting`, how many
+ * holders rank below the first issue that waits for a slot, as `count`, and that issue's key as `first`, absent where
  * none waits; and `line`, the reading as the one sentence `legion state` prints after its
  * admission count line and the tick notice carries too, which gives the P0 holders after the
  * slots in use (`slots: 160 of 157 in use (3 P0): …`). `belowFirstWaiting` is absent while the
@@ -3779,9 +3773,7 @@ export const LegionWaveReleaseRequest = z.strictObject({
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
- * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
- * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). */
+ * grant's (`ISSUE_NOT_GRANTS`). */
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
@@ -3862,19 +3854,10 @@ export const LegionStallStoppedRequest = z.strictObject({
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
  * (`SIGNOFF_STALE_GENERATION`), and where the run of `accepting` it read has ended
- * (`SIGNOFF_STALE_ENTRY`). Since
- * contract 51 it is also refused while an issue beneath that one is still in the workflow and
- * not in `verifying` (`SIGNOFF_CHILD_IN_WORKFLOW`, naming them): children are accepted and merged
- * before their parent, since a parent is accepted only once no issue beneath it is still in the
- * workflow and not in `verifying` (dispatch://INFRA-980), and it is accepted on a head that need
- * not carry their merges once its checks pass on a base commit that carries them
- * (dispatch://INFRA-3320 R14). Since entry 20261125161152
- * (gate-basis) it is refused after that while a root whose design-gate step rests on the issue's approval is
- * still in the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, naming each), and last while a
- * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
- * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
- * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). `task` names the task of the
+ * (`SIGNOFF_STALE_ENTRY`). Open children and resting roots do not hold a sign-off. Dispatch can
+ * refuse the status write for an open child of another project (`SIGNOFF_CHILD_OPEN`).
+ * The owner's evidence for a parent must cover its needed children's merges.
+ * `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
@@ -3891,9 +3874,8 @@ export const LegionSignOffRequest = z.strictObject({
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
- * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
- * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
- * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
+ * with the reason the daemon posts on the issue. It is refused with `CHILD_RUNNING` while an issue
+ * beneath the root is in the workflow or a Dispatch child is open. It writes `done` in Dispatch before the daemon records the close, and
  * the daemon records nothing where that write is refused or not made, with the sign-off's answers
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
@@ -3966,12 +3948,9 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
  * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
  * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
- * person has answered, every task of an issue whose experiment's group runs the project's
- * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
- * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
- * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
- * on an issue that meets both is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
- * group before anything of its plan. Each refusal writes nothing. */
+ * person has answered, or every task of an issue whose experiment's group runs the project's
+ * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220).
+ * Each refusal writes nothing. */
 export const LegionTaskStopRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

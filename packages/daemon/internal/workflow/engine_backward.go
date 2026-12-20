@@ -119,19 +119,13 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// The move is of one task's step (backwardScope), whatever the plan's count of tasks: the rest
 	// of this handler reads where that task stands (TaskScope.at) and its walk, read once, for the
-	// refusal of a parent waiting on its children (waitingRefusal) and for the table below.
+	// table below.
 	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	view, w, at := s.issue, s.walk, s.at()
 	issue = &view
-	// A parent waiting on its children stands in no phase a move back acts on, so the move is
-	// refused with the wait's own code before the table is read, which would only say that no
-	// backward row serves the phase (dispatch://INFRA-3320 R11).
-	if at == phase.AwaitingChildren {
-		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
-	}
 	// The table is the guard, and it reads four things: the move names a target, a backward row
 	// of the task's phase serves an earlier place, the caller works that task's running step, and
 	// that step is no step of a join, which sends the work back with its report. An empty target is

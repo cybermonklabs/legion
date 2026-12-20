@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -66,11 +68,14 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-// The sweep runs first so the resume reads the trees it closed as out of the workflow. The stop of each task
+// The sweep runs first so the resume reads the trees it closed as out of the workflow. The
+// conversion of each task an earlier release held for its children at its merge
+// (convertLegacyMerges) comes next, so the steps after it read that task running at its merge with
+// its merger owed. The stop of each task
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. Then each start the engine
+// role works, on a person, and starts no such role. Then each start the engine
 // refused because the deployment no longer defined its step's role or model starts where this
 // boot's deployment defines the role or lists the model again (handBackRefusedStarts); a start
 // still refused stands stopped by that stop, and starts nothing. The owners' read
@@ -83,6 +88,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.sweepMerged(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.convertLegacyMerges(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
@@ -155,6 +163,117 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return nil
+}
+
+// legacyChildrenHold is the hold reason an earlier release wrote on a task it held for its
+// children (store migration 20261204000100_task_held), which this release writes on no task.
+const legacyChildrenHold = record.HoldReason("children")
+
+// legacyHeldMerge says whether task is a row an earlier release held for its children at its
+// merge, which store migration 20261219223719_children_holds leaves for the boot to convert
+// (convertLegacyMerges): held, for that reason, at its merge.
+func legacyHeldMerge(task record.PlanTask) bool {
+	return task.State == record.TaskHeld && task.HoldReason == legacyChildrenHold && task.Place.Kind == record.PlaceMerge
+}
+
+// errLegacyMergeNotConverted is the failure of a conversion the workflow core declined, which rolls
+// the release back.
+var errLegacyMergeNotConverted = errors.New("the workflow core converted nothing of the task")
+
+// convertLegacyMerges converts each task an earlier release held for its children at its merge, a
+// row store migration 20261219223719_children_holds leaves for the boot: held, for that reason, at
+// its merge. A row of an issue in the workflow, at the issue's current generation, whose tree does
+// not linger, is converted in a savepoint of its own (convertLegacyMerge). One the core declines,
+// or whose conversion fails, is rolled back whole and logged at ERROR once the boot commits; it
+// stays held, which the loader reads as a stop of unknown cause, never restarted on its own, and the
+// boot goes on with the other rows, since a boot fact that failed would retry without end. A row of
+// a generation the issue left, of an issue out of the workflow, or of a tree that lingers, as a tree
+// whose root a person parked does, is left held: the re-admission of that tree releases it
+// (ReleaseHeldTasks). A converted row is held no more, so a later boot converts nothing twice.
+func (e *Engine) convertLegacyMerges(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) {
+			continue
+		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			continue
+		}
+		var legacy []record.PlanTask
+		for _, task := range stored.Tasks {
+			if legacyHeldMerge(task) {
+				legacy = append(legacy, task)
+			}
+		}
+		if len(legacy) == 0 {
+			continue
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if lingers {
+			continue
+		}
+		for _, task := range legacy {
+			if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+				return e.convertLegacyMerge(ctx, tx, issue, task)
+			}); err != nil {
+				pg.OnCommit(ctx, func() {
+					e.log.Error("workflow: the boot converts no task held for its children at its merge, which stays held; the boot goes on with the project's other tasks",
+						"issue", issue.Key, "task", task.Task, "generation", issue.Generation, "error", err)
+				})
+			}
+		}
+	}
+	return nil
+}
+
+// convertLegacyMerge converts task of issue, held for its children at its merge, as the live move
+// into the merge would have moved it once its children no longer held it (startMove): the task runs
+// at its merge again (record.Store.ReleaseTask), the issue stands where its tasks then put it
+// (WriteIssue), and the workflow core enters the merge (CoreEvents.ConvertLegacyMerge), owing the
+// merger's start or taking a merge already made. Where the task's run walks the retro beside the
+// merge, the retro opens as the live move opens it (giveRetroBesideMerge), on the run's record, which
+// opens nothing where the run's retro already opened, as the take of a merge already made opens it.
+func (e *Engine) convertLegacyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) error {
+	if err := e.store.ReleaseTask(ctx, tx, task.ID); err != nil {
+		return err
+	}
+	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	key := fmt.Sprintf("convert_legacy_merge:%s:%d:%s", issue.Key, issue.Generation, task.Task)
+	converted, err := e.coreEvents.ConvertLegacyMerge(ctx, tx, issue.Key, key, task.Task)
+	if err != nil {
+		return err
+	}
+	if !converted {
+		return errLegacyMergeNotConverted
+	}
+	stood, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if stood == nil {
+		return fmt.Errorf("convert task %s of %s: the record holds the issue no more", task.Task, issue.Key)
+	}
+	s, err := e.scopeOf(ctx, tx, *stood, task.Task)
+	if err != nil || !s.walk.RetroBesideMerge {
+		return err
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	return e.giveRetroBesideMerge(ctx, tx, s, pr, false)
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID

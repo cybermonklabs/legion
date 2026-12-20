@@ -917,9 +917,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
 // before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
 // the merge is taken once the issue reaches merging
-// (transition, through startMove). So is a merge while a parent is held from merging for its
-// children, which awaits no merge (it stands at its retro): the release of that hold moves it into
-// merging, which takes the merge (StartHeldRetro, through startMove). A merge into the branch of
+// (transition, through startMove). A merge into the branch of
 // another issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull
 // request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
@@ -967,10 +965,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 //
 // It then queues the close of each other open pull request of the issue's tasks where the merged
 // pull request is the one of the task that merges (closeOtherTaskPullRequests).
-//
-// A merge during a parent's wait on its children leaves the held start where it stands: the
-// return from that wait reads the merge and keeps the path of a merged pull request, back to the
-// very start it held (ReturnFromChildren, dispatch://INFRA-3320 R12).
 //
 // In reviewing, after the architect's notice, the merge settles the review round (settleRound):
 // an approval that stands on the head the pull request merged at ends the round and moves the
@@ -1481,8 +1475,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // counts (enterVerifying), and its row into done where it waits for nothing (transition). The
 // issues beneath it are a term of what the close waits for (record.CloseFacts.Beneath, which reads
 // record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
-// waits in verifying is among them, though it holds neither the sign-off nor a parent's hold
-// before its retro, which read record.WorkBeneath.
+// waits in verifying is among them.
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.

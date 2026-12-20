@@ -299,23 +299,17 @@ func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	return r.heldStartTask(key), state
 }
 
-// restsOn fails unless root alone rests on ancestor's approval and is still in the workflow, with
-// its spec step resting and standing in standing, as the record holds the roots that rest on it
-// (record.RestingRoots): the record the start task of ancestor's architect names them from
-// (workflow's restingRootsTask, through ArchitectStartOf).
+// restsOn fails unless root's spec step rests on ancestor's approval — its gate row's basis names
+// ancestor — and root is still in the workflow, standing in standing.
 func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
-	var resting []record.RestingRoot
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		resting, err = record.RestingRoots(ctx, tx, record.NewStore(), ancestor)
-		return err
-	}); err != nil {
-		t.Fatalf("read the roots resting on %s: %v", ancestor, err)
+	gate := r.gates(root)[record.DesignStepSpec]
+	if gate.Basis == nil || gate.Basis.Issue != ancestor {
+		t.Fatalf("the spec row of %s = %+v, want its basis on the approval of %s", root, gate, ancestor)
 	}
-	if len(resting) != 1 || resting[0].Key != root || resting[0].Phase != standing || !slices.Equal(resting[0].Steps, []record.DesignStep{record.DesignStepSpec}) {
-		t.Fatalf("the roots resting on the approval of %s = %+v, want %s alone, its spec step resting, in %s", ancestor, resting, root, standing)
+	if got := r.record(root); !record.InWorkflow(got) || got.Phase != standing {
+		t.Fatalf("%s = phase %s, in the workflow %t; want it in %s, resting on %s", root, got.Phase, record.InWorkflow(got), standing, ancestor)
 	}
 }
 
@@ -988,12 +982,12 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
-			// The member is an open Dispatch child of the root, whose own phases have started, so
-			// the admission pass moves the root to awaiting_children, where it holds no slot, for
-			// as long as the member is open (dispatch://INFRA-3320 R9, R11).
-			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree, and move "+run.root.Key+" to awaiting_children", func(s api.State) bool {
+			// The member is an open Dispatch child of the root, whose own phases have started: the
+			// member starts its first phase, and the root stands where it was, since an open child
+			// holds no start of its parent.
+			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree", func(s api.State) bool {
 				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key &&
-					s.Issues[run.root.Key].Phase == phase.AwaitingChildren
+					s.Issues[run.root.Key].Phase == phase.Planning
 			})
 		}
 		if opt.openedBefore {
@@ -1056,12 +1050,11 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told boo
 		gate.Basis.Version != run.basisVersion {
 		t.Fatalf("the spec row of %s = %+v, want it closed, pending on %s", run.root.Key, gate, ask)
 	}
-	// A root in awaiting_children holds no slot while it waits on its open children
-	// (dispatch://INFRA-3320 R11); every other phase here keeps the slot it was started with.
+	// Every phase here keeps the slot the root was started with.
 	issue := state.Issues[run.root.Key]
 	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
-	if issue.Phase != standing || slotted != (standing != phase.AwaitingChildren) {
-		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s, in its slot unless it waits on its children\nstate %s",
+	if issue.Phase != standing || !slotted {
+		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s, in its slot\nstate %s",
 			run.root.Key, issue.Phase, issue.Slot, standing, body)
 	}
 	if ended := writtenNotices(t, r.pool, run.root.Key, "basis-ended"); len(ended) != 0 {
@@ -1330,8 +1323,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"P losing the legion label", []string{"Pothole report triage", "Pavement repair initiative"}, "", func(run pendingRun) {
 			r.patch(run.parent.Key, asPerson, map[string]any{"labels": []string{"waves"}})
 		}},
-		{"P in Dispatch's retro after the daemon refused its sign-off", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
-			r.refuseSignOff(run)
+		{"P in Dispatch's retro", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
 			r.setStatus(run.parent.Key, "retro")
 		}},
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {
@@ -1403,10 +1395,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// A member of R's tree in its first phase.
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
-	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
+	r.pendingRegistered(member.basisRun, member.ask, true, phase.Planning)
 	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
 	r.approve(member.parent.PrimaryArtifactID)
-	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
+	r.reopenedOnPending(member.basisRun, phase.Planning)
 	// The planner is told the opening once: by a role message, or, where it is owed news of the
 	// approved design, by the task that carries that news (openingTold). Its words are written from
 	// R's spec row, which reopenedOnPending read open on P's approval.

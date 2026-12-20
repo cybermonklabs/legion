@@ -58,10 +58,10 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
-// read-only transaction: blockers.WaitedOn's selection of the keys and of the parents whose
-// Dispatch children the turn reads, among them every issue whose own first phase the
-// children-first rule can hold (record.ChildrenFirstCandidates). It judges under the daemon's own
-// rule, and the clock it hands over decides nothing there; it is the runtime's own (clockNow), the
+// read-only transaction: blockers.WaitedOn's selection of the keys and of the roots whose
+// Dispatch children the turn reads for close_root (record.ClosableRoots). It judges under the
+// daemon's own rule, and the clock it hands over decides nothing there; it is the runtime's own
+// (clockNow), the
 // one every other judgement of this runtime reads.
 func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, error) {
 	var keys, parents []string

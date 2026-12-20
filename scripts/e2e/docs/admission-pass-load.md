@@ -27,7 +27,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
 
 - writes the seed into the arm's database with the head's record writers, and onto the daemon package's board stand-in (`liveDispatch`), which serves the boot listing, the issue reads, the handoff records, the delivery-rank route and the read-back of each Dispatch event the driver publishes;
 
-  Running subtrees have separate roots in `awaiting_children`, so open children do not hold the planners whose completions the run drives.
+  Running subtrees have separate roots in `accepting`, the architect's acceptance, which keeps no slot, so no root of a subtree holds one of the slots the holders hold or is a planner whose completion the run drives.
   Each running issue has a phase row and a matching claim.
   The fixture's bare origin holds the seed commit by a full fetch: a shallow origin makes the daemon's `jj git clone` take no `main`, and every launch is then refused for an untracked `main@origin`.
   The five reviewers have entry tasks and matching claims, and the GitHub stand-in serves their pull requests and merge state so their approvals can settle.

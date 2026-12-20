@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -23,14 +22,13 @@ const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
-// (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
-// and else the task composed from where the work stands, begun's report (startReport, which keeps
-// only the commit of a deployment step whose verdict and summary at names:
+// (record.WaitedStart.StartTask), the resume task a promoted worker's start hands
+// (StartPromotedWorker), and else the task composed from where the work stands, begun's report
+// (startReport, which keeps only the commit of a deployment step whose verdict and summary at names:
 // deploymentReportInStanding), its saved selection and its reason (taskReported). A start whose
 // step waits for its agent keeps begun whole on its task's row, and the start after the wait is that
 // start again, so a move back keeps its report, its reason and its mark through the wait, a move
-// forward the report of the step
-// before, and a return from children its task.
+// forward the report of the step before, and a promoted worker's start its task.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
 		return begun.StartTask
@@ -104,35 +102,6 @@ func dropHandOffs(ctx context.Context, issue, task string) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
 		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
 	}
-}
-
-// entryWork is the task the worker of run's entry was given for it, as it was composed, before the
-// daemon decorated its send: the given task where it was given for that entry in the issue's
-// generation (record.Run.GivenFor; record.RunEntry.Given, which the raise of the entry and each
-// retry of it write, enter and restart), whatever the run's entry task holds, so a retry after a
-// generation's clear emptied that task is held too. It is what the admission pass holds for a
-// start that has not reached its worker and for a phase it stops in the middle (StopForChildren),
-// read from the run alone, so it holds the same task whether or not the turn that took it has
-// ended, and the return decorates it once.
-//
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
-// stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
-// the return adds the new suffix once, after the children that merged. Other steps keep their
-// entry's reason, which a generic resume task would lose.
-func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, record.PullRequestSnapshot, error) {
-	if given, ok := run.GivenFor(s.issue.Generation); ok {
-		return given, run.Entry.GivenPull, nil
-	}
-	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
-		return run.Entry.Task, record.PullRequestSnapshot{}, nil
-	}
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
-	if err != nil {
-		return "", record.PullRequestSnapshot{}, err
-	}
-	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
-	return work, pull.snapshot(), err
 }
 
 // The labels of a started worker's task that a prompt or a skill names to the worker, each the
@@ -406,8 +375,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // worker works (TaskScope.workPhase) and not the role that works it: the architect's phases,
 // admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
 // tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
-// start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
+// start decorates it (enter).
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
@@ -495,9 +463,8 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // daemon's two made here, once, by the raise of a phase worker's entry (enter), the retry of one
 // (restart) and the send of the phase's resume task (ResumeTask); the reviewer's round
 // sentences are the other, written after it (namingTheReviewRound). It is never part of the task
-// the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
-// keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
-// earlier one in either. An architect's task takes no sentence: enter calls this for a phase
+// the record keeps as the one a role was given (record.RunEntry.Given), so a release that changes
+// the sentence finds no copy of an earlier one there. An architect's task takes no sentence: enter calls this for a phase
 // worker alone, restart starts no architect, and the phases an architect works, admitted and
 // accepting, are not testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {

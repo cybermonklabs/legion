@@ -400,12 +400,9 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	}})
 }
 
-// rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
-// stands in planning through accepting while a child of it is open: the first admission pass would
-// move such a root to awaiting_children and stop its worker (dispatch://INFRA-3320 R9), so a step
-// would read a phase the boot left. A root with children stands in a phase that wait does not
-// hold instead: merging (a6), retro (r6), or admitted, where its own first phase waits for its
-// children (a5-child, whose root's checks A5 changes, while a5's own root tests alone).
+// rootIssuesFixture is the first run's trees, each named for the step that drives it. A root with
+// children stands in merging (a6), retro (r6) or admitted (a5-child, whose root's checks A5
+// changes, while a5's own root tests alone).
 func (r *versionNewsLive) rootIssuesFixture() {
 	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
@@ -426,9 +423,8 @@ func (r *versionNewsLive) rootIssuesFixture() {
 }
 
 // offFixture is the second run's trees: one whose holders must hear nothing, and one whose
-// tester's pass is the delivery the same window sees. The silent tree's root stands in retro, a
-// phase the wait on its open child does not hold (rootIssuesFixture), so nothing but the approved
-// version could send its holders anything.
+// tester's pass is the delivery the same window sees. The silent tree's root stands in retro, so
+// nothing but the approved version could send its holders anything.
 func (r *versionNewsLive) offFixture() {
 	architect := claim.RoleArchitect
 	r.tree("off", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, claim.RoleImplementer}},

@@ -734,10 +734,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // stored worker and the task's implementation worker are told, with the owning architect. Another
 // task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
 // tells nobody: what is new is the settlement's line, which names no App and no run id, so a
-// settlement that changes an App alone tells nobody again. A parent waiting in awaiting_children is told
-// nothing either, and neither is the architect that owns it: no role works the parent while it
-// waits, and its next testing round runs the checks on its head merged with the base's tip
-// (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
+// settlement that changes an App alone tells nobody again.
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
@@ -788,9 +785,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || recorded == nil {
 		return err
 	}
-	if recorded.Phase == phase.AwaitingChildren {
-		return nil
-	}
 	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
 	if err != nil {
 		return err
@@ -805,9 +799,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		at, hold = scope.standing()
 		task = scope.walk.Task
 	}
-	if at == phase.AwaitingChildren {
-		return nil
-	}
+
 	// Acceptance stays with the issue's own architect, even with no claim.
 	// In other phases the ordinary owner walk selects the architect. If this
 	// settlement already woke the architect, the wake delivers its task.
@@ -2137,14 +2129,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 // A conflict with an outstanding merge request raises the pass for the completion key alone.
 // A recorded conflict without an outstanding request does not suppress a real backward move
 // or its hook. The count and hook prompt commit together with the move.
-//
-// waiting is whether the move's start is held because a Dispatch child of the issue is open, so
-// the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10): the pass and the pair
-// are counted as for any move back, and no hook fires, since no role of the issue has a phase to
-// put its prompt in front of. The count stands, and the next count a hook reaches fires it.
-func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,
-	waiting bool,
-) error {
+func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest) error {
 	issue, task := s.issue, s.walk.Task
 	counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task)
 	if err != nil {
@@ -2163,9 +2148,6 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	counts.BackwardMoves[phase.Pair(from, to)]++
 	if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts); err != nil {
 		return err
-	}
-	if waiting {
-		return nil
 	}
 	return e.fireWorkBackHooks(ctx, tx, s, from, to, counts.BackwardMoves, pr)
 }

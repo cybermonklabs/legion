@@ -47,6 +47,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CHILD_ADOPTION_EVIDENCE_DIR`
 
+- `CHILD_CLOSE_RESTART_EVIDENCE_DIR`
+
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
 
 - `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR`
@@ -92,8 +94,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
 
 - `OWNER_STEPS_EVIDENCE_DIR`
-
-- `PARENT_WAITS_EVIDENCE_DIR`
 
 - `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`
 

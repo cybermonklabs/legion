@@ -5,14 +5,15 @@ package workflow
 // which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
 // again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
 // ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
-// completion's fence (the workflow core's mergedForwardRefusal), the notice of a confirmed conflict of that pull
-// request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
-// (awaitChildren). An agent that works no open step still selects the task of its latest stored
+// completion's fence (the workflow core's mergedForwardRefusal) and the notice of a confirmed
+// conflict of that pull request (tellConfirmedConflict). An agent that works no open step still
+// selects the task of its latest stored
 // run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's
 // agent, and acts for task b.
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -264,7 +265,7 @@ func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	b := ownTaskPullRequest(t, pool, "b")
 	notice := record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB}
 	want := []record.RoleMessage{{Role: string(testB), Body: record.ConflictNotice(&b), Conflict: &notice}}
-	if got := childrenRoleMessageRecords(t, pool); !reflect.DeepEqual(got, want) {
+	if got := roleMessageRecords(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
 		t.Errorf("the confirmed conflict of b's #45 told %+v, want %+v: b's tester test-b", got, want)
 	}
 	if got := b.ConflictNotice; got == nil || got.Owner != testB || got.Phase != phase.Testing || got.Head != ownTaskHeadB || got.Generation != 1 {
@@ -275,42 +276,19 @@ func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A wait on children that ends b's tester's phase while b's #45 holds the implementer's open ask
-// (awaitChildren, with the hold the admission pass's stop builds: the tester ended, at the claim of
-// b's tester step, StopForChildren) tells the dropped merge forward to b's implementer agent k, who
-// works b's tester step too: one agent on both of b's steps, so the phase-ended message, whose row
-// names k, carries no dropped merge forward and tells k to commit and push what it has.
-//
-// The fault it catches is the dropped merge forward's recipient read from the role's row (its
-// control: awaitChildren's recipient carrying no claim, which addressRoles then reads from the
-// implementer's row now, a's impl-a, so the role message reaches impl-a and the phase-ended message
-// to k names the drop and tells it to write nothing while the implementer may be merging).
-func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ask := ownTaskAsk(phase.Testing)
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"k", "k", "rev-b"}, &ask)
-	k := agentClaim(t, "LEGION-208", "k")
-
-	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		ended, err := engine.taskWorkerOf(ctx, tx, s, claim.RoleTester)
-		if err != nil {
-			return err
+// roleMessageRecords is every role message the outbox has queued for issue, in order, decoded
+// whole, a confirmed conflict's delivery (record.RoleMessage.Conflict) among it.
+func roleMessageRecords(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
+	t.Helper()
+	var messages []record.RoleMessage
+	for _, row := range issueOutboxOf(t, pool, issue, string(record.OutboxKindRoleMessage)) {
+		var message record.RoleMessage
+		if err := json.Unmarshal(row.payload, &message); err != nil {
+			t.Fatalf("decode role-message row %d: %v", row.id, err)
 		}
-		if ended != k {
-			t.Errorf("the claim of b's tester step is %q, want k's %q", ended, k)
-		}
-		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
-			Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, Ended: claim.RoleTester, EndedClaim: ended})
-	})
-
-	dropped := record.DroppedMergeForward{Head: ownTaskHeadB, Base: "main", Role: claim.RoleImplementer}
-	if got, want := childrenRoleMessageRecords(t, pool), []record.RoleMessage{{Role: string(k), Body: dropped.RoleMessageBody("LEGION-208")}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("the wait told %+v, want %+v: b's implementer k told of the merge forward it dropped", got, want)
+		messages = append(messages, message)
 	}
-	if ended := cwPhaseEnded(t, pool, "LEGION-208"); len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Claim != k || ended[0].MergeForward != nil {
-		t.Errorf("the wait's phase-ended messages are %+v, want one to the tester in a row naming k and no dropped merge forward: k asked and ended both", ended)
-	}
+	return messages
 }
 
 // The merge forward of b's head asked of b's implementer in testing lands: GitHub synchronizes b's

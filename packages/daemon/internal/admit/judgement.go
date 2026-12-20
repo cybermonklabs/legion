@@ -143,5 +143,5 @@ func (j *passJudgement) admission(cap int) blockers.AdmissionJudgement {
 // slotWaiters is the issues of j's line that wait for a slot alone (blockers.SlotWaiters), over
 // the `admission.blocked` of j.
 func (j *passJudgement) slotWaiters() []string {
-	return blockers.SlotWaiters(j.line, blockers.Blocked(j.rows, j.issues, j.line, j.judgedFacts))
+	return blockers.SlotWaiters(j.line, blockers.Blocked(j.rows, j.issues, j.line))
 }

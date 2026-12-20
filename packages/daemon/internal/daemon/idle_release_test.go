@@ -232,35 +232,19 @@ type idleRig struct {
 	machine *supervise.Machine
 }
 
+// newIdleRig is the rig over LEGION-208 in implementing: one live implementer in its own session,
+// idle, holding the implementing phase's task, on the daemon's plugin contract and the configured
+// image.
 func newIdleRig(t *testing.T) *idleRig {
 	t.Helper()
-	return newIdleRigIn(t, phase.Implementing)
-}
-
-// newIdleRigIn is newIdleRig with the issue standing in at: implementing, as every other test of
-// the rig has it, or awaiting_children, where the admission pass stopped the implementer's phase
-// because a Dispatch child of the issue is open. The pass retired the task the implementer held
-// for the phase it stopped (supervise.Machine.RetireStoppedTask), so its claim there holds none,
-// and the rest of the pod is the same pod: one live implementer in its own session, idle, on the
-// daemon's plugin contract and the configured image.
-func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
-	t.Helper()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	if at == phase.AwaitingChildren {
-		waited := time.Now().UTC().Add(-time.Hour)
-		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "implement it",
-			Reason: endedTheImplementersPhase.Reason, Since: waited}
-		issue.ChildrenWaitedAt = &waited
-	}
-	return newIdleRigOf(t, issue)
+	return newIdleRigOf(t, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 }
 
 // newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
-// implementing phase's task unless the issue waits on its children, as newIdleRigIn's does, with
-// each of above recorded before it: where issue is a child, its tree's root. The rig admits
-// issue's tree as admission admits one (outboxTreeStore).
+// implementing phase's task, with each of above recorded before it: where issue is a child, its
+// tree's root. The rig admits issue's tree as admission admits one (outboxTreeStore).
 func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -300,13 +284,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
-	waits := issue.Phase == phase.AwaitingChildren
-	if waits {
-		stored.Pending = nil
-		if err := st.PutClaim(ctx, stored); err != nil {
-			t.Fatalf("seed the idle implementer: %v", err)
-		}
-	} else if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
+	if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
 		t.Fatalf("seed the idle implementer: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
@@ -316,7 +294,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if got := machine.Claim(); got.State != supervise.StateIdle || (got.Pending == nil) != waits {
+	if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending == nil {
 		t.Fatalf("the restored claim = %+v, want it idle, holding its phase's task where its phase runs", got)
 	}
 	// The pod last did something half an hour ago, and its session reported five minutes later

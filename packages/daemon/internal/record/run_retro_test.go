@@ -81,7 +81,7 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 // the retro beside the merge: in merging, or held from it, as a merger whose claim failed or an
 // escalation holds it, which leaves the retro going on, and in verifying after the merge, whose
 // close the retro does not hold. Anywhere else in the workflow it is dropped: back in its steps,
-// held from an earlier step, held for its children, or in a later run.
+// held from an earlier step, or in a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
@@ -91,8 +91,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		held.Hold = &Hold{From: from}
 		return held
 	}
-	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
-	heldForChildren.Hold.Reason = HoldForChildren
 	heldEscalated := heldFrom(phase.Merging, "retro", 2)
 	heldEscalated.Hold.Reason = HoldEscalated
 	for _, tc := range []struct {
@@ -107,7 +105,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in verifying at a later run", issue(phase.Verifying, "testing", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
 		{"held from merging for an escalation", heldEscalated, true},
-		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},

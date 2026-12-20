@@ -20,8 +20,7 @@ import (
 // this release takes holds, on the project's default steps and on each plan that names it: the
 // issue's own architect (record.OwnerClaim) accepts the issue with sign_off or moves it back with
 // request_backward_move, and no worker runs it. Its start tells that architect the step once, as
-// the notice owner-step (tellOwnersAcceptance), beside the reviewer's phase-finished, and so does
-// a parent's return from awaiting_children to its acceptance (ReturnFromChildren).
+// the notice owner-step (tellOwnersAcceptance), beside the reviewer's phase-finished.
 //
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then
@@ -68,7 +67,7 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 }
 
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
-// the move into accepting or a parent's return from awaiting_children to it (start): one
+// the move into accepting (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
 // step would get, composed from where the work stands (standingPart), with pull, the pull request
 // of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's

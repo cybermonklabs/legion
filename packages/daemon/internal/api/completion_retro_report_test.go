@@ -182,55 +182,6 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 	if keys := completionKeys(t, h, key); len(keys) != 0 {
 		t.Fatalf("refused phase-completion keys = %q, want none", keys)
 	}
-
-	t.Run("a parent held for its open children", func(t *testing.T) {
-		h, _, _ := newEntryHarness(t)
-		seedTree(t, h, key, "LEGION-209")
-		seedIssueAt(t, h, key, phase.Implementing)
-		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			issue, err := records.Issue(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			issue.Phase = phase.AwaitingChildren
-			issue.ChildrenWait = &record.ChildrenWait{
-				Owner: storedTaskID(t, tx, records, key, issue.Generation, "default"),
-				Start: phase.Implementing, Task: "Continue " + key + ". Phase: implementing.",
-				Reason: "its children are open", Since: retroStepStartedAt, Children: []string{"LEGION-209"},
-			}
-			return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
-		}); err != nil {
-			t.Fatalf("hold the parent's start for its children: %v", err)
-		}
-		worker := newLiveClaim(t, h, key, claim.RoleImplementer)
-		stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
-		if err != nil || !found {
-			t.Fatalf("read the parent's claim: found %t, error %v", found, err)
-		}
-		if stored.ServingRetro() != 0 {
-			t.Fatalf("the parent's claim serves retro run %d, want none", stored.ServingRetro())
-		}
-		handler := completionMetadataHandler(h, key)
-		body := recordNaming(t, handler, "192.0.2.1:1", key, worker.token, DaemonAPIVersion())
-		wantCompletionPhase(t, body, "implementing")
-		wantCompletionRetroReport(t, body, "false")
-		refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusBadRequest, "MISSING_FIELD")
-		issue := readIssue(t, h, key)
-		if issue == nil || issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil ||
-			issue.ChildrenWait.Start != phase.Implementing || len(issue.ChildrenWait.Children) != 1 || issue.ChildrenWait.Children[0] != "LEGION-209" {
-			t.Fatalf("parent after the refused report = %+v, want its start still held for LEGION-209", issue)
-		}
-		if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && row.Completed() {
-			t.Fatalf("the parent's implementer row = %+v, want no completion", *row)
-		}
-		if got := ratedStepRecords(t, h, key); got != 0 {
-			t.Fatalf("the parent's rated step records = %d, want none", got)
-		}
-		if keys := completionKeys(t, h, key); len(keys) != 0 {
-			t.Fatalf("the parent's phase-completion keys = %q, want none", keys)
-		}
-	})
 }
 
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
