@@ -184,7 +184,14 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
   sends every use to a person for approval. Both flags are required.
-- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
+- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
+  App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
+  version and no key:
+  `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
+  `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
@@ -222,7 +229,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   legion-envoy-v13.19.0 to the release before v16.0.0 read, and refuse; it stops no later broker
   from before the `type` tag. So once a secret carries a type, the first release that reads
   `type` is the broker's rollback floor: a rollback past it serves the secret's stored key.
-- **`--github-owners`** is required with `--type github-app` or `--type github-installations`, and
+- **`--github-owners`** is required with `--type github-app`, `--type github-app-kms` or `--type github-installations`, and
   refused with any other type. It lists the GitHub accounts the broker hands installation tokens
   over for, separated by spaces, so the
   shell quotes it: `--github-owners "acme-org ada"`. A comma is refused before anything is written.

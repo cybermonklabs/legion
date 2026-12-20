@@ -142,8 +142,9 @@ export function useSettledOnDocument(artifactId: string): boolean {
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
  *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
  *  its body, or in a list either of them opens - arms the page's hand-off at the frame
- *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
- *  (`Inbox.tsx`, below `paneScroller`). */
+ *  (`armOnPress`). The Inbox's own hand-off for a question that goes needs that press, but moves
+ *  the focus only where a record of the reader's own act took the row or moved the selection
+ *  (`Inbox.tsx`, below `paneScroller`): a press alone is no cause. */
 export function PaneFrame({
   children,
   content,

@@ -13,13 +13,15 @@ import (
 func TestMergeBotOrderDelegatesEveryPairToCompareRank(t *testing.T) {
 	t.Parallel()
 	prs := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1), readyPull(3, 0), readyPull(4, 2), readyPull(5, 1), readyPull(6, 1)}
-	prs[0].Rank.BoardRank, prs[1].Rank.BoardRank = "z", "a"
-	prs[1].Rank.Project = "OTHER"
-	// Priority and board rank disagree within one project. Different projects at
-	// one priority compare equal, even when their board ranks differ.
-	prs[2].Rank.BoardRank, prs[3].Rank.BoardRank = "z", "a"
-	prs[4].Rank.BoardRank = "b"
-	prs[5].Rank.HasIssue, prs[5].Rank.Priority = false, nil
+	setBoardRank(&prs[0], "INFRA", "z")
+	setBoardRank(&prs[1], "OTHER", "a")
+	setBoardRank(&prs[2], "INFRA", "z")
+	setBoardRank(&prs[3], "INFRA", "a")
+	setBoardRank(&prs[4], "INFRA", "b")
+	prs[0].Rank.Ranked.Effective = prs[1].Rank.Ranked.Own
+	p0, p3 := 0, 3
+	prs[2].Rank.Priority, prs[3].Rank.Priority = &p0, &p3
+	prs[5].Rank = mergewindow.DeliveryRank{Known: true}
 	for i, a := range prs {
 		for j, b := range prs {
 			if i == j {
