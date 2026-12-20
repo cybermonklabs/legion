@@ -671,11 +671,13 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
+approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
