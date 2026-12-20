@@ -38,7 +38,11 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
       <header className={`space-y-1 rounded-lg p-3 ${card}`}>
-        <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
+        <h2
+          className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+          // The page a deleted document's address draws: its name is the tab's first screen.
+          {...{ elementtiming: "issue-panel-content" }}
+        >
           {artifact.name}
         </h2>
         {deleted === null ? null : (
