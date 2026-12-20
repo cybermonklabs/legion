@@ -326,22 +326,28 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 		for range 11 {
 			post(record)
 		}
-		if got := post("A seed run completed."); got == nil || *got != 1 {
-			t.Fatalf("ordinary comment after records: count = %v, want 1", got)
+		if got := post("A seed run completed."); got == nil {
+			t.Fatal("ordinary comment after records: count absent, want 1")
+		} else if *got != 1 {
+			t.Fatalf("ordinary comment after records: count = %d, want 1", *got)
 		}
 	})
 	t.Run("ordinary comments still count", func(t *testing.T) {
 		post := newPost(t)
 		for want := 1; want <= 12; want++ {
-			if got := post("Another ordinary comment."); got == nil || *got != want {
-				t.Fatalf("ordinary comment: count = %v, want %d", got, want)
+			if got := post("Another ordinary comment."); got == nil {
+				t.Fatalf("ordinary comment: count absent, want %d", want)
+			} else if *got != want {
+				t.Fatalf("ordinary comment: count = %d, want %d", *got, want)
 			}
 		}
 		if got := post(record); got != nil {
 			t.Fatalf("record after ordinary comments: count = %d, want absent", *got)
 		}
-		if got := post("Discussion\n" + record); got == nil || *got != 13 {
-			t.Fatalf("record mentioned on a later line: count = %v, want 13", got)
+		if got := post("Discussion\n" + record); got == nil {
+			t.Fatal("record mentioned on a later line: count absent, want 13")
+		} else if *got != 13 {
+			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
 		}
 	})
 }
