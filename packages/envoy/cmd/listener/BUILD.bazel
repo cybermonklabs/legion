@@ -332,6 +332,8 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/legion-wake-envelopes.json",
+    # single_node_compose_test.go's compose file, deploy/compose/single-node.compose.yml.
+    "//packages/envoy:deploy_compose",
     "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
