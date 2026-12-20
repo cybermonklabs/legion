@@ -780,7 +780,7 @@ func TestAPassListsAtMostTenOldFilesRows(t *testing.T) {
 	}
 	// #7 is the oldest, 18 hours; #18 the youngest, 7 hours.
 	if _, err := r.pool.Exec(t.Context(), `
-		update pull_request_window_files set read_at = now() - make_interval(hours => 25 - number)
+		update pull_request_window_files set read_at = now() - make_interval(hours => (25 - number)::integer)
 		where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
