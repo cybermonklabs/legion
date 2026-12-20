@@ -83,10 +83,7 @@ expect.extend(reportableJestDomMatchers());
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
 // `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). The
-// second exception is `IssueHeader.test.tsx`'s grid of the label line, 3,744 states that take
-// longer than the flag: it waits for the header's first draw, so it gives its deadline to its
-// waits with `useRowGuard`, which they then read in place of the flag (that file says why). In
+// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
 // waits for, or a number with its reason on the line directly above it. What lowering a flag
