@@ -1165,10 +1165,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 
 // republishHeard is the refresher's fourth job: it publishes the whole heard set again after
 // JetStream refused an update a repository the daemon works asked for (heardPending, hearOrPend).
-// The set is every repository the records name (heardRepositories), read in a read-only
-// transaction of its own, with every repository the held set names and every one whose own update
-// was refused (heardMissed), so a publication adds and never takes away: the records are never
-// deleted, and a launch's repository is heard as a record's is (workLaunched). It tells GitHub
+// The set is every repository the records, their links and their open pull requests name
+// (heardRepositories), read in a read-only transaction of its own, with every repository the held
+// set names and every one whose own update was refused (heardMissed), so a publication adds and
+// never takes away: the records are never deleted, and a launch's repository is heard as a
+// record's is (workLaunched). It tells GitHub
 // intake of the set under no transaction of the pool (updateSubscription): the update is a stream
 // call, and a missing durable consumer has it create one, which reads the same pool for the
 // stream's stored position, so a transaction waiting on it asks the pool for a second connection
@@ -2174,9 +2175,10 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
-// the project names and each configured rename's partner of them (heardRepositories). It keeps
-// that set and the repository caches' own (refreshCacheRepositories), so a record written after
-// it widens both without reading the records again (hearRecorded).
+// the project, its links or its open pull requests name, and each configured rename's partner of
+// them (heardRepositories). It keeps that set and the repository caches' own
+// (refreshCacheRepositories), so a record written after it widens both without reading the
+// records again (hearRecorded).
 func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository, error) {
 	var heard []ghrepo.Repository
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2436,8 +2438,10 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 // and neither side may be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry
 // and NATS matches case-sensitively, whatever spelling a record keeps for its workspace (a
 // backfilled record keeps its clone's): a record's repository as it keeps GitHub's spelling
-// (record.Issue.GitHubRepo), a pull request's as its row keeps it, and a partner, for a name no
-// record names, as the pair configures it, so a restart subscribes with no read of GitHub.
+// (record.Issue.GitHubRepo), then a pull request's as its row keeps it, which is GitHub's, then a
+// link's, which keeps Dispatch's lowercase spelling, so a link adds only a repository nothing
+// spelled by GitHub names, and a partner, for a name no record names, as the pair configures it, so
+// a restart subscribes with no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2455,7 +2459,7 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	for _, named := range []map[string]ghrepo.Repository{linked, open} {
+	for _, named := range []map[string]ghrepo.Repository{open, linked} {
 		for name, repo := range named {
 			if _, held := heard[name]; !held {
 				heard[name] = repo
@@ -2482,7 +2486,7 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 }
 
 // openPullRequestRepositories is each distinct repository an open pull request row of the
-// project's issues names (record.Store.OpenPullRequests), once each by its lowercased
+// project's issues names (record.Store.OpenPullRequestRepositories), once each by its lowercased
 // <owner>/<name>, as the heard repositories add them (heardRepositories). A correction that moves
 // an issue's record to another repository keeps its open pull requests in the repository it left,
 // whose close or merge GitHub still sends, and no record names that repository once the move is
@@ -2491,15 +2495,15 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // of its repository. One whose repository is no <owner>/<name> is passed by with a log line, and
 // stops nothing.
 func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
-	prs, err := w.records.OpenPullRequests(ctx, tx, w.dispatchProject)
+	repos, err := w.records.OpenPullRequestRepositories(ctx, tx, w.dispatchProject)
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories the project's open pull requests name: %w", err)
 	}
 	named := map[string]ghrepo.Repository{}
-	for at := range prs {
-		repo, err := ghrepo.Parse("the repository of an open pull request of "+prs[at].Issue, prs[at].Repo)
+	for _, name := range repos {
+		repo, err := ghrepo.Parse("the repository of an open pull request", name)
 		if err != nil {
-			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "issue", prs[at].Issue, "repo", prs[at].Repo, "error", err)
+			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "repo", name, "error", err)
 			continue
 		}
 		named[strings.ToLower(repo.String())] = repo
