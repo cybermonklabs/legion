@@ -972,6 +972,14 @@ func (e *Engine) reviewerDecides(review intake.PullRequestReview, reviewer claim
 	return !e.cfg.CommentReviews && e.byReviewer(review, reviewer)
 }
 
+// CommentReviews is Config.CommentReviews, which the workflow core's loader gives every pull request
+// it reads (corerun/workflowcore's Engine), so a round the core finds stuck at the reviewer's
+// completion names what ends it as this engine's own stuck notices do (undecidedReason,
+// verdictEnds).
+func (e *Engine) CommentReviews() bool {
+	return e.cfg.CommentReviews
+}
+
 // DecidesRound says whether review may decide a review round: it is the reviewer's own and may
 // decide its round as that (reviewerDecides, with reviewer the claim reviewersClaim reads), or its
 // author has write access or higher to the repository, which intake read from GitHub before the
