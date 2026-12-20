@@ -1391,13 +1391,13 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 	}
 	for _, role := range Roles {
 		if owners, read := installed.Owners(role); !read || !slices.Equal(owners, booted) {
-			t.Errorf("Owners(%s) after the boot's proof = %q (read %v), want %q: a launch's addressing names its App's owners from the first launch on",
+			t.Errorf("Owners(%s) after the boot's proof = %q (read %v), want %q: a launch's GitHub reach names its App's owners from the first launch on",
 				role, owners, read, booted)
 		}
 	}
 	for _, role := range Roles {
 		if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, role, ghrepo.Repository{}); !slices.Equal(dirs, booted) {
-			t.Errorf("AddressingDirs(%s) after the boot's proof = %q, want the boot's owners %q: what a launch's addressing names them against", role, dirs, booted)
+			t.Errorf("AddressingDirs(%s) after the boot's proof = %q, want the boot's owners %q: what a launch's GitHub reach names them against", role, dirs, booted)
 		}
 	}
 

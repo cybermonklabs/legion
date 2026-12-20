@@ -197,7 +197,7 @@ func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(
 	}
 	// Both repositories are named with it: the one the issue works now, before the correction's
 	// sentences, and the one it left, in them and in the pull request's own.
-	if !strings.Contains(task, "Your issue's repository is zeta/tools (default branch release/v7.1);") {
+	if !strings.Contains(task, "Your issue's repository is zeta/tools (default branch release/v7.1).") {
 		t.Fatalf("the task = %q, want the repository the issue works now named before the correction", task)
 	}
 	// The second launch of the same claim is told it again: the pull request stays on acme/widgets

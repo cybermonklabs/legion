@@ -309,7 +309,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 // WARN line names it, since a project works in each repository both role Apps reach and an
 // operator may install an App after the daemon is up. The owners each read answers are recorded
 // as the boot's read of that App's installations (appauth.Installed.RecordProof) once both are
-// proved, the one App's for both roles, so every launch's addressing names its App's own owners
+// proved, the one App's for both roles, so every launch's GitHub reach names its App's own owners
 // from the first launch on (plan.appOwners). That read is kept apart from a bundle's: the drift
 // check never compares a pod against it (appauth.GitHubDirs), since no mint has run at boot to say
 // which of those owners a bundle leaves out. Nothing of the boot mints a token for an owner.
