@@ -178,10 +178,10 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		}
 		return missing
 	}
-	waitFor(t, func() bool { return len(neverFetched()) == 0 }, func() string {
-		return fmt.Sprintf("the standby never fetched pull requests %v, above the durable's ack floor %d; %s", neverFetched(), floor, consumerState(publisher))
-	})
 	awaitReplayHandled(t, publisher, standby.intakeProcess)
+	if missing := neverFetched(); len(missing) > 0 {
+		t.Fatalf("the standby never fetched pull requests %v, above the durable's ack floor %d; %s", missing, floor, consumerState(publisher))
+	}
 
 	var repeatsAbove, repeatsAtOrBelow []int
 	for number := 1; number <= last; number++ {
