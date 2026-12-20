@@ -128,7 +128,7 @@ func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
 // filter set -- the wildcard pull-request subject beside the workflow subject -- included; below
 // v2.15 that set handed over none of the runs while handing over every pull request, which is why
 // the durable an earlier release left never recorded a workflow run. The table below is this
-// measurement, which githubIntakeSubjects' comment rests on.
+// measurement.
 func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	t.Parallel()
 	natsClient := intakeTestClient(t)
@@ -245,7 +245,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if runs, _ := fetch(t, row.name, row.plural, stored, row.filters...); runs != row.runs {
-				t.Errorf("delivered %d of %d workflow runs, want %d; githubIntakeSubjects' comment rests on this table, so revisit both",
+				t.Errorf("delivered %d of %d workflow runs, want %d; revisit this table",
 					runs, stored, row.runs)
 			}
 		})
@@ -334,7 +334,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	}
 	gotRuns, gotPRs := fetch(t, "plural, the whole old set, with pull requests stored too", true, stored+prs, oldSet...)
 	if gotPRs != prs || gotRuns != stored {
-		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table and githubIntakeSubjects' comment say it delivers both kinds on this server, so revisit both",
+		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table says it delivers both kinds on this server, so revisit it",
 			gotPRs, prs, gotRuns, stored)
 	}
 }

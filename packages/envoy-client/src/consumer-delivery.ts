@@ -305,8 +305,9 @@ function parseIdentity(data: string) {
 
 /** Whether `subject` is under the CI kind on GitHub's lane, `notifications.github.<owner>.<repo>.ci.>`. */
 function isGithubCICopySubject(subject: string): boolean {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return false;
   const tokens = subject.split(".");
-  return tokens.length >= 6 && subject.startsWith(GITHUB_TOPIC_PREFIX) && tokens[4] === "ci";
+  return tokens.length >= 6 && tokens[4] === "ci";
 }
 
 /**
