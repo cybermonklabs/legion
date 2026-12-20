@@ -738,8 +738,8 @@ with_tools_test(
         "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
-    # Its live tests take testnats' pool, the target's nats_jetstream service; its Postgres is the
-    # job's (job_services).
+    # Its live tests take testnats' pool, the target's nats_jetstream service, and its Postgres is
+    # the target's postgres service, a server of its own (bazel/postgres/pg_server.sh).
     env = {
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
@@ -749,8 +749,10 @@ with_tools_test(
         "HOME",
         "LEGION_TEST_OMP",
     ],
-    job_services = ["postgres"],
-    services = ["nats_jetstream"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
     # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
     # service_test_tags names it as one such owner): its chain builds cmd/legion with the host's
     # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
