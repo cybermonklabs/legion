@@ -1504,9 +1504,6 @@ const (
 	// net/http.
 	fieldAborted = "aborted"
 
-	// fieldContinuation is first or later on a continued page of GET /api/v2/issues or GET
-	// /api/v2/projects/{key}/issues (continuationPage), never its token. Every other request
-	// omits it.
 	fieldContinuation = "continuation"
 
 	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
