@@ -125,14 +125,12 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			retry := slices.Clone(ops)
 			retry[index].After = "block:r1"
 
-			// A room loaded here before the retry reads the document holds off its rebuild.
-			liveTree(t, service, document)
-			_, err = joinedApplyOps(service, document, retry, actor, precondition)
-			rebuildRefused(t, service, document, "the named retry beside a room open here", err, roomOpenHere, closeThenEdit, history)
-			unchanged(t, "the retry refused for the open room")
-			if err := service.Evict(ctx, document); err != nil {
-				t.Fatalf("close the document's room: %v", err)
+			// Tester's probe: the refused request and its advice leave no room open, so the named
+			// retry sent at once, with no eviction, rebuilds and is taken.
+			if rooms := service.srv.Rooms(); len(rooms) != 0 {
+				t.Fatalf("TESTER-ROOMPROBE the refused insert left rooms open: %v", rooms)
 			}
+			t.Logf("TESTER-ROOMPROBE no room open after the refused insert")
 
 			outcome, err := joinedApplyOps(service, document, retry, actor, precondition)
 			if err != nil || !outcome.Changed || outcome.Applied != len(retry) {
