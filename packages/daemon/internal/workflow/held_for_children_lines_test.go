@@ -820,11 +820,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
+					again, err := askAgain(ctx, h.r.engine.store, h.r.engine.log, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
 					if err != nil {
 						return nil, err
 					}
-					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
+					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, h.r.engine.log, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
 						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, token, false, 0, 8, h.r.engine.now())
 					if err != nil {
 						return nil, err
