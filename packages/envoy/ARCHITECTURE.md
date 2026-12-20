@@ -93,7 +93,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app) and `docker/merge-window.Dockerfile` the conflict worker; `.github/workflows/release-envoy-listener.yaml` publishes both from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/merge-bot-runner.Dockerfile` the merge bot's runner; `.github/workflows/release-envoy-listener.yaml` publishes the three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

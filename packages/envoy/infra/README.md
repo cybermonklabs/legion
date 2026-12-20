@@ -1389,8 +1389,9 @@ holds each request production's calls make, gains only the new output in each ca
 `arm64`, each a Bazel client on a node of its own architecture that tests the merge bot's staging
 pushes on the executor service the operator's file names, from a checkout of the whole history on
 a volume of its own. The image is a release's `envoy-merge-bot-runner` index, pinned by digest,
-which holds the runner for both architectures with Bazelisk as `bazel`, git, bash, python3, Bun
-and the client tools the runner's checks run. Without `mergeBotRunnerImage` the component
+which holds the runner for both architectures with Bazelisk as `bazel`, git, bash, python3 with
+PyYAML, jq, Go, Bun, and gcc for the C toolchain Bazel configures on its host
+(`packages/envoy/README.md`, "Merge bot runner"). Without `mergeBotRunnerImage` the component
 registers nothing of the runner and refuses every other `mergeBotRunner*` input by name, and
 `clusterOnly` refuses each of them.
 

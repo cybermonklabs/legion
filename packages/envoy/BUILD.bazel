@@ -64,6 +64,7 @@ exports_files(
 exports_files(
     [
         "docker/Dockerfile",
+        "docker/merge-bot-runner.Dockerfile",
         "docker/merge-window.Dockerfile",
     ],
     visibility = [
@@ -1203,6 +1204,57 @@ harness_test(
     name = "merge_window_image_test",
     src = "merge-window-image.test.sh",
     data = ["merge-window-image.sh"],
+)
+
+# Job test-x86_64: the merge bot runner's image target. It runs the build the release's
+# merge_bot_runner_docker legs publish (.github/workflows/release-envoy-listener.yaml), on the
+# leg's own architecture, with no output, so it proves the build; the Dockerfile's runtime stage
+# runs each program the runner's steps run before the build can end. It inherits HOME, where
+# Docker keeps its client configuration and builders. Its data are the Dockerfile, the
+# .dockerignore that shapes the context (the root's) and each COPY and bind mount source: the two
+# notices scripts, go-licenses' module under tools/pinned, go.mod and go.sum, the five directories
+# the build stage copies whole, as the context_files of each package under them (every file but
+# the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test file of
+# them reaches no image build and Bazel compiles nothing of the command on the host before Docker
+# compiles it inside the image; and fetch-ci-tool.sh with its helper and the manifest
+# (//.github/scripts:fetch_ci_tool), which the tools stage fetches bazelisk, bun and jq with, so a
+# change to a row reaches this target. .github/scripts/check-image-trigger-paths.sh holds the list
+# to the Dockerfile.
+# keep
+step_test(
+    name = "merge_bot_runner_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--provenance=false",
+        "--file",
+        "packages/envoy/docker/merge-bot-runner.Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/merge-bot-runner.Dockerfile",
+        "go.mod",
+        "go.sum",
+        "//:.dockerignore",
+        "//.github/scripts:fetch_ci_tool",
+        "//packages/envoy/cmd/merge-bot-runner:context_files",
+        "//packages/envoy/internal/dispatch/mergebot/runner:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
+        "//packages/envoy/internal/logging:context_files",
+        "//packages/envoy/programfile:context_files",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
+    ],
+    env_inherit = ["HOME"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which

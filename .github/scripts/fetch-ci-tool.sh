@@ -18,7 +18,15 @@
 #
 # The tools and their readers:
 #   bazelisk, bazel-remote     tools/bazelci/cmd/bazel-capture, where --bazel or --bazel-remote
-#                              names no binary
+#                              names no binary; bazelisk also
+#                              packages/envoy/docker/merge-bot-runner.Dockerfile, the merge bot
+#                              runner's image, whose `bazel` it is
+#   bun, jq                    packages/envoy/docker/merge-bot-runner.Dockerfile, for the scripts
+#                              the runner runs. A bun row names no primary (oven-sh/setup-bun
+#                              fetches GitHub's zip for CI's jobs), so ci_tools_fetch reads the
+#                              binary from npm, the row's second source. On x86_64 it is the
+#                              bun-linux-x64 row, the build .github/actions/setup-bun takes on a
+#                              CPU with AVX2; at 1.4.4 the -baseline row holds the same binary
 #   changie                    README.md's changelog command
 #   helm                       packages/envoy/loadtest/cluster/render-nats.sh, where no helm on PATH
 #                              answers its HELM version, and the natslive tests of
@@ -52,10 +60,14 @@ case "$tool:$machine" in
   bazelisk:aarch64) row=bazelisk-aarch64 arch=arm64 ;;
   bazel-remote:x86_64) row=bazel-remote arch=amd64 ;;
   bazel-remote:aarch64) row=bazel-remote-aarch64 arch=arm64 ;;
+  bun:x86_64) row=bun-linux-x64 arch=amd64 ;;
+  bun:aarch64) row=bun-linux-aarch64 arch=arm64 ;;
   changie:x86_64) row=changie arch=amd64 ;;
   changie:aarch64) row=changie-aarch64 arch=arm64 ;;
   helm:x86_64) row=helm arch=amd64 ;;
   helm:aarch64) row=helm-aarch64 arch=arm64 ;;
+  jq:x86_64) row=jq arch=amd64 ;;
+  jq:aarch64) row=jq-aarch64 arch=arm64 ;;
   nats-server:x86_64) row=nats-server arch=amd64 ;;
   nats-server:aarch64) row=nats-server-aarch64 arch=arm64 ;;
   natscli:x86_64) row=natscli arch=amd64 ;;
@@ -76,7 +88,7 @@ version=$(ci_tools_field "$row" version)
 [ -n "$version" ] || { echo "fetch-ci-tool.sh: the $row row of .github/ci-tools.yaml names no version" >&2; exit 1; }
 # Where each release keeps its executable: the archive member, or nothing for a bare binary.
 case $tool in
-  bazelisk | bazel-remote | shfmt) member='' ;;
+  bazelisk | bazel-remote | bun | jq | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
   nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;

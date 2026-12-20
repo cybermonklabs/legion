@@ -110,7 +110,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`; `docker/merge-bot-runner.Dockerfile` — the merge bot's runner, `envoy-merge-bot-runner`
 
 - `deploy` — compose files and deploy scripts
 
@@ -353,6 +353,13 @@ The result names the archive by its SHA-256 and size, and the build events, the 
 | `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB`, the spool's size above which a start answers `spool_full` | `100` |
 
 Startup also refuses a checkout whose `.bazelrc`, or a file of the checkout it imports, names a remote executor, and so does each run's `validate` check for the tree it tests.
+
+The release publishes the runner as `ghcr.io/cybermonklabs/legion/envoy-merge-bot-runner`, an index of a `linux/amd64` and a `linux/arm64` image built from `docker/merge-bot-runner.Dockerfile`.
+CI builds that file too, in its image target `//packages/envoy:merge_bot_runner_image`, which runs when a change reaches a file the build reads.
+The image runs as user and group `10001`, from `/usr/local/bin/merge-bot-runner`, and holds what a run's steps run on its host: bazelisk as `bazel`, git, bash, python3 with PyYAML, jq, Go, Bun, and gcc with libc6-dev for the C toolchain Bazel configures on the host.
+It fetches bazelisk, Bun and jq from their rows of `.github/ci-tools.yaml`, each held to the row's digest, and takes Go from the golang image its build compiles with.
+`/var/lib/merge-bot-runner` is the mount point of the runner's volume; the user's passwd home under it, `/var/lib/merge-bot-runner/home`, is one the image does not make and the runner's commands do not use, since the runner gives each a `HOME` of its own on the volume.
+The release's first push creates the GHCR package `envoy-merge-bot-runner` private, as it created `envoy-merge-window`.
 
 ## The edge listener
 

@@ -50,9 +50,10 @@ The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` a
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
+On 2026-12-20 the same read of the merge-bot-runner image's `./cmd/merge-bot-runner` listed five packages of the Envoy module, none of which embeds a file.
 That read covers the embed patterns and the imports of those closures; it is no survey of every file of the repository.
 `.github/scripts/check-image-build-inputs.sh`, the Bazel test `//.github/scripts:check_image_build_inputs`, which a test leg runs on every change, fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
-The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
+The Envoy, merge-window and merge-bot-runner builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
 Their image targets are built in a test leg wherever a change reaches them, on the tree a merge group lands as on a pull request's.
 
 `.github/scripts/check-image-trigger-paths.sh` holds the image target's data to the context.

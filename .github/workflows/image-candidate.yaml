@@ -34,6 +34,10 @@ jobs:
           - image: envoy-merge-window
             artifact: merge-window-image-oci
             legs: 2
+          - image: envoy-merge-bot-runner
+            artifact: merge-bot-runner-image-oci
+            legs: 2
+            optional: true
           - image: loadtest
             artifact: loadtest-image-oci
             legs: 2
@@ -48,13 +52,14 @@ jobs:
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
-      # .github/scripts/repo-paths.sh's envoy_image, the merge window worker's envoy image beside it,
-      # and the loadtest image, all written out here: this job runs no script.
+      # .github/scripts/repo-paths.sh's envoy_image, the merge window worker's and the merge bot
+      # runner's envoy images beside it, and the loadtest image, all written out here: this job runs
+      # no script.
       IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.image }}
       LEGS: ${{ matrix.legs }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      # The optional row's leg pushes nothing for a run that holds no archive of its artifact.
+      # An optional row's leg pushes nothing for a run that holds no archive of its artifact.
       # why: .github/ci-notes/image-candidate.md#which-leg-may-find-no-archive
       - name: Look for the run's archives
         id: archives

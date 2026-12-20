@@ -228,6 +228,14 @@ FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM $REGISTRY@$NATS
 YAML
+  # The merge bot runner's image: a Go stage on the golang row, the stage that compiles on it, and
+  # a runtime stage.
+  cat > "$root/packages/envoy/docker/merge-bot-runner.Dockerfile" <<YAML
+FROM $REGISTRY@$GOLANG AS go
+FROM go AS build
+RUN go build ./...
+FROM $REGISTRY@$NATS
+YAML
   cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
 ARG BASE
 FROM ${BASE} AS base
@@ -1019,6 +1027,18 @@ check "a FROM named by a tag alone fails" "$(is "$status" 1)"
 check "names the file and the line" \
   "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
 
+echo "case: the merge bot runner's Dockerfile is in CI's reach"
+# //packages/envoy:merge_bot_runner_image builds it in a test-x86_64 leg of ci.yaml and
+# release-envoy-listener.yaml releases it, so its FROM lines are held to the package and a digest
+# like every other image a CI job fetches.
+root=$(fixture merge-bot-runner-tag-only)
+sed -i "s|FROM $REGISTRY@$NATS|FROM $REGISTRY:nats-2.10-0a1b2c3d|" \
+  "$root/packages/envoy/docker/merge-bot-runner.Dockerfile"
+run_check tree "$root"
+check "a FROM named by a tag alone fails" "$(is "$status" 1)"
+check "names the file and the line" \
+  "$(contains "$out" "merge-bot-runner.Dockerfile:4: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
+
 echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its
 # second moves the ARG and every FROM, and keeps the row they leave. A FROM on either row is read
@@ -1034,7 +1054,8 @@ for variant in moved-early left-behind moved-together; do
   esac
   sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/Dockerfile"
   if [ "$variant" = moved-together ]; then
-    sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
+    sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile" \
+      "$root/packages/envoy/docker/merge-bot-runner.Dockerfile"
   fi
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=$arg|" "$root/packages/daemon/docker/worker.Dockerfile"
   run_check tree "$root"
@@ -1057,7 +1078,8 @@ for variant in container-on-kept-row from-on-kept-row; do
   root=$(fixture "golang-$variant")
   golang_next_row "$root"
   sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
-    "$root/packages/envoy/docker/merge-window.Dockerfile"
+    "$root/packages/envoy/docker/merge-window.Dockerfile" \
+    "$root/packages/envoy/docker/merge-bot-runner.Dockerfile"
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
   if [ "$variant" = container-on-kept-row ]; then
     browser_job "$root" "$GOLANG"

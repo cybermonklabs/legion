@@ -51,7 +51,7 @@ In particular, `no` and `off` must not become accepted false values through PyYA
 
 A refusal in a workflow names the job.
 A step anchored in one job (`&name`) runs again in each job that aliases it (`*name`), so the check reads it once in each.
-`.github/workflows/release-envoy-listener.yaml` runs its one builder step so, in the Envoy image's job and again in the merge-window image's job.
+`.github/workflows/release-envoy-listener.yaml` runs its one builder step so, in the Envoy image's job and again in the merge-window and merge-bot-runner images' jobs.
 
 ## Why the Azure CLI lock check reads two files on every change
 

@@ -61,8 +61,9 @@ filegroup(
 # sources and the manifest that helper reads by default. The targets whose scripts and tests fetch
 # a row's tool with it hold this in their data: //scripts/e2e/lib:bun_test (shfmt, and nats-server
 # for the daemon Job's runner, staged as daemon-go-job.sh's tools.tar stages it, and for
-# fetch_nats_release) and //packages/envoy/infra/gcp's natslive tests (prometheus-nats-exporter;
-# their helm is the declared tool).
+# fetch_nats_release), //packages/envoy/infra/gcp's natslive tests (prometheus-nats-exporter;
+# their helm is the declared tool) and //packages/envoy:merge_bot_runner_image, whose Dockerfile
+# binds the three files into its tools stage and fetches bazelisk, bun and jq with them.
 filegroup(
     name = "fetch_ci_tool",
     srcs = [
