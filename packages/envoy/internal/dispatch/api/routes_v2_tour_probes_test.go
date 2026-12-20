@@ -112,8 +112,9 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 // be sent again), so dpop_proofs gains exactly that request's proof where it carried one, and
 // nothing where it did not; it loses nothing. The same layer ties a broker token's session to the
 // person it names wherever the process holds no memory of that tie (recordSessionToken), so
-// session_owners gains at most one tie, and only for a request that carried a proof; it loses none.
-func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool) []string {
+// session_owners gains at most wantTie, the request's own session's tie ("<session> <person>",
+// expectedTie), and nothing where wantTie is empty; it loses none.
+func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		if table != "dpop_proofs" && table != "session_owners" && before[table] != after[table] {
@@ -143,10 +144,10 @@ func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsA
 		}
 	}
 	switch {
-	case carried && len(tied) > 1:
-		problems = append(problems, fmt.Sprintf("added %v to session_owners, want at most this request's session's tie", tied))
-	case !carried && len(tied) != 0:
-		problems = append(problems, fmt.Sprintf("added %v to session_owners for a request that carried no proof", tied))
+	case wantTie == "" && len(tied) != 0:
+		problems = append(problems, fmt.Sprintf("added %v to session_owners for a request whose token ties no session", tied))
+	case len(tied) > 1 || (len(tied) == 1 && tied[0] != wantTie):
+		problems = append(problems, fmt.Sprintf("added %v to session_owners, want at most this request's session's tie %q", tied, wantTie))
 	}
 	switch {
 	case carried && (len(added) != 1 || added[0] != proof):
@@ -187,17 +188,18 @@ func TestProjectScopedMissingProbeCatchesAnAnswerThatTellsKeysApart(t *testing.T
 }
 
 // The undeclared-key probe of a refused write passes only where nothing but this request's proof,
-// and its session's tie, was written. The planted faults are a handler write on the refused path, a
-// second proof, a proof for a request that carried none, this request's proof missing, two ties, a
-// tie for a request that carried no proof, and a removed tie.
+// and its own session's tie, was written. The planted faults are a handler write on the refused
+// path, a second proof, a proof for a request that carried none, this request's proof missing, two
+// ties, another session's tie, a tie for a request whose token ties no session, and a removed tie.
 func TestRefusedWriteProbeAllowsOnlyThisRequestsProof(t *testing.T) {
 	t.Parallel()
 	before := map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "0:"}
 	proof := dpopProof{JTI: "j-1", HTU: "https://example.com/api/v2/projects/A/legion-outages"}
 	none := map[dpopProof]bool{}
 	only := map[dpopProof]bool{proof: true}
+	const wantTie = "ses-1 alice"
 	noTie := map[string]bool{}
-	oneTie := map[string]bool{"ses-1 alice": true}
+	oneTie := map[string]bool{wantTie: true}
 	for _, tc := range []struct {
 		name         string
 		after        map[string]string
@@ -205,20 +207,22 @@ func TestRefusedWriteProbeAllowsOnlyThisRequestsProof(t *testing.T) {
 		ownersBefore map[string]bool
 		ownersAfter  map[string]bool
 		carried      bool
+		wantTie      string
 		want         bool
 	}{
-		{"this request's proof alone", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, true},
-		{"this request's proof and its session's tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, true},
-		{"no proof for a request that carried none", before, none, noTie, noTie, false, true},
-		{"a handler write on the refused path", map[string]string{"issues": "1:x", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, false},
-		{"a second proof", map[string]string{"issues": "0:", "dpop_proofs": "2:x", "session_owners": "0:"}, map[dpopProof]bool{proof: true, {JTI: "j-2", HTU: proof.HTU}: true}, noTie, noTie, true, false},
-		{"a proof for a request that carried none", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, false, false},
-		{"this request's proof missing", before, none, noTie, noTie, true, false},
-		{"two ties", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "2:x"}, only, noTie, map[string]bool{"ses-1 alice": true, "ses-2 bob": true}, true, false},
-		{"a tie for a request that carried no proof", map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "1:x"}, none, noTie, oneTie, false, false},
-		{"a removed tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, oneTie, noTie, true, false},
+		{"this request's proof alone", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, true},
+		{"this request's proof and its session's tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, wantTie, true},
+		{"no proof for a request that carried none", before, none, noTie, noTie, false, "", true},
+		{"a handler write on the refused path", map[string]string{"issues": "1:x", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, false},
+		{"a second proof", map[string]string{"issues": "0:", "dpop_proofs": "2:x", "session_owners": "0:"}, map[dpopProof]bool{proof: true, {JTI: "j-2", HTU: proof.HTU}: true}, noTie, noTie, true, wantTie, false},
+		{"a proof for a request that carried none", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, false, "", false},
+		{"this request's proof missing", before, none, noTie, noTie, true, wantTie, false},
+		{"two ties", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "2:x"}, only, noTie, map[string]bool{wantTie: true, "ses-2 bob": true}, true, wantTie, false},
+		{"another session's tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, map[string]bool{"ses-2 bob": true}, true, wantTie, false},
+		{"a tie for a request whose token ties no session", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, "", false},
+		{"a removed tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, oneTie, noTie, true, wantTie, false},
 	} {
-		problems := refusedWriteProblems(before, tc.after, none, tc.proofs, tc.ownersBefore, tc.ownersAfter, proof, tc.carried)
+		problems := refusedWriteProblems(before, tc.after, none, tc.proofs, tc.ownersBefore, tc.ownersAfter, proof, tc.carried, tc.wantTie)
 		if (len(problems) == 0) != tc.want {
 			t.Errorf("%s: problems %v, want passing=%t", tc.name, problems, tc.want)
 		}

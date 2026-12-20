@@ -34,7 +34,7 @@ func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[strin
 	caller := newBrokerCaller(t)
 	token := "a-tour-outage-daemon-token-" + key
 	answer := liveDaemonTokenOf(caller.jkt, key)
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	return tourRequest{
 		Path: map[string]string{"key": key},
 		Body: body,
