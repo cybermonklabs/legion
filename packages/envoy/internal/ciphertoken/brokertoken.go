@@ -323,8 +323,14 @@ type Options struct {
 	// caller. New refuses a Verifier without one rather than letting a release lose the bound
 	// quietly.
 	Address func(r *http.Request) string
-	// HTTP sends the introspection; nil is a client bounded at introspectTimeout.
+	// HTTP sends the introspection; nil is a client bounded at introspectTimeout, or, with WaitArm
+	// set, a client with no Timeout of its own.
 	HTTP *http.Client
+	// WaitArm bounds each introspection in introspectTimeout's place. A test of the broker's
+	// answers passes testwait.BoundArm, so a local stub broker answering late on a loaded runner
+	// is not taken for a broker that cannot be reached; a test of the bound itself passes none.
+	// nil keeps introspectTimeout.
+	WaitArm WaitArm
 	// AddressLimit is each source address's introspection bucket; the zero value is
 	// DefaultAddressLimit.
 	AddressLimit ratelimit.Limit
@@ -374,6 +380,8 @@ type Verifier struct {
 	now       func() time.Time
 	// logger is Options.Logger, where join writes a panic it recovered.
 	logger *slog.Logger
+	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
+	arm WaitArm
 
 	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
 	// servesResults is Options.ServesResults, whether it lets a results answer through; and
@@ -439,6 +447,9 @@ func New(options Options) (*Verifier, error) {
 	client := options.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: introspectTimeout}
+		if options.WaitArm != nil {
+			client = &http.Client{}
+		}
 	}
 	now := options.Now
 	if now == nil {
@@ -455,6 +466,7 @@ func New(options Options) (*Verifier, error) {
 		account:   options.Account,
 		origins:   origins,
 		http:      client,
+		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
@@ -713,11 +725,12 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // socket opened from it.
 //
 // The introspection runs on a context of its own: the opener's values without its cancellation,
-// bounded by introspectTimeout and cancelled once the flight returns. So a waiter's deadline
-// bounds its own wait alone: one whose context ends stops waiting at once (ErrBrokerUnreachable)
-// while the introspection runs on for the others, and a live answer that comes after it left is
-// still remembered for the requests after it. A live socket's check that gives up at its deadline
-// therefore takes no answer from a request joined to the flight it opened.
+// bounded by introspectTimeout, or by Options.WaitArm in its place (introspect), and cancelled
+// once the flight returns. So a waiter's deadline bounds its own wait alone: one whose context
+// ends stops waiting at once (ErrBrokerUnreachable) while the introspection runs on for the
+// others, and a live answer that comes after it left is still remembered for the requests after
+// it. A live socket's check that gives up at its deadline therefore takes no answer from a request
+// joined to the flight it opened.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
 	if entry, ok := v.cache.lookup(key, v.now()); ok {
@@ -776,7 +789,10 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		introspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), introspectTimeout)
+		introspectCtx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+		if v.arm == nil {
+			introspectCtx, cancel = context.WithTimeout(introspectCtx, introspectTimeout)
+		}
 		defer cancel()
 		answer, err := v.introspect(introspectCtx, token)
 		if err != nil {
