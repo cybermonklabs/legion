@@ -195,11 +195,12 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 // (ci_record_expires_at), and, where $5 says the write owes a mark, marks the issues that hold the
 // open pull request (check_states_owe_pull_request). A head's first put sets the expiry, and a put
 // before it moves it later (greatest), written only where it moves. A put at or after it leaves it
-// as it is, for the CI reconcile to find passed and read the head whole (cireconcile's
-// checkExpired): the put may have made the record again after the bucket dropped it, whole
-// (cistore.State.RunsWhole) and holding only the runs written since. $1 is the repository as the
-// record names it, $2 the pull request's number, $3 the head, $4 the expiry, $5 the mark and $6
-// the put's time.
+// as it is, as every put leaves the -infinity the CI reconcile leaves on a head it left unread with
+// its record gone (cireconcile's clearExpiry), for the CI reconcile to read the head whole
+// (cireconcile's checkExpired, unreadHead.expired): the put may have made the record again after
+// the bucket dropped it, whole (cistore.State.RunsWhole) and holding only the runs written since.
+// $1 is the repository as the record names it, $2 the pull request's number, $3 the head, $4 the
+// expiry, $5 the mark and $6 the put's time.
 const recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
