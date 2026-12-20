@@ -281,15 +281,17 @@ func Check(census map[string][]Sleep, list []Line, seed Seed, groups *Groups) []
 }
 
 // Base is the list and the seed at the change's base, each as its text, or absent; and the census
-// of the base's tree, which judges the list's first expansion.
+// of the tree that judges the list's first expansion.
 type Base struct {
 	// Commit names the base in findings.
 	Commit           string
 	List, Seed       string
 	HasList, HasSeed bool
-	// Census is each file's count of real-clock sleeps in the base's tree (Census over it), by its
-	// path relative to the repository root; nil where the run did not read it.
-	Census map[string]int
+	// Census is each file's count of real-clock sleeps in the tree of CensusAt (Census over it), by
+	// its path relative to the repository root; nil where the run did not read it. CensusAt is the
+	// base, or, in a merged range, the commit that the entry that adds the seed was merged onto.
+	Census   map[string]int
+	CensusAt string
 }
 
 // Compare judges the list and the seed at the head against base, which holds a list: one of this
@@ -304,8 +306,8 @@ type Base struct {
 // becomes a temporary one; and where the base holds a seed, the head's seed adds no file and
 // raises no count. Against #6934's list (the list's first expansion), each file's allowance is at
 // most its count in #6934's list or else in seed, the seed at the head, and the seed is bound by
-// the census of the base's tree: it names only files that hold sleeps there, each at most at its
-// count there, so the proposed seed is no authority of its own. A base with no list, a base that
+// the census of base.CensusAt's tree: it names only files that hold sleeps there, each at most at
+// its count there, so the proposed seed is no authority of its own. A base with no list, a base that
 // holds #6934's list and a seed, a first expansion whose base census the run did not read, and a
 // base list or seed that cannot be read are errors, which say why.
 func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error) {
@@ -325,7 +327,7 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 		case base.Census == nil:
 			return nil, fmt.Errorf("%s at the base %s is #6934's, and the first expansion is judged against the census of the base's tree, which this run did not read", ListPath, base.Commit)
 		}
-		findings = append(firstExpansion(head, inherited, seed, base.Commit, groups), seedOverCensus(seed, base.Census, base.Commit, groups)...)
+		findings = append(firstExpansion(head, inherited, seed, base.Commit, groups), seedOverCensus(seed, base.Census, base.CensusAt, groups)...)
 	} else {
 		was := tallied(baseList)
 		groups.followHead(head.total)
@@ -415,7 +417,7 @@ func firstExpansion(head tally, inherited map[string]int, seed Seed, commit stri
 	return findings
 }
 
-// seedOverCensus judges seed against census, the census of the base's tree: each file the seed
+// seedOverCensus judges seed against census, the census of the tree of commit: each file the seed
 // names holds sleeps there, at least as many as its seed count.
 func seedOverCensus(seed Seed, census map[string]int, commit string, groups *Groups) []string {
 	seeded := seed.counts()
