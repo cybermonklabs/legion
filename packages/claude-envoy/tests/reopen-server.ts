@@ -9,6 +9,8 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
@@ -22,11 +24,13 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-/** The last-resort bound of a `waitFor` on a whole server process. Every such wait ends
- *  the moment its fact holds; the bound only names the step of a row that is stuck. A row that took
- *  25.8 s alone took longer than an earlier 15 s bound beside other suites at a load of thousands. */
+/** The last-resort bound of a race against a whole server process's exit (`Bun.sleep`, "still
+ *  running") and of a request's `AbortSignal` to one: it only names the step of a row that is
+ *  stuck. A row that took 25.8 s alone took longer than an earlier 15 s bound beside other suites at
+ *  a load of thousands. */
 export const PROCESS_WAIT_MS = 120_000
-/** Each row's: above its chain of waits, so a stuck wait names its step before the runner does. */
+/** Each row's guard, which its waits end by (`useRowGuard`), so a stuck wait names its step before
+ *  the runner does. */
 export const ROW_TIMEOUT_MS = 600_000
 
 /** The fake mod of `run`'s session `sessionId`, once the server's mod socket answers its hello.
@@ -116,9 +120,12 @@ export interface SessionBroker {
  */
 export async function sessionBroker(): Promise<SessionBroker> {
   const minted: string[] = []
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `minted` counts only this server's trades. It reads no
+  // body: a trade is a form POST, which `readStandinBody` would refuse.
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -137,7 +144,7 @@ export async function sessionBroker(): Promise<SessionBroker> {
     minted,
     env: {
       NATS_AUTH: "broker",
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -173,8 +180,8 @@ export interface ReopenServerOptions {
    *  (the default), or once the server has written its first stderr line: a row that stops the
    *  server while it starts never sees the registration. */
   readonly awaitRegistration?: boolean
-  /** The wait for the start's two facts: the shared `until`, for a row on the command's guard;
-   *  left out, `waitFor` at `PROCESS_WAIT_MS` each. */
+  /** The wait for the start's two facts: left out, the harness's `waitFor`, which also names the
+   *  server's state when it gives up at the row's deadline. */
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
@@ -225,14 +232,21 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const requests: string[] = []
   const sessions: string[] = []
   const deliveries: DeliveryRequest[] = []
+  // The stand-in listener listens at an address of its own, out of reach on Linux of a client of
+  // another test that still dials its port at 127.0.0.1, and refuses by name a POST body that is
+  // no JSON object before it records the request or hands it on (`loopbackHost`,
+  // `readStandinBody`).
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
+      const read = await readStandinBody(request)
+      if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       requests.push(`${request.method} ${url.pathname}`)
       await options.onRequest?.(request.method, url.pathname, broker)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as {
+        const body = read.body as {
           session_id: string
           topics: string[]
           delivery: DeliveryRequest
@@ -270,7 +284,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: gate.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       // Several heartbeats register while the connection is down, so "told once" is told once
       // over several refusals.
       ENVOY_HEARTBEAT_MS: "200",
@@ -307,8 +321,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     return `this server is pid ${server.pid}; ${seen.join("; ")}`
   }
-  const waitForStart =
-    options.waitForStart ?? ((what, probe) => waitFor(probe, what, state, PROCESS_WAIT_MS))
+  const waitForStart = options.waitForStart ?? ((what, probe) => waitFor(probe, what, state))
   const serving = { server, stderrEnded, state }
   try {
     // A server that ends first is named with its exit and stderr. A server writing Bun's

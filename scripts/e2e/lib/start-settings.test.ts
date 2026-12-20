@@ -2664,16 +2664,16 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // Two lines run text no reading of this tree can know. plan-pointer-drive.sh reads a stand-in's
-  // recorded arguments back with eval, by design. host-tools.sh's host_tool reaches :40 only after
-  // host_tool_end (:35) answered a path whose last component is mise (:36-38 break out of the
-  // loop otherwise), so "$program" names mise there and can be neither `source` nor `.`: it asks
-  // that mise which program a shim names. The scan refuses each by name, and those refusals,
-  // exactly as the scan writes them but for their lines (withoutLines), are all it may refuse: a
-  // new refusal anywhere fails this row, and so does a named one once it no longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the two refusals named here", () => {
+  // The scan cannot read these lines:
+  // plan-pointer-drive.sh evals a stand-in's recorded runtime argv.
+  // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
+  // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
+  // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
+  // Its relative ci-tools.sh path belongs to that working directory, and the body has no file there.
+  test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
+        "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
