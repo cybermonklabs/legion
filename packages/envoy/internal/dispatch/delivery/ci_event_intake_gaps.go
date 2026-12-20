@@ -34,6 +34,7 @@ type ciStreamReading struct {
 	delivered           uint64
 	consumerCreated     int64
 	now                 time.Time
+	ruleNow             time.Time // the time rule's clock, read after the durable and oldest reads
 	maxAge              time.Duration
 	quiet               bool
 	oldest              time.Time
@@ -96,15 +97,19 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		}
 	}
 	finding := ciGapFinding{position: stored}
+	ruleNow := now
+	if !reading.ruleNow.IsZero() {
+		ruleNow = reading.ruleNow
+	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	// The oldest uncommitted message is lost once it is MaxAge old, by the stream's clock read after
 	// the oldest read (readCIStream), so a message that expired during the reads counts too. A row
 	// for one younger would run from its publish time to an expiry boundary before it, and count a
 	// loss of nothing.
-	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && now.Sub(stored.behindSince) >= reading.maxAge
+	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
 	if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
-		from, to := stored.behindSince, now.Add(-reading.maxAge)
+		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
 		if createdChanged {
 			// A delete removed every message above the floor, the oldest at behind_since.
