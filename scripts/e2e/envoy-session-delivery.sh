@@ -563,7 +563,8 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
-[ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
+# The run's inline programs import nats from scripts/, the workspace they run in (core_publish, stored_comments).
+[ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
 # down: the rewrite refuses every DSN the loopback guard refuses, and a DSN whose values the
@@ -1402,7 +1403,7 @@ role[cc]="live-delivery-cc-${run_id}"
 readonly team_topic="notifications.team.live-delivery-${run_id}"
 note "the run's team topic is ${team_topic}; the setup prompt makes both sessions follow it"
 pi_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message and every Envoy card with the single word ok, and call no tools."
-cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, WAITING for test events, and call no tools."
+cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, standing by for test events, and call no tools."
 if [[ -n "$conversation_fixtures" ]]; then
   pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
   cc_note=$pi_note
@@ -1960,7 +1961,7 @@ core_publish() {
     --argjson at "$(date +%s%3N)" --arg summary "$summary" \
     '{event_id: $id, source: "agent", source_event_id: $src, topic: $topic,
       dedupe_key: ("envoy-session-delivery-" + $id), issued_at: $at, payload_summary: $summary, trace_id: $id}')
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="$topic" LIVE_ENVELOPE="$envelope" -- bun -e "$core_publish_js") 2>&1 || true
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
@@ -1983,7 +1984,7 @@ await nc.close();
 # The stream holds the comments on the subject Dispatch publishes them on, which is the old form
 # whatever form the sessions follow (--issue-topic-form) until Dispatch's producers move.
 stored_comments() {
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="notifications.dispatch.issue.${followed_issue}.>" -- bun -e "$stored_js") 2>>"$work/logs/stored-comments.log"
 }
 

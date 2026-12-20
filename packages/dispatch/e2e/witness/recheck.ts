@@ -24,10 +24,10 @@ export interface RecheckRun {
 const WINDOWS = 3;
 
 /** Whether `close` is how a re-check pass ends a socket, which the provider answers by
- *  reconnecting (cmd/dispatch/README.md, "Two builds at once"): the server's close with `4412`
- *  (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page was too slow to take that frame
- *  inside the second the server waits, the end the page reads with `1006` or with no code. A close
- *  the page made, whatever its code, is none. */
+ *  reconnecting (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"):
+ *  the server's close with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page
+ *  was too slow to take that frame inside the second the server waits, the end the page reads
+ *  with `1006` or with no code. A close the page made, whatever its code, is none. */
 function endedByRecheck(close: WireClose): boolean {
   if (close.by !== "server") return false;
   return (

@@ -1,4 +1,5 @@
 -- packages/envoy/internal/cipher/store/migrations/0063_oauth_refresh_tokens_redeemable.up.sql
+-- replaces: 0063_oauth_refresh_tokens_redeemable.up.sql sha256:a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201
 -- oauth_refresh_tokens_redeemable serves the family check of the refresh sweep's delete
 -- (oauthstore's sweepRefreshDelete): for each candidate token, whether a row of its family (the
 -- rows sharing its request_id) is active, unexpired, and in its rotation's grace or never rotated.
@@ -46,7 +47,7 @@
 -- once.
 --
 -- The drop does not wait a release. A migration must leave the release before it able to read and
--- write the schema (packages/envoy/cmd/dispatch/README.md, "Database migrations"), and that release
+-- write the schema (packages/envoy/internal/dispatch/store/README.md, "Rolling releases"), and that release
 -- still can: no statement names oauth_refresh_tokens_request, no on conflict infers it, and the
 -- previous release's reads by request_id read this index's leading key instead.
 --
