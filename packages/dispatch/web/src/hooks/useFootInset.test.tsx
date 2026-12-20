@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { type RenderResult, render, screen } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useRef, useState } from "react";
 
 import { nextFrame } from "../__tests__/frames";
 import {
@@ -471,6 +472,94 @@ test("the frame's pass gives a float whose box stands as it was the same end roo
     expect(box).toHaveAttribute(MARK_ATTRIBUTE);
     expect(box.getAttribute("style")).toBe(room);
   });
+});
+
+// What wakes a pass between scrolls: elements that join or leave the page. A reply box whose text
+// React holds, as a composer's is, replaces its own text node at each keystroke, since React
+// writes the box's default value; that adds and removes no element and moves nothing under a
+// float, so it asks for no pass and runs no hit test. A box of rows that joins the page under the
+// float does ask for one. Two frames follow the last change: the test asks for its next frame
+// before the observer's microtask asks for the pass's frame, so the pass runs in the second.
+
+/** `main`, which the document scrolls, holding a line under the float, a reply box whose text
+ *  React holds and, while `listed`, a box of rows that scrolls. */
+function PageWithReply({ listed = false }: { listed?: boolean }) {
+  const [text, setText] = useState("");
+  return (
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+        {listed ? (
+          <div data-testid="rows" ref={sized(600, 2000)} style={{ overflowY: "auto" }}>
+            <p data-testid="row">A row.</p>
+          </div>
+        ) : null}
+        <textarea
+          aria-label="Reply"
+          onChange={(event) => setText(event.target.value)}
+          value={text}
+        />
+      </main>
+      <Float />
+    </>
+  );
+}
+
+/** Two frames: the one the observer's call asks for, and one after it. */
+async function afterTheObserver(): Promise<void> {
+  await nextFrame();
+  await nextFrame();
+}
+
+test("keystrokes in a reply box whose text React holds run no hit test, and the end room stays", async () => {
+  const user = userEvent.setup();
+  boxes = { line: { bottom: window.innerHeight, top: window.innerHeight - 20 } };
+  under = "line";
+  const view = render(<PageWithReply />);
+  const main = screen.getByTestId("main");
+  const reply = screen.getByRole("textbox", { name: "Reply" });
+  const swaps: MutationRecord[] = [];
+  const watch = new MutationObserver((records) => swaps.push(...records));
+  watch.observe(reply, { childList: true });
+  try {
+    await nextFrame();
+    expect(main.style.paddingBottom).toBe("80px");
+    const asked = points;
+    await user.type(reply, "The");
+    await afterTheObserver();
+    expect(reply).toHaveValue("The");
+    // Each keystroke swapped the box's text node, as the hook's observer over `body` hears it.
+    expect(swaps.length).toBeGreaterThanOrEqual(3);
+    expect(points).toBe(asked);
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(main.style.paddingBottom).toBe("80px");
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+test("a box of rows that joins the page under a float asks for a pass, which gives it the end room", async () => {
+  boxes = {
+    line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+    rows: { bottom: window.innerHeight, top: 100 },
+  };
+  under = "line";
+  const view = render(<PageWithReply />);
+  const main = screen.getByTestId("main");
+  try {
+    await nextFrame();
+    expect(main.style.paddingBottom).toBe("80px");
+    const asked = points;
+    under = "row";
+    view.rerender(<PageWithReply listed />);
+    await afterTheObserver();
+    expect(points).toBeGreaterThan(asked);
+    expect(screen.getByTestId("rows")).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
 });
 
 /** The property the two page elements of the case below write (`topProperty`). */

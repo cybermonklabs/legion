@@ -276,15 +276,23 @@ import { type RefObject, useLayoutEffect } from "react";
  *   while no float has a box and no scroller holds room, nothing asks for a pass: the hook listens
  *   for none of the events below (`listenWhileNeeded`). While a float has a box, or a scroller
  *   holds room, it listens for any scroll, a window resize, and elements that join or leave the
- *   page (a `MutationObserver` over `body`, for `childList` and `subtree` only), and each of them
- *   asks for a pass at the next animation frame. While a float has a box, each `publish` asks for
- *   one too. Passes asked for in one frame run once. A `publish` that leaves no float asks for
- *   none, but the one at which the last float loses its box runs a pass at once, which unmarks
- *   every scroller whose reader is out of its room. A pass stops the listening once no float has
- *   a box and no scroller holds room. The observer does not watch attributes or styles, so the
- *   hook's marks and end room do not wake it. Only taking end room away from a scroller scrolled
- *   to its end can clamp its scroll and wake one more pass, which then finds the same marks; and
- *   the hook takes none from under the reader.
+ *   page (a `MutationObserver` over `body`, for `childList` and `subtree` only, whose records ask
+ *   for a pass only where one adds or removes an element), and each of them asks for a pass at
+ *   the next animation frame. While a float has a box, each `publish` asks for one too. Passes
+ *   asked for in one frame run once. A `publish` that leaves no float asks for none, but the one
+ *   at which the last float loses its box runs a pass at once, which unmarks every scroller whose
+ *   reader is out of its room. A pass stops the listening once no float has a box and no scroller
+ *   holds room. The observer does not watch attributes or styles, so the hook's marks and end
+ *   room do not wake it. Only taking end room away from a scroller scrolled to its end can clamp
+ *   its scroll and wake one more pass, which then finds the same marks; and the hook takes none
+ *   from under the reader.
+ * - Why text that joins or leaves asks for no pass. Text added or removed adds and removes no
+ *   element, and the lines it changes move what text changed in place would, which the observer
+ *   never hears (`characterData`): the next scroll, resize, `publish` or element that joins or
+ *   leaves reads either. A box whose text React holds - a composer's `<textarea>` - replaces its
+ *   own text node at each keystroke, as React writes the box's default value, and lays that text
+ *   out nowhere; a pass for it would hit-test the page under every float at each key, in the
+ *   frame before the key paints, which on a long Conversation costs more than the key itself.
  * - What listens with no float shown. The measures of the foot elements listen whatever the
  *   floats (`useFootInset`): each registered element keeps its own `ResizeObserver` and a window
  *   resize listener, and each page element that has a box and is neither fixed nor sticky to the
@@ -902,6 +910,19 @@ function clearAfterResize(): void {
   clearNextFrame();
 }
 
+/** Whether `record` adds or removes an element. */
+function addsOrRemovesAnElement({ addedNodes, removedNodes }: MutationRecord): boolean {
+  for (const node of addedNodes) if (node.nodeType === Node.ELEMENT_NODE) return true;
+  for (const node of removedNodes) if (node.nodeType === Node.ELEMENT_NODE) return true;
+  return false;
+}
+
+/** Asks for a pass where one of `records` adds or removes an element, and for none where they add
+ *  and remove only text (`FOOT_LAYERS` says why). */
+function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void {
+  if (records.some(addsOrRemovesAnElement)) clearNextFrame();
+}
+
 /**
  * Listens for what moves content under the floats, and asks for a pass at each, while a float has
  * a box or a scroller still holds end room, and stops once neither holds (`FOOT_LAYERS` says
@@ -915,7 +936,7 @@ function listenWhileNeeded(): void {
   if (wanted) {
     window.addEventListener("scroll", clearNextFrame, { capture: true, passive: true });
     window.addEventListener("resize", clearAfterResize);
-    mutations ??= new MutationObserver(clearNextFrame);
+    mutations ??= new MutationObserver(clearAfterElementsJoinOrLeave);
     mutations.observe(document.body, { childList: true, subtree: true });
     return;
   }
