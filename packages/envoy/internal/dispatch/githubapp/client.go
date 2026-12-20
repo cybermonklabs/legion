@@ -1254,7 +1254,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if limited == nil {
 		return body, status, header, nil
 	}
-	c.recordGraphQLLimit(ctx, installation, limited, secondary)
+	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	// Noted once recorded, so the cause carries the wait every process now holds, which a strike
 	// can make longer than GitHub's own.
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1336,19 +1336,22 @@ func (c *Client) settleGraphQLTime(ctx context.Context, budget GraphQLTime, id i
 // scope, where it holds that installation's REST reads too; the pass's own queries are held by
 // it as well, since every query reads the token's scope before it is sent. It is recorded with
 // Strike rather than Record because GitHub asks a client that keeps meeting one to back off
-// further each time. It also holds every process's queries with any installation's token for
-// GitHub's own wait, its retry-after else its minute, under GraphQLScope: GitHub counts the App's
-// GraphQL processing time together, which the shared GraphQL time estimates (GraphQLTime), so a
-// secondary limit one reader meets is every reader's. Met with a token that names no
-// installation, it falls back to GraphQLScope alone: holding the App's queries is less than GitHub
-// asks for, and it is all this client knows to hold.
-func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, limited *RateLimitError, secondary bool) {
+// further each time. Met with an installation token (user false), it also holds every process's
+// queries with any installation's token for GitHub's own wait, its retry-after else its minute,
+// under GraphQLScope: GitHub counts the App's GraphQL processing time together, which the shared
+// GraphQL time estimates (GraphQLTime), so a secondary limit one reader meets is every reader's. A
+// user access token's limit holds its user alone, since GitHub budgets a user's queries as that
+// user's. Met with a token that names no installation, it falls back to GraphQLScope alone:
+// holding the App's queries is less than GitHub asks for, and it is all this client knows to hold.
+func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	if secondary && installation != "" {
 		limited.Scope = installation
-		if err := c.limits.Record(record, GraphQLScope, limited.Wait); err != nil {
-			slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
+		if !user {
+			if err := c.limits.Record(record, GraphQLScope, limited.Wait); err != nil {
+				slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
+			}
 		}
 		struck, err := c.limits.Strike(record, installation, limited.Wait)
 		if err != nil {
