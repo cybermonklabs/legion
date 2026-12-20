@@ -215,6 +215,7 @@ go_test(
         "copy_largest_test.go",
         "copy_multiple_test.go",
         "copy_multiply_test.go",
+        "copy_owned_test.go",
         "copy_probe_test.go",
         "copy_rules_test.go",
         "copy_scrub_test.go",

@@ -81,9 +81,10 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 }
 
 // TestNoTextOfAPrivateProjectSurvivesTheCopy implements Part B step 3's acceptance test:
-// plants a marker in every text-bearing column (discovered via information_schema.columns by type,
-// arrays included) of private projects (both projects.visibility = 'private' and -private-projects)
-// and author-visibility graph nodes, plus Yjs state, embeddings, search rows, and text_trees;
+// plants a marker in every column that can hold a private project's text, in every table a project
+// owns (read from the schema, copy_owned_test.go, with a private row added where the table holds
+// none), for private projects (both projects.visibility = 'private' and -private-projects) and
+// author-visibility graph nodes, plus Yjs state, embeddings, search rows, and text_trees;
 // copies at multiple 3; then verifies a data-only dump of every table (with every hex bytea literal decoded)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
@@ -193,6 +194,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if err := json.Unmarshal(rawRes, &resResp); err != nil {
 		t.Fatal(err)
 	}
+	// An approval ask is the one ask whose approval document a check lets hold a value.
+	copyTestPost(t, handler, "/api/v1/artifacts/"+privArtID+"/approval-requests", fmt.Sprintf(`{"summary":"Approve %s"}`, marker))
 
 	// Seed every remaining private-row surface mentioned in the plan:
 	// - artifact_versions.content (bytea) & summary (text)
@@ -278,51 +281,46 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version) values (gen_random_uuid(), now(), '/api/v1/search', 'user', 'alice', 'test', $1, false, '{"number_project":"PRIVDB"}'::jsonb, true, 20, 0, 0, false, 'keyword', array[]::text[], array[]::text[], '[]'::jsonb, 100, 'ok', 200, '1')`, []any{planted}},
 		{`insert into core_outage_items (project, item, assignee, dispatch_issue) values ('PRIVDB', 1, 'legion', $1)`, []any{privDBIssue.Key}},
 		{`insert into core_outage_effects (project, item, effect, operation, kind, subject, episode, last_error) values ('PRIVDB', 1, 1, 'join', 'kind-' || $1, 'subject-' || $1, 1, 'error-' || $1)`, []any{planted}},
+		// Rows that checks let hold the columns the copy replaces only in one state: a refused
+		// near copy holds its spec, a refused check-run read its reason, and a suggestion from an
+		// issue names that issue.
+		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score) values ('PRIVDB', 'user', 'alice', 'refused', false, $1, $1, 'sha', 1, 0)`, []any{planted}},
+		{`insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results) values ('example/repo', 1, 1, 'PRIVDB', '.github/workflows/check.yaml', 'pull_request', repeat('a', 40), 'refused', 'PLANTED', $1, 0)`, []any{planted}},
+		{`insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, outcome_detail) values ('issue', $1, 'user', 'alice', 'related', 1, 'issue', $1, $2)`, []any{privDBIssue.Key, planted}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
 		}
 	}
 
-	// Dynamically list every text-bearing column from information_schema.columns across the
-	// planted private tables and verify our copyRules classify every one of them (so any newly
-	// added text-bearing column is caught automatically).
-	colRows, err := database.Pool.Query(ctx, `
-		select c.table_name, c.column_name, c.data_type, c.udt_name
-		from information_schema.columns c
-		join information_schema.tables t
-		  on t.table_schema = c.table_schema and t.table_name = c.table_name
-		where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
-		order by c.table_name, c.ordinal_position
-	`)
-	if err != nil {
-		t.Fatalf("list columns from information_schema: %v", err)
+	// Every table a project owns, read from the schema rather than listed here: each of its
+	// columns that can hold a private project's text is replaced by the copy or named by its rule
+	// as holding none, and each such column carries the marker in a private row, which the test
+	// adds where the table holds none.
+	owned := readOwnedSchema(t, ctx, database)
+	censusOfPrivateText(t, owned)
+	plantEveryOwnedTable(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, privDBIssue.Key, marker)
+	if t.Failed() {
+		t.FailNow()
 	}
-	defer colRows.Close()
 	var allByteaCols []struct{ table, col string }
-	for colRows.Next() {
-		var tbl, col, dt, udt string
-		if err := colRows.Scan(&tbl, &col, &dt, &udt); err != nil {
-			t.Fatal(err)
-		}
-		if strings.EqualFold(dt, "bytea") || strings.EqualFold(udt, "bytea") {
-			allByteaCols = append(allByteaCols, struct{ table, col string }{tbl, col})
-		}
-		if isTextBearingType(dt, udt) {
-			if rule, ok := copyRules[tbl]; !ok {
-				t.Fatalf("table %q with text-bearing column %q has no copy rule", tbl, col)
-			} else if rule.Table == copyRuleReplicate {
-				classified := slicesContainsAny(col, rule.TextCols, rule.MetaTextCols, rule.KeyCols, rule.IDCols)
-				if !classified && col != rule.ProjectKeyCol && col != rule.IssueKeyCol {
-					t.Fatalf("replicate table %q text-bearing column %q (%s/%s) is not classified", tbl, col, dt, udt)
-				}
+	for _, table := range owned.tables {
+		for _, c := range owned.cols[table] {
+			if strings.EqualFold(c.DataType, "bytea") || strings.EqualFold(c.UDTName, "bytea") {
+				allByteaCols = append(allByteaCols, struct{ table, col string }{table, c.Name})
 			}
 		}
 	}
-	colRows.Close()
 
-	var storedSpecBefore string
+	var storedSpecBefore, titleBefore, commentBefore string
+	var labelsBefore []string
 	if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, privArtID).Scan(&storedSpecBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select title, labels from issues where key = $1`, privDBIssue.Key).Scan(&titleBefore, &labelsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select body from comments where id = $1::uuid`, commentResp.ID).Scan(&commentBefore); err != nil {
 		t.Fatal(err)
 	}
 
@@ -356,8 +354,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		name, orig, got string
 	}{
 		{"artifact_versions.markdown", storedSpecBefore, gotSpec},
-		{"issues.title", origTitle, gotTitle},
-		{"comments.body", origComment, gotComment},
+		{"issues.title", titleBefore, gotTitle},
+		{"comments.body", commentBefore, gotComment},
 	} {
 		if len(tc.got) != len(tc.orig) {
 			t.Errorf("%s byte length = %d, want %d", tc.name, len(tc.got), len(tc.orig))
@@ -372,8 +370,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 			t.Errorf("%s still contains marker: %q", tc.name, tc.got)
 		}
 	}
-	if len(gotLabels) != 2 {
-		t.Errorf("issues.labels len = %d, want 2", len(gotLabels))
+	if len(gotLabels) != len(labelsBefore) {
+		t.Errorf("issues.labels len = %d, want %d", len(gotLabels), len(labelsBefore))
 	}
 
 	// 2. Check private embedding vector was replaced by fixed-seed vector.
@@ -476,15 +474,4 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if !strings.Contains(dumpText, publicKeep) {
 		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
 	}
-}
-
-func slicesContainsAny(needle string, lists ...[]string) bool {
-	for _, l := range lists {
-		for _, v := range l {
-			if v == needle {
-				return true
-			}
-		}
-	}
-	return false
 }

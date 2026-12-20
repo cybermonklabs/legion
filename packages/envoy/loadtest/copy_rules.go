@@ -74,9 +74,11 @@ var copyRules = map[string]copyTableRule{
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "key",
 		KeyCols:       []string{"key"},
-		TextCols:      []string{"name", "default_repo", "slack_channels"},
+		TextCols:      []string{"name", "default_repo"},
+		MetaTextCols:  []string{"visibility", "gated_steps"},
+		IDCols:        []string{"owner", "default_assignee", "slack_channels"},
 		PKCols:        []string{"key"},
-		Why:           "decision 3 keeps each project once and multiplies issues inside it; next_number advances past multiplied issues; private project display fields scrubbed",
+		Why:           "decision 3 keeps each project once and multiplies issues inside it; next_number advances past multiplied issues; private project display fields scrubbed; slack_channels holds Slack channel ids alone, which its check keeps to C or G and 8 to 20 capitals and digits",
 	},
 	"people": {
 		Table: copyRuleGlobal,
@@ -92,18 +94,24 @@ var copyRules = map[string]copyTableRule{
 	},
 	"project_access": {
 		Table:         copyRuleGlobal,
+		MetaTextCols:  []string{"principal_kind", "added_by"},
+		IDCols:        []string{"principal"},
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		Why:           "project ACL memberships, shared once per project (probe projects add their own rows in step 6)",
 	},
 	"core_outage_items": {
-		Table: copyRuleGlobal,
-		Why:   "the Legion-outage route's issue for each project's outage item, at most one open per project (core_outage_one_open_per_project); kept once with its project, since a replica of a row would repeat its (project, item) key and open a second outage",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		KeyCols:       []string{"dispatch_issue"},
+		IDCols:        []string{"assignee"},
+		Why:           "the Legion-outage route's issue for each project's outage item, at most one open per project (core_outage_one_open_per_project); kept once with its project, since a replica of a row would repeat its (project, item) key and open a second outage; dispatch_issue is an issue key and assignee the login the server assigned",
 	},
 	"core_outage_effects": {
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project",
 		TextCols:      []string{"kind", "subject", "last_error"},
+		MetaTextCols:  []string{"operation"},
 		PKCols:        []string{"project", "item", "effect"},
 		Why:           "each obligation join and end the Legion-outage route applied to a project's outage item, keyed by that item; kept once with core_outage_items; a join's kind, subject and last start error are the text of the comment it posts on the project's outage issue, so a private project's are replaced as that comment is",
 	},
@@ -113,6 +121,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"repo_projects": {
 		Table:         copyRuleGlobal,
+		MetaTextCols:  []string{"created_by"},
 		ProjectKeyCol: "project",
 		TextCols:      []string{"repo", "renamed_to"},
 		PKCols:        []string{"repo"},
@@ -120,6 +129,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"spec_sources": {
 		Table:         copyRuleGlobal,
+		MetaTextCols:  []string{"created_by"},
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		TextCols:      []string{"repo", "branch"},
@@ -128,6 +138,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"architecture_sources": {
 		Table:         copyRuleGlobal,
+		MetaTextCols:  []string{"created_by"},
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		TextCols:      []string{"repo", "branch", "last_commit", "last_error", "last_tree_sha"},
@@ -136,6 +147,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"legion_settings": {
 		Table:         copyRuleGlobal,
+		MetaTextCols:  []string{"created_by"},
 		ProjectKeyCol: "project",
 		TextCols:      []string{"state_url"},
 		PKCols:        []string{"project"},
@@ -237,7 +249,8 @@ var copyRules = map[string]copyTableRule{
 			"replicas included, until done is true",
 	},
 	"issue_sessions_fill": {
-		Table: copyRuleGlobal,
+		Table:       copyRuleGlobal,
+		IssueKeyCol: "issue_key",
 		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
 			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
 			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
@@ -506,9 +519,12 @@ var copyRules = map[string]copyTableRule{
 		Why:   "GitHub reviews by repo and number, read by the merge window (delivery/window_facts.go)",
 	},
 	"pull_request_texts": {
-		Table:    copyRuleGlobal,
-		TextCols: []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
-		PKCols:   []string{"repo", "number"},
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"reading"},
+		IDCols:       []string{"repo", "head_sha", "head_repo"},
+		KeyCols:      []string{"title_keys", "cited_issues", "branch_keys", "commit_keys", "body_trailer_keys", "commit_trailer_keys"},
+		TextCols:     []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
+		PKCols:       []string{"repo", "number"},
 		PrivateScrubWhere: `(
 			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
 			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
@@ -577,6 +593,8 @@ var copyRules = map[string]copyTableRule{
 	},
 	"delivery_pull_requests": {
 		Table:             copyRuleGlobal,
+		IDCols:            []string{"repo", "author", "merge_commit_sha", "sessions", "attribution_head_repo"},
+		KeyCols:           []string{"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
 		TextCols:          []string{"title", "url", "unfetchable_reason"},
 		PKCols:            []string{"repo", "number"},
@@ -585,14 +603,17 @@ var copyRules = map[string]copyTableRule{
 	},
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
+		MetaTextCols:      []string{"state", "attribution_source"},
+		IDCols:            []string{"repo", "head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha"},
 		IssueKeyCol:       "issue_key",
 		TextCols:          []string{"head_ref", "base_ref", "title", "url"},
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key",
 	},
 	"pull_request_closes": {
 		Table:        copyRuleGlobal,
+		IDCols:       []string{"repo"},
 		IssueKeyCol:  "issue_key",
 		MetaTextCols: []string{"rule", "status"},
 		PKCols:       []string{"id"},
@@ -600,6 +621,8 @@ var copyRules = map[string]copyTableRule{
 	},
 	"going_requests": {
 		Table:             copyRuleGlobal,
+		ProjectKeyCol:     "project",
+		MetaTextCols:      []string{"author"},
 		TextCols:          []string{"words"},
 		PKCols:            []string{"id"},
 		PrivateScrubWhere: `(t.project = any($1::text[]))`,
@@ -607,6 +630,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"going_events": {
 		Table:             copyRuleGlobal,
+		MetaTextCols:      []string{"name"},
 		TextCols:          []string{"data"},
 		PKCols:            []string{"request_id", "sequence"},
 		PrivateScrubWhere: `exists (select 1 from going_requests g where g.id = t.request_id and g.project = any($1::text[]))`,
@@ -618,18 +642,29 @@ var copyRules = map[string]copyTableRule{
 	},
 	"legion_event_parts": {
 		Table:             copyRuleGlobal,
+		ProjectKeyCol:     "project",
+		IDCols:            []string{"run", "state_id"},
 		TextCols:          []string{"events"},
 		PKCols:            []string{"project", "first_seq"},
 		PrivateScrubWhere: `(t.project = any($1::text[]))`,
 		Why:               "Legion state event chunks per project, read by the Legion intake and its board (legion/whole_read.go); a private project's are replaced",
 	},
 	"legion_event_cursors": {
-		Table: copyRuleGlobal,
-		Why:   "Legion intake cursors per project, read by the Legion board route (api/legion_board.go)",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		TextCols:      []string{"state_url", "previous_state_url"},
+		MetaTextCols:  []string{"read_reasons"},
+		IDCols:        []string{"run", "state_id", "previous_state_id", "foreign_state_ids", "skipped_state_ids"},
+		PKCols:        []string{"project"},
+		Why:           "Legion intake cursors per project, read by the Legion board route (api/legion_board.go); a private project's state URLs are replaced, as legion_settings' is",
 	},
 	"legion_reads": {
-		Table: copyRuleGlobal,
-		Why:   "Legion intake reads per project, read by the Legion board and issue routes",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		TextCols:      []string{"error"},
+		MetaTextCols:  []string{"kind", "reason"},
+		PKCols:        []string{"id"},
+		Why:           "Legion intake reads per project, read by the Legion board and issue routes; a private project's read errors are replaced",
 	},
 	"route_roster": {
 		Table: copyRuleGlobal,
@@ -648,16 +683,20 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the delivery reconciler's progress per step, read by the delivery store",
 	},
 	"issue_facts_computed": {
-		Table: copyRuleGlobal,
-		Why:   "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		IDCols:        []string{"computed_build"},
+		Why:           "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
 	},
 	"issue_facts_cursor": {
 		Table: copyRuleGlobal,
 		Why:   "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
 	},
 	"project_controllers": {
-		Table: copyRuleGlobal,
-		Why:   "one controller record per project, read by the Legion status routes",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		IDCols:        []string{"session", "published_session"},
+		Why:           "one controller record per project, read by the Legion status routes",
 	},
 	"search_records": {
 		Table:    copyRuleGlobal,
@@ -707,16 +746,19 @@ var copyRules = map[string]copyTableRule{
 		Why:   "marker that session_projects is filled, kept with it",
 	},
 	"doc_pending_authors": {
-		Table: copyRuleGlobal,
-		Why:   "unsettled authors of a clone document's room, kept for that room; a replica's room starts from its own seed and owes none",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"actor_kind", "actor"},
+		IDCols:       []string{"actor_id"},
+		Why:          "unsettled authors of a clone document's room, kept for that room; a replica's room starts from its own seed and owes none",
 	},
 	"doc_retired_clients": {
 		Table: copyRuleGlobal,
 		Why:   "retired Yjs clients of a clone document's room, kept for that room; a replica's room starts from its own seed",
 	},
 	"doc_settlements_pending": {
-		Table: copyRuleGlobal,
-		Why:   "pending settlements of a clone document's room, kept for that room; a replica's room starts from its own seed",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"last_actor", "last_person"},
+		Why:          "pending settlements of a clone document's room, kept for that room; a replica's room starts from its own seed",
 	},
 
 	// -------------------------------------------------------------------------
@@ -976,12 +1018,13 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"issue_key", "kind", "target_key"},
 	},
 	"issue_external_links": {
-		Table:        copyRuleReplicate,
+		Table:        copyRuleGlobal,
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
 		TextCols:     []string{"url"},
 		MetaTextCols: []string{"kind"},
 		PKCols:       []string{"issue_key", "url"},
+		Why:          "each issue's external links, which a replica cannot hold twice: issue_external_links_url makes a link unique across issues; kept once, attributed to the clone's issue, as pull_request_heads is",
 	},
 	"issue_components": {
 		Table:        copyRuleReplicate,
@@ -1790,8 +1833,10 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the deploys of each pull request by repo and number, which a replica cannot hold twice",
 	},
 	"project_rank_orders": {
-		Table: copyRuleGlobal,
-		Why:   "each project's rank order setting, kept once per project as projects is",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		MetaTextCols:  []string{"rank_order"},
+		Why:           "each project's rank order setting, kept once per project as projects is",
 	},
 	"priority_members_order_fill": {
 		Table: copyRuleGlobal,
@@ -1942,16 +1987,18 @@ var copyRules = map[string]copyTableRule{
 		Why:         "each issue's delivery-rank input revision, which the load's rank reads key on; each replica starts at its source issue's",
 	},
 	"delivery_rank_project_revisions": {
-		Table: copyRuleGlobal,
-		Why:   "each project's delivery-rank input revision, kept once per project as projects is",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		Why:           "each project's delivery-rank input revision, kept once per project as projects is",
 	},
 	"doc_guarded_ranges": {
 		Table: copyRuleGlobal,
 		Why:   "the held-back clock ranges of a clone document's stored room updates, kept for that room; a replica's room starts from its own seed and holds none",
 	},
 	"doc_refused_clients": {
-		Table: copyRuleGlobal,
-		Why:   "the Yjs clients a clone document's room refused, kept for that room; a replica's room starts from its own seed and refused none",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"cause"},
+		Why:          "the Yjs clients a clone document's room refused, kept for that room; a replica's room starts from its own seed and refused none",
 	},
 	"github_connections": {
 		Table: copyRuleOmit,
@@ -2029,8 +2076,11 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the pacing claim of the live server process that stages a repo's pull requests",
 	},
 	"merge_bot_staging_left": {
-		Table: copyRuleGlobal,
-		Why:   "the pull requests the merge bot left out of each staging, by repo; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		IssueKeyCol:  "issue_key",
+		MetaTextCols: []string{"reason"},
+		IDCols:       []string{"repo", "head", "test"},
+		Why:          "the pull requests the merge bot left out of each staging, by repo; a replica holds no pull request of its own",
 	},
 	"merge_bot_staging_prefixes": {
 		Table: copyRuleGlobal,
@@ -2069,8 +2119,9 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the merge-group cancel's record of production's merge queue runs it chooses cancels from; the copy cancels none of production's runs",
 	},
 	"pull_request_former_heads": {
-		Table: copyRuleGlobal,
-		Why:   "the former heads of each open pull request, by repo and number, which goes with pull_request_heads; a replica holds no pull request of its own",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"repo", "head_sha"},
+		Why:    "the former heads of each open pull request, by repo and number, which goes with pull_request_heads; a replica holds no pull request of its own",
 	},
 	"server_process_rank_lock_order": {
 		Table: copyRuleOmit,
