@@ -158,6 +158,13 @@ var Allowed = []Exception{
 	// next, and an admission deletes the rows of every process that is no member, so a count a
 	// crash left behind is cleared rather than replayed.
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	// A document's read floor, raised on the rooms pool by the page apply check before a judged
+	// commit of the room that introduces a content shape lands: a page's frame, or a guarded
+	// landing that the room's load, which a keyed route may start, restores
+	// (docs.Service.raiseReadFloor). It is never the request's own write, which raises its floor
+	// in its own transaction (RaiseReadFloorTx), and the upsert keeps the greater version, so a
+	// repeat after a takeover writes nothing and a floor never falls.
+	{Function: Function{"internal/dispatch/docs/persistence.go", "PgVersioned.RaiseReadFloor"}, Reason: "the page apply check's raise of a document's read floor for a judged commit of the room, an upsert that keeps the greater version, never the request's own write"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
