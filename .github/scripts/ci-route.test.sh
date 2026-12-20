@@ -1271,7 +1271,7 @@ def leg_own(step):
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1."""
+    """The graph checks and the step that sets up their Bazel and host go on an empty test-arm64 leg 1."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1315,7 +1315,7 @@ class EmptyLegs(unittest.TestCase):
                                 if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
                                 and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 2 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
