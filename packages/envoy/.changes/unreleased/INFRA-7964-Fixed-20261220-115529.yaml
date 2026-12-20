@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge window reads pull requests' changed files after every repository's read of a pass, with
+  the time those reads leave, and gives each pull request's file read at most a minute. A pull
+  request whose list is cut short keeps its code owners unread, the other pull requests' files are
+  read, and a backlog of large file lists, such as those of pull requests that carry a merge group's
+  change, no longer leaves a repository's read incomplete or another repository unstarted.
+time: 2026-12-20T11:55:29Z
+custom:
+  Issue: INFRA-7964

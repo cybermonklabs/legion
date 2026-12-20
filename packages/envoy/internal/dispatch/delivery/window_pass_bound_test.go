@@ -78,9 +78,10 @@ func windowFilesRead(t *testing.T, r *WindowReconcile, repos ...string) map[stri
 	return read
 }
 
-// Each repository has six pull requests whose file reads exceed one repository's pass bound.
-// A deadline in either repository must not starve the other, and later passes must retain each
-// completed head's files rather than list them again.
+// Each repository has six pull requests whose file reads exceed the time one pass leaves them.
+// Every pass must record both repositories' reads, since the file reads come after them; the file
+// reads must give each repository its turn, and later passes must retain each completed head's
+// files rather than list them again.
 func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFiles(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -101,8 +102,13 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	g.mu.Unlock()
 
 	completed := map[string]int{}
-	for pass := 1; pass <= 4; pass++ {
-		_ = r.Pass(t.Context()) // A deadline is expected while the file backlog is being read.
+	for pass := 1; ; pass++ {
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("pass %d failed: %v; want every repository's read complete, the file backlog cut short by the pass's end alone", pass, err)
+		}
+		if read := windowReviewsRead(t, r, repos...); !read["acme/widgets"] || !read["acme/other"] {
+			t.Fatalf("after pass %d reviews_read = %v; want both repositories read", pass, read)
+		}
 		g.mu.Lock()
 		for key, count := range completed {
 			if g.listed[key] != count {
@@ -114,23 +120,20 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 			completed[key] = g.listed[key]
 		}
 		g.mu.Unlock()
-		if pass == 2 {
-			count := 0
-			for key := range files {
-				if strings.HasPrefix(key, "acme/other#") {
-					count++
-				}
-			}
-			if count < 3 {
-				t.Fatalf("after two passes only %d files of acme/other are recorded; want its turn", count)
+		count := 0
+		for key := range files {
+			if strings.HasPrefix(key, "acme/other#") {
+				count++
 			}
 		}
-		read := windowReviewsRead(t, r, repos...)
-		if read["acme/widgets"] && read["acme/other"] {
+		if pass == 2 && count < 3 {
+			t.Fatalf("after two passes only %d files of acme/other are recorded; want its turn", count)
+		}
+		if count == 6 {
 			break
 		}
 		if pass == 4 {
-			t.Fatalf("after four passes reviews_read = %v; want both repositories read", read)
+			t.Fatalf("after four passes only %d files of acme/other are recorded; want all six", count)
 		}
 	}
 	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/other", time.Now())
@@ -142,20 +145,22 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	}
 }
 
-// newSlowFilesReconcile is the reconcile of acme/widgets with #7 to #last open on main, the base's
-// rules requiring a code owner's review: #7 and each pull request after the slow ones list one
-// owned file at once, and each slow one lists 30 pages, the owned file on the last, each page
-// taking page on the reconcile's clock.
-func newSlowFilesReconcile(t *testing.T, last int, page time.Duration, slow ...int) (*WindowReconcile, *codeOwnersGitHub) {
+// newSlowFilesReconcile is the reconcile of repos with #7 to #last open on main in each, the base's
+// rules requiring a code owner's review: #7 and each pull request not in slow list one owned file
+// at once, and each of slow lists 30 pages, the owned file on the last, each page taking page on
+// the reconcile's clock.
+func newSlowFilesReconcile(t *testing.T, repos []string, last int, page time.Duration, slow ...int) (*WindowReconcile, *codeOwnersGitHub) {
 	t.Helper()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
 		files: map[int][]any{}, paged: map[int][]any{}}
-	r := newCodeOwnersReconcile(t, g)
+	r := newCodeOwnersReconcileOf(t, g, repos...)
 	clock := r.clock.(*clocktest.Fake)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for n := 9; n <= last; n++ {
-		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		for _, repo := range repos {
+			seedWindowHead(t, t.Context(), r.pool, repo, n, "main")
+		}
 		g.pulls = append(g.pulls, windowTestPull(n, "main"))
 	}
 	for n := 7; n <= last; n++ {
@@ -172,32 +177,43 @@ func newSlowFilesReconcile(t *testing.T, last int, page time.Duration, slow ...i
 	return r, g
 }
 
-// requireSlowFilesRead fails t unless the pass's snapshot holds the owned file's owners for each
-// pull request of read and none for each of unread, and acme/widgets has a complete read.
-func requireSlowFilesRead(t *testing.T, r *WindowReconcile, pulls map[int]mergewindow.PullRequest, read, unread []int) {
+// requireSlowFilesRead fails t unless repo has a complete read and its window's snapshot holds the
+// owned file's owners for each pull request of read and none for each of unread.
+func requireSlowFilesRead(t *testing.T, r *WindowReconcile, step, repo string, read, unread []int) {
 	t.Helper()
+	if complete := windowReviewsRead(t, r, repo); !complete[repo] {
+		t.Fatalf("%s: %s has no complete read; want one", step, repo)
+	}
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls := map[int]mergewindow.PullRequest{}
+	for _, p := range s.PullRequests {
+		pulls[p.Number] = p
+	}
 	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	for _, n := range read {
-		requireOwners(t, fmt.Sprintf("#%d, listed at once", n), pulls[n], owned, sjawharOwns("skills/x/SKILL.md"), false)
+		requireOwners(t, fmt.Sprintf("%s: %s#%d, read", step, repo, n), pulls[n], owned, sjawharOwns("skills/x/SKILL.md"), false)
 	}
 	for _, n := range unread {
-		requireOwners(t, fmt.Sprintf("#%d, left unread", n), pulls[n], owned, nil, true)
-	}
-	if complete := windowReviewsRead(t, r, "acme/widgets"); !complete["acme/widgets"] {
-		t.Fatal("after the pass acme/widgets has no complete read; want one")
+		requireOwners(t, fmt.Sprintf("%s: %s#%d, left unread", step, repo, n), pulls[n], owned, nil, true)
 	}
 }
 
-// One pull request whose changed files GitHub lists too slowly to read leaves only itself unread:
-// the pass reads the files of the pull request after it and completes the repository's read.
-// #8's 30 pages take ten seconds each on the reconcile's clock, five minutes in all, longer than
-// the pass; #7's and #9's lists answer at once. Fails at the commit before this change: the pass's
-// deadline in #8's list ends the repository's read, so #9's owners stay unread and no complete
-// read is recorded.
+// One pull request whose changed files GitHub lists too slowly to read leaves only itself unread,
+// never a partial list read as whole: the pass reads the files of the pull request after it, and
+// the repository's read is complete. #8's 30 pages take ten seconds each on the reconcile's clock,
+// five minutes in all, longer than the pass, and its owned file is on the last page; #7's and #9's
+// lists answer at once. Fails at the commit before this change: the pass's deadline in #8's list
+// ends the repository's read, so #9's owners stay unread and no complete read is recorded.
 func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
 	t.Parallel()
-	r, g := newSlowFilesReconcile(t, 9, 10*time.Second, 8)
-	requireSlowFilesRead(t, r, codeOwnersPass(t, r), []int{7, 9}, []int{8})
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 9, 10*time.Second, 8)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass failed: %v; want it to read every repository, with #8's files cut short", err)
+	}
+	requireSlowFilesRead(t, r, "the pass", "acme/widgets", []int{7, 9}, []int{8})
 	g.mu.Lock()
 	pages := g.fileReads[8]
 	g.mu.Unlock()
@@ -206,21 +222,39 @@ func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
 	}
 }
 
-// A backlog of slow file lists longer than the pass leaves those pull requests unread and the
-// repository's read complete: the file reads stop windowFileReserve before the pass's deadline,
-// so the repository's record still has its time. #8 to #11 each list 30 pages of five seconds,
-// and each is cut at windowFileReadTimeout or at that stop, four minutes in all; #7 lists at once
-// before them, and #12, after them, is not reached. Fails without that stop: the pass's deadline
-// in #11's list ends the repository's read.
-func TestAFileBacklogLongerThanThePassLeavesTheReadComplete(t *testing.T) {
+// A backlog of slow file lists longer than the pass leaves every repository's read complete in
+// that pass: the file reads come after every repository's read and take what time is left, so the
+// pass's end cuts them short, which is no failure of the pass. Both repositories list #7 at once,
+// #8 to #11 as 30 pages of five seconds each, and #12 at once. The first pass reads acme/widgets'
+// #7, cuts #8 to #11 at windowFileReadTimeout and at the pass's end, and reaches neither #12 nor
+// acme/other's files; the second gives acme/other's files the first turn and lists acme/widgets'
+// #7 no more. Fails at the commit before this change: the pass's deadline in acme/widgets' list of
+// #9 ends that repository's read, and acme/other's is not started.
+func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 	t.Parallel()
-	r, g := newSlowFilesReconcile(t, 12, 5*time.Second, 8, 9, 10, 11)
-	requireSlowFilesRead(t, r, codeOwnersPass(t, r), []int{7}, []int{8, 9, 10, 11, 12})
+	repos := []string{"acme/widgets", "acme/other"}
+	r, g := newSlowFilesReconcile(t, repos, 12, 5*time.Second, 8, 9, 10, 11)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass failed: %v; want both repositories read, the file backlog cut short by the pass's end alone", err)
+	}
+	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", []int{7}, []int{8, 9, 10, 11, 12})
+	requireSlowFilesRead(t, r, "the first pass", "acme/other", nil, []int{7, 8, 9, 10, 11, 12})
 	g.mu.Lock()
-	pages := g.fileReads[12]
+	unreached := g.fileReads[12]
 	g.mu.Unlock()
-	if pages != 0 {
-		t.Fatalf("#12's files were listed %d times; want none, the file reads stopped before it", pages)
+	if unreached != 0 {
+		t.Fatalf("#12's files were listed %d times in the first pass; want none, the pass ended before it", unreached)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the second pass failed: %v; want both repositories read", err)
+	}
+	requireSlowFilesRead(t, r, "the second pass", "acme/other", []int{7}, []int{8, 9, 10, 11, 12})
+	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{7}, []int{8, 9, 10, 11, 12})
+	g.mu.Lock()
+	widgets7 := g.listed["acme/widgets#7"]
+	g.mu.Unlock()
+	if widgets7 != 1 {
+		t.Fatalf("acme/widgets' #7 was listed %d times over two passes; want once, at its head", widgets7)
 	}
 }
 

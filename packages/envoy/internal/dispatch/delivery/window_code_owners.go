@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,10 +25,18 @@ import (
 // it reads the first that exists.
 var windowCodeOwnersPaths = [3]string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}
 
-// windowFileReads bounds the pull requests whose changed files one complete pass reads, as
-// windowHeadReads bounds its head reads: a pull request past it keeps its code owners unread until
-// a later pass, or the refresh that confirms its approval, reads them.
-const windowFileReads = 100
+const (
+	// windowFileReads bounds the pull requests of a repository whose changed files one complete
+	// pass reads, as windowHeadReads bounds its head reads: a pull request past it keeps its code
+	// owners unread until a later pass, or the refresh that confirms its approval, reads them.
+	windowFileReads = 100
+	// windowFileReadTimeout bounds one pull request's file read (readPullFiles) on the reconcile's
+	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
+	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
+	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
+	// about 0.8 s each.
+	windowFileReadTimeout = time.Minute
+)
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
 // (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
@@ -39,11 +48,8 @@ type WindowCodeOwners struct {
 // readCodeOwners reads, for a repository whose rules require a code owner's review in review mode,
 // the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
 // a failed read keeps a whole read recorded at the same base, since the file there has not changed.
-// Then it reads the changed files of each pull request the window reads (ReadWindow) that has none
-// recorded at its head and base (readPullFiles), at most windowFileReads of them. A rate limit, or
-// the pass's deadline, ends the repository's read; any other failure leaves what it could not read
-// unread and goes on. It first forgets the files of each pull request that is no longer open,
-// whatever the rules.
+// It first forgets the files of each pull request that is no longer open, whatever the rules. The
+// pull requests' own changed files are read after every repository's read (readPassFiles).
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_files f where f.repo = $1
@@ -62,56 +68,54 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	if _, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
-		return err
-	}
-	read, err := ReadWindow(ctx, r.pool, repo.full)
+		repo.full, base, owners.Path, owners.Content, owners.Unread)
+	return err
+}
+
+// readPassFiles reads, after every repository's read of a complete pass, the changed files of each
+// pull request the window reads of full (ReadWindow) that has none recorded at its head and base,
+// at most windowFileReads of them in number order, where full's recorded rules require a code
+// owner's review in review mode (readHeadsFiles). It comes after those reads so that a backlog of
+// file lists takes only the time they leave: a pull request the pass's end leaves unread keeps its
+// code owners unread until a later read.
+func (r *WindowReconcile) readPassFiles(ctx context.Context, full string, cost *windowPassCost) error {
+	repo, err := settingRepo(full)
 	if err != nil {
 		return err
 	}
-	reads := 0
+	if required, err := r.codeOwnersRequired(ctx, full); err != nil || !required {
+		return err
+	}
+	read, err := ReadWindow(ctx, r.pool, full)
+	if err != nil {
+		return err
+	}
+	var heads []PullRequestHead
 	for _, p := range read.PullRequests {
-		if p.filesRead {
-			continue
-		}
-		if reads == windowFileReads {
+		if len(heads) == windowFileReads {
 			break
 		}
-		reads++
-		if err := r.readPullFiles(ctx, repo, p.Head); windowReadEnds(ctx, err) {
-			return err
-		} else if err != nil {
-			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", p.Head.Number, "head", p.Head.HeadSHA, "error", err)
+		if !p.filesRead {
+			heads = append(heads, p.Head)
 		}
 	}
-	return nil
+	return r.readHeadsFiles(cost.requests.Observe(ctx, full), repo, heads)
 }
 
 // readApprovedFiles reads, at a refresh, the changed files of each of numbers that its writers-only
 // read just read (readDirect) and found approved by a writer at any commit, open, with none
 // recorded at its head and base, where repo's recorded rules require a code owner's review in
-// review mode (readPullFiles), so a new approval's code owners are read at that refresh rather
-// than at the next complete pass. It wakes the evaluator when it recorded any, since the files
-// table notifies nobody. A rate limit, or the end of ctx, ends its reads.
+// review mode (readHeadsFiles), so a new approval's code owners are read at that refresh rather
+// than at the next complete pass.
 func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int) error {
-	var codeOwners bool
-	var required []string
-	switch err := r.pool.QueryRow(ctx, `
-		select require_code_owner_review, required_checks from merge_window_repositories where repo = $1`, repo.full).
-		Scan(&codeOwners, &required); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
+	if required, err := r.codeOwnersRequired(ctx, repo.full); err != nil || !required {
 		return err
-	}
-	if !codeOwners || r.approvalCheck.CheckMode(required) {
-		return nil
 	}
 	rows, err := r.pool.Query(ctx, `
 		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
@@ -130,26 +134,56 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 	if err != nil {
 		return err
 	}
+	return r.readHeadsFiles(ctx, repo, heads)
+}
+
+// codeOwnersRequired is whether full's recorded rules require a code owner's review in review
+// mode, false where no read recorded them.
+func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (bool, error) {
+	var codeOwners bool
+	var required []string
+	switch err := r.pool.QueryRow(ctx, `
+		select require_code_owner_review, required_checks from merge_window_repositories where repo = $1`, full).
+		Scan(&codeOwners, &required); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return codeOwners && !r.approvalCheck.CheckMode(required), nil
+}
+
+// readHeadsFiles reads the changed files of each of heads in turn (readPullFiles), each within
+// windowFileReadTimeout, and wakes the evaluator when it recorded any, since the files table
+// notifies nobody; it wakes it after the end of ctx too. A rate limit, or the end of ctx, ends the
+// reads with that error; any other failure, a read the bound cut short among them, leaves that
+// pull request's files unread and goes on to the next.
+func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, heads []PullRequestHead) error {
 	recorded := false
+	var err error
 	for _, head := range heads {
-		err := r.readPullFiles(ctx, repo, head)
-		if windowReadEnds(ctx, err) {
-			return err
+		if err = r.readPullFiles(ctx, repo, head); windowReadEnds(ctx, err) {
+			break
 		}
 		if err != nil {
 			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", head.Number, "head", head.HeadSHA, "error", err)
+			err = nil
 			continue
 		}
 		recorded = true
 	}
 	if recorded {
-		_, err = r.pool.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full)
+		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if _, notifyErr := r.pool.Exec(writeCtx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full); notifyErr != nil {
+			err = errors.Join(err, notifyErr)
+		}
 	}
 	return err
 }
 
-// windowReadEnds is whether err ends the repository's read: a rate limit, which the reads after
-// it would meet too, or the end of ctx.
+// windowReadEnds is whether err ends the reads at hand, a repository's read or its file reads: a
+// rate limit, which the reads after it would meet too, or the end of ctx.
 func windowReadEnds(ctx context.Context, err error) bool {
 	_, limited := githubapp.AsRateLimit(err)
 	return err != nil && (limited || ctx.Err() != nil)
@@ -210,8 +244,11 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 // (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the same
 // head. The listing answers for GitHub's current head, so the read records it only where a read of
 // the pull request after it (GET /pulls/{number}) answers head's head and base; a failed read, or
-// one at another head or base, records nothing, so a later read reads the files again.
+// one at another head or base, records nothing, so a later read reads the files again. The whole
+// read takes at most windowFileReadTimeout; one it cuts short records nothing.
 func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, head PullRequestHead) error {
+	ctx, cancel := r.clock.WithTimeout(ctx, windowFileReadTimeout)
+	defer cancel()
 	listed, err := ListPullRequestFiles(ctx, r.clock, r.github, repo.owner, repo.name, head.Number)
 	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
 	pageTooLarge := errors.As(err, &tooLarge)

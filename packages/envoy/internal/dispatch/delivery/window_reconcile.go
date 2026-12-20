@@ -658,16 +658,18 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. It gives the first turn to the repository whose last first turn was longest
-// ago, from a shared record, so a repository started near a deadline still gets a full first turn
-// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
-// Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and share one GraphQL pace. A failure does not stop another unless the
-// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
-// started. Each repository logs its result and failed stage; every call is counted under the
-// window caller.
+// Pass reads each repository, then repairs stale mergeability with what time is left, then reads
+// the changed files of each repository it read completely (readPassFiles) with what time is left
+// after that, within one windowPassTimeout, so the first repository of a pass has the whole budget
+// and no backlog of file lists keeps a later repository from its read; the repair also runs at
+// each refresh. It gives the first turn to the repository whose last first turn was longest ago,
+// from a shared record, so a repository started near a deadline still gets a full first turn after
+// a lease handoff; the file reads take the same order. An attempt is recorded before its read
+// starts and is not a complete read. Where the order cannot be read, the repositories are read in
+// configuration order. The reads remain sequential and share one GraphQL pace. A failure does not
+// stop another unless the deadline ends; a repository the deadline left unstarted is a failure of
+// the pass, logged as not started, while file reads the deadline left undone are none. Each
+// repository logs its result and failed stage; every call is counted under the window caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -682,6 +684,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
 		repos = r.repos
 	}
+	var read []string
 	for i, full := range repos {
 		if ctx.Err() != nil {
 			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
@@ -698,11 +701,21 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		}
 		if err := r.repository(ctx, full, &cost); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
+		} else {
+			read = append(read, full)
 		}
 	}
 	if ctx.Err() == nil {
 		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	for _, full := range read {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := r.readPassFiles(ctx, full, &cost); err != nil && ctx.Err() == nil {
+			errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
 		}
 	}
 	r.logUnread(&cost)
@@ -794,7 +807,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		}
 		return errors.Join(err, retainedErr)
 	}
-	stage = "code owners and changed files"
+	stage = "code owners"
 	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
 		return err
 	}
