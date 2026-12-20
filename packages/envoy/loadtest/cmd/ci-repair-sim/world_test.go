@@ -260,33 +260,35 @@ func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 	within(t, "re-runs that could run one job fewer and did", fewer, couldBeFewer, 0.2)
 }
 
-// The run sends each CI kind at the rates file's 1x hour in its 1x phases and ten times that in
-// its 10x phase, within 10 % (workflow_job within 15 %: rates-e1-intake.json splits its actions
-// by mix-w1b's weights, which the simulator does not copy), counting withheld deliveries too.
+// The run sends each CI kind at the rates file's 1x hour times each phase's scale, within 10 %
+// (workflow_job within 15 %: rates-e1-intake.json splits its actions by mix-w1b's weights, which
+// the simulator does not copy), counting withheld deliveries too. Each delivery is counted in the
+// phase its head started in, not the phase its own moment falls in: a head's jobs run for minutes
+// and sometimes hours, so its deliveries spill into the phases after it, and a wall-clock window
+// would read the spill rather than the rate. The deliveries of a phase's heads over that phase's
+// hours are its rate.
 func TestTheRunSendsTheRatesFilesHourScaledPerPhase(t *testing.T) {
 	w := runWorld(t)
 	perHour := map[string]float64{KindWorkflowJob: 134395, KindCheckRun: 121212, KindWorkflowRun: 14877, KindCheckSuite: 6042}
 	tolerance := map[string]float64{KindWorkflowJob: 0.15, KindCheckRun: 0.10, KindWorkflowRun: 0.10, KindCheckSuite: 0.10}
-	// Each window holds heads that started in it and the tails of the heads before it, as the run
-	// does. The run's first hour starts empty and its last hour loses the completions of the heads
-	// that start in its final minutes, so neither is read: the 1x window is the hour from 10
-	// minutes into the last phase, by when the 10x phase's tails have drained.
-	for _, window := range []struct {
-		name  string
-		from  time.Duration
-		scale float64
-	}{{"10x, second hour", 2 * time.Hour, 10}, {"1x after, from its tenth minute", 4*time.Hour + 10*time.Minute, 1}} {
-		counts := map[string]int{}
-		from, to := testStart.Add(window.from), testStart.Add(window.from+time.Hour)
-		for _, d := range w.Deliveries {
-			if !d.At.Before(from) && d.At.Before(to) {
-				counts[d.Kind]++
-			}
+	counts := map[string]map[string]int{}
+	for _, d := range w.Deliveries {
+		phase := w.Config.PhaseAt(d.Head.At)
+		if phase == "" {
+			continue
 		}
+		if counts[phase] == nil {
+			counts[phase] = map[string]int{}
+		}
+		counts[phase][d.Kind]++
+	}
+	for _, phase := range w.Config.Phases {
+		hours := phase.Duration.Hours()
 		for kind, want := range perHour {
-			want *= window.scale
-			if got := float64(counts[kind]); math.Abs(got-want) > tolerance[kind]*want {
-				t.Errorf("%s: %s %d deliveries, want %.0f within %.0f%%", window.name, kind, counts[kind], want, 100*tolerance[kind])
+			want *= phase.Scale * hours
+			if got := float64(counts[phase.Name][kind]); math.Abs(got-want) > tolerance[kind]*want {
+				t.Errorf("%s: %s %d deliveries of the phase's heads, want %.0f within %.0f%%",
+					phase.Name, kind, counts[phase.Name][kind], want, 100*tolerance[kind])
 			}
 		}
 	}
