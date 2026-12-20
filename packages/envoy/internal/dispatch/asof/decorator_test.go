@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -187,7 +187,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 
 		var drawn int64
 		if err := traced.QueryRow(atCut, "select nextval('asof_drawn')").Scan(&drawn); !refusedAsAWrite(err) {
-			t.Errorf("a read at the cut that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", err, readOnlySQLTransaction)
+			t.Errorf("a read at the cut that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 		}
 		trace.take()
 	})
@@ -855,7 +855,7 @@ func requireBoundTx(t *testing.T, what string, tx pgx.Tx) {
 		t.Errorf("the LargeObjects of %s: panic %v, want it to panic with the refusal of Tx.LargeObjects", what, recovered)
 	}
 	if _, err := tx.Exec(ctx, "select nextval('asof_drawn')"); !refusedAsAWrite(err) {
-		t.Errorf("a read in %s that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, readOnlySQLTransaction)
+		t.Errorf("a read in %s that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, pgerrcode.ReadOnlySQLTransaction)
 	}
 }
 
@@ -875,8 +875,7 @@ func refusedAs(recovered any, method string) bool {
 // refusedAsAWrite reports whether err is PostgreSQL's refusal of a write in a read-only
 // transaction.
 func refusedAsAWrite(err error) bool {
-	var postgres *pgconn.PgError
-	return errors.As(err, &postgres) && postgres.Code == readOnlySQLTransaction
+	return store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction)
 }
 
 // cutTrace records what a pool it traces sends: the SQL of each statement sent on its own and of

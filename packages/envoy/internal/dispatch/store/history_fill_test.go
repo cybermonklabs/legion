@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -628,9 +629,8 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Fatalf("fill: %v", err)
 		}
 		ranges := seen.all()
-		var refused *pgconn.PgError
-		if len(ranges) < 2 || ranges[0].from != 1 || ranges[0].to != 4 || !errors.As(ranges[0].err, &refused) || refused.Code != "57014" {
-			t.Fatalf("the fill ran %+v, want a first range [1, 4] past its statement timeout (57014)", ranges)
+		if len(ranges) < 2 || ranges[0].from != 1 || ranges[0].to != 4 || !ReadSQLState(ranges[0].err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("the fill ran %+v, want a first range [1, 4] past its statement timeout (%s)", ranges, pgerrcode.QueryCanceled)
 		}
 		if ranges[1].from != 1 || ranges[1].to != 2 || ranges[1].err != nil {
 			t.Errorf("after the range [1, 4] timed out the fill ran %+v, want [1, 2], half its width, written", ranges[1])

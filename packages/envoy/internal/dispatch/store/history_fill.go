@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -511,8 +512,7 @@ func (f *historyFiller) failed(ctx context.Context, index int, from, to int64, s
 		slog.Error(historyFillLine(entity, "cannot write an event, so it stays owed and the next fill runs"), "id", from, "error", writeErr)
 	default:
 		state.width = (to - from + 2) / 2
-		var refused *pgconn.PgError
-		timedOut := errors.As(writeErr, &refused) && refused.Code == "57014"
+		timedOut := ReadSQLState(writeErr).Is(pgerrcode.QueryCanceled)
 		slog.Warn(historyFillLine(entity, "failed a range, which runs again at half its width"),
 			"from", from, "to", to, "width", state.width, "timed_out", timedOut, "error", writeErr)
 	}
@@ -572,7 +572,6 @@ func historyConnectionLost(err error, conn *pgconn.PgConn) bool {
 	if conn.IsClosed() {
 		return true
 	}
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) &&
-		(strings.HasPrefix(refused.Code, "08") || refused.Code == "57P01" || refused.Code == "57P02" || refused.Code == "57P03")
+	state := ReadSQLState(err)
+	return state.ConnectionException() || state.Is(pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow)
 }
