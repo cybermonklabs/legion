@@ -87,7 +87,7 @@ state `s` it is applied to. -/
 def ActsHeadsOf (stepFn : State → Event → State × List Effect) : State → List Act → Prop
   | _, [] => True
   | s, .event e :: acts => (e.kind = EventReport → Heads.ReportOfStep s e.report) ∧
-      (e.kind = EventPullRequest → Heads.PullOfStep s e.pullRequest) ∧ ActsHeadsOf stepFn (stepFn s e).1 acts
+      (e.kind = EventPullRequest → Heads.PullOfStep e.pullRequest) ∧ ActsHeadsOf stepFn (stepFn s e).1 acts
   | _, .write s' :: acts => Heads.RowsSorted s'.rows ∧ ActsHeadsOf stepFn s' acts
 
 /-- `ActsHeadsOf step` is `Heads.ActsHeads`. -/
@@ -196,11 +196,10 @@ instance (u : Task) (j : Nat) : Decidable (Records u j) := by unfold Records; in
 instance (u : Task) (p : Int64) : Decidable (PastRecord u p) := by unfold PastRecord; infer_instance
 instance (u : Task) : Decidable (Prem u) := by unfold Prem; infer_instance
 instance (a : Bool) (u : Task) : Decidable (Good a u) := by unfold Good; infer_instance
-instance (s : State) (u : Task) : Decidable (FailHeld s u) := by unfold FailHeld; infer_instance
 instance (s : State) (u : Task) : Decidable (WaitOK s u) := by unfold WaitOK; infer_instance
 instance (s : State) : Decidable (HeadsKept s) := by unfold HeadsKept; infer_instance
 instance (s : State) (r : Report) : Decidable (ReportOfStep s r) := by unfold ReportOfStep; infer_instance
-instance (s : State) (p : PullRequestEvent) : Decidable (PullOfStep s p) := by unfold PullOfStep; infer_instance
+instance (p : PullRequestEvent) : Decidable (PullOfStep p) := by unfold PullOfStep; infer_instance
 
 end Heads
 

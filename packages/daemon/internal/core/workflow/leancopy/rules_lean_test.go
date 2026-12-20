@@ -2875,7 +2875,6 @@ var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Heads.write_startsKept",
 	"Workflow.Progress.Heads.write_ended",
 	"Workflow.Progress.Heads.write_keptOrEnded",
-	"Workflow.Progress.Heads.replan_failHeld",
 	"Workflow.Progress.Heads.headsRecorded_of_inv",
 	"Workflow.Progress.Heads.headsRecorded_of_keptOrEnded",
 	"Workflow.Progress.Heads.reviewOnMain_refuses",
@@ -2885,7 +2884,9 @@ var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Heads.cx_foreignRoleReport",
 	"Workflow.Progress.Heads.cx_foreignRoleReport_controls",
 	"Workflow.Progress.Heads.control_emptyHead",
-	"Workflow.Progress.Heads.headless_route")
+	"Workflow.Progress.Heads.headless_route",
+	"Workflow.Progress.Heads.cx_pullOpensAfterHeadless",
+	"Workflow.Progress.Heads.cx_implementingPlanner")
 
 func TestLean_Progress_Heads_factOf_headsKept(t *testing.T) {
 	progressHeads.Check(t, "Workflow.Progress.Heads.factOf_headsKept")
@@ -2927,10 +2928,6 @@ func TestLean_Progress_Heads_write_keptOrEnded(t *testing.T) {
 	progressHeads.Check(t, "Workflow.Progress.Heads.write_keptOrEnded")
 }
 
-func TestLean_Progress_Heads_replan_failHeld(t *testing.T) {
-	progressHeads.Check(t, "Workflow.Progress.Heads.replan_failHeld")
-}
-
 func TestLean_Progress_Heads_headsRecorded_of_inv(t *testing.T) {
 	progressHeads.Check(t, "Workflow.Progress.Heads.headsRecorded_of_inv")
 }
@@ -2969,6 +2966,14 @@ func TestLean_Progress_Heads_control_emptyHead(t *testing.T) {
 
 func TestLean_Progress_Heads_headless_route(t *testing.T) {
 	progressHeads.Check(t, "Workflow.Progress.Heads.headless_route")
+}
+
+func TestLean_Progress_Heads_cx_pullOpensAfterHeadless(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_pullOpensAfterHeadless")
+}
+
+func TestLean_Progress_Heads_cx_implementingPlanner(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_implementingPlanner")
 }
 
 var witnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",

@@ -594,6 +594,19 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+/-- The completion route's commit rule (`api/handoff.go:351-353` at c2acaa0c): a completion of the implementer, the
+merger or a deployment role (`claim.IsDeploymentRole`, the copy's `isLegionRole = false`, as the verdict clause of
+`EventOK` reads it) that names no commit is refused (`requireFailureFields`) before anything is read or recorded. Its
+Go tests: the implementer's `TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant`
+(`api/handoff_test.go:1519`, the refusal asserted at `:1529`) and
+`TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows` (`:429`, asserted at `:436`); a
+deployment role's `TestADeploymentRoleReportsWithAVerdictAndACommit` (`api/handoff_deployment_role_test.go:73`, row
+"no commit"). No Go test covers the merger's yet; Main is having one written. -/
+def ReportCommits (r : Report) : Prop :=
+  r.role = Implementer ∨ r.role = Merger ∨ isLegionRole r.role = false → r.commit ≠ ""
+
+instance (r : Report) : Decidable (ReportCommits r) := by unfold ReportCommits; infer_instance
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
@@ -603,7 +616,10 @@ its worker; so a delivery finds the run of each owe its effect reads open, and a
 it closes: those matching the newest run at the place, `Case.entry`, in its task, place, role and entry (`closeOwed`
 closes only those owes, `Step.lean:795-796`, Go `core/workflow/step.go:208-211` with `:544-559`; `runMatch`). The run of each owe is of
 that run's own entry (`OweRunOpen`, P2 and P3, LEGION 2026-12-20 12:01:17Z, 12:05:09Z and 14:23:26Z). The completion route takes a tester's report, and a plan role's, only
-with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own
+with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`), and the
+implementer's, the merger's and a deployment role's only naming a commit (`ReportCommits`, `api/handoff.go:351-353`;
+the owner withdrew the copy's rule 16b on 2026-12-20, LEGION 18:28Z, so this clause is what holds a task that
+implements to a passed head, `Heads.headAt_report`). An own
 pull request's event carries the pull request the record holds (the handler writes the row, then raises the event in the
 same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands at its merge, rule 2's answer
 (`MergePullRules`; its Go port raises the event at the merge, after the cutover, `merger-no-pull-refused-for-go.md` lines
@@ -622,6 +638,7 @@ def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventReport → ∀ o ∈ s.owed, runMatch s e.report o = true → OweRunOpen s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
+  (e.kind = EventReport → ReportCommits e.report) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     (e.pullRequest.pullRequest.state = s.pullRequest.state ∧
         e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∨
@@ -636,7 +653,7 @@ set_option synthInstance.maxHeartbeats 400000 in
 set_option synthInstance.maxSize 1024 in
 /-- `EventOK` decides; its instance search is larger than the default bound, so it is stated once here. -/
 instance eventOK_decidable (s : State) (e : Event) : Decidable (EventOK s e) := by
-  unfold EventOK StartMatches; infer_instance
+  unfold EventOK StartMatches ReportCommits; infer_instance
 
 /-- The owe's own entry's run is an open run of its task and place in the generation. -/
 theorem OweRunOpen.openRun {s : State} {w : Owed} (h : OweRunOpen s w) :

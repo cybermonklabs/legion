@@ -352,7 +352,7 @@ theorem moved_write :
   exact h
 
 theorem hand_ok (s : State) (h : StartMatches s startA) : EventOK s hand := by
-  refine ⟨fun _ => h, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun _ => h, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals intro hk
   all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
 

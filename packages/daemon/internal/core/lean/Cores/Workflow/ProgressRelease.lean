@@ -43,7 +43,7 @@ it, and what it leaves of the task:
   `pullRequestElsewhere_releases` (the owner's write of the pull request at the reported head, then the core's own
   pull-request event, which moves the implementing task on: `moveOn`), `reviewRound_releases` (the reviewer's next
   report, taken, as M3), `closeHeld_releases` (the engine's take of the merge, to verifying, its head not empty by
-  `Heads.HeadsKept`),
+  `Heads.HeadsKept` where the task implements, else a premise: a task that implements nothing may have passed at `""`),
   `mergedIntoIssueBase_releases` (no GitHub write turns that merge back while the task stands idle at its merge,
   `KeepsBranchMerge`, `mergedIntoIssueBase_refused`; a new own pull request is rule 2's core event,
   `MergePullRules.starts_merger`; the act the notice names is a person's close of the issue, which takes it out of the
@@ -51,7 +51,7 @@ it, and what it leaves of the task:
   a GitHub write after which the task's case is M8, or the issue's close).
 - M8 `mergeQueued_releases`: GitHub's merge of the queued pull request to main (`EngineWrite.gitHub`) leaves the task's
   take owed (`mergeTakes`), and the engine's take (`EngineWrite.engineMove` to verifying) gives it: finished; the head it
-  keeps is not empty by `Heads.HeadsKept`.
+  keeps is not empty by `Heads.HeadsKept` where the task implements, else a premise, as for `closeHeld_releases`.
 - M9, both starts the close may make of a ready task (`ReadyAt`): `startReady_releases`, the start that waits for
   nothing (`CloseAct.readyMove`, `readyWrite`, an `EngineWrite.engineMove` to place 1) and its run's start
   (`EngineWrite.startRun`, `CloseAct.startRun`): idle, started, its run open (M3); `startReady_join_releases`, the start
@@ -61,8 +61,11 @@ it, and what it leaves of the task:
   issue in the workflow.
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld` and M8 use; it takes the heads'
-invariant of the task before the move (`Heads.Good`, `Heads.Prem`) and the done-task guard of `engineMove`.
-`prem_of_headRecordedAt` reads `engineMove`'s `HeadRecordedAt` as `Heads.Prem`.
+invariant of the task before the move (`Heads.Good`, `Heads.Prem`), that the task implements or carries a head
+(`hhd`: since the owner withdrew rule 16b, LEGION 2026-12-20 18:28Z, a task that implements nothing may pass at `""`;
+at its merge that is `NothingToMerge`'s state, which the finish of a task with no work closes, LEGION 18:32Z,
+t-g1-mnp), and the done-task guard of `engineMove`. `prem_of_headRecordedAt` reads `engineMove`'s `HeadRecordedAt` as
+`Heads.Prem`.
 -/
 
 namespace Workflow
@@ -672,8 +675,17 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
       HeadRecordedAt (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) ∧
       (s.tasks.getD i default).passedHead = "") with hcase | hcase
   · obtain ⟨ha, hr, he⟩ := hcase
-    have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
-      fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) he
+    have hacc' : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase = Accepting := hacc
+    have hok : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true := by
+      revert hacc'
+      unfold stepAt
+      split
+      · intro h; exact absurd h (by decide)
+      · intro _; rfl
+    have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» := fun hpr => by
+      by_cases hin : Heads.ImplementsNothing (s.tasks.getD i default)
+      · exact Heads.not_pastRecord_stepPlace hSt hin hok (by unfold Heads.stepPlaced; rw [hacc']; decide) hpr
+      · exact (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) hin he
     have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
       (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
         (v := s.tasks.getD i default) rfl).2 hSt
@@ -821,10 +833,12 @@ merge; a finished task never moves again, the close on the checks being the leav
 place (`EngineWrite.engineMove`'s done branch, with the running steps kept and no merger's completion owed), of a task
 that has started; the task moved is not finished (`hfin`, the guard). A finished task has recorded its head, so the
 contract asks it not empty: the heads' invariant gives it of the task before the move (`hG`, `Heads.Good`) where that
-task stood past its recording places (`hP`), and a head the move writes is not empty by its own premise. The moved
-task keeps its joined head or writes one (`hjh`), waits for no join (`hwj`, `engineMove`'s join-wait guard), and is no
-task that implements nothing waiting for its attestation with no joined head (`hwa`, `engineMove`'s engine-path
-contract). -/
+task stood past its recording places (`hP`) and implements, or the task carries a head already (`hhd`): a task that
+implements nothing may have passed at `""` (the owner withdrew rule 16b, LEGION 2026-12-20 18:28Z), and at its merge
+that is `NothingToMerge`'s state, which the finish of a task with no work closes (LEGION 18:32Z, t-g1-mnp); a head the
+move writes is not empty by its own premise. The moved task keeps its joined head or writes one (`hjh`), waits for no
+join (`hwj`, `engineMove`'s join-wait guard), and is no task that implements nothing waiting for its attestation with no
+joined head (`hwa`, `engineMove`'s engine-path contract). -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
     (ht : t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                                 passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false })
@@ -836,6 +850,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
         t.passedHead = (s.tasks.getD i default).joinedHead))
     (hA : EngineMoveAhead (s.tasks.getD i default) t)
     (hG : Heads.Good s.attests (s.tasks.getD i default)) (hS : Heads.Shape (s.tasks.getD i default))
+    (hhd : implements (s.tasks.getD i default) = true ∨ (s.tasks.getD i default).passedHead ≠ "")
     (hP : Heads.Prem (s.tasks.getD i default)) (hsU : ¬ Unstarted (s.tasks.getD i default))
     (hfin : ¬ ((s.tasks.getD i default).state = TaskPassed ∨ isDone (s.tasks.getD i default) = true))
     (hd : isDone t = true) (hw : t.wait = "")
@@ -853,7 +868,10 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     exact absurd hd (by decide)
   have hrec : s.attests = true → HeadRecordedAt t → t.passedHead ≠ "" := fun ha _ => by
     rcases hhead with h | h
-    · rw [h]; exact hG ha hS hP fun hc => hfin (Or.inr hc.1)
+    · rw [h]
+      rcases hhd with himp | hne
+      · exact hG ha hS hP (fun hc => hfin (Or.inr hc.1)) (by unfold Heads.ImplementsNothing; rw [himp]; decide)
+      · exact hne
     · exact h.1
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
@@ -864,14 +882,17 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
 
 /-- **M7, the close held**: once nothing holds the close, the engine takes the merge (`workflow/pullrequest.go:1520-1531`
 `setHolds`, `tellHolds`): its move of the task at its merge to verifying, finished, giving the start its merge left, its
-passed head kept, which the heads' invariant gives not empty (`Heads.HeadsKept`: a task at its merge stands past every
-place that records its head, `Heads.pastRecord_merging`, of lines of the loader's shape `Heads.Shape`). The copy's
+passed head kept, which the heads' invariant gives not empty where the task implements (`Heads.HeadsKept`: a task at
+its merge stands past every place that records its head, `Heads.pastRecord_merging`, of lines of the loader's shape
+`Heads.Shape`), or which it carries already (`hhd`): a task that implements nothing passed at `""` stands at its merge in
+`NothingToMerge`'s state, which the finish of a task with no work closes (LEGION 2026-12-20 18:32Z, t-g1-mnp). The copy's
 `EngineWrite.engineMove` does not read the holds, so this move is allowed at any state; no write of the copy clears
 `closeHeld`. -/
 theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw : (s.tasks.getD i default).wait = "")
     (hrun : (s.tasks.getD i default).state = TaskRunning)
     (hph : phaseAt (s.tasks.getD i default) = Merging) (hH : Heads.HeadsKept s)
-    (hS : ∀ u ∈ s.tasks, Heads.Shape u) :
+    (hS : ∀ u ∈ s.tasks, Heads.Shape u)
+    (hhd : implements (s.tasks.getD i default) = true ∨ (s.tasks.getD i default).passedHead ≠ "") :
     let t := s.tasks.getD i default
     let t' := { t with state := TaskVerifying, joinUnqueued := false }
     EngineWrite s { moveWrite s i t' false with runningAgents := s.runningAgents } [] [(t.id, t.«at»)] ∧
@@ -880,7 +901,7 @@ theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw :
   intro t t'
   have hSt := hS _ (getD_mem_of_lt hi)
   refine ⟨engineMove_releases s i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
-      (hH.2.1 _ (getD_mem_of_lt hi)) hSt (Or.inr (Heads.pastRecord_merging hSt hph))
+      (hH.2.1 _ (getD_mem_of_lt hi)) hSt hhd (Or.inr (Heads.pastRecord_merging hSt hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hrun))
       (by simp [t', isDone]) hw (fun _ => Or.inl rfl) (by rw [hw]; decide)
       (fun h => absurd (hw.symm.trans h) (by decide)),
@@ -954,11 +975,14 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (pr : PullRequest) (rea
 
 /-- **M8**: GitHub's merge of the queued pull request to main is the engine's GitHub write (`EngineWrite.gitHub`),
 which leaves the take of the task's merge owed (`mergeTakes` lists it); the engine's take (`EngineWrite.engineMove` to
-verifying, where it stands, its passed head kept, which the heads' invariant gives not empty: a task at its merge
-stands past its recording places, `Heads.pastRecord_merging`) gives it: the task is finished. -/
+verifying, where it stands, its passed head kept, which the heads' invariant gives not empty where the task implements:
+a task at its merge stands past its recording places, `Heads.pastRecord_merging`; or which it carries already, `hhd`: a
+task that implements nothing passed at `""` stands at its merge in `NothingToMerge`'s state, which the finish of a task
+with no work closes, LEGION 2026-12-20 18:32Z, t-g1-mnp) gives it: the task is finished. -/
 theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < s.tasks.length)
     (hq : MergeQueued s (s.tasks.getD i default)) (hpr : pr.state = PullRequestMerged)
-    (hmib : pr.mergedIntoIssueBase = false) (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u) :
+    (hmib : pr.mergedIntoIssueBase = false) (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
+    (hhd : implements (s.tasks.getD i default) = true ∨ (s.tasks.getD i default).passedHead ≠ "") :
     let t := s.tasks.getD i default
     let s1 : State := { s with pullRequest := pr }
     let t' := { t with state := TaskVerifying, joinUnqueued := false }
@@ -972,7 +996,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
   refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
       (gitHubWrite_pr s pr fun h => absurd h.1 hnm) (gitHubKeepsOwn_of_recorded (Or.inr (Or.inl hpr))), ?_,
     engineMove_releases s1 i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
-      (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi))
+      (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi)) hhd
       (Or.inr (Heads.pastRecord_merging (hS _ (getD_mem_of_lt hi)) hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hidle.1))
       (by simp [t', isDone]) hidle.2 (fun _ => Or.inl rfl) (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)

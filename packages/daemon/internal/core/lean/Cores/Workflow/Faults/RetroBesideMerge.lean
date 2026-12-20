@@ -14,10 +14,12 @@ retro (`corerun/workflowcore/line.go:72-95`; every run this release starts, `eng
 change (`EngineWrite.startRun`) admits only a run at the place its task stands (its witness and `StartsStep`), so a fact
 holding this start met no contract and the guarantee said nothing of it.
 
-The fixture is `ProgressPullCleared.mergeOwedOpen`: task `m` runs at its merge (place 2 of
-`[implementation, merge]`), its merger's run open, the issue's pull request open; it keeps `Inv` and `KeptAll`. The
-fact: the retro's start (`started`, `EngineWrite.retroStart`), then its opening (`opened`, `EngineWrite.retroOpens`),
-then the close.
+The fixture is `ProgressPullCleared.mergeOwedOpen` with the open pull request `m`'s own (`mergeOwnOpen`): task `m` runs
+at its merge (place 2 of `[implementation, merge]`), its merger's run open, its own pull request open; it keeps `Inv`
+and `KeptAll`. `mergeOwedOpen`'s pull request names no task, so Go's load for a report of `m` (`loadFor`) finds no
+pull request of `m`, and every completion of its merger is refused 409 MERGE_NO_PULL_REQUEST (`NothingToMerge`, a
+stated exclusion): the control needs the pull request to be `m`'s own. The fact: the retro's start (`started`,
+`EngineWrite.retroStart`), then its opening (`opened`, `EngineWrite.retroOpens`), then the close.
 
 - `acts_ok`, `acts_loads`: the fact meets the registered contract (`FactActs`) and its loads (`FactLoads`).
 - `control`: the guarantee applied to it (`fact_keeps_progress_step`): the result keeps `Inv`, every open task has a
@@ -33,7 +35,7 @@ namespace Workflow.Faults.RetroBesideMerge
 
 open Workflow Workflow.Progress
 open Workflow.Faults.ProgressReadmitOwes (ActsOKWith FactActsWith not_finishedAttesterUncovered)
-open Workflow.Faults.ProgressPullCleared (mergeOwedOpen mergeTask before_inv before_keptAll)
+open Workflow.Faults.ProgressPullCleared (mergeOwedOpen mergeTask)
 
 /-- Unfold the parts of a statement that carry no `Decidable` instance, then decide. -/
 local macro "kdecide" : tactic => `(tactic| (
@@ -53,6 +55,16 @@ local macro "kdecide" : tactic => `(tactic| (
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
 
+/-- `mergeOwedOpen` with its open pull request `m`'s own. -/
+def mergeOwnOpen : State :=
+  { mergeOwedOpen with pullRequest := { mergeOwedOpen.pullRequest with task := "m" } }
+
+theorem before_inv : Inv mergeOwnOpen := by
+  repeat' apply And.intro
+  all_goals first | exact ⟨fun _ => 0, by kdecide⟩ | kdecide
+
+theorem before_keptAll : Progress.KeptAll mergeOwnOpen := by decide +kernel
+
 /-- `m`'s retro run beside its merge: place 0, role `implementer`, entry 0, of the issue's generation, its retro not yet
 open (`retro.go:300`, `RunEntry{}`). -/
 def retroRun : OpenRun :=
@@ -63,7 +75,7 @@ def retroRunRow : Run :=
   { (default : Run) with task := "m", place := 0, role := Implementer, claim := "r", entry := 0 }
 
 /-- The state the retro's start leaves (`EngineWrite.retroStart`). -/
-def started : State := startWrite mergeOwedOpen retroRun retroRunRow mergeOwedOpen.rows
+def started : State := startWrite mergeOwnOpen retroRun retroRunRow mergeOwnOpen.rows
 
 /-- The open runs with `m`'s retro opened (`OpenRetroAfterClose`, `retro.go:315`; the loader reads the retro open on
 the retro's run alone, `settle_inputs.go:76-86`). -/
@@ -77,12 +89,12 @@ def opened : State := { started with openRuns := openedRuns }
 def acts : List Act := [.write started, .write opened]
 
 /-- The state the fact leaves. -/
-def result : State := factOf step mergeOwedOpen acts 300 [] []
+def result : State := factOf step mergeOwnOpen acts 300 [] []
 
 /-- The retro's start is the registered write `retroStart`: `m` merges, stands at its merge in the workflow, and the run
 is at place 0 of the issue's generation. -/
-theorem retro_write : EngineWrite mergeOwedOpen started [] [] :=
-  EngineWrite.retroStart mergeOwedOpen retroRun retroRunRow rfl rfl rfl rfl rfl rfl rfl rfl
+theorem retro_write : EngineWrite mergeOwnOpen started [] [] :=
+  EngineWrite.retroStart mergeOwnOpen retroRun retroRunRow rfl rfl rfl rfl rfl rfl rfl rfl
     ⟨mergeTask, List.mem_singleton_self _, rfl, by decide +kernel, Or.inl rfl, Or.inl ⟨rfl, rfl, by decide +kernel⟩⟩
 
 /-- The retro's opening is the registered write `retroOpens`: only the retro's run flips, of generation 3. -/
@@ -90,14 +102,14 @@ theorem opened_write : EngineWrite started opened [] [] :=
   EngineWrite.retroOpens started 3 true openedRuns (by decide +kernel) (by decide +kernel)
 
 /-- **The fact meets the registered contract** (`FactActs`). -/
-theorem acts_ok : FactActs step 300 [] [] mergeOwedOpen [] acts := by
+theorem acts_ok : FactActs step 300 [] [] mergeOwnOpen [] acts := by
   refine ⟨trivial, [], [], retro_write, ?_, ?_, ?_, trivial, [], [], opened_write, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     rfl, trivial⟩
   all_goals (repeat' apply And.intro)
   all_goals first | exact ⟨fun _ => 0, by kdecide⟩ | kdecide
 
 /-- The fact meets `FactActsN` (`FactActs` with the loader's frame after each write; no report). -/
-theorem acts_okN : FactActsN step 300 [] [] mergeOwedOpen [] acts := by
+theorem acts_okN : FactActsN step 300 [] [] mergeOwnOpen [] acts := by
   refine ⟨trivial, [], [], retro_write, ?_, ?_, ?_, ?_, trivial, [], [], opened_write, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     rfl, trivial⟩
   all_goals (repeat' apply And.intro)
@@ -105,28 +117,28 @@ theorem acts_okN : FactActsN step 300 [] [] mergeOwedOpen [] acts := by
 
 /-- **The fact's loads** (`FactLoads`): its acts as `FactActsN` admits them, the rows after each write sorted, the pull
 request loaded, no act inside its close, its result's lines of the shape, and no report. -/
-theorem acts_loads : Progress.FactLoads step mergeOwedOpen acts 300 [] [] :=
+theorem acts_loads : Progress.FactLoads step mergeOwnOpen acts 300 [] [] :=
   ⟨acts_okN, ⟨by decide +kernel, by decide +kernel, trivial⟩, trivial, trivial, by decide +kernel,
     ⟨by decide +kernel, by decide +kernel, trivial⟩, trivial, trivial, by decide +kernel, by decide +kernel⟩
 
 /-- **No current-run reader reads the retro run**: it stands at place 0, where no step is, and `m` at its merge
 (`Retro.retroStart_unread`). -/
 theorem unread :
-    (¬ ∃ u ∈ mergeOwedOpen.tasks, u.id = retroRun.task ∧ u.«at» = retroRun.place) ∧ started.runs = mergeOwedOpen.runs ∧
-      (∀ u ∈ mergeOwedOpen.tasks, (OpenRunAt started u ↔ OpenRunAt mergeOwedOpen u) ∧
-        (ReportOwed started u ↔ ReportOwed mergeOwedOpen u)) :=
+    (¬ ∃ u ∈ mergeOwnOpen.tasks, u.id = retroRun.task ∧ u.«at» = retroRun.place) ∧ started.runs = mergeOwnOpen.runs ∧
+      (∀ u ∈ mergeOwnOpen.tasks, (OpenRunAt started u ↔ OpenRunAt mergeOwnOpen u) ∧
+        (ReportOwed started u ↔ ReportOwed mergeOwnOpen u)) :=
   Retro.retroStart_unread (by decide +kernel) rfl (List.mem_singleton_self _) rfl (by decide +kernel) (Or.inl rfl)
 
 /-- **The control: the guarantee holds of the fact** (`fact_keeps_progress_step` applied): it meets the contract and
 its loads, its result keeps `Inv`, holds none of the stated exclusions, and every open task of it has a next move,
 wherever the notices it owes reach; the retro run stays open at the close's end. -/
 theorem control (reaches : Notice → Prop) (hR : ∀ t n, NoticeOwed result t n → reaches n) :
-    FactActs step 300 [] [] mergeOwedOpen [] acts ∧ { retroRun with retroOpen := true } ∈ result.openRuns ∧
+    FactActs step 300 [] [] mergeOwnOpen [] acts ∧ { retroRun with retroOpen := true } ∈ result.openRuns ∧
       Inv result ∧ Close.StatedExcluded result ∧ Progressing reaches result := by
   have hX : Close.StatedExcluded result :=
     ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, by decide +kernel⟩
-  have h := fact_keeps_progress_step reaches mergeOwedOpen acts 300 [] [] before_inv before_keptAll acts_ok acts_loads
+  have h := fact_keeps_progress_step reaches mergeOwnOpen acts 300 [] [] before_inv before_keptAll acts_ok acts_loads
   exact ⟨acts_ok, by decide +kernel, h.1, hX, h.2 hX hR⟩
 
 /-! ## The old write set -/
@@ -141,8 +153,8 @@ def OpensAtTask (s s' : State) : Prop :=
 def OldWrite (s s' : State) (Q R : List (String × Int64)) : Prop := EngineWrite s s' Q R ∧ OpensAtTask s s'
 
 /-- **The old write set refuses the fact**: the retro's start opens a run at place 0, where no task of
-`mergeOwedOpen` stands (`m` stands at its merge, place 2). -/
-theorem refutes : ¬ FactActsWith OldWrite Contract step 300 [] [] mergeOwedOpen [] acts := by
+`mergeOwnOpen` stands (`m` stands at its merge, place 2). -/
+theorem refutes : ¬ FactActsWith OldWrite Contract step 300 [] [] mergeOwnOpen [] acts := by
   simp only [FactActsWith]
   rintro ⟨-, Q, R, ⟨-, hopen⟩, -⟩
   obtain ⟨t, ht, -, hat⟩ := hopen retroRun (by decide +kernel) (by decide +kernel)
@@ -153,8 +165,8 @@ theorem refutes : ¬ FactActsWith OldWrite Contract step 300 [] [] mergeOwedOpen
 /-- **The old run start's premises are false of the retro run**: no task of that id stands at place 0 (the witness), and
 the step at place 0 runs no role (`StartsStep`: `stepAt t 0` is no step, `Retro.place_zero_no_step`). -/
 theorem old_startRun_refuses :
-    ¬ (∃ t ∈ mergeOwedOpen.tasks, t.id = retroRun.task ∧ t.«at» = retroRun.place ∧ t.state = TaskRunning ∧
-      t.wait = "") ∧ ¬ StartsStep mergeOwedOpen retroRun := by
+    ¬ (∃ t ∈ mergeOwnOpen.tasks, t.id = retroRun.task ∧ t.«at» = retroRun.place ∧ t.state = TaskRunning ∧
+      t.wait = "") ∧ ¬ StartsStep mergeOwnOpen retroRun := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-- info: 'Workflow.Faults.RetroBesideMerge.retro_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/

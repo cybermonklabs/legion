@@ -636,7 +636,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2.1 hk
+  have hpr := hok.2.2.2.2.2.1 hk
   suffices H : ∃ st : Stepping, pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧
       ProgressEntry.Keeps P st by
     obtain ⟨st, heq, hK⟩ := H
@@ -650,7 +650,7 @@ theorem eventKeeps_pullRequest_of
   rename_i hown
   have hown' : e.pullRequest.own = true := by simpa using hown
   have hmh6 : e.pullRequest.pullRequest.state = PullRequestMerged → e.pullRequest.pullRequest.head ≠ "" :=
-    hok.2.2.2.2.2 hk hown'
+    hok.2.2.2.2.2.2 hk hown'
   have hpr' := hpr hown'
   generalize hti : taskIndex s.tasks e.pullRequest.task = q at hpr' ⊢
   obtain ⟨ti, found⟩ := q

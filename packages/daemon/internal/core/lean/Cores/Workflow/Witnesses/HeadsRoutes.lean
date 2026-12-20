@@ -5,12 +5,18 @@ import Cores.Workflow.ProgressHeads
 
 Each route is kernel-checked on a concrete state that keeps `Inv`, `HeadsKept` and `HeadsRecorded`, and shows the old
 write break the heads invariant, or its sibling `StartsKept`, where the current one is refused by the premise or the
-invariant named:
+invariant named, or (`r1`, `r3`) that a route which broke the heads invariant no longer does:
 
-- `r1`: a version that rewrites a task nobody started breaks `HeadsKept` from a state outside `StartsKept` (an
-  attester reads it through a done task); `StartsKept` excludes the state (`replan_failHeld` derives the kept fail).
-- `r3`: the brief's form of the invariant (`NeedsStartedImpl`, over `implementationInputs`) holds and a version still
-  breaks `HeadsKept`; the closing form (`NeedsStarted`) is what `StartsKept` carries.
+- `r1`: a version that rewrites a task nobody started, from a state outside `StartsKept` (an attester reads it through a
+  done task), keeps `HeadsKept`. It broke `HeadsKept` while `WaitOK` asked an attester that implements nothing and
+  waits at no head for a fail of its own (`FailHeld`, which the version's walk lost); since 2026-12-20 `Good` and
+  `WaitOK` exempt a task that implements nothing (the owner withdrew rule 16b, LEGION 18:28Z, so such a task may pass
+  at ""), and `writeB_replan` reads no `StartsKept`. So `r1` no longer shows that `StartsKept` is needed; whether it
+  still is, for the heads invariant or for the joined heads' version (`JHWalk.attested_replan` reads it), is open, and
+  `KeptAll` keeps it.
+- `r3`: the brief's form of the invariant (`NeedsStartedImpl`, over `implementationInputs`) holds, the closing form
+  (`NeedsStarted`) does not, and the version keeps `HeadsKept`, as in `r1`: it no longer shows the closing form is
+  needed.
 - `r2`: the old engine move took a task nobody started to done where it stood, breaking `StartsKept`;
   `EngineWrite.engineMove`'s premise `isDone t = true → ¬ Unstarted (taskAt s i)` refuses it.
 - `r4`: the old engine move started a task whose need had not started; `EngineWrite.engineMove`'s premise
@@ -92,12 +98,13 @@ def tasks1 : List Task := [doneU, versionW, waitingT, addedX]
 
 def after1 : State := { before1 with tasks := tasks1, rows := before1.rows, planRoles := before1.planRoles }
 
-/-- **r1**: the version is admitted and breaks `HeadsKept`, from a state outside `StartsKept`. -/
+/-- **r1**: the version is admitted from a state outside `StartsKept`, and keeps `HeadsKept`: the attester `t` waits at
+no head and implements nothing, which `WaitOK` exempts. It no longer shows that `StartsKept` is needed. -/
 theorem r1 :
     Inv before1 ∧ HeadsKept before1 ∧ HeadsRecorded before1 ∧ (∀ u ∈ before1.tasks, Shape u) ∧
       ¬ StartsKept before1 ∧ ¬ NeedsStartedImpl before1 ∧
       (∃ Q R, EngineWrite before1 after1 Q R) ∧ Contract after1 ∧ NoHolds after1 ∧ Occupants after1 ∧
-      ¬ HeadsKept after1 := by
+      HeadsKept after1 := by
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before1 tasks1 before1.rows before1.planRoles (by decide +kernel)
@@ -137,12 +144,12 @@ def tasks3 : List Task := [passedA, versionV, waitingT3, addedY]
 
 def after3 : State := { before3 with tasks := tasks3, rows := before3.rows, planRoles := before3.planRoles }
 
-/-- **r3**: the brief's form holds, the closing form (`StartsKept`) does not, and the version breaks `HeadsKept`. -/
+/-- **r3**: the brief's form holds, the closing form (`StartsKept`) does not, and the version keeps `HeadsKept`. -/
 theorem r3 :
     Inv before3 ∧ HeadsKept before3 ∧ HeadsRecorded before3 ∧ (∀ u ∈ before3.tasks, Shape u) ∧
       NeedsStartedImpl before3 ∧ ¬ StartsKept before3 ∧
       (∃ Q R, EngineWrite before3 after3 Q R) ∧ Contract after3 ∧ NoHolds after3 ∧ Occupants after3 ∧
-      ¬ HeadsKept after3 := by
+      HeadsKept after3 := by
   refine ⟨by heads_inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before3 tasks3 before3.rows before3.planRoles (by decide +kernel)

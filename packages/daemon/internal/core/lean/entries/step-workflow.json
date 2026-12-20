@@ -6899,11 +6899,6 @@
       "test": "TestLean_Progress_Heads_write_keptOrEnded"
     },
     {
-      "name": "Workflow.Progress.Heads.replan_failHeld",
-      "module": "Cores.Workflow.ProgressHeads",
-      "test": "TestLean_Progress_Heads_replan_failHeld"
-    },
-    {
       "name": "Workflow.Progress.Heads.headsRecorded_of_inv",
       "module": "Cores.Workflow.ProgressHeads",
       "test": "TestLean_Progress_Heads_headsRecorded_of_inv"
@@ -6952,6 +6947,16 @@
       "name": "Workflow.Progress.Heads.headless_route",
       "module": "Cores.Workflow.ProgressHeads",
       "test": "TestLean_Progress_Heads_headless_route"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_pullOpensAfterHeadless",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_pullOpensAfterHeadless"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_implementingPlanner",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_implementingPlanner"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.r2_moves",

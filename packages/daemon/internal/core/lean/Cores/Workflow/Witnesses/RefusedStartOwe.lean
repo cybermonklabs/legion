@@ -86,9 +86,10 @@ theorem openRunCurrent : OpenRunCurrent s := by
 
 /-! ## (c) A report of the role meets the narrowed clause, not the old one -/
 
-/-- The report event of the implementer role. -/
+/-- The report event of the implementer role, naming a commit, as the completion route holds the implementer to
+(`ReportCommits`, `api/handoff.go:351-353`). -/
 def reportR : Report :=
-  { (default : Report) with role := Implementer, task := "a", claim := "i", verdict := VerdictPass }
+  { (default : Report) with role := Implementer, task := "a", claim := "i", verdict := VerdictPass, commit := "c1" }
 
 def reportE : Event := NewReport 300 reportR
 

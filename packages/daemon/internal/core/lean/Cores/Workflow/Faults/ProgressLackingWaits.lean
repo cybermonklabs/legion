@@ -284,8 +284,7 @@ theorem planted_excluded : Close.Excluded planted := by
   · decide +kernel
   · decide +kernel
   · decide +kernel
-  · refine ⟨?_, ?_, ?_⟩
-    · decide +kernel
+  · refine ⟨?_, ?_⟩
     · decide +kernel
     · decide +kernel
 
