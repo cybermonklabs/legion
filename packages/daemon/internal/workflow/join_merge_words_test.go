@@ -1,0 +1,270 @@
+package workflow
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// noEndForJoin opens the sentence a merge into a join branch ends with in place of the words that
+// end the issue (joinMergeWords). It is spelled here so the tests read the same words at a commit
+// before that constant.
+const noEndForJoin = "This change is on no base of the issue, so do not end the issue for this merge"
+
+// A merge into a join branch puts the change on no base of the issue, whose join branch it is or
+// not, so its notice tells the architect not to end the issue for it, and carries neither the
+// words that end a child (endChildWords) nor those that end a root (endRootWords). The join
+// branches are the issue's own (legion/ACME-1.join), its task's (legion/ACME-1.b.join) and another
+// issue's (legion/ACME-0.join). A carried root's task in merging after such a merge says the same
+// (writeCarriedPhase). The controls are a merge onto another issue's branch that is no join branch
+// (legion/ACME-0 for a child, legion/ACME-9 for a root), whose notice and task still carry the
+// words that end the issue.
+//
+// The fault it catches is a join merge that tells the architect to end the issue with done, as if
+// another issue carried its change, while the change is on no base.
+func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
+	t.Parallel()
+	const child, repo = "ACME-1", "acme/widgets"
+	for _, tc := range []struct {
+		name string
+		base string
+		join bool
+	}{
+		{"own_join_branch", "legion/ACME-1.join", true},
+		{"join_branch_of_an_own_task", "legion/ACME-1.b.join", true},
+		{"another_issues_join_branch", "legion/ACME-0.join", true},
+		{"control_another_issues_branch", "legion/ACME-0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := childInMergingOn(t, tc.base)
+			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
+				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
+			}
+			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
+			if len(notices) != 1 {
+				t.Fatalf("%s notices = %+v, want one %s notice", child, notices, record.PRMergedIntoBaseNotice)
+			}
+			assertStackedNoticeNames(t, notices[0], merge)
+			ends, noEnd := strings.Contains(notices[0].Reason, endChildWords), strings.Contains(notices[0].Reason, noEndForJoin)
+			if ends == tc.join || noEnd != tc.join {
+				t.Errorf("notice of #43 merged into %s = %q: carries the words that end a child %t, the words not to end the issue %t; want %t, %t",
+					tc.base, notices[0].Reason, ends, noEnd, !tc.join, tc.join)
+			}
+		})
+	}
+
+	root := record.Issue{Key: "ACME-0", Tree: "ACME-0", DefaultBranch: "main", Phase: phase.Merging}
+	for _, tc := range []struct {
+		name string
+		base string
+		join bool
+	}{
+		{"root_own_join_branch", "legion/ACME-0.join", true},
+		{"root_control_another_issues_branch", "legion/ACME-9", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pr := record.PullRequest{Issue: root.Key, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: tc.base, State: record.PullRequestMerged,
+				MergedIntoIssueBase: true}
+			var carried strings.Builder
+			writeCarriedPhase(&carried, ArchitectStart{Root: root, Carried: true, PhaseFinished: true, StackedMerge: &pr})
+			for what, text := range map[string]string{
+				"the merge notice":        otherIssueBaseReason(root, &pr, stackedCheckPath{waitFor: pr.Branch}, false),
+				"the carried root's task": carried.String(),
+			} {
+				ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, noEndForJoin)
+				if ends == tc.join || noEnd != tc.join {
+					t.Errorf("%s after #42 merged into %s = %q: carries the words that end a root %t, the words not to end the issue %t; want %t, %t",
+						what, tc.base, text, ends, noEnd, !tc.join, tc.join)
+				}
+			}
+		})
+	}
+}
+
+// A task's own pull request merged into the join branch record.StoredPlan.BaseOf gives it, as a
+// task with two needs that is not the task that merges, re-asks the task's review round as any
+// merge of its own pull request does (reaskRound): an approval at the merged head settles the
+// round, and the task moves on from its review. LEGION-208's task b needs a and c, which are done,
+// and z, the task that merges, needs b. b stands at its review with an approval of head-b, its
+// reviewer's completion in, and its pull request #45 on legion/LEGION-208.b, based on
+// legion/LEGION-208.b.join, holds a merge state that alone settles nothing (blocked). #45 merges
+// into legion/LEGION-208.b.join: b leaves its reviewer's step, #45 is recorded as a merge into a
+// branch that holds no merge of the issue (record.PullRequest.MergedIntoIssueBase), nothing closes,
+// and the one notice of the merge tells the architect not to end the issue.
+//
+// The fault it catches is a merge into a join branch that re-asks the round only for a pull
+// request the issue links, under which b's approval holds it in reviewing, as no read of a merged
+// pull request's merge state ever comes.
+func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.T) {
+	t.Parallel()
+	const repo, branch, join = "sjawhar/legion", "legion/LEGION-208.b", "legion/LEGION-208.b.join"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone},
+		planTask{id: "b", steps: []string{"implementer", "reviewer", "tester"}, agents: []claim.Agent{"implementer-2", "reviewer-2", "tester-2"},
+			needs: []string{"a", "c"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+	seedTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
+	seedTaskBranch(t, pool, root.Key, "b", branch)
+	seedTaskBranch(t, pool, root.Key, "z", claim.IssueBranch(root.Key))
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45, Branch: branch, Base: join,
+		HeadSHA: "head-b", Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
+	reviewer := agentClaim(t, root.Key, "reviewer-2")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
+		Decision: &record.ReviewDecision{State: "approved", Head: "head-b"}, HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #45."}, stepClock, true)
+	seedClaimSession(t, pool, reviewer, "ses-reviewer-2")
+	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place != stepPlace(2) {
+		t.Fatalf("premise: task b is %s at %+v, want running at its review", got.State, got.Place)
+	}
+
+	mustTake(t, "the merge of #45 into "+join, applyFacts(t, pool, engine)("merged-45",
+		intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-b", MergeSHA: "merge-b", Base: join}))
+
+	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceStep || got.Place.Position <= 2 {
+		t.Errorf("after #45 merged into %s task b is %s at %+v, want it running past its review: the approval of head-b settles the round", join, got.State, got.Place)
+	}
+	if pr := storedPullRequest(t, pool, repo, 45); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || pr.MergedAsOwn {
+		t.Errorf("#45 after its merge into %s = %+v, want it merged into a branch that holds no merge of the issue, not as the task's own merge", join, pr)
+	}
+	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+		t.Errorf("the rows that close pull requests after #45 merged into %s = %+v, want none", join, closes)
+	}
+	notices := noticesOf(t, pool, root.Key, record.PRMergedIntoBaseNotice)
+	if len(notices) != 1 || strings.Contains(notices[0].Reason, endRootWords) || !strings.Contains(notices[0].Reason, noEndForJoin) {
+		t.Errorf("%s notices after #45 merged into %s = %+v, want one that tells the architect not to end the issue and carries no words that end a root",
+			root.Key, join, notices)
+	}
+}
+
+// A merge into the join branch of the pull request's own head leaves the change on that head, so
+// a production check waiting for the head keeps waiting, and a later merge of the head carries the
+// change (stackedMergePath). ACME-1, a child of ACME-0, merges #43 into legion/ACME-0 and closes,
+// so its production check waits for legion/ACME-0. ACME-0's own #42, whose head is legion/ACME-0,
+// merges into ACME-0's own join branch legion/ACME-0.join: ACME-1's wait stands on legion/ACME-0
+// after that merge, and a later pull request #45 of legion/ACME-0 merges into main, which opens
+// ACME-1's check on #45. The control is #42's merge into main, which opens the check on #42.
+//
+// The fault it catches is a join merge read as stranded although the join was made of the pull
+// request's own head, under which the child's wait is spent at #42's merge and #45's merge into
+// main opens no check.
+func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		rootTo  string
+		relands bool
+	}{
+		{"own_join_then_main", base + claim.JoinBranchSuffix, true},
+		{"control_main", "main", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t)
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: tc.rootTo, HeadSHA: "head", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
+			mergeChildAndClose(t, pool, apply, base, childAt)
+			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: tc.rootTo, MergedAt: childAt.Add(time.Minute)})
+			want := 42
+			if tc.relands {
+				assertWaitOf(t, pool, child, base, childAt.Add(time.Minute))
+				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: base, Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+				apply("root-relanded", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+				want = 45
+			}
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != want {
+				t.Errorf("production check of %s after %s's branch %s reached main through #%d = %+v, want open on #%d", child, root, base, want, check, want)
+			}
+		})
+	}
+}
+
+// A child's production check that waits for a task's branch of its parent is not carried by the
+// merge of the parent's task that merges, though that task holds the change: ACME-1, a child of
+// ACME-0, merges #43 into legion/ACME-0.b, the branch of ACME-0's task b, and closes, so its check
+// waits for legion/ACME-0.b. b's own #44 merges into its join branch legion/ACME-0.b.join, the base
+// record.StoredPlan.BaseOf gives a task with two needs that is not the task that merges: the wait
+// stands on legion/ACME-0.b, since the join was made of #44's own head (stackedMergePath). Then
+// ACME-0's #42, the pull request of the task that merges on legion/ACME-0, merges into main. That
+// task starts from b's branch, so main now holds the child's change, but no merge Legion records
+// leads from legion/ACME-0.b to main: the child's check opens on nothing and its wait stands for
+// good. The stacked path reads branch names and merge rows alone, so ACME-0 here runs no plan.
+//
+// This test shows that gap, which this pull request does not close; it pins today's outcome, so a
+// change that carries such a wait to the merge of the task that merges changes this test.
+func TestAChildWaitingOnATaskBranchIsNotCarriedByTheMergeOfTheTaskThatMerges(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	pool, apply := stackedJoinTree(t)
+	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 44, Branch: task, Base: task + claim.JoinBranchSuffix, HeadSHA: "head-44", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: task, HeadSHA: "head", State: record.PullRequestOpen})
+	mergeChildAndClose(t, pool, apply, task, childAt)
+	apply("task-merged", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
+		MergedAt: childAt.Add(time.Minute)})
+	assertWaitOf(t, pool, child, task, childAt.Add(time.Minute))
+	apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+	if check := productionCheck(t, pool, child); check != nil {
+		t.Errorf("production check of %s after #42 merged legion/ACME-0 into main = %+v; today it opens none (the gap this test shows)", child, check)
+	}
+	assertWaitOf(t, pool, child, task, childAt.Add(time.Minute))
+}
+
+// stackedJoinTree seeds ACME-0, a root implementing, and its child ACME-1 in merging, with their
+// architects, on an engine that checks production, and answers the pool and the apply of a fact.
+func stackedJoinTree(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
+	t.Helper()
+	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
+	pool := migratedPool(t)
+	cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
+		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}
+	engine := New(record.NewStore(), cfg, nil, testCore)
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked-join", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
+		}
+	}
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}, phase.Merging)
+	seedStackedArchitects(t, pool, root, child)
+	return pool, apply
+}
+
+// mergeChildAndClose merges ACME-1's own #43 into base at childAt and closes ACME-1, whose
+// production check then waits for base.
+func mergeChildAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base string, childAt time.Time) {
+	t.Helper()
+	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
+	apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base, MergedAt: childAt})
+	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
+		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+	closed := storedIssue(t, pool, child)
+	// The admission stub does not record the Dispatch observation.
+	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+	seedIssue(t, pool, closed)
+	assertWaitOf(t, pool, child, base, childAt)
+}
