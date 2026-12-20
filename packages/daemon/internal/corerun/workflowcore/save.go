@@ -124,8 +124,8 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other. It answers each reviewer's row the step completed
-// (completedReview).
+// the rate_retro carrier writes the other. It answers each reviewer's row that holds the completion
+// of the report the step accepted (appliedCompletion, completedReview).
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) ([]completedReview, error) {
 	var phases []record.PhaseRow
 	var completed []completedReview
@@ -165,7 +165,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		case noStep >= 0:
 			written = phases[noStep]
 		}
-		if row.Role == workflow.Reviewer && row.Completed != 0 && (!had || before.Completed != row.Completed) {
+		if row.Role == workflow.Reviewer && appliedCompletion(ctx, issue, row) {
 			setAside := written.Decision != nil && written.Decision.SetAsideOnRead && had && reflect.DeepEqual(before.Decision, row.Decision)
 			completed = append(completed, completedReview{task: task, setAside: setAside})
 		}

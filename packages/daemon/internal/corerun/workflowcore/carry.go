@@ -941,6 +941,22 @@ func appliedRow(ctx context.Context, on owed, h workflow.Handoff) (record.PhaseR
 		HandoffReport: r.Body, HandoffSession: r.Session, CompletedAt: clockOf(q.report.at)}, at, true
 }
 
+// appliedCompletion says whether row, a row of subject the apply's step wrote, holds the completion
+// of the report the step accepted (keepReport): the report's role, task and place, as the core read
+// it, completed at the step's time with the report's handoff record and version. It reads the
+// accepted report itself, not a change of the row's completion time, which two reports of one row
+// can share (the core's time is milliseconds); a report the core refused, or a replay of one it
+// already applied, writes no such row.
+func appliedCompletion(ctx context.Context, subject string, row workflow.Row) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok || q.report == nil || !q.report.sited || q.report.subject != subject {
+		return false
+	}
+	r, site := q.report.report, q.report.site.Row
+	return row.Role == r.Role && row.Task == site.Task && row.Place == site.Place &&
+		row.Completed == q.report.at && row.Record == r.Record && row.Version == r.Version
+}
+
 // passed is a move Save wrote of task of subject past its last step, a step of role.
 type passed struct {
 	subject string
