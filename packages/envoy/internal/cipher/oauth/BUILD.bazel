@@ -73,6 +73,7 @@ go_test(
         "project_scope_test.go",
         "provider_test.go",
         "refusal_corpus_test.go",
+        "refusal_hint_test.go",
         "restricted_machine_test.go",
         "result_grant_test.go",
         "second_signin_test.go",
