@@ -20,15 +20,17 @@ You also judge what no program decides, in steps 3 to 5.
 1. Run `dispatch spec-form --issue <KEY> --artifact <document>`.
    It prints the findings of the form check, one line for each: `- <kind> <node> in <document> version <n>: <detail>.`
    Dispatch decided each finding already, so do not report it again.
-   After them it prints each text that the form check counts, one line for each: `<kind> <node>`.
+   With no finding, it prints how many statements, claims, purposes and definitions it read.
    Then run the same command with `--terms`, which prints the list of terms in place of the findings.
    The list has one line for each term: `<term>: <definition> (<document> version <n> of <KEY>)`.
 
 2. Read the change request with `dispatch doc-read --issue <KEY> --artifact <document>`.
-   The statements of the request are the `statement` lines of step 1, its checks are the `claim` lines, and its terms are the `definition` lines.
-   No other text of the document is a statement, a check or a term.
-   Find each one in the document by its node: a statement or a check by its id, and a term by its name in bold.
+   Its statements are its requirement blocks, such as `:::requirement{#door-close}`, and its entry lines, such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
+   Its checks are its check blocks, such as `:::check{#v-door-close run="…"}`.
    The text of a check is its claim, `run` is its procedure, and `serves` names its statements.
+   Its terms are the lines under a heading Terms, each in the form `- **<term>**: <definition>`.
+   No other text of the document is a statement, a check or a term.
+   A statement or a check is named by its id, and a term by its name in bold.
    Then run `dispatch read --issue <KEY>`, which lists the documents of the issue.
    When they include `verification.md`, run `dispatch spec-form` and `dispatch doc-read` with `--artifact verification.md` too.
 
@@ -94,11 +96,11 @@ You also judge what no program decides, in steps 3 to 5.
 
    - An agent check whose claim needs a judgement of meaning, such as whether a text states a principle.
 
-6. Read each text of step 1 and the prose of the document outside them.
+6. Read each statement, check and term of step 2, and the prose of the document outside them.
    Name a break of the form that the form check does not read.
 
    - `form-limit`: name a text in one of these forms, which the form check passes:
-     - Prose outside the texts of step 1 that links to a record of Dispatch, or names an incident, a pull request or a person.
+     - Prose outside the texts of step 2 that links to a record of Dispatch, or names an incident, a pull request or a person.
        Prose is a paragraph, a heading, a table or the title of a callout.
      - A sentence of a procedure with a second instruction after a relative clause, as in `Read each request that Dispatch opens and record its version`.
      - A sentence of a procedure with a second instruction whose verb the check does not know, as in `Seed the database and run the test`.
@@ -119,7 +121,7 @@ You also judge what no program decides, in steps 3 to 5.
    - `<kind>` is one of the eight kinds.
      The lines come in this order of kinds: `principle`, `undefined-noun`, `other-meaning`, `repeated-meaning`, `wide-claim`, `agent-choice`, `agent-where-program`, `form-limit`.
 
-   - `<node>` is the node that step 1 prints for the text, with no `#`, or `terms` for a definition, or `prose`.
+   - `<node>` is the id of the statement or the check, with no `#`, or `terms` for a definition, or `prose`.
 
    - `<subject>` is the noun or the term as the text writes it, for the three kinds of step 4, and the rule for `form-limit`.
      It is `-` for the other four kinds.

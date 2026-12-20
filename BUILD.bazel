@@ -1307,7 +1307,6 @@ filegroup(
         "//scripts/red-at-base:all_files",
         "//scripts/search-measure:all_files",
         "//scripts/sessions:all_files",
-        "//scripts/spec-review-eval:all_files",
         "//skills:all_files",
         "//tests/models:all_files",
         "//tools:all_files",

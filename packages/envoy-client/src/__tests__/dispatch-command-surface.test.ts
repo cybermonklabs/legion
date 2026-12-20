@@ -384,12 +384,6 @@ function answerFor(
         finding_lines: [],
         terms: [],
         refuses_approval: false,
-        nodes: [
-          { kind: "statement", node: "store-comment" },
-          { kind: "statement", node: "index-comment" },
-          { kind: "purpose", node: "comments" },
-        ],
-        definitions: [],
       });
     }
     if (rest === "comments" && method === "POST")
