@@ -38,11 +38,14 @@ const nextOwnerConnection = "next-owner-session-consumers"
 // The session's relay moves to a second listener of its machine. That listener gains the durable
 // binding (setOwned(true)), so its relay starts through sessionRelays.restart, which restarts the
 // session's consumer while the first listener still holds every frame, and then sends its pull
-// request. The first listener then lets the binding go, and its run hands every frame back with a
-// nak (handOver). The hook holds the next owner's pull request where the server reads it off that
+// request. The restart ends the first listener's pull with 409 Consumer Deleted. That listener's
+// run holds no wake (holdFramesAtOneInstant), so it waits on the fake clock for its retry backoff,
+// which never passes, and keeps every frame. The first listener then lets the binding go, before
+// or after the 409 reaches its pull, and either way its run hands every frame back with a nak
+// (handOver). The hook holds the next owner's pull request where the server reads it off that
 // listener's connection (testnats.ClientPublish), before the server routes it to the consumer,
-// until the server reports every hand-over nak handled (ackProcessed): the order in which the
-// next owner's request is still in flight when the naks arrive.
+// until the server reports every hand-over nak handled (ackProcessed): the order in which the next
+// owner's request is still in flight when the naks arrive.
 //
 // Each frame comes back as delivery 1. When the next owner's restart reads the consumer, every
 // message the first listener holds awaits an ack, so KeepListed refuses to keep the consumer and
@@ -54,7 +57,8 @@ const nextOwnerConnection = "next-owner-session-consumers"
 func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once.
-	old, fake := newRelayRigOnFakeClock(t)
+	// Unowned until holdFramesAtOneInstant has registered the session through it.
+	old, fake := newRelayRigUnownedOnFakeClock(t)
 	// The listener the session moves to: a second task of the same machine id on the same account
 	// (testnats.URL gives a test one account however often it asks), so its session cache reads the
 	// registration the first one wrote and its relay pulls the same session consumer. It holds no
