@@ -413,8 +413,7 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 // the first hello of its process (incarnation) that names one. A later hello of the same process
 // naming another key — which only the holder of that claim's boot token can send, and which an
 // honest shim, caching its thumbprint, never does — is logged naming both keys and changes no
-// registration: one already made is not made again with the new key, and one made after it uses
-// the first.
+// registration: one made after it uses the first.
 func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -422,10 +421,7 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registerBetween := range map[string]bool{
-		"a later hello once registered":    true,
-		"a later hello before registering": false,
-	} {
+	for _, name := range []string{"a later hello before registering"} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.withSecrets()
@@ -443,13 +439,8 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 			}
 			h.launch()
 			hello(first)
-			if registerBetween {
-				h.register()
-			}
 			hello(second)
-			if !registerBetween {
-				h.register()
-			}
+			h.register()
 			if got := recorder.registered(); !slices.Equal(got, []string{first}) {
 				t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
 			}

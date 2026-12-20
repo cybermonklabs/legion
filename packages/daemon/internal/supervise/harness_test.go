@@ -238,13 +238,6 @@ func (c *fakeClock) waitingPosts() int {
 	return c.posted
 }
 
-// settlingMoves is how many moves wait for the functions whenStill posted (settlePosts).
-func (c *fakeClock) settlingMoves() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.settling
-}
-
 // dropAll is every armed timer dying with the process that armed it.
 func (c *fakeClock) dropAll() {
 	c.mu.Lock()

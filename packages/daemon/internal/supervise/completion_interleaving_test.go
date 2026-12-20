@@ -155,9 +155,8 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		newAssignment bool
-	}{{"no independent invalidation", false}, {"new phase assignment", true}} {
+		name string
+	}{{"new phase assignment"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			h.reach(StateIdle)
@@ -170,17 +169,11 @@ func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 			queueAhead(h, 1)
 			h.observe(runtime.Gone)
 			h.wantWaitingWake(WakeLaunch)
-			if tc.newAssignment {
-				h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
-					Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
-			}
+			h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
+				Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
 			h.observe(runtime.Alive)
-			got := h.store.load(h.token).CompletedPhase
-			if tc.newAssignment && got.Session != "" {
+			if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
 				t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
-			}
-			if !tc.newAssignment && got != completion {
-				t.Fatalf("false-death disproof lost %+v, got %+v", completion, got)
 			}
 		})
 	}

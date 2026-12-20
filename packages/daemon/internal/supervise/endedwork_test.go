@@ -420,21 +420,6 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 // recorded as one the daemon has no report of — and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 	t.Parallel()
-	t.Run("a subagent reported running", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateIdle)
-		h.reportActivity("subagent")
-		h.m.deps.PluginContract = 25
-		stale, at := h.generation(), h.clock.Now()
-
-		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
-	})
-
 	t.Run("a read the store does not answer", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateWorking)

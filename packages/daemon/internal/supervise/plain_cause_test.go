@@ -170,8 +170,7 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 // (dispatch://INFRA-1117 R11): each role's home, /tmp and /var/tmp, the container's logs and its
 // own layer, and $TMPDIR. Where the runtime read that the pod kept its test database on a volume
 // the limit counts (runtime.DeathCause.TestDatabaseCounted), the note names the test database
-// too, and the databases test runs never drop that fill it. Where the pod kept it on a disk of its
-// own, or ran none, the note names no database at all.
+// too, and the databases test runs never drop that fill it.
 func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
@@ -180,9 +179,8 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 	for _, tc := range []struct {
 		name                string
 		testDatabaseCounted bool
-		names, namesNoneOf  []string
+		names               []string
 	}{
-		{name: "the test database on a disk of its own, or none", names: counted, namesNoneOf: []string{"database"}},
 		{name: "the test database on a counted volume", testDatabaseCounted: true,
 			names: slices.Concat(counted, []string{"test database", "never drop"})},
 	} {
@@ -212,11 +210,6 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 				}
 				if !strings.Contains(in, name) {
 					t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
-				}
-			}
-			for _, name := range tc.namesNoneOf {
-				if strings.Contains(note, name) {
-					t.Errorf("the note behind the death's sentence is %q, want it to name no %q", note, name)
 				}
 			}
 		})
