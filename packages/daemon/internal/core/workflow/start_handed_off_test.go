@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -95,23 +94,33 @@ func TestAWaitHeldByAStoredClaimStartsOnlyOnceThatClaimIsFree(t *testing.T) {
 	}
 }
 
+// A member of a group waits for an agent its unreported sibling holds, at the member's own place;
+// the member's own occupancy holds nothing back, and another task's running step holds the agent.
 func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 	t.Parallel()
-	var line []LineStep
-	if err := json.Unmarshal([]byte(`[{"Role":"tester","Agent":"shared"},{"Role":"reviewer","Agent":"shared","Together":true}]`), &line); err != nil {
-		t.Fatal(err)
-	}
+	line := []LineStep{{Phase: Testing, Role: "tester", Claim: "tester-claim", Agent: "shared"},
+		{Phase: Reviewing, Role: "reviewer", Claim: "reviewer-claim", Agent: "shared", Together: true}}
 	task := Task{ID: "a", At: 1, State: TaskRunning, Line: line}
-	state := State{RunningAgentsKnown: true, RunningAgents: []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}}
-	if !startBusy(state, task, line[1], "reviewer-claim") {
+	reviewer := memberView(task, 2)
+	busy := func(s State) bool {
+		st := &stepping{s: s}
+		return st.memberBusy(reviewer, line[1], "reviewer-claim")
+	}
+	state := State{Tasks: []Task{task}, RunningAgentsKnown: true, RunningAgents: []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}}
+	if !busy(state) {
 		t.Fatal("reviewer did not wait for the same task's running tester on their shared agent")
 	}
 	state.RunningAgents[0].Place = 2
-	if startBusy(state, task, line[1], "reviewer-claim") {
+	if busy(state) {
 		t.Fatal("a member's own occupancy made that same member busy")
 	}
 	state.RunningAgents[0] = AgentOccupant{Task: "b", Place: 1, Agent: "shared"}
-	if !startBusy(state, task, line[1], "reviewer-claim") {
+	if !busy(state) {
 		t.Fatal("a different task's running step did not hold the shared agent")
+	}
+	state.RunningAgents[0] = AgentOccupant{Task: "a", Place: 1, Agent: "shared"}
+	state.Tasks[0].GroupTaken = []int64{1}
+	if busy(state) {
+		t.Fatal("a sibling whose report the group took still held the shared agent")
 	}
 }

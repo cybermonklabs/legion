@@ -164,7 +164,8 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
 // another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
+// stands in no step at r's place (stepStanding) and r's place is no active member of the group of
+// joined steps its task stands at (memberStanding), or, where it does stand there, while the issue's
 // tree lingers, unless that step is the task's merge and that merge can still land in the linger
 // (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
 // tree stays the engine's.
@@ -188,10 +189,10 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	}
 	t := s.Tasks[ti]
 	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
+	if (!stands || place != r.Place) && !memberStanding(t, r.Place) {
 		return true
 	}
-	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
+	return s.Lingers && (t.Line[r.Place-1].Phase != Merging || s.MergeCannotLand)
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it

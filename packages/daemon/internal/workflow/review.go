@@ -1737,13 +1737,18 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
-	// At a group (tester+reviewer), the workflow core decides: the round's end, an approval or a
-	// request for changes, is the review step's report, and a round a later fact invalidates after
-	// every step reported starts its reviewer again. The core moves the task once each step of the
-	// group has reported on one head (the core's reviewGroup, settleGroup).
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 &&
-		(r.invalidated || r.outcome == roundRejected || r.outcome == roundApproved) {
-		return !r.invalidated, e.settleGroup(ctx, tx, s, pulls.own, by)
+	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
+	// review step's report, which the workflow core takes once the attestation of the round's inputs
+	// allows it, and which moves the task once each step of the join has reported (reportJoined, the
+	// core's group).
+	joined := s.walk.joinedPlace(claim.RoleReviewer)
+	if joined > 0 && r.invalidated {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		if slices.Contains(task.JoinReported, joined) {
+			// A later fact can invalidate a review after every agent reported. The core reads the
+			// group again, so only its stale reviewer starts again.
+			return false, e.settleGroup(ctx, tx, s, pulls.own, by)
+		}
 	}
 	switch r.outcome {
 	case roundRejected:
@@ -1756,11 +1761,17 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				return false, err
 			}
 		}
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
 			return false, err
+		}
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:

@@ -112,6 +112,31 @@ func (l line) taskPlace(p int64) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceMerge}
 }
 
+// groupPlaces is each core place of the stored group of joined steps that holds the core's place p
+// on l, in place order: the step places joined to the one before them (record.PlanStep.Together)
+// on either side of p, and p itself. It is nil where p is no step place or stands in no group of
+// more than one step, as every place of a run with no plan rows is.
+func (l line) groupPlaces(p int64) []int64 {
+	if !l.planned || p < 1 || p > int64(len(l.steps)) {
+		return nil
+	}
+	first, last := p, p
+	for first > 1 && l.steps[first-1].Together {
+		first--
+	}
+	for last < int64(len(l.steps)) && l.steps[last].Together {
+		last++
+	}
+	if first == last {
+		return nil
+	}
+	places := make([]int64, 0, last-first+1)
+	for at := first; at <= last; at++ {
+		places = append(places, at)
+	}
+	return places
+}
+
 // role is the role that works the core's place p on l (record.PlaceRole).
 func (l line) role(p int64) claim.Role {
 	return record.PlaceRoleAt(l.steps, l.taskPlace(p))

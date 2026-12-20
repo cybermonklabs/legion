@@ -296,6 +296,12 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}
+	// The start of a step of a group of joined steps that carries no report, the start again of a
+	// step whose report was of another head (the core's rerunMembers) or of a group whose work came
+	// from no step, follows no row, as the engine's start of a join's steps again did.
+	if o.Report == (workflow.Handoff{}) && on.line.groupPlaces(o.Place) != nil {
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
+	}
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
@@ -1055,7 +1061,11 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		if err != nil {
 			return err
 		}
-		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, nil, m.at < m.from, "", record.ObligationRef{}, 0,
+		reports, err := c.groupRowsAt(ctx, tx, issue.Key, m.line, m.from)
+		if err != nil {
+			return err
+		}
+		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, reports, m.at < m.from, "", record.ObligationRef{}, 0,
 			time.Time{})
 		return err
 	}
@@ -1063,6 +1073,32 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		return err
 	}
 	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
+}
+
+// groupRowsAt is the phases row of each step of the group of joined steps that holds the core's
+// place from on l (line.groupPlaces), in place order, where the record holds a row of each: the
+// reports a move out of that group carries into the next task, as the engine's move of a join
+// did (moveReport). It is nil where from stands in no group, or where a step of it has no row.
+func (c Core) groupRowsAt(ctx context.Context, tx pgx.Tx, issue string, l line, from int64) ([]record.PhaseRow, error) {
+	places := l.groupPlaces(from)
+	if places == nil {
+		return nil, nil
+	}
+	rows, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]record.PhaseRow, 0, len(places))
+	for _, p := range places {
+		role := l.role(p)
+		row, found := record.StepRowOf(rows, role, l.task.Task, l.taskPlace(p).Position)
+		if found == record.NoRowOfTheStep {
+			return nil, nil
+		}
+		row.Issue, row.Role = issue, role
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 // lastReport is the report of the step at the core's place from, the one a move from there left,

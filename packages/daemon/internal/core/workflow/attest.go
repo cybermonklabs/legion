@@ -855,14 +855,21 @@ func (st *stepping) waitAttestation(ti int) {
 // returnPlace, which enters the step the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
+	return st.returnAttestedAt(ti, st.s.Tasks[ti].At, carried)
+}
+
+// returnAttestedAt is returnAttested of the failure of the step of the task at index ti at place,
+// the task's own place or a member of the group of joined steps it stands at (returnGroup): the
+// inputs it failed are read at that step's place, its own run's entry and its own row.
+func (st *stepping) returnAttestedAt(ti int, place int64, carried Handoff) bool {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, place)) == 0 {
 		return false
 	}
-	role := t.Line[t.At-1].Role
-	row := rowAt(st.s.Rows, t.ID, t.At, role)
-	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
-	failed := failedInputs(st.s, t, t.At, entry.Entry)
+	role := t.Line[place-1].Role
+	row := rowAt(st.s.Rows, t.ID, place, role)
+	entry, _ := entryRun(st.s.Runs, t.ID, place, role)
+	failed := failedInputs(st.s, t, place, entry.Entry)
 	if len(failed) == 0 {
 		return false
 	}
@@ -871,18 +878,18 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
 		}
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, place)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
 	for _, id := range failed {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
-		place := lastImplementation(input)
-		if !revocable(input) || place == 0 {
+		at := lastImplementation(input)
+		if !revocable(input) || at == 0 {
 			continue
 		}
-		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-		st.returnInput(ii, place, why, carried)
+		why := FailedInput{Task: t.ID, Place: place, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		st.returnInput(ii, at, why, carried)
 	}
 	return true
 }
