@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_readers.go b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+index 67359f3059f..97b5bd0c674 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_readers.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+@@ -108,12 +108,12 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
+ 	context := answer.Data.Repository.Object.Status.Context
+ 	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
+ 		"description": context.Description, "target_url": context.TargetURL, "creator": nil}
+-	if creator := context.Creator; creator != nil && creator.DatabaseID != nil && creator.Login != "" {
++	if creator := context.Creator; creator != nil && creator.Login != "" {
+ 		login := creator.Login
+ 		if creator.Typename == "Bot" && !strings.HasSuffix(login, "[bot]") {
+ 			login += "[bot]"
+ 		}
+-		status["creator"] = map[string]any{"login": login, "id": *creator.DatabaseID}
++		status["creator"] = map[string]any{"login": login, "id": creator.DatabaseID}
+ 	}
+ 	return []map[string]any{status}, nil
+ }

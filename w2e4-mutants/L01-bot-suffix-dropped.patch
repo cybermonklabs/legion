@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_readers.go b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+index 67359f3059f..7213c7f5e12 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_readers.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+@@ -110,7 +110,7 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
+ 		"description": context.Description, "target_url": context.TargetURL, "creator": nil}
+ 	if creator := context.Creator; creator != nil && creator.DatabaseID != nil && creator.Login != "" {
+ 		login := creator.Login
+-		if creator.Typename == "Bot" && !strings.HasSuffix(login, "[bot]") {
++		if false {
+ 			login += "[bot]"
+ 		}
+ 		status["creator"] = map[string]any{"login": login, "id": *creator.DatabaseID}
