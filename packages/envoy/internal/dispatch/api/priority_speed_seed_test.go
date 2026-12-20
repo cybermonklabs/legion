@@ -342,9 +342,9 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // committed hint bit, which SetHintBits (PostgreSQL's heapam_visibility.c) refuses while the commit
 // of the row's transaction, or of any transaction in that one's group of 32 in the commit log, is
 // not yet flushed: on the test servers (synchronous_commit=off) up to three of the WAL writer's
-// rounds after each commit, this test's and any other's on the server. One vacuum right after the
-// seed marked none of the 113 pages of events all-visible. And a write's dead rows
-// reach pg_stat_all_tables only when the backend that wrote it flushes its counts, as it goes idle
+// rounds after each commit, this test's and any other's on the server, so a vacuum right after the
+// seed can leave every page of a table not all-visible. And a write's dead rows reach
+// pg_stat_all_tables only when the backend that wrote it flushes its counts, as it goes idle
 // and at most once a second (PostgreSQL's monitoring docs, "Viewing Statistics"), so they can land
 // after the vacuum has recorded none. So it waits until an index-only scan of each table reads no
 // row from the heap (speedHeapFetches), pg_class records every page of each toast table
@@ -356,12 +356,11 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // several pages at once and leaves those it did not fill at the table's end, never written, and a
 // vacuum never marks such a page all-visible and truncates them only once they are a sixteenth of
 // the table or 1,000 pages (lazy_scan_new_or_empty and should_attempt_truncation, PostgreSQL's
-// vacuumlazy.c). The 5,000 rows of events lie on its pages 0 to 106 of 113, and after 32,511
-// vacuums 107 of its pages were all-visible. No read reaches such a page through an
-// index, since it holds no row. A toast table is held to it all the same, since no index-only scan
-// of one can be read here (the test's role may not read the pg_toast schema), and its rows are
-// written one at a time (toast_save_datum), which extends it a page at a time while no other
-// writer waits to extend it, as none does while a seed writes.
+// vacuumlazy.c). No read reaches such a page through an index, since it holds no row. A toast
+// table is held to it all the same, since no index-only scan of one can be read here (the test's
+// role may not read the pg_toast schema), and its rows are written one at a time
+// (toast_save_datum), which extends it a page at a time while no other writer waits to extend it,
+// as none does while a seed writes.
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

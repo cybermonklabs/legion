@@ -84,11 +84,11 @@ type rereadProgress struct {
 // Its decisions, its redo and its inserts write only rows of posts, which only the fill writes,
 // one batch at a time under the cursor row: a delete of a comment writes no row of the post, whose
 // empty version the fill writes from the delete's event; so they take no lock. Each batch is
-// bounded as a batch is: its read takes at most maxEvents events and maxBytes of what the read
+// bounded as a batch is: its read takes at most maxEvents events and bound.bytes of what the read
 // counts, under the statement time batchBoundsQuery set; its decision ends it at the first event
 // that takes what the batch reads of the events, of their versions' whole bodies and of the bodies
-// it redoes past maxBytes, or the entries of the keyword index those versions and the rows it
-// redoes write past maxEntries; its writes take the statement time of its bytes; the pause runs
+// it redoes past bound.bytes, or the entries of the keyword index those versions and the rows it
+// redoes write past bound.entries; its writes take the statement time of its bytes; the pause runs
 // before it and the rest after it (batchesTo). The cursor does not move. A re-read stopped before
 // its last batch commits leaves the rules version stored as it was, so the next batch reads again;
 // and a batch of a lower version that writes again lowers it again (advanceCursorQuery), so the
@@ -103,7 +103,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideReread(ctx, tx, f.logger, f.rules, read, cursor, again, f.maxBytes, f.maxEntries)
+	got, n, err := decideReread(ctx, tx, f.logger, f.rules, read, cursor, again, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
@@ -174,15 +174,15 @@ type rereadPost struct {
 // decides again, as it stops a batch (errUnreadablePayload), and names no post at an event it
 // only redoes, whose own batch above the cursor stops there in its turn.
 //
-// Each event counts against maxBytes, in order, what a batch counts of it (decider.size), and, at
-// the first event of a post, the bodies of the post's redone rows; and against maxEntries what a
-// batch counts of it (decider.entries), and at that first event the lexemes of each redone row's
-// body (keywordEntries), since the redo writes each one's vector again (redoQuery) and so writes
-// its lexemes into the index again. The first event past either bound, after the first, ends the
-// events decided, and the redone rows of the posts it alone names are left with it. It answers
-// what it decided, how many events from the first it took, and the error naming an unreadable
-// payload where one ended them.
-func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, cursor int64, again []string, maxBytes, maxEntries int64) (rereadDecided, int, error) {
+// Each event counts against bound's bytes, in order, what a batch counts of it (decider.size),
+// and, at the first event of a post, the bodies of the post's redone rows; and against its entries
+// what a batch counts of it (decider.entries), and at that first event the lexemes of each redone
+// row's body (keywordEntries), since the redo writes each one's vector again (redoQuery) and so
+// writes its lexemes into the index again. The first event past either bound, after the first,
+// ends the events decided (decided.admit), and the redone rows of the posts it alone names are
+// left with it. It answers what it decided, how many events from the first it took, and the error
+// naming an unreadable payload where one ended them.
+func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, cursor int64, again []string, bound batchBound) (rereadDecided, int, error) {
 	decide := make(map[string]bool, len(again))
 	for _, eventType := range again {
 		decide[eventType] = true
@@ -269,12 +269,10 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 				entries += keywordEntries(d.tokens, row.Body)
 			}
 		}
-		if index > 0 && (d.out.Bytes+size > maxBytes || d.out.Entries+entries > maxEntries) {
+		if !d.out.admit(bound, index, size, entries) {
 			out.decided = d.out
 			return out, index, nil
 		}
-		d.out.Bytes += size
-		d.out.Entries += entries
 		if first {
 			counted[post.key] = true
 			out.redone = append(out.redone, redone[post.key]...)
