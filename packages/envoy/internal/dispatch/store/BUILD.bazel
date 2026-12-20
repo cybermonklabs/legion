@@ -475,6 +475,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:__pkg__",
         "//packages/envoy/internal/dispatch/store/storetest:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

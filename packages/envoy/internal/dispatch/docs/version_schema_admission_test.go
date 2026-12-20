@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -138,8 +139,11 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 // across a renderer change at it; the decisions census (ReadDecisionsCensus) counts it as one
 // unconverted section; the block index's owed-document pass (indexOwedDocument), comparing the
 // version another renderer version stored with the live rendering (holdsRendering), leaves the
-// document owed; and the excerpt reconciliation's record (recordReconciledExcerpts), comparing that
-// version with its cut, answers a read mismatch and records nothing. Each differs from what the
+// document owed; the excerpt reconciliation's record (recordReconciledExcerpts), comparing that
+// version with its cut, answers a read mismatch and records nothing; and the settlement's repair of
+// a check's ci_check (reconcileCICheckBlocks), whose baseline is the newest version written before
+// ci-ok stopped proving checks (ciOKBaseline), leaves a browser's ci-ok ci_check as it is, emits
+// no block.invalid and logs that the baseline does not read back. Each differs from what the
 // same known elements get declaring nothing or this build's version, which each row asserts too,
 // so a row fails where the admission is taken out; an unknown element gets the same outcome by its
 // parse. The routes' branches are api's TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
@@ -159,6 +163,7 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
 		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
+		{"the settlement's repair of a check's ci_check (ciOKBaseline)", declaredCIOKBaseline},
 	} {
 		for _, v := range backgroundVariants() {
 			t.Run(pass.name+", "+v.name, func(t *testing.T) {
@@ -166,6 +171,51 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 				pass.walk(t, v)
 			})
 		}
+	}
+}
+
+// declaredCIOKBaseline is the settlement's repair of a check's ci_check (reconcileCICheckBlocks), as
+// TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd builds it: version 1 of
+// a document, holding check c1 with ci_check go-test, is written before contracts.CIOKEvidenceEnd,
+// and a browser's write gives c1 the ci_check ci-ok. The repair reads that version as its baseline
+// (ciOKBaseline). Over a version this build reads, the baseline shows the browser introduced ci-ok,
+// so settlement deletes it and emits one block.invalid of c1. Over a version this build cannot
+// read, settlement cannot tell a browser's ci-ok from one the document held: it leaves the
+// ci_check as it is, emits nothing and logs that the baseline does not read back.
+func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
+	// blockIndexService seeds the database the ci_check tests share; settlement runs on a service of
+	// the test's own, writing its lines to the test's own log (Deps.Logger).
+	database, _ := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	testcleanup.Add(t, func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = service.Shutdown(stop)
+	})
+	document := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	tag, err := database.Pool.Exec(context.Background(),
+		`update artifact_versions set created_at = $2 where artifact_id = $1::uuid and number = 1`,
+		document, contracts.CIOKEvidenceEnd.Add(-24*time.Hour))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date version 1 of %s before ci-ok stopped proving checks: %d rows, %v; want 1", document, tag.RowsAffected(), err)
+	}
+	declareVersion(t, database, document, 1, v)
+	browserReplaceText(t, service, document, ciCheckOf("c1", `negative_control="Break the build and watch the run fail." ci_check="ci-ok"`), model.Actor{Kind: "user", ID: "bob"})
+	settleBrowserWrite(t, service, document)
+	ciCheck := liveCIChecks(t, service, document)["c1"]
+	invalid := invalidChecks(t, database)
+	if v.newer {
+		if ciCheck != "ci-ok" || len(invalid) != 0 {
+			t.Errorf("settlement over a baseline of %s left c1's ci_check %q and emitted %+v; want ci-ok kept and nothing emitted", v.name, ciCheck, invalid)
+		}
+		if lines := logs.Lines("does not read back"); !strings.Contains(lines, document) {
+			t.Errorf("settlement over a baseline of %s logged no unreadable baseline of document %s:\n%s", v.name, document, logs.String())
+		}
+		return
+	}
+	if ciCheck != "" || len(invalid) != 1 || invalid[0].BlockID != "c1" || invalid[0].Reason != ciCheckRuleCIOK {
+		t.Errorf("settlement over a baseline of %s left c1's ci_check %q and emitted %+v; want it deleted and one block.invalid of c1 for %q", v.name, ciCheck, invalid, ciCheckRuleCIOK)
 	}
 }
 
