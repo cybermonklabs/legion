@@ -98,7 +98,7 @@ func newRoutedFixture(t *testing.T, file string) *scopeFixture {
 	minter := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, f.store, file),
+		Policy:     policytest.BoundProfiled(t, f.store, st, file),
 		Secrets:    f.store,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
