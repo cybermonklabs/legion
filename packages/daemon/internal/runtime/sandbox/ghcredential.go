@@ -562,7 +562,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				r.log.Info("sandbox runtime: the trusted list of a slot behind the broker's proxy rewritten", "sandbox", pod.Name, "slot", slot, "role", role)
 				return slotCredential{}, role, nil
 			}
-			if !apierrors.IsConflict(err) || retried {
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 				return slotCredential{}, role, err
 			}
 			continue
