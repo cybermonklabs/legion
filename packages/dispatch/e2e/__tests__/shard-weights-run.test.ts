@@ -1,7 +1,7 @@
 /** Which artifact `e2e/tools/shard-weights.ts` reads for a run `--run` names, or why it refuses
  *  the run (`namedArtifactOf`), over GitHub's answers captured on 2026-11-27 under
  *  `fixtures/shard-weights-run/`: the `dispatch-browser-report-1` artifacts of full-lane run
- *  46005406939 and of pull-request-lane run 46048358172, and run 46005406939's own answer. */
+ *  46005406939 and of run 46048358172, which uploaded none, and run 46005406939's own answer. */
 import { expect, mock, test } from "bun:test";
 
 import { namedArtifactOf } from "../tools/shard-weights";
@@ -21,7 +21,7 @@ test("an artifact that names its workflow run is read at that run's commit, with
   expect(runAnswerOf).not.toHaveBeenCalled();
 });
 
-test("a run whose answer lists no artifact, as a pull-request-lane run's, is refused", () => {
+test("a run whose answer lists no artifact is refused", () => {
   expect(namedArtifactOf(46048358172, emptyAnswer, () => runAnswer)).toEqual({
     refusal: expect.stringContaining("has no dispatch-browser-report-1 artifact"),
   });
