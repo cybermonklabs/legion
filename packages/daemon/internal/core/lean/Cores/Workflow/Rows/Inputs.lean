@@ -23,47 +23,6 @@ def ImplementsAtSteps (u : Task) : Prop :=
   ∀ step ∈ u.line, step.implements = true →
     step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging
 
-/-- Plan intake refuses a group of joined steps that holds a step of the type implementation (INFRA-3570: the
-implementer joins no group): such a step is not joined to the step before it, and the step after it is not joined to
-it. -/
-def JoinsApart (u : Task) : Prop :=
-  ∀ j, j < u.line.length → (u.line.getD j default).implements = true →
-    (u.line.getD j default).together = false ∧ (u.line.getD (j + 1) default).together = false
-
-instance (u : Task) : Decidable (JoinsApart u) := by unfold JoinsApart; infer_instance
-
-/-- A task whose line keeps its implementation steps apart stands in no group at a step of the type implementation. -/
-theorem grouped_at_implementation {u : Task} (hj : JoinsApart u) (hN : u.line.length < 2 ^ 62)
-    (hi : (stepAt u u.«at»).1.implements = true) : grouped u = false := by
-  by_cases hc : (u.«at» < 1 || u.«at» > Int64.ofNat u.line.length) = true
-  · simp only [stepAt, hc, ↓reduceIte] at hi
-    exact absurd hi (by decide)
-  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_lt] at hc
-  rw [Int64.le_iff_toInt_le, Int64.le_iff_toInt_le, Int64.toInt_ofNat_of_lt (by omega)] at hc
-  have h1 : (1 : Int64).toInt = 1 := by decide
-  rw [h1] at hc
-  obtain ⟨n, hn⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ u.«at».toInt by omega)
-  have hat : u.«at» = Int64.ofNat ((n - 1) + 1) := by
-    apply Int64.toInt_inj.mp
-    rw [ofNat_toInt (by omega), hn]
-    omega
-  have hjl : n - 1 < u.line.length := by omega
-  have hstep := stepAt_place u hjl hN
-  rw [← hat] at hstep
-  rw [hstep] at hi
-  obtain ⟨ht1, ht2⟩ := hj (n - 1) hjl hi
-  refine grouped_alone (by rw [hstep]; exact ht1) ?_
-  rw [hat, ofNat_succ]
-  by_cases hnext : n - 1 + 1 < u.line.length
-  · rw [stepAt_place u hnext hN]
-    exact ht2
-  · have hgt : Int64.ofNat (n - 1 + 1 + 1) > Int64.ofNat u.line.length := by
-      show Int64.ofNat u.line.length < Int64.ofNat (n - 1 + 1 + 1)
-      rw [Int64.lt_iff_toInt_lt, ofNat_toInt (by omega), ofNat_toInt (by omega)]
-      omega
-    simp only [stepAt, hgt, decide_true, Bool.or_true, ↓reduceIte]
-    rfl
-
 /-! ## One input -/
 
 /-- `returnInput` from where it has the input it writes: it writes `input` at `id`'s index, enters it
@@ -294,12 +253,10 @@ theorem mem_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).1.implements = tr
 
 /-- The rows' contract on a state's tasks: their ids are distinct (`plan.FromBlocks` refuses a plan that
 names one id twice, and `plan_tasks`' key is (issue, generation, task)); each step of the type
-implementation is a step place (the adapter's `lineSteps` sets `Implements` only there); each line is
-shorter than `2 ^ 62` steps, the proofs' bound on a place as an `Int64`; and no group of joined steps holds a step of
-the type implementation (`JoinsApart`: plan intake refuses such a join, INFRA-3570). -/
+implementation is a step place (the adapter's `lineSteps` sets `Implements` only there); and each line is
+shorter than `2 ^ 62` steps, the proofs' bound on a place as an `Int64`. -/
 def Contract (s : State) : Prop :=
-  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧ (∀ u ∈ s.tasks, u.line.length < 2 ^ 62) ∧
-    (∀ u ∈ s.tasks, JoinsApart u)
+  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧ (∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
 
 /-- `Y` is the input `X` returned: its id, its last implementing place, its count of returns raised by one,
 and its line. -/
@@ -354,7 +311,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       (¬ Goes ids (st.s.tasks.getD j default) → out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
     ∀ i, starts i st ≤ starts i out := by
   intro out
-  obtain ⟨hnd, hsteps, hN, -⟩ := hc
+  obtain ⟨hnd, hsteps, hN⟩ := hc
   let P : List String → Stepping → Prop := fun done x =>
     x.s.tasks.length = st.s.tasks.length ∧
     (∀ j < st.s.tasks.length,

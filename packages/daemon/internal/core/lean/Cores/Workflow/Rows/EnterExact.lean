@@ -4779,7 +4779,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
       (∀ j < st.s.tasks.length,
         LiftedWait (IdsBelow st ∧ ReturnsBound st ids.length) st base carried ids out j) := by
   intro out
-  obtain ⟨hnd, hsteps, hN, hJ⟩ := hc
+  obtain ⟨hnd, hsteps, hN⟩ := hc
   let G := returnStep base carried
   let H := IdsBelow st ∧ ReturnsBound st ids.length
   let S : Nat := (st.s.tasks.map (·.line.length)).sum
