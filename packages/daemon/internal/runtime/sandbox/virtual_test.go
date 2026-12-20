@@ -28,11 +28,12 @@ func virtualSandbox(v *Virtual) SandboxConfig {
 const virtualWorkspace = "/vws/workspaces/sjawhar/legion-smoke/legion-208"
 
 // A virtual issue pod is the golden root-microvm-virtual.json, and holds each part of the virtual
-// pod shape by name: the template's workspace label; the vws sidecar first, privileged as root,
-// with vwsd's command line, startup probe, block device and mounts; workspace-init second, told
-// --virtual and mounting the shared volume as the roles container does; the roles container in
-// /legion, its launcher told the workspace, and every role told LEGION_WORKSPACE under /vws; and
-// the two volumes. A lazy listing adds `--listing lazy` to workspace-init's command alone.
+// pod shape by name: the template's workspace label, and the Kata kernel parameters that turn its
+// guest NIC's segmentation offload off; the vws sidecar first, privileged as root, with vwsd's
+// command line, startup probe, block device and mounts; workspace-init second, told --virtual and
+// mounting the shared volume as the roles container does; the roles container in /legion, its
+// launcher told the workspace, and every role told LEGION_WORKSPACE under /vws; and the two
+// volumes. A lazy listing adds `--listing lazy` to workspace-init's command alone.
 func TestVirtualPodShape(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -46,6 +47,9 @@ func TestVirtualPodShape(t *testing.T) {
 	pod := template.Spec
 	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
 		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
+	}
+	if got := template.Metadata.Annotations[kataKernelParamsAnnotation]; got != kataGuestKernelParams {
+		t.Errorf("the virtual pod asks Kata for the guest kernel parameters %q, want %s", got, kataGuestKernelParams)
 	}
 	if pod.SecurityContext == nil || pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Errorf("virtual pod security context = %+v, want RuntimeDefault seccomp", pod.SecurityContext)
