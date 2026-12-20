@@ -4668,7 +4668,10 @@ type HandoffRecordedEventPayload struct {
 // write them). StartCommit and EndCommit are the commits the task's head was at when the run
 // started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
 // fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them).
+// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
+// worked on, its repository as owner/name and its number, both null where the record holds none:
+// a run of a Legion daemon before the field, or one that named no pull request (PUT
+// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4697,6 +4700,8 @@ type StepRecord struct {
 	StartCommit  *string      `json:"start_commit"`
 	EndCommit    *string      `json:"end_commit"`
 	FixCheck     *string      `json:"fix_check"`
+	Repo         *string      `json:"repo"`
+	PullRequest  *int         `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with

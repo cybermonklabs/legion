@@ -68,8 +68,16 @@ const (
 	ClientPublish Point = "client.publish"
 	// MetaApply is one consumer assignment the JetStream meta layer is about to apply on one
 	// server (applyMetaEntries), before that server creates or updates the consumer. A lone
-	// server has no meta layer and no such point.
+	// server has no meta layer and no such point. Event.Group is the Raft group the assignment
+	// gives the consumer, which VoteRequest names.
 	MetaApply Point = "meta.apply"
+	// VoteRequest is a vote request one server's copy of a Raft group is about to judge
+	// (processVoteRequest), in that group's own goroutine and before it takes the group's lock.
+	// Event.Group names the group. A hold here keeps that copy from granting a vote, or judging
+	// any later request of the group, while the rest of the server goes on: a hold on each copy
+	// but the candidate's keeps a new group from electing its first leader. A test takes a
+	// consumer's group from the consumer's MetaApply, held before any copy of the group exists.
+	VoteRequest Point = "vote.request"
 	// StreamApply is one committed entry of a clustered stream on one server, before that server
 	// stores it (applyStreamMsgOp). A stream with no Raft group, a lone server's, has no such
 	// point.
@@ -119,6 +127,7 @@ var missing = map[string]map[Point]string{
 		Point("msgget.timeSelected"): "its message get takes no start_time, so no sequence is selected by time",
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
+		VoteRequest:                  "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
 	},
 	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
@@ -158,13 +167,15 @@ type Event struct {
 	// Server, Account, Subject, Stream, Client and Kind describe a server point's request or
 	// message: Account is the account that sent the request at APIWorker, the publishing
 	// connection's at ClientPublish, the stream's at StreamApply, at stream.signal, at
-	// ack.process and ack.processed and at MetaApply, and the Raft send queue client's at
-	// SendQRegistered, "" for none; Stream is the stream's name at StreamApply, at
-	// stream.signal, at ack.process and ack.processed, at MetaApply, at msgget.timeSelected and at
-	// the duplicate-window points, DedupeReset and DedupePurged; Subject is an acknowledgement's
-	// subject at ack.process and ack.processed; Client is the publishing connection's name, Kind
-	// its kind. ServerID is the ID of the server's run at ServerShutdown and ServerDown.
-	Server, ServerID, Account, Subject, Stream, Client, Kind string
+	// ack.process and ack.processed and at MetaApply, the Raft group's at VoteRequest, and the
+	// Raft send queue client's at SendQRegistered, "" for none; Stream is the stream's name at
+	// StreamApply, at stream.signal, at ack.process and ack.processed, at MetaApply, at
+	// msgget.timeSelected and at the duplicate-window points, DedupeReset and DedupePurged;
+	// Subject is an acknowledgement's subject at ack.process and ack.processed; Client is the
+	// publishing connection's name, Kind its kind. ServerID is the ID of the server's run at
+	// ServerShutdown and ServerDown. Group is the Raft group the assignment gives the consumer at
+	// MetaApply, and the group whose copy judges the request at VoteRequest.
+	Server, ServerID, Account, Subject, Stream, Client, Kind, Group string
 	// Recovering is set at StreamApply and at MetaApply while the server replays its log at start.
 	Recovering bool
 	// Window is the duplicate window the point read: at DedupeReset the one being replaced, which
@@ -179,7 +190,7 @@ func (e Event) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "#%d %s", e.N, e.Point)
 	for _, field := range []struct{ name, value string }{
-		{"consumer", e.Consumer}, {"server", e.Server}, {"account", e.Account}, {"stream", e.Stream},
+		{"consumer", e.Consumer}, {"server", e.Server}, {"account", e.Account}, {"stream", e.Stream}, {"group", e.Group},
 		{"subject", e.Subject}, {"client", e.Client}, {"kind", e.Kind}, {"path", e.Path}, {"err", e.Err},
 	} {
 		if field.value != "" {
@@ -215,7 +226,7 @@ func eventOf(me *natsserver.MeasureEvent) Event {
 	e := Event{
 		Point: Point(me.Point), Gen: me.Gen, Consumer: me.Name, Store: me.Store, Path: me.Path, Seq: me.Seq,
 		Server: me.Server, ServerID: me.ServerID, Account: me.Account, Subject: me.Subject, Stream: me.Stream, Client: me.Client,
-		Kind: me.Kind, Recovering: me.Recovering, Window: me.Window, NewWindow: me.NewWindow, Remembered: me.Remembered,
+		Kind: me.Kind, Group: me.Group, Recovering: me.Recovering, Window: me.Window, NewWindow: me.NewWindow, Remembered: me.Remembered,
 	}
 	if me.Err != nil {
 		e.Err = me.Err.Error()
@@ -254,6 +265,12 @@ func underStore(root, path string) bool {
 // Consumer takes the events of the consumer named name.
 func Consumer(name string) Match {
 	return Match{"consumer " + name, func(e Event) bool { return e.Consumer == name }}
+}
+
+// RaftGroup takes the events of the Raft group named name: its consumer's MetaApply, and a
+// VoteRequest one of its copies is about to judge.
+func RaftGroup(name string) Match {
+	return Match{"Raft group " + name, func(e Event) bool { return e.Group == name }}
 }
 
 // Stream takes the events of the stream named name: a StreamApply of it, a signal of one of its
