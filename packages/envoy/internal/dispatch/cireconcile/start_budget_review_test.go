@@ -30,6 +30,7 @@ func (c budgetClock) Sleep(ctx context.Context, d time.Duration) error {
 func TestARollupReadPacesByGitHubsTimeNotBySharedBudgetWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.restart()
 	restarted := h.ciClock.Now()
 	h.reconciler.Pace = 5 * time.Second
