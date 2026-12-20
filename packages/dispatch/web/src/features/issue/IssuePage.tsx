@@ -656,7 +656,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             ref={setSidebar}
           />
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 [overflow-anchor:none]">
           <div
             aria-hidden={activeTab !== "dashboard"}
             aria-labelledby="issue-dashboard-tab"
