@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -46,12 +45,6 @@ type outboxPlanCapture struct {
 	growth        int
 	grown         *outboxPlanCapture
 }
-
-// captureProjectOutboxStatements seeds and explains the 50,000-row fixture once.
-var (
-	outboxCaptureOnce sync.Once
-	outboxCapture     *outboxPlanCapture
-)
 
 type outboxPlanChoice uint8
 
@@ -239,10 +232,9 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 
 func measureProjectOutboxStatements(t *testing.T) {
 	t.Helper()
-	outboxCaptureOnce.Do(func() { outboxCapture = captureProjectOutboxStatements(t) })
-	capture := outboxCapture
+	capture := captureProjectOutboxStatements(t)
 	if capture == nil {
-		t.Fatal("the shared outbox plan capture failed")
+		t.Fatal("the outbox plan capture failed")
 	}
 	if len(capture.cases) != 19 {
 		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
@@ -251,7 +243,7 @@ func measureProjectOutboxStatements(t *testing.T) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
 	}
 	if capture.instrumentFailed {
-		t.Error("the shared outbox plan capture reported an instrumentation failure")
+		t.Error("the outbox plan capture reported an instrumentation failure")
 	}
 	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
 	for _, relation := range capture.relations {
