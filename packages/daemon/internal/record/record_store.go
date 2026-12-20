@@ -761,8 +761,8 @@ type Store interface {
 	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
 	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
 	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
-	// reads the pull request's comments for the key before it sends again.
-	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentState, time.Time, error)
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
 	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
 	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
 	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error

@@ -4,12 +4,13 @@
 -- close_comments holds one row for each comment, keyed by the operation: a SHA-256 of the
 -- repository, the pull request, the method, the path and the digest of the comment's body
 -- (record.CloseCommentKey). body_digest is that digest, which a rename of the repository makes the
--- key again from. The row is written before the comment is sent, so a close row that runs
+-- key again from. marker is the id of the hidden marker the comment ends with, the key's first 16
+-- digits when the row was made, which a rename keeps, so a read after the rename finds a comment
+-- sent before it. The row is written before the comment is sent, so a close row that runs
 -- again after an answer that was lost finds it: attempted_at is the latest send whose outcome is not
 -- known, posted_at the moment the comment was found written, with GitHub's comment_id where its
--- answer named one. A send GitHub refused clears attempted_at. The comment carries the key's first
--- 16 digits in a hidden marker at its end, which a run reads the pull request's comments for before
--- it sends again.
+-- answer named one. A send GitHub refused clears attempted_at. A run reads the pull request's
+-- comments for the marker before it sends again.
 --
 -- No row is converted from what came before: a comment a release before wrote has no row.
 --
@@ -30,6 +31,7 @@ create table close_comments (
   repo text not null check (btrim(repo) <> ''),
   number integer not null check (number > 0),
   body_digest text not null check (body_digest ~ '^[0-9a-f]{64}$'),
+  marker text not null check (marker ~ '^[0-9a-f]{16}$'),
   attempted_at timestamptz,
   posted_at timestamptz,
   comment_id bigint check (comment_id > 0));

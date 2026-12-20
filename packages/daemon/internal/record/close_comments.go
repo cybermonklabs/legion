@@ -76,38 +76,49 @@ func (s CloseCommentState) String() string {
 	return fmt.Sprintf("CloseCommentState(%d)", int(s))
 }
 
-// AdmitCloseComment inserts c's row where none holds c.Key, then sets its attempt to now where it
-// has neither an attempt nor a recorded comment, and answers CloseCommentSend with the attempt as
-// Postgres stored it. Otherwise it reads the row: CloseCommentPosted, or CloseCommentUnresolved
-// with the stored attempt. The update takes the row's lock and checks the attempt again once it has
-// it, so of two runs that admit one key at once one sends.
-func (s *Postgres) AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentState, time.Time, error) {
+// CloseCommentAdmission is what AdmitCloseComment answers: State; Attempted, the attempt as Postgres
+// stored it, for CloseCommentSend and CloseCommentUnresolved; and Marker, the id of the hidden marker
+// the comment is sent with and read for, which the row keeps from when it was made, across a rename.
+type CloseCommentAdmission struct {
+	State     CloseCommentState
+	Attempted time.Time
+	Marker    string
+}
+
+// AdmitCloseComment inserts c's row where none holds c.Key, its marker the key's first 16 digits,
+// then sets its attempt to now where it has neither an attempt nor a recorded comment, and answers
+// CloseCommentSend with the attempt as Postgres stored it. Otherwise it reads the row:
+// CloseCommentPosted, or CloseCommentUnresolved with the stored attempt. Each answers the row's
+// marker. The update takes the row's lock and checks the attempt again once it has it, so of two
+// runs that admit one key at once one sends.
+func (s *Postgres) AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error) {
 	describe := fmt.Sprintf("admit the close comment %s on %s#%d of %s", c.Key, c.Repo, c.Number, c.Issue)
-	if _, err := tx.Exec(ctx, `insert into close_comments (key, issue, repo, number, body_digest) values ($1, $2, $3, $4, $5)
-		on conflict (key) do nothing`, c.Key, c.Issue, c.Repo, c.Number, c.Digest); err != nil {
-		return 0, time.Time{}, fmt.Errorf("%s: %w", describe, err)
+	if _, err := tx.Exec(ctx, `insert into close_comments (key, issue, repo, number, body_digest, marker) values ($1, $2, $3, $4, $5, $6)
+		on conflict (key) do nothing`, c.Key, c.Issue, c.Repo, c.Number, c.Digest, c.Key[:16]); err != nil {
+		return CloseCommentAdmission{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	var attempted time.Time
+	admitted := CloseCommentAdmission{State: CloseCommentSend}
 	err := tx.QueryRow(ctx, `update close_comments set attempted_at = $2 where key = $1 and attempted_at is null and posted_at is null
-		returning attempted_at`, c.Key, now).Scan(&attempted)
+		returning attempted_at, marker`, c.Key, now).Scan(&admitted.Attempted, &admitted.Marker)
 	if err == nil {
-		return CloseCommentSend, attempted, nil
+		return admitted, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, time.Time{}, fmt.Errorf("%s: %w", describe, err)
+		return CloseCommentAdmission{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	var stored *time.Time
 	var posted bool
-	if err := tx.QueryRow(ctx, `select attempted_at, posted_at is not null from close_comments where key = $1`, c.Key).Scan(&stored, &posted); err != nil {
-		return 0, time.Time{}, fmt.Errorf("%s: %w", describe, err)
+	if err := tx.QueryRow(ctx, `select attempted_at, posted_at is not null, marker from close_comments where key = $1`, c.Key).
+		Scan(&stored, &posted, &admitted.Marker); err != nil {
+		return CloseCommentAdmission{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	if posted {
-		return CloseCommentPosted, time.Time{}, nil
+		return CloseCommentAdmission{State: CloseCommentPosted, Marker: admitted.Marker}, nil
 	}
 	if stored == nil {
-		return 0, time.Time{}, fmt.Errorf("%s: another run cleared its attempt while this one read it", describe)
+		return CloseCommentAdmission{}, fmt.Errorf("%s: another run cleared its attempt while this one read it", describe)
 	}
-	return CloseCommentUnresolved, *stored, nil
+	return CloseCommentAdmission{State: CloseCommentUnresolved, Attempted: *stored, Marker: admitted.Marker}, nil
 }
 
 // ReattemptCloseComment moves the attempt of key from attempted to now where no comment is recorded,
@@ -150,12 +161,12 @@ func (s *Postgres) ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key 
 
 // renameCloseComments writes to over from, compared without case, on each close comment of issue,
 // with the key made again of to (closeCommentKey), since the close of a pull request after the
-// rename names the repository by to: a comment written under from is then found written, and none
-// is written again. A row another close already keeps under the new key is the one later closes
-// read, so the row under from is deleted instead. It answers how many rows it wrote or deleted.
-//
-// The marker of a send whose outcome is not known keeps the key it was sent under, so the read
-// after the rename looks for the new key's marker and misses it, and the comment is sent once more.
+// rename keys its comment on the issue's recorded repository, which this pass writes as to: a
+// comment written under from is then found written, and none is written again. The row keeps its
+// marker, so a read after the rename for a send whose outcome is not known looks for the marker the
+// comment was sent with. A row another close already keeps under the new key is the one later
+// closes read, so the row under from is deleted instead. It answers how many rows it wrote or
+// deleted.
 func renameCloseComments(ctx context.Context, tx pgx.Tx, issue, from, to string) (int, error) {
 	describe := fmt.Sprintf("write %s over %s on the close comments of %s", to, from, issue)
 	rows, err := tx.Query(ctx, `select key, number, body_digest from close_comments where issue = $1 and lower(repo) = lower($2)`, issue, from)

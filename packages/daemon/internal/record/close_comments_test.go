@@ -39,14 +39,16 @@ func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 	t0 := time.Date(2026, 12, 20, 6, 0, 0, 123456789, time.UTC)
 	admit := func(c CloseComment, now time.Time) (CloseCommentState, time.Time) {
 		t.Helper()
-		var state CloseCommentState
-		var attempted time.Time
+		var admitted CloseCommentAdmission
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			state, attempted, err = records.AdmitCloseComment(ctx, tx, c, now)
+			admitted, err = records.AdmitCloseComment(ctx, tx, c, now)
 			must(t, err)
 		})
-		return state, attempted
+		if admitted.Marker != c.Key[:16] {
+			t.Fatalf("the admit of %s answered the marker %q, want the key's first 16 digits", c.Key, admitted.Marker)
+		}
+		return admitted.State, admitted.Attempted
 	}
 
 	state, attempted := admit(comment, t0)
@@ -105,9 +107,9 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	comment := NewCloseComment("LEGION-1", "acme/widgets", 1, "Merged in #2.")
 	t0 := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		_, attempted, err := records.AdmitCloseComment(ctx, tx, comment, t0)
+		admitted, err := records.AdmitCloseComment(ctx, tx, comment, t0)
 		must(t, err)
-		must(t, records.ClearCloseCommentAttempt(ctx, tx, comment.Key, attempted))
+		must(t, records.ClearCloseCommentAttempt(ctx, tx, comment.Key, admitted.Attempted))
 	})
 
 	a, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -115,10 +117,11 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 		t.Fatalf("begin A: %v", err)
 	}
 	defer func() { _ = a.Rollback(ctx) }()
-	first, _, err := records.AdmitCloseComment(ctx, a, comment, t0.Add(time.Minute))
+	firstAdmit, err := records.AdmitCloseComment(ctx, a, comment, t0.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("A's admit: %v", err)
 	}
+	first := firstAdmit.State
 	type admitted struct {
 		state CloseCommentState
 		err   error
@@ -127,8 +130,8 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	go func() {
 		var state CloseCommentState
 		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			state, _, err = records.AdmitCloseComment(ctx, tx, comment, t0.Add(2*time.Minute))
+			admitted, err := records.AdmitCloseComment(ctx, tx, comment, t0.Add(2*time.Minute))
+			state = admitted.State
 			return err
 		})
 		second <- admitted{state, err}
@@ -187,11 +190,12 @@ func TestCloseCommentKeyIsStable(t *testing.T) {
 
 // A rename of the repository moves each close comment of the issue onto the new name, its key made
 // again of it, so a close after the rename, which names the repository by its new name, finds the
-// comment it wrote before as written and writes none again. #4's comment was written under the old
-// name in another spelling. #5's was written under the old name too, and a close under the new name
-// already keeps it, unresolved: the rename keeps that row, the one later closes read, and drops the
-// old one. Another issue's comment on the old name is left as it is. The control: the keys of one
-// comment under the two names differ, so with no rename the close after it would write again.
+// comment it wrote before as written and writes none again; the row keeps the marker the comment
+// was sent with. #4's comment was written under the old name in another spelling. #5's was written
+// under the old name too, and a close under the new name already keeps it, unresolved: the rename
+// keeps that row, the one later closes read, and drops the old one. Another issue's comment on the
+// old name is left as it is. The control: the keys of one comment under the two names differ, so
+// with no rename the close after it would write again.
 func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,7 +208,8 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 	posted := func(c CloseComment) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			state, _, err := records.AdmitCloseComment(ctx, tx, c, t0)
+			admitted, err := records.AdmitCloseComment(ctx, tx, c, t0)
+			state := admitted.State
 			must(t, err)
 			if state != CloseCommentSend {
 				t.Fatalf("the first admit of %s#%d = %v, want Send", c.Repo, c.Number, state)
@@ -216,7 +221,8 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 	posted(NewCloseComment("LEGION-1", from, 5, "Merged in #2."))
 	posted(NewCloseComment("LEGION-2", from, 6, "Merged in #2."))
 	inTx(t, st, func(tx pgx.Tx) {
-		state, _, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("LEGION-1", to, 5, "Merged in #2."), t0)
+		admitted, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("LEGION-1", to, 5, "Merged in #2."), t0)
+		state := admitted.State
 		must(t, err)
 		if state != CloseCommentSend {
 			t.Fatalf("the admit of #5 under %s before the rename = %v, want Send", to, state)
@@ -243,15 +249,17 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 		for _, tc := range []struct {
 			comment CloseComment
 			want    CloseCommentState
+			marker  string
 		}{
-			{NewCloseComment("LEGION-1", to, 4, "Merged in #2."), CloseCommentPosted},
-			{NewCloseComment("LEGION-1", to, 5, "Merged in #2."), CloseCommentUnresolved},
-			{NewCloseComment("LEGION-2", from, 6, "Merged in #2."), CloseCommentPosted},
+			{NewCloseComment("LEGION-1", to, 4, "Merged in #2."), CloseCommentPosted, CloseCommentKey("Sjawhar/Legion", 4, "Merged in #2.")[:16]},
+			{NewCloseComment("LEGION-1", to, 5, "Merged in #2."), CloseCommentUnresolved, CloseCommentKey(to, 5, "Merged in #2.")[:16]},
+			{NewCloseComment("LEGION-2", from, 6, "Merged in #2."), CloseCommentPosted, CloseCommentKey(from, 6, "Merged in #2.")[:16]},
 		} {
-			state, _, err := records.AdmitCloseComment(ctx, tx, tc.comment, t0.Add(time.Hour))
+			admitted, err := records.AdmitCloseComment(ctx, tx, tc.comment, t0.Add(time.Hour))
 			must(t, err)
-			if state != tc.want {
-				t.Errorf("the admit of %s#%d of %s after the rename = %v, want %v", tc.comment.Repo, tc.comment.Number, tc.comment.Issue, state, tc.want)
+			if admitted.State != tc.want || admitted.Marker != tc.marker {
+				t.Errorf("the admit of %s#%d of %s after the rename = %v with the marker %s, want %v with %s",
+					tc.comment.Repo, tc.comment.Number, tc.comment.Issue, admitted.State, admitted.Marker, tc.want, tc.marker)
 			}
 		}
 		var rows []string

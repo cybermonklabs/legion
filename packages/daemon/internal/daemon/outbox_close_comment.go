@@ -45,18 +45,19 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 	}
 	comment := record.NewCloseComment(issue, recorded.String(), number, body)
 	key := comment.Key
-	id := key[:16]
 	now := r.now().UTC()
-	var state record.CloseCommentState
-	var attempted time.Time
+	var admitted record.CloseCommentAdmission
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		state, attempted, err = r.records.AdmitCloseComment(ctx, tx, comment, now)
+		admitted, err = r.records.AdmitCloseComment(ctx, tx, comment, now)
 		return err
 	}); err != nil {
 		return err
 	}
-	switch state {
+	// The marker is the row's, kept from when it was made: a rename makes the key again of the new
+	// name, and a read for the new key's first digits would miss a comment sent before the rename.
+	id, attempted := admitted.Marker, admitted.Attempted
+	switch admitted.State {
 	case record.CloseCommentPosted:
 		return nil
 	case record.CloseCommentUnresolved:

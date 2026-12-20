@@ -28,8 +28,8 @@ func TestTheCloseCommentsTableComesAndItsWayBackLetsItComeAgain(t *testing.T) {
 		}
 	}
 	insert := func(key, issue string) error {
-		_, err := st.Pool().Exec(ctx, `insert into close_comments (key, issue, repo, number, body_digest) values ($1, $2, 'acme/widgets', 1, $3)`,
-			key, issue, strings.Repeat("cd", 32))
+		_, err := st.Pool().Exec(ctx, `insert into close_comments (key, issue, repo, number, body_digest, marker) values ($1, $2, 'acme/widgets', 1, $3, $4)`,
+			key, issue, strings.Repeat("cd", 32), key[:16])
 		return err
 	}
 	key := strings.Repeat("ab", 32)
