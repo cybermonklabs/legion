@@ -93,8 +93,8 @@ With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as e
 It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
 Issues, asks and messages still match by words and meaning.
 
-This build keeps `embeddings_cosine`, the graph over every kind's vectors, valid and maintained, comment and document vectors included.
-An earlier build that serves beside this one during a roll still runs the past-time comment and document meaning arms, whose distance-ordered scans can walk that graph.
+No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
+The build before it, the reader release, already ran no past-time comment or document meaning arm, so no process that serves beside this one during a roll reads the graph.
 
 **A search that finds every meaning slot held waits up to 2 s for one, and searches by keywords alone where none comes free.**
 A process runs at most four query embeddings and meaning statements at once, each under one of its four meaning slots (`meaningSearchSlots`), and a search with `keywords_only` takes none.
