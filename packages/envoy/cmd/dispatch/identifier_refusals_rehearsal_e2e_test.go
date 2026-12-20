@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -733,8 +734,9 @@ func identifierRehearsalRowFiles(entry identifierInventoryEntry, files map[strin
 }
 
 // identifierRehearsalRewrite is req with each lone CR of its path, body and headers, raw, JSON
-// escaped or percent-encoded, written as replacement; a CRLF and a literal backslash-r stay. It
-// answers how many it rewrote.
+// escaped, percent-encoded, or JSON escaped and then percent-encoded (a JSON value in a query
+// parameter, as the ?actor of a multipart upload is sent), written as replacement; a CRLF and a
+// literal backslash-r stay. It answers how many it rewrote.
 func identifierRehearsalRewrite(req identifierBuiltRequest, replacement string) (identifierBuiltRequest, int) {
 	count := 0
 	rewrite := func(value string) string {
@@ -753,6 +755,11 @@ func identifierRehearsalRewrite(req identifierBuiltRequest, replacement string) 
 				out.WriteString(replacement)
 				count++
 				index += 2
+			case len(rest) >= 4 && strings.EqualFold(rest[:4], "%5cr") && !(len(rest) >= 8 && strings.EqualFold(rest[4:8], "%5cn")) &&
+				(index < 3 || !strings.EqualFold(value[index-3:index], "%5c")):
+				out.WriteString(replacement)
+				count++
+				index += 3
 			default:
 				out.WriteByte(rest[0])
 			}
@@ -772,13 +779,15 @@ func identifierRehearsalRewrite(req identifierBuiltRequest, replacement string) 
 
 func TestIdentifierRehearsalRequestVariantsKeepCRLF(t *testing.T) {
 	t.Parallel()
-	req := identifierBuiltRequest{Path: "/a%0Db?keep=x%0D%0Ay", Body: `{"id":"a\rb","keep":"c\r\nd","literal":"e\\rf"}`, Headers: http.Header{"X-Id": {"h\rk"}}}
+	query := "&actor=" + url.QueryEscape(`{"id":"a\rb","keep":"c\r\nd","literal":"e\\rf"}`)
+	req := identifierBuiltRequest{Path: "/a%0Db?keep=x%0D%0Ay" + query, Body: `{"id":"a\rb","keep":"c\r\nd","literal":"e\\rf"}`, Headers: http.Header{"X-Id": {"h\rk"}}}
 	got, count := identifierRehearsalRewrite(req, "x")
-	if count != 3 || got.Path != "/axb?keep=x%0D%0Ay" || got.Body != `{"id":"axb","keep":"c\r\nd","literal":"e\\rf"}` || got.Headers.Get("X-Id") != "hxk" {
+	wantQuery := "&actor=" + url.QueryEscape(`{"id":"axb","keep":"c\r\nd","literal":"e\\rf"}`)
+	if count != 4 || got.Path != "/axb?keep=x%0D%0Ay"+wantQuery || got.Body != `{"id":"axb","keep":"c\r\nd","literal":"e\\rf"}` || got.Headers.Get("X-Id") != "hxk" {
 		t.Fatalf("the ordinary-character request is %+v after %d rewrites; want each lone CR alone rewritten", got, count)
 	}
 	removed, count := identifierRehearsalRewrite(req, "")
-	if count != 3 || removed.Body != `{"id":"ab","keep":"c\r\nd","literal":"e\\rf"}` {
+	if count != 4 || removed.Body != `{"id":"ab","keep":"c\r\nd","literal":"e\\rf"}` || removed.Path != "/ab?keep=x%0D%0Ay&actor="+url.QueryEscape(`{"id":"ab","keep":"c\r\nd","literal":"e\\rf"}`) {
 		t.Fatalf("the CR-removed request is %+v after %d rewrites", removed, count)
 	}
 }
