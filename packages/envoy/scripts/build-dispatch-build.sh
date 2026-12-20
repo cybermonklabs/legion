@@ -21,9 +21,11 @@
 # bundle, or the server floor-release check. --repo <git-dir> requires --web-only and reads
 # --commit from that repository instead of this checkout, bypassing the ancestor-of-HEAD check.
 # A shallow scratch repository must fetch the requested commit before this script runs.
-# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
-# `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
-# builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
+# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of the merge base
+# of HEAD and origin/main: the release production ran before this branch. DISPATCH_RELEASE_BASE,
+# when set, names a commit or ref instead of origin/main; dispatch-build-prepare.sh sets it to
+# CI's pinned change base or its private main ref. --commit HEAD builds the current branch the
+# same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
@@ -60,7 +62,7 @@
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
 # 20261111210103, after which a project must name a default assignee, which an older build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
+# write when it creates one (internal/dispatch/store/README.md); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail
@@ -191,12 +193,13 @@ source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  git -C "$root" rev-parse --verify --quiet origin/main >/dev/null ||
-    fail "this repository has no origin/main. Fetch origin/main and its tags, then run this script again."
-  base=$(git -C "$root" merge-base HEAD origin/main) || fail "HEAD and origin/main have no merge base."
+  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
+    fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
+  base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
   mapfile -t tags < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --merged "$base")
   ((${#tags[@]} > 0)) ||
-    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and origin/main. Fetch the tags, then run this script again."
+    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and $release_base. Fetch the tags, then run this script again."
   commit=${tags[0]}
   note "the previous release is $commit (the newest legion-envoy-v* tag in the history of $base)"
 fi

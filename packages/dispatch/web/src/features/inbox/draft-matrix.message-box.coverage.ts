@@ -86,6 +86,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('AppShell | InboxPage | route | <Route path="/credentials/*">', {
     reason: REASONS[9],
   }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/">', { reason: REASONS[9] }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/credentials/*">', {
+    reason: REASONS[9],
+  }),
   ...answers(
     "ThreadBody | MessageThreadBody | conditional | !(issueKey === undefined) ? …",
     cells(`${HOST} · the column moves to another row, then back`)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -79,17 +80,16 @@ func (g *catchUpGate) open() {
 // awaitHeld waits until a catch-up of the gate's room has read the store and is held.
 func (g *catchUpGate) awaitHeld(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-g.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("no catch-up of the reader's room read the store after %s within %v", what, roomWait(t))
-	}
+	testwait.Receive(t, "a catch-up of the reader's room to read the store after "+what, g.entered)
 }
 
 // readPair is one document served by two processes: writer, which holds no room for it to begin
 // with, and reader, on a pool of its own, whose room is resident, whose catch-up a test can hold,
 // and whose decodes of the stored document (LoadDocument, a cold read's and storedTree's) loads
-// counts. A room load reads the store through Load, which it does not count.
+// counts. A room load reads the store through Load, which it does not count. Both processes hold
+// their rooms resident (holdRoomsResident): a test holds the reader's catch-up for as long as it
+// reads, and an idle sweep that retired a room meanwhile would end the test for that, not for what
+// it reads.
 type readPair struct {
 	database   *store.Store
 	artifactID string
@@ -104,9 +104,11 @@ func newReadPair(t *testing.T) readPair {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	writer, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, writer)
 	second := storetest.SecondProcess(t, database)
 	loads := &loadCountingStore{VersionedStore: NewPgVersioned(second)}
 	reader := newReadCacheService(t, second, loads)
+	holdRoomsResident(t, reader)
 	seedServiceText(t, writer, artifactID, "The quick brown fox.\n\nSecond.\n")
 	settleCurrentGeneration(t, writer, artifactID)
 
@@ -375,8 +377,10 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	}()
 	select {
 	case <-warmed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark never subscribed to the reader's room")
+	case got := <-result:
+		t.Fatalf("VerifyMark answered %q, %v before it subscribed to the reader's room", got.anchored.Quote, got.err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("VerifyMark never subscribed to the reader's room by the test's give-up")
 	}
 	browserMark(t, pair.writer, pair.artifactID, "proofComment", "late-mark", "fox")
 	waitForLandedAppends(t, pair.writer, pair.artifactID)
