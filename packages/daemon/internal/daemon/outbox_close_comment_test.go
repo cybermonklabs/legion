@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -236,6 +239,61 @@ func TestACloseCommentRetriedUnderARenameIsWrittenOnce(t *testing.T) {
 
 	if err := rig.runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the retry under the configured rename: %v", err)
+	}
+
+	if got := closing.bodies(1); len(got) != 1 {
+		t.Errorf("the comments on #1 = %q, want one", got)
+	}
+	if state := rig.pullRequestStates()[1]; state != "closed" {
+		t.Errorf("#1 on GitHub stands %s, want closed", state)
+	}
+}
+
+// A send whose outcome is not known, whose row the rename pass moves to the new name before the read,
+// is found by the marker it was sent with: the row keeps that marker across the pass, and the read
+// looks for it, not for the new key's. #1 is open; GitHub takes the first comment and its answer is
+// lost. The repository is renamed from acme/widgets to acme/gadgets, and the pass writes the issue
+// and its close comment. The next run, after the settle wait, finds the comment and closes #1, so
+// #1 holds one comment. The fault it catches is a read for the new key's marker, which misses the
+// comment sent under the old one and sends it again.
+func TestAnUnresolvedCloseCommentMovedByTheRenamePassIsFoundByItsMarker(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"})
+	t0 := time.Now().UTC().Truncate(time.Second)
+	clock := clocktest.New(t0)
+	closing := &closingGitHub{now: clock.Now, commentFault: &closingFault{taken: true}}
+	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
+	rig.runner.now = clock.Now
+	moved := func(r *http.Request) {
+		r.URL.Path = strings.Replace(r.URL.Path, "/repos/acme/gadgets/", "/repos/acme/widgets/", 1)
+	}
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) { moved(r); closing.closed(r) },
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			moved(r)
+			if !closing.handle(w, r) && !rig.github.Handler(w, r) {
+				githubtest.Unexpected(t, w, r)
+			}
+		}})
+	row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation,
+		Numbers: []int{1}, Comment: "Merged in #2."}, t0)
+	if err := rig.runner.execute(context.Background(), row); err == nil || errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the run whose comment's answer was lost = %v, want a failure that is no wait", err)
+	}
+	rig.runner.repositories = newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "acme/gadgets")))
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		written, err := record.RenameIssueRepository(ctx, tx, taskBranchIssue.Key, "acme/widgets", "acme/gadgets")
+		if err == nil && written.Rows[record.RenameTableCloseComments] != 1 {
+			t.Errorf("the rename pass moved %d close comments of %s, want 1", written.Rows[record.RenameTableCloseComments], taskBranchIssue.Key)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the rename pass writes %s: %v", taskBranchIssue.Key, err)
+	}
+	clock.Set(t0.Add(closeCommentSettle + time.Second))
+
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the run after the settle wait and the rename pass: %v", err)
 	}
 
 	if got := closing.bodies(1); len(got) != 1 {
