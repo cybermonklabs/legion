@@ -115,6 +115,12 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if star, ok := recv.(*ast.StarExpr); ok {
 					recv = star.X
 				}
+				switch generic := recv.(type) {
+				case *ast.IndexExpr:
+					recv = generic.X
+				case *ast.IndexListExpr:
+					recv = generic.X
+				}
 				if ident, ok := recv.(*ast.Ident); ok {
 					function = ident.Name + "." + function
 				}
@@ -203,10 +209,14 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 
 // wantLockSites is every site that takes the project barrier, by file, enclosing function and the
 // scope it passes: every holder of the fact lock and every lifecycle operation, the wrappers that
-// opened a transaction of their own around a treelifecycle call, and the callers whose transaction
+// opened a transaction of their own around a treelifecycle call, the callers whose transaction
 // a barrier take joins (Service.Pause, the pod release route, cancelRelease, the no-reader notice's
-// end and re-hold, and the finish of a refused no-reader notice).
+// end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
+// and its lock of the composition.
 var wantLockSites = []string{
+	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
+	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
+	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",

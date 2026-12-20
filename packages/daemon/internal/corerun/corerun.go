@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Pool is the database a Runner applies on: its transactions, and the turn of its facts
-// (store.Pool.FactTurn), which an apply outside a fact takes before it opens its transaction.
+// Pool is the database a Runner applies on: its transactions, and the gate of its facts
+// (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
+// (store.TransactScoped).
 type Pool interface {
 	store.TxPool
-	FactTurn(ctx context.Context) (func(), error)
+	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
 // Effect is what the runner reads of one effect the step emitted.

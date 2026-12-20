@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -81,6 +82,14 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
 	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+}
+
+// withWorkflowCore gives rig's workflow runtime an engine over the runtime's own workflow core
+// (workflowCore), as openWorkflow builds the daemon's, so the runtime holds the core's runner on its
+// pool, which the owed delivery and the core-point lane apply through.
+func withWorkflowCore(_ *testing.T, rig *barrierRig) {
+	rig.w.engine = workflow.New(rig.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), rig.w.workflowCore)
 }
 
 // onOwner is the row of an owner of success work (commit_outcome_owners_test.go), run once over
@@ -383,6 +392,13 @@ var writerRows = []writerRow{
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "owed-pass", "barrier-owed", intake.OwedPass{})
 		return err
+	}),
+	onBarrierRig("outbox lane: the workflow core told an owed start reached its claim (owedTaskDelivered, the core's runner)", withWorkflowCore, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.owedTaskDelivered(ctx, barrierClaim.Issue, 1, time.Now())
+	}),
+	onBarrierRig("outbox lane: a workflow core point at its time (deliverCorePoint, the core's runner)", withWorkflowCore, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.deliverCorePoint(ctx, barrierClaim.Issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1,
+			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
 	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
