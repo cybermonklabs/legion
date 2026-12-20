@@ -1,0 +1,350 @@
+package cievents
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// sender is a status delivery's sender: login and id, or none (nil).
+type sender struct {
+	login string
+	id    int64
+}
+
+var (
+	botA     = &sender{"bot-a[bot]", 5}
+	accountB = &sender{"account-b", 7}
+	ghost    = &sender{"ghost", 10137}
+)
+
+// testStatus is one commit status of a test.
+type testStatus struct {
+	sha, context, state string
+	id                  int64
+	created             time.Time
+	by                  *sender
+}
+
+// rest is the status as GitHub's REST status list gives it.
+func (s testStatus) rest() map[string]any {
+	status := map[string]any{"id": s.id, "state": s.state, "context": s.context, "created_at": githubTime(s.created),
+		"target_url": "https://example.invalid/" + s.context, "description": s.state + " " + s.context, "creator": nil}
+	if s.by != nil {
+		status["creator"] = map[string]any{"login": s.by.login, "id": s.by.id}
+	}
+	return status
+}
+
+// delivery is the status's `status` delivery at seq, its repository the test's.
+func (s testStatus) delivery(t *testing.T, seq uint64) Message {
+	t.Helper()
+	body := map[string]any{"id": s.id, "sha": s.sha, "name": testRepo, "context": s.context, "state": s.state,
+		"created_at": githubTime(s.created), "target_url": "https://example.invalid/" + s.context, "description": s.state + " " + s.context,
+		"branches": []any{}, "repository": testRepository("main")}
+	if s.by != nil {
+		body["sender"] = map[string]any{"login": s.by.login, "id": s.by.id}
+	}
+	return deliveryOf(t, contracts.GithubStatusKind, mustJSON(t, body), seq)
+}
+
+// served is the status as the reader serves it.
+func (s testStatus) served() cievidence.Status {
+	status := cievidence.Status{ID: s.id, Context: s.context, State: cievidence.StatusState(s.state), CreatedAt: s.created.UTC(),
+		TargetURL: "https://example.invalid/" + s.context, Description: s.state + " " + s.context}
+	if s.by != nil && s.by.login != "ghost" {
+		status.CreatorLogin, status.CreatorID = s.by.login, s.by.id
+	}
+	return status
+}
+
+// statusAnswer is a repair or backfill answer of context at sha holding statuses, read at readAt
+// with the boundary boundary of testEpoch, at seq.
+func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boundary uint64, readAt time.Time, seq uint64) Message {
+	t.Helper()
+	listed := make([]map[string]any, len(statuses))
+	for i, s := range statuses {
+		listed[i] = s.rest()
+	}
+	return repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: context, Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt, Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody(listed, true),
+	}, seq)
+}
+
+// statusMarker is the marker the listener copies for a status delivery of context at sha whose body
+// the lane left out (the GitHub-lane plan's P3 marker, which names the context), at seq.
+func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
+	t.Helper()
+	owner, repo, _ := strings.Cut(testRepo, "/")
+	payload := mustJSON(t, map[string]any{"body_omitted": "past the hub's max payload of 1048576 bytes", "body_bytes": 2_000_000,
+		"event": "status", "action": "", "delivery": fmt.Sprintf("delivery-%d", seq), "repository": testRepo,
+		"object_name": context, "head_sha": sha})
+	subject := CICopySubject(owner, repo, contracts.GithubStatusKind, "success")
+	return Message{Subject: subject, Kind: contracts.GithubStatusKind, StreamEpoch: testEpoch, StreamSeq: seq, PublishedAt: at(seq),
+		ID: fmt.Sprintf("delivery-%d", seq), Envelope: contracts.Envelope{Topic: subject, Payload: string(payload)}}
+}
+
+// statusesOf is head's served statuses of context.
+func statusesOf(head Head, context string) []cievidence.Status {
+	var statuses []cievidence.Status
+	for _, status := range head.Statuses {
+		if status.Context == context {
+			statuses = append(statuses, status)
+		}
+	}
+	return statuses
+}
+
+// The newest status of each context is kept in every state, pending included, with its sender as
+// its creator (plan D17; INFRA-6722's ruling 1): success, then a newer pending; an older failure
+// leaves pending; at an equal created_at the higher id wins; a newer status whose sender is ghost,
+// then a newer one with no sender, each replace the row with an unknown creator. Mutants:
+// terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
+// does not replace; fails); the creator left empty (fails at the first); the ghost login stored as a
+// creator (fails); the earlier creator carried over to a newer status (fails).
+func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithItsSender(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("a", 40)
+	steps := []struct {
+		name string
+		in   testStatus
+		want testStatus
+	}{
+		{"success", testStatus{sha, "ci/x", "success", 10, stamp(100), botA}, testStatus{sha, "ci/x", "success", 10, stamp(100), botA}},
+		{"a newer pending", testStatus{sha, "ci/x", "pending", 11, stamp(110), botA}, testStatus{sha, "ci/x", "pending", 11, stamp(110), botA}},
+		{"an older failure", testStatus{sha, "ci/x", "failure", 9, stamp(90), accountB}, testStatus{sha, "ci/x", "pending", 11, stamp(110), botA}},
+		{"an equal time and a higher id", testStatus{sha, "ci/x", "success", 12, stamp(110), accountB}, testStatus{sha, "ci/x", "success", 12, stamp(110), accountB}},
+		{"a newer one from ghost", testStatus{sha, "ci/x", "failure", 13, stamp(120), ghost}, testStatus{sha, "ci/x", "failure", 13, stamp(120), nil}},
+		{"a newer one with no sender", testStatus{sha, "ci/x", "error", 14, stamp(130), nil}, testStatus{sha, "ci/x", "error", 14, stamp(130), nil}},
+	}
+	for _, step := range steps {
+		applyEach(t, pool, step.in.delivery(t, seq.take()))
+		head := readHead(t, pool, testRepo, sha)
+		if got, want := statusesOf(head, "ci/x"), []cievidence.Status{step.want.served()}; !reflect.DeepEqual(got, want) {
+			t.Errorf("after %s the context holds %+v, want %+v", step.name, got, want)
+		}
+	}
+	if head := readHead(t, pool, testRepo, sha); !head.Whole() || !head.Known {
+		t.Errorf("the head = known %t, gaps %s; want known and whole", head.Known, gapText(head))
+	}
+}
+
+// Each known creator's newest status of a context is kept beside the context's newest (plan D17;
+// INFRA-4843's R29): bot A's success of ci/x, then account B's newer failure: the context holds B's
+// failure, and the creators' rows hold A's success and B's failure; an older status of A changes
+// neither; a newer status from ghost replaces the context's row and writes no creator's row; an
+// answer of the status list carrying A's newer success updates A's row and the context's. Mutants:
+// the creators' table keyed by context alone (one row, B's; fails); an unknown creator written as a
+// creator's row (fails).
+func TestEachKnownCreatorsNewestStatusOfAContextIsKept(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("b", 40)
+	a := testStatus{sha, "ci/x", "success", 20, stamp(100), botA}
+	b := testStatus{sha, "ci/x", "failure", 21, stamp(110), accountB}
+	applyEach(t, pool, a.delivery(t, seq.take()), b.delivery(t, seq.take()))
+	check := func(when string, context testStatus, creators ...testStatus) {
+		t.Helper()
+		head := readHead(t, pool, testRepo, sha)
+		if got, want := statusesOf(head, "ci/x"), []cievidence.Status{context.served()}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the context holds %+v, want %+v", when, got, want)
+		}
+		want := make([]cievidence.Status, len(creators))
+		for i, s := range creators {
+			want[i] = s.served()
+		}
+		if !reflect.DeepEqual(head.StatusesByCreator, want) {
+			t.Errorf("%s: the creators' statuses = %+v, want %+v", when, head.StatusesByCreator, want)
+		}
+	}
+	check("A then B", b, a, b)
+	applyEach(t, pool, testStatus{sha, "ci/x", "pending", 19, stamp(90), botA}.delivery(t, seq.take()))
+	check("an older status of A", b, a, b)
+	ghosted := testStatus{sha, "ci/x", "error", 22, stamp(120), ghost}
+	applyEach(t, pool, ghosted.delivery(t, seq.take()))
+	check("a newer status from ghost", ghosted, a, b)
+	newerA := testStatus{sha, "ci/x", "success", 23, stamp(130), botA}
+	applyEach(t, pool, statusAnswer(t, sha, "ci/x", []testStatus{newerA, b}, uint64(seq.next), stamp(140), seq.take()))
+	check("the list's answer", newerA, newerA, b)
+}
+
+// insertPullRequest writes a pull_request_heads row: pull request number of the test's repository at
+// head sha in state.
+func insertPullRequest(t *testing.T, pool *store.Pool, number int, sha, state string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state) values ($1, $2, $3, $4)`,
+		testRepo, number, sha, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// insertLaneGap writes a closed ci_event_gaps row whose gap_to is gapTo.
+func insertLaneGap(t *testing.T, pool *store.Pool, gapTo time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
+		values ($1, 1, 1, $2, $3, $3)`, testEpoch, gapTo.Add(-time.Hour), gapTo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mergeGroupRun stores a merge_group workflow run of suite at sha, stored at storedAt.
+func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string, storedAt time.Time, seq uint64) {
+	t.Helper()
+	attempt := newTestAttempt(run, 1, suite, sha, stamp(5))
+	attempt.event, attempt.branch = "merge_group", "gh-readonly-queue/main/pr-1-"+sha[:8]
+	msg := attempt.delivery(t, seq)
+	msg.PublishedAt = storedAt
+	applyEach(t, pool, msg)
+}
+
+// A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
+// incomplete read at an open pull request's current head and at a merge-group head (a merge_group
+// workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
+// merge-group run is older than 30 days (plan D5; INFRA-6722's ruling 3). A newer delivery of that
+// context, or an answer for it, stored after the gap clears it; an answer for another context of the
+// head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
+// rule kept to open pull requests' current heads (the merge-group head's context is not touched;
+// fails); the greatest gap_to read as the last row's (fails at the second gap row).
+func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	heads := map[string]string{
+		"open current": strings.Repeat("1", 40), "merge group": strings.Repeat("2", 40), "former": strings.Repeat("3", 40),
+		"merged": strings.Repeat("4", 40), "old merge group": strings.Repeat("5", 40),
+	}
+	insertPullRequest(t, pool, 1, heads["open current"], "open")
+	insertPullRequest(t, pool, 2, strings.Repeat("6", 40), "open") // the former head's pull request moved on
+	insertPullRequest(t, pool, 3, heads["merged"], "merged")
+	now := time.Now().UTC()
+	mergeGroupRun(t, pool, 9101, 8101, heads["merge group"], now.Add(-48*time.Hour), seq.take())
+	mergeGroupRun(t, pool, 9102, 8102, heads["old merge group"], now.Add(-31*24*time.Hour), seq.take())
+	for _, sha := range heads {
+		applyEach(t, pool, testStatus{sha, "ci/x", "success", int64(seq.next) + 100, stamp(10), botA}.delivery(t, seq.take()),
+			testStatus{sha, "ci/z", "success", int64(seq.next) + 100, stamp(10), botA}.delivery(t, seq.take()))
+	}
+	// Two gap rows: the greater gap_to is on the row written first.
+	insertLaneGap(t, pool, at(200))
+	insertLaneGap(t, pool, at(150))
+	// A newer status of ci/z at the open head, stored between the two gap_to times, is still before
+	// the greatest.
+	seq.next = 170
+	applyEach(t, pool, testStatus{heads["open current"], "ci/z", "success", 400, stamp(15), botA}.delivery(t, seq.take()))
+	touched := map[string]bool{"open current": true, "merge group": true, "former": false, "merged": false, "old merge group": false}
+	for name, sha := range heads {
+		head := readHead(t, pool, testRepo, sha)
+		for _, context := range []string{"ci/x", "ci/z"} {
+			gap, ok := head.Touched(context)
+			if ok != touched[name] || ok && gap.Reason != GapStatusBeforeLaneGap {
+				t.Errorf("%s head: Touched(%q) = %+v, %t; want touched %t by %s", name, context, gap, ok, touched[name], GapStatusBeforeLaneGap)
+			}
+		}
+	}
+
+	seq.next = 300
+	applyEach(t, pool, testStatus{heads["open current"], "ci/x", "success", 500, stamp(20), botA}.delivery(t, seq.take()),
+		statusAnswer(t, heads["merge group"], "ci/x", []testStatus{{heads["merge group"], "ci/x", "success", 501, stamp(10), botA}},
+			300, at(301), seq.take()))
+	for _, name := range []string{"open current", "merge group"} {
+		head := readHead(t, pool, testRepo, heads[name])
+		if gap, ok := head.Touched("ci/x"); ok {
+			t.Errorf("%s head: ci/x after a newer status or an answer of it is still touched by %+v", name, gap)
+		}
+		if _, ok := head.Touched("ci/z"); !ok {
+			t.Errorf("%s head: ci/z, which nothing read again, is no longer touched", name)
+		}
+	}
+}
+
+// A status marker is an incomplete read of its context (plan D5): a marker of ci/legacy stores the
+// context body_omitted with no status, and Touched("ci/legacy") names the marker's gap; a held
+// success of a context is kept under a later marker and still touched; another context is untouched;
+// an answer with no status of the context leaves the mark, and a later delivery, or an answer begun
+// after the marker that holds the context's status, clears it. Mutant: the marker dropped (the
+// context reads whole; fails).
+func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("c", 40)
+	applyEach(t, pool, testStatus{sha, "ci/other", "success", 30, stamp(10), botA}.delivery(t, seq.take()),
+		statusMarker(t, sha, "ci/legacy", seq.take()))
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); !ok || gap.Reason != GapBodyOmitted || gap.Name != "ci/legacy" {
+		t.Fatalf("Touched(ci/legacy) after its marker = %+v, %t; want the marker's gap", gap, ok)
+	}
+	if len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Errorf("a marker with no status held serves %+v, want no status", statusesOf(head, "ci/legacy"))
+	}
+	if gap, ok := head.Touched("ci/other"); ok {
+		t.Errorf("another context is touched by %+v", gap)
+	}
+	applyEach(t, pool, statusAnswer(t, sha, "ci/legacy", []testStatus{{sha, "ci/other", "success", 30, stamp(10), botA}}, 2, stamp(30), seq.take()))
+	if _, ok := readHead(t, pool, testRepo, sha).Touched("ci/legacy"); !ok {
+		t.Fatal("an answer with no status of the context cleared its marker")
+	}
+	legacy := testStatus{sha, "ci/legacy", "success", 31, stamp(20), accountB}
+	applyEach(t, pool, statusAnswer(t, sha, "ci/legacy", []testStatus{legacy}, 2, stamp(40), seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok {
+		t.Errorf("an answer begun after the marker holding the context's status left %+v", gap)
+	}
+	if got := statusesOf(head, "ci/legacy"); !reflect.DeepEqual(got, []cievidence.Status{legacy.served()}) {
+		t.Errorf("the context after the answer holds %+v, want %+v", got, legacy.served())
+	}
+
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if _, ok := head.Touched("ci/legacy"); !ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{legacy.served()}) {
+		t.Fatalf("a marker of a held context = statuses %+v, touched %t; want the held success kept and touched",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	newer := testStatus{sha, "ci/legacy", "failure", 32, stamp(50), accountB}
+	applyEach(t, pool, newer.delivery(t, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{newer.served()}) {
+		t.Errorf("a later delivery left gap %+v (%t) and statuses %+v; want cleared and %+v", gap, ok, statusesOf(head, "ci/legacy"), newer.served())
+	}
+}
+
+// A status answer the intake parked counts as a read of its context (plan D6, D7): RecordParkedRead
+// writes the context's read_at with read_status 0, and nothing for another context.
+func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("d", 40)
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 40, stamp(10), botA}.delivery(t, seq.take()),
+		testStatus{sha, "ci/z", "success", 41, stamp(10), botA}.delivery(t, seq.take()))
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordParkedRead(ctx, tx, &contracts.CIRepair{Repair: true, Kind: contracts.GithubStatusKind, Repo: testRepo,
+		ObjectName: "ci/x", HeadSHA: sha, Reason: contracts.RepairOverdue, ReadAt: stamp(60), Phase: contracts.RepairPhaseObject}, stamp(61)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for context, want := range map[string]*time.Time{"ci/x": new(stamp(60)), "ci/z": nil} {
+		var readAt *time.Time
+		if err := pool.QueryRow(ctx, `select read_at from ci_commit_statuses where head_sha = $1 and context = $2`, sha, context).Scan(&readAt); err != nil {
+			t.Fatal(err)
+		}
+		if (readAt == nil) != (want == nil) || readAt != nil && !readAt.Equal(*want) {
+			t.Errorf("%s's read_at = %v, want %v", context, readAt, want)
+		}
+	}
+}

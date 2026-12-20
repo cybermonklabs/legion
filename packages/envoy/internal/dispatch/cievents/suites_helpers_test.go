@@ -40,6 +40,7 @@ var testHandlers = map[string]Handler{
 	contracts.GithubCheckRun:    CheckRunHandler(),
 	contracts.GithubCheckSuite:  CheckSuiteHandler(),
 	contracts.GithubWorkflowRun: WorkflowRunHandler(),
+	contracts.GithubStatusKind:  StatusHandler(),
 }
 
 // applyEach applies each of msgs with its kind's handler, each in a transaction of its own, and

@@ -605,12 +605,14 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	}
 }
 
-// The build registers the check_run handler (effect ci_check_run, version 1), the check_suite and
-// workflow_run handlers (ci_check_suite and ci_workflow_run, version 1) and the workflow_job
-// acknowledgement (effect ci_job_ack), whose apply writes nothing: it takes no transaction at all.
+// The build registers the check_run handler (effect ci_check_run, version 1), the check_suite,
+// workflow_run and status handlers (ci_check_suite, ci_workflow_run and ci_status, version 1) and
+// the workflow_job acknowledgement (effect ci_job_ack), whose apply writes nothing: it takes no
+// transaction at all. Mutant: the status handler not registered (parked statuses are never
+// replayed; fails).
 func TestTheBuildRegistersEachCIHandler(t *testing.T) {
 	t.Parallel()
-	for _, want := range []Handler{CheckRunHandler(), CheckSuiteHandler(), WorkflowRunHandler(), WorkflowJobAckHandler()} {
+	for _, want := range []Handler{CheckRunHandler(), CheckSuiteHandler(), WorkflowRunHandler(), StatusHandler(), WorkflowJobAckHandler()} {
 		handlers := Default().Handlers(want.Kind)
 		found := false
 		for _, h := range handlers {
@@ -628,6 +630,9 @@ func TestTheBuildRegistersEachCIHandler(t *testing.T) {
 	}
 	if h := WorkflowRunHandler(); h.Kind != contracts.GithubWorkflowRun || h.Effect != "ci_workflow_run" || h.Version != 1 {
 		t.Errorf("the workflow_run handler is kind %q, effect %q, version %d: want workflow_run, ci_workflow_run, 1", h.Kind, h.Effect, h.Version)
+	}
+	if h := StatusHandler(); h.Kind != contracts.GithubStatusKind || h.Effect != "ci_status" || h.Version != 1 {
+		t.Errorf("the status handler is kind %q, effect %q, version %d: want status, ci_status, 1", h.Kind, h.Effect, h.Version)
 	}
 	ack := WorkflowJobAckHandler()
 	if ack.Kind != contracts.GithubWorkflowJob || ack.Effect != "ci_job_ack" {
