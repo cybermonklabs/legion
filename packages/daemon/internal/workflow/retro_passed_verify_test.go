@@ -212,7 +212,8 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 // beside others, in a run that selects task attestation: #42 is m's own pull request, open, on the
 // issue's branch, each other task has a branch of its own and one run at step 1, open where it
 // runs, and prs are recorded after the branches, before any run starts. It answers the claim of
-// m's retro, whose run is open.
+// m's retro, whose run is open: impl-m's, the agent of m's implementation step, which works the
+// retro of a task with one (record.StepRunClaim), not the implementer's own claim.
 func seedRetroBesideTasks(t *testing.T, rig *waitRig, others []planTask, mNeeds []string, prs ...record.PullRequest) claim.Token {
 	t.Helper()
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
@@ -240,7 +241,7 @@ func seedRetroBesideTasks(t *testing.T, rig *waitRig, others []planTask, mNeeds 
 		seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: 1},
 			agentClaim(t, waitRoot, task.agents[0]), record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Hour), task.state == record.TaskRunning)
 	}
-	retroClaim := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	retroClaim := agentClaim(t, waitRoot, "impl-m")
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: retroClaim, StepTask: "m"})
 	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "m", Kind: record.PlaceRetro}, retroClaim,
 		record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Minute), true)
