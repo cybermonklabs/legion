@@ -1,9 +1,9 @@
 -- Each GraphQL query a Dispatch process sends under an App, with the time GitHub took to answer
 -- it: the shared budget of GitHub's secondary limit on GraphQL processing time, which GitHub counts
 -- for the whole App and Dispatch estimates by response time (ratelimit.Store.TakeGraphQLTime). A
--- query is recorded when it is sent, at the longest time a query in the trailing minute took, and
--- its own time replaces that once GitHub answers (SettleGraphQLTime), so a query in flight holds the
--- other readers back as an answered one does. Rows older than the trailing minute are deleted by
+-- query is recorded when it is sent, at the most one query can take (GraphQLQueryMost), and its own
+-- time replaces that once GitHub answers (SettleGraphQLTime), so a query in flight holds the other
+-- readers back at least as much as it can take. Rows older than the trailing minute are deleted by
 -- the next query's take.
 create table github_graphql_time (
     id bigint generated always as identity primary key,

@@ -20,9 +20,10 @@ const GraphQLBudget = 50 * time.Second
 const GraphQLWindow = time.Minute
 
 // GraphQLQueryMost is the most GraphQL processing time one query can take: GitHub ends a query
-// after ten seconds of processing (githubapp.RequestTimeout). A query in flight is counted at it
-// until SettleGraphQLTime records its own time, so the queries in flight together never take the
-// budget past its end, however long each takes.
+// after ten seconds of processing
+// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#timeouts).
+// A query in flight is counted at it until SettleGraphQLTime records its own time, so the queries in
+// flight together never take the budget past its end, however long each takes.
 const GraphQLQueryMost = 10 * time.Second
 
 // TakeGraphQLTime takes room under scope, an App's, for one query sent at now: the queries
