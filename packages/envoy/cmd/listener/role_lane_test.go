@@ -120,7 +120,12 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 // test fails.
 func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs ...string) []*listenerProcess {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-listener")
+	return startRoleLaneListenersOf(t, cmdtest.Build(t, "envoy-listener"), uri, env, machineIDs...)
+}
+
+// startRoleLaneListenersOf is startRoleLaneListeners with binary, a test build of the listener.
+func startRoleLaneListenersOf(t *testing.T, binary, uri string, env []string, machineIDs ...string) []*listenerProcess {
+	t.Helper()
 	listeners := make([]*listenerProcess, len(machineIDs))
 	for i, machineID := range machineIDs {
 		listeners[i] = startListenerProcess(t, binary, uri, machineID, env...)

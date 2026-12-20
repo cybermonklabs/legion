@@ -86,7 +86,9 @@ func heldRequestWaitListenerBinary(t testing.TB) string {
 // laneForwardTimeoutBuild, claimReadTimeoutBuild and sendRequestBudgetBuild at 1000h, far longer
 // than any test binary runs and far inside what a time.Duration can hold, for
 // TestListenerSIGTERMIsAnOrderedShutdown, which holds a lane forward and a claim read across the
-// signal. Tests must not decide their verdict by any of their values.
+// signal, and for TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule,
+// which holds each held message's claim read until the stop cuts it. Tests must not decide their
+// verdict by any of their values.
 func heldWindowsListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h")

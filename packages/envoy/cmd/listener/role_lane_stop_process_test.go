@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -60,10 +61,16 @@ type laneStopRig struct {
 // environment, and, when claimed, registers a session through it that claims the rig's role.
 func newLaneStopRig(t *testing.T, machine string, env []string, claimed bool) *laneStopRig {
 	t.Helper()
+	return newLaneStopRigOf(t, cmdtest.Build(t, "envoy-listener"), machine, env, claimed)
+}
+
+// newLaneStopRigOf is newLaneStopRig with binary, a test build of the listener.
+func newLaneStopRigOf(t *testing.T, binary, machine string, env []string, claimed bool) *laneStopRig {
+	t.Helper()
 	uri := testnats.URL(t)
 	r := &laneStopRig{t: t, uri: uri, proxy: startStallProxy(t, uri), relayed: map[string]map[string]int{}, exceptionBarriers: make(chan string, 1)}
 	r.standIn = startBurstStandIn(t, uri, 8*stopRowMessages)
-	r.listener = startRoleLaneListeners(t, r.proxy.url, env, machine)[0]
+	r.listener = startRoleLaneListenersOf(t, binary, r.proxy.url, env, machine)[0]
 	r.role = machine + "-" + id.New()
 	if claimed {
 		r.holder = claimRoleThrough(t, r.listener, r.role)
@@ -361,21 +368,47 @@ func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *t
 // A listener process stopped with a full stream ends each held message it knows is unstored under
 // the stop rule. The stream is full before the messages come: it refuses every forward (10077,
 // maximum bytes exceeded), which holds each message and proves no copy was stored, and every keep
-// at the stop. Each message ends with one ERROR line that names its event id, its message id and
-// its role, and one delivery_failed exception that names it, in the shape the Legion daemon's
-// consumer reads; the count stop_unstored is 12. Without the stop rule each ends with the line
-// alone: no count, no exception.
+// at the stop. Once each message's first forward has left the listener, the proxy swallows every
+// read of the role's claim, which each later attempt makes before its forward, and the row stops
+// the listener once every message's next attempt waits on that read: the stop cuts those reads and
+// finds no forward in flight, since a forward it cut would leave a copy possible
+// (forwardProvesNoCopy) and end its message stop_unknown. The listener is the held-windows build
+// (heldWindowsListenerBinary), so a swallowed read lasts until the stop cuts it however slowly the
+// machine runs; that build sets none of the stop's own bounds (roleForwarder.keepBy, the keep's
+// window, the drain's waits), which keep their production values. Each message ends with one ERROR
+// line that names its event id, its message id and its role, and one delivery_failed exception
+// that names it, in the shape the Legion daemon's consumer reads; the count stop_unstored is 12.
+// Without the stop rule each ends with the line alone: no count, no exception.
 func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
-	r := newLaneStopRig(t, "stop-full", []string{bus.StreamMaxBytesEnvVar + "=" + fmt.Sprint(fullStreamMaxBytes)}, true)
+	r := newLaneStopRigOf(t, heldWindowsListenerBinary(t), "stop-full", []string{bus.StreamMaxBytesEnvVar + "=" + fmt.Sprint(fullStreamMaxBytes)}, true)
 	bustest.FillStream(t, r.client)
 	items := r.messages(stopRowMessages)
+	claimRead := "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + testnats.KVSubject(bus.RoleClaimBucket, r.role)
+	firstForwarded := map[string]bool{}
+	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		if r.toHolder(op) {
+			for _, item := range items {
+				if names(op, item) {
+					firstForwarded[item.EventID] = true
+				}
+			}
+		}
+		if op.subject() == claimRead && len(firstForwarded) == len(items) {
+			return stallSwallow
+		}
+		return stallPass
+	})
 	r.publish(items)
 	for event, line := range r.awaitHeld(items) {
 		if !strings.Contains(fmt.Sprint(line["error"]), bus.ErrStreamFull.Error()) {
 			t.Fatalf("message %s is held for %v, want the full stream", event, line["error"])
 		}
 	}
+	testwait.Until(t, "each message's next attempt to wait on its read of the role's claim", func() (int, bool) {
+		waiting := r.proxy.stalledCount()
+		return waiting, waiting == len(items)
+	})
 
 	output := r.stop()
 
