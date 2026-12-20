@@ -4399,6 +4399,75 @@ test("a decision far below its section's heading is placed with its heading at t
   }
 });
 
+// The decision is the second block of its section: the section's first block stands between its
+// heading and the decision, so with the heading at the column's top the card stands below the
+// column's foot. Laid out as above, with the heading 1000 px down the content, the first block
+// 600 px tall under it, and the card under that.
+test("a decision that is the second block of its section, below the column's foot once the section's heading is at its top, is placed with its card, the open's result, in the column's view", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const timed = timedOpen();
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches('[data-block-id="why"]')) return new DOMRect(0, 1024 - scrolled, 400, 600);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 1624 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const drawSecondOfSection: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      const first = globalThis.document.createElement("p");
+      first.dataset.blockId = "why";
+      first.textContent = "The flag turns the release off without a deploy.";
+      root.prepend(heading, first);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawSecondOfSection,
+    openTiming: timed.open,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await placeDecision({ runtime, view }, ask.id);
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBeGreaterThanOrEqual(1000));
+    await waitFor(() => expect(scroller.style.getPropertyValue("overflow-anchor")).toBe(""));
+    const card = view.container.querySelector(
+      `[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`
+    );
+    if (card === null) throw new Error("the placed block draws no card");
+    expect(card.closest(inboxOpenResultSelector(ask.id, "ask"))).not.toBeNull();
+    expect(timed.open.ready).toBeGreaterThan(0);
+    const box = card.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(300);
+  } finally {
+    view.unmount();
+    timed.restore();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // On a phone the column keeps the strip's band clear at its top as scroll padding: a card taller
 // than the column's visible box comes in by its top, which stands at the band's foot rather than
 // behind the strip. Laid out as above, with the card 400 px tall and a band of 44 px.

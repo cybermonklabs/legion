@@ -3,7 +3,7 @@ import type { GitHubSnippetRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -712,6 +712,64 @@ for (const preserve of [false, true]) {
   });
 }
 
+for (const preserve of [false, true]) {
+  test(`a byline the registry names while a long ${preserve ? "preserving" : "replacing"} body still attaches leaves every word of its first paragraph, longer than a batch, on the page`, async () => {
+    const named = Promise.withResolvers<void>();
+    const agents = spyOn(api, "listAgents").mockImplementation(async () => {
+      await named.promise;
+      return [PLANNER_SESSION];
+    });
+    const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await named.promise;
+      return statesOf([PLANNER_SESSION])(sessions, roles);
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const main = document.createElement("main");
+    main.id = "main-content";
+    document.body.append(main);
+    const opens = timedInboxOpens(main);
+    const markdown = `${"*a* ".repeat(400).trim()}\n\nLast paragraph.`;
+    const tasks = pageTasks(() => {});
+    let view: RenderResult | undefined;
+    try {
+      opens.open(PREFIX);
+      view = render(
+        <QueryClientProvider client={client}>
+          <Selected>
+            <AgentName actor={{ id: "planner", kind: "session" }} inline />
+            <MarkdownBody
+              markdown={markdown}
+              preservePaintedNodes={preserve}
+              taskComments={WHOLE_TEXT}
+              tree={displayTreeOnce(markdown)}
+            />
+          </Selected>
+        </QueryClientProvider>,
+        { container: main }
+      );
+      const body = bodyOf(main);
+      const emphasis = () => body.querySelector("p")?.querySelectorAll("em").length ?? 0;
+      tasks.until(() => emphasis() > 0);
+      expect(body).toHaveAttribute("data-markdown-pending");
+      await act(async () => named.resolve());
+      tasks.until(() => main.querySelector("[data-agent-name]")?.textContent === "Planner");
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      expect(emphasis(), "the first paragraph's words on the page").toBe(400);
+      expect(body.querySelectorAll("p")).toHaveLength(2);
+    } finally {
+      view?.unmount();
+      tasks.restore();
+      opens.restore();
+      main.remove();
+      states.mockRestore();
+      agents.mockRestore();
+    }
+  });
+}
+
 test("a live edit of one body draws nothing again in another, which keeps a focused link in its heading", async () => {
   const kept = "# A heading holding [a link](https://example.com/a)\n\nAnd words.";
   const draw = (other: string) => (
@@ -741,6 +799,87 @@ test("a live edit of one body draws nothing again in another, which keeps a focu
     expect(document.activeElement === link).toBe(true);
   } finally {
     view.unmount();
+  }
+});
+
+/** A page whose main content holds the selected result, timed by `timedInboxOpens`, with every
+ *  element of it laid out in view, so an open ends at the paint `opens.paint` gives. Call
+ *  `restore` in a `finally`. */
+function timedPage() {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+  });
+  return {
+    main,
+    opens,
+    restore: () => {
+      opens.restore();
+      layout.mockRestore();
+      main.remove();
+    },
+  };
+}
+
+test("a live edit of a body after its open's mark keeps the paragraph its paint put in", async () => {
+  const { main, opens, restore } = timedPage();
+  const draw = (text: string) => (
+    <Selected>
+      <MarkdownBody markdown={text} taskComments={WHOLE_TEXT} tree={displayTreeOnce(text)} />
+    </Selected>
+  );
+  let view: RenderResult | undefined;
+  try {
+    opens.open(PREFIX);
+    view = render(draw("A reply before its edit."), { container: main });
+    const body = bodyOf(main);
+    await waitFor(() => expect(body.textContent).toBe("A reply before its edit."));
+    act(() => opens.paint(performance.now()));
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+    view.rerender(draw("A reply after its edit."));
+    const edited = body.querySelector("p");
+    expect(edited?.textContent).toBe("A reply after its edit.");
+    await act(async () => {});
+    expect(body.querySelector("p") === edited, "the paragraph the edit's paint put in").toBe(true);
+    expect(opens.marks()).toHaveLength(1);
+  } finally {
+    view?.unmount();
+    restore();
+  }
+});
+
+test("a live edit of a body while its open waits draws its new words in the edit's one commit", async () => {
+  const { main, opens, restore } = timedPage();
+  const commits: string[] = [];
+  const draw = (text: string) => (
+    <Selected>
+      <Profiler
+        id="reply"
+        onRender={() => commits.push(main.querySelector(".dispatch-markdown")?.textContent ?? "")}
+      >
+        <MarkdownBody markdown={text} taskComments={WHOLE_TEXT} tree={displayTreeOnce(text)} />
+      </Profiler>
+    </Selected>
+  );
+  let view: RenderResult | undefined;
+  try {
+    opens.open(PREFIX);
+    view = render(draw("A reply before its edit."), { container: main });
+    await act(async () => {});
+    expect(bodyOf(main).textContent).toBe("A reply before its edit.");
+    const before = commits.length;
+    view.rerender(draw("A reply after its edit."));
+    await act(async () => {});
+    expect(opens.marks(), "the open still waits for its paint").toEqual([]);
+    expect(commits.slice(before)).toEqual(["A reply after its edit."]);
+  } finally {
+    view?.unmount();
+    restore();
   }
 });
 
