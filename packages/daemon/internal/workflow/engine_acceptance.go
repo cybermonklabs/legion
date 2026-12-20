@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -48,8 +47,7 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
 // notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
 // the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice to the architect,
-// not the cap's post on the issue (recordRound).
+// the WAITING_ON_CHILDREN refusal (waitingRefusal).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
@@ -312,9 +310,11 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		}
 	}
 	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
-	// comes: the next move, one past later steps, or a held parent's release.
+	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
+	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
+	// completed (the adapter's rows).
 	place, _ := w.PlaceOf(phase.Accepting)
-	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place); err != nil {
+	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")

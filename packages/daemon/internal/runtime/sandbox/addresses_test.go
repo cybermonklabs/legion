@@ -31,8 +31,8 @@ func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispat
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
-	opts.DispatchURL, opts.Dispatch = testDispatchURL, DispatchCredential{Bearer: "dispatch-bearer"}
-	opts.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour}
+	opts.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	if edit != nil {
 		edit(&opts)
 	}
@@ -50,7 +50,7 @@ func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 func movedSince(t *testing.T, launched, now *Runtime) []movedAddress {
 	t.Helper()
 	pod := &corev1.Pod{Spec: podOf(t, launched, workerSpec(t))}
-	record, err := launched.recordFor(claim.RoleTester, 1, launched.enrollsIn(&pod.Spec, claim.RoleTester), launched.dispatch.Bearer != "")
+	record, err := launched.recordFor(claim.RoleTester, 1, launched.enrollsIn(&pod.Spec, claim.RoleTester), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,9 +109,13 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			want:     &movedAddress{"DISPATCH_URL", "(unset)", testDispatchURL},
 		},
+		// Dispatch needs the broker, which needs the agent-secrets block: a daemon without the
+		// block configures no Dispatch, so both sides leave it out and the broker's address is the
+		// one compared.
 		"the secrets broker no longer configured": {
-			now:  func(o *Options) { o.AgentSecrets = nil },
-			want: &movedAddress{"AGENT_SECRETS_URL", testBrokerURL, "(unset)"},
+			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
+			now:      func(o *Options) { o.AgentSecrets, o.DispatchURL, o.Dispatch = nil, "", DispatchCredential{} },
+			want:     &movedAddress{"AGENT_SECRETS_URL", testBrokerURL, "(unset)"},
 		},
 		"a path change is stale though both names are the same": {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020/tenant/old" },
