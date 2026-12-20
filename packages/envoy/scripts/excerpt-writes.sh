@@ -55,7 +55,7 @@
 # stops it and starts the same data directory again, with the server binaries legion-testpg runs,
 # keeping the port, the socket directory, listen_addresses=127.0.0.1, the max_connections it
 # serves, huge_pages=off, dynamic_shared_memory_type=mmap and jit=off, and setting what a
-# measurement is taken under (cmd/dispatch/README.md, "A large test database"): fsync,
+# measurement is taken under (docs/site/src/content/docs/dispatch/server/large-test-database.md): fsync,
 # full_page_writes and synchronous_commit on, which legion-testpg starts off; max_wal_size=8GB;
 # autovacuum=off, so that n_dead_tup of refs moves only by the row versions the measured writes
 # leave and no vacuum takes them back between two readings; and

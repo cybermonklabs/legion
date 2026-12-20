@@ -169,14 +169,14 @@ func (m *Machine) gitHubAppFieldSecret(name string) bool {
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
-// body may be served as: a github-app profile of source, outside the airlock's reach of a
-// private project's channels (policy.ReasonProjectChannelsNeedAirlock holds such a name to the
-// proxy, which this answer hands the token past). gitHubAppCandidates is its one caller, and
-// Create's choice and every release read it through checkGitHubAppField, so no route serves
-// what another refuses.
+// body may be served as: a profile of source, a github-app or github-app-kms secret
+// (policy.ActsAsGitHubApp), outside the airlock's reach of a private project's channels
+// (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
+// the token past). gitHubAppCandidates is its one caller, and Create's choice and every release read
+// it through checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		served.Type() == policy.TypeGitHubApp && served.ProjectChannels == ""
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == ""
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,

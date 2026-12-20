@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func TestMergeBotRedGroupOneMemberReachingTheFailedTestLeaves(t *testing.T) {
 
 func TestFailedTargetsWithEmptyGlobalDirsCanNameALeavingMember(t *testing.T) {
 	t.Parallel()
-	const file = `{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
+	const file = `{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
 	cause := mergebot.FindCause(failureEntries([]byte(file)), []mergebot.MemberChange{
 		change(1, "b/b.go"), change(2, "a/a.go"),
 	})
@@ -136,9 +137,10 @@ func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
 func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	t.Parallel()
 	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
-	wrongVersion := strings.Replace(string(failedTargets(t, true, aTest)), `"version":1`, `"version":2`, 1)
+	current := fmt.Sprintf(`"version":%d`, mergebot.FailedTargetsVersion)
+	wrongVersion := strings.Replace(string(failedTargets(t, true, aTest)), current, `"version":99`, 1)
 	if wrongVersion == string(failedTargets(t, true, aTest)) {
-		t.Fatal("the fixture holds no version 1 to replace")
+		t.Fatalf("the fixture holds no %s to replace", current)
 	}
 	for name, artifacts := range map[string][][]byte{
 		"no artifact":                         nil,
@@ -158,8 +160,8 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	}
 }
 
-// A job whose Bazel commands stopped before every target they asked for ran (a build failure stops
-// one) cannot show that the group's change breaks nothing: a failed test no member reaches does
+// A job whose Bazel commands stopped before every target they asked for ran (a run cut or crashed
+// before them) cannot show that the group's change breaks nothing: a failed test no member reaches does
 // not land the group, which splits. A member that a failed target names alone still leaves.
 func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	t.Parallel()
@@ -170,6 +172,52 @@ func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 	c = mergebot.FindCause(failureEntries(failedTargets(t, false, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// A version-1 file said complete without asking whether each failed test ran in Bazel's sandbox
+// with no server the job's tests share, so the reader reads it as incomplete: a member that a
+// failed target names alone still leaves, and a failure no member reaches splits the group.
+func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
+	t.Parallel()
+	current := fmt.Sprintf(`"version":%d`, mergebot.FailedTargetsVersion)
+	one := []byte(strings.Replace(string(failedTargets(t, true, aTest)), current, `"version":1`, 1))
+	if mergebot.FailedTargetsVersion == 1 || !strings.Contains(string(one), `"version":1,`) {
+		t.Fatalf("the format is still version %d, so no version-1 file differs from a current one", mergebot.FailedTargetsVersion)
+	}
+	c := mergebot.FindCause(failureEntries(one), []mergebot.MemberChange{change(1, "b/b.go")})
+	if c.Unknown != "" || c.Complete {
+		t.Fatalf("cause %+v, want a known cause read as incomplete", c)
+	}
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
+	c = mergebot.FindCause(failureEntries(one), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// A target whose status says it did not fail (a test that never ran has none) is no failed target:
+// a member its inputs reach caused nothing the file shows, so it names no member, and the file
+// reads as incomplete. A file whose targets all did not fail names no cause.
+func TestMergeBotRedGroupATargetThatDidNotFailNamesNoMember(t *testing.T) {
+	t.Parallel()
+	file := func(status string) []byte {
+		return []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[` +
+			`{"label":"//a:a_test","status":"FAILED_TO_BUILD","inputs":["a/BUILD.bazel","a/a.go"]},` +
+			`{"label":"//b:b_test","status":"` + status + `","inputs":["b/BUILD.bazel","b/b.go"]}]}`)
+	}
+	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
+	for _, status := range []string{"", "PASSED", "NO_STATUS"} {
+		c := mergebot.FindCause(failureEntries(file(status)), members)
+		if c.Complete {
+			t.Errorf("status %q: cause %+v reads as complete", status, c)
+		}
+		if got, leave := c.Verdict(); got != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
+			t.Errorf("status %q: verdict %s leaving %v; want #1 alone, as //b:b_test did not fail", status, got, leave)
+		}
+	}
+	wantVerdict(t, mergebot.FindCause(failureEntries(file("FLAKY")), members), mergebot.CauseLeaves, []int{1, 2})
+	only := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","b"],"targets":[{"label":"//b:b_test","status":"","inputs":["b/BUILD.bazel","b/b.go"]}]}`)
+	if c := mergebot.FindCause(failureEntries(only), members); c.Unknown == "" {
+		t.Fatalf("a file of a target that did not fail named a cause: %+v", c)
+	}
 }
 
 // A file of Bazel's own configuration that no graph edge reaches (the artifact's global names

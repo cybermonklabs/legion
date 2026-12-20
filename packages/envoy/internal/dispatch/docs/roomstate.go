@@ -664,11 +664,17 @@ func (s *Service) roomFailure(room string) error {
 	return state.failureLocked()
 }
 
+// errRoomFailed is the refusal a failed room answers its readers and its loads with
+// (failureLocked): ErrServiceUnavailable, with its message, and a class of its own
+// (roomFailureClass), so a load the failed room refuses is logged as refused for that room's
+// failure, not by the class of the failure it wraps, which the load did not meet (onLoadDocument).
+var errRoomFailed = fmt.Errorf("%w", ErrServiceUnavailable)
+
 func (state *roomState) failureLocked() error {
 	if state.failed == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", ErrServiceUnavailable, state.failed)
+	return fmt.Errorf("%w: %w", errRoomFailed, state.failed)
 }
 
 // failure is state's own failure as an ErrServiceUnavailable, or nil while it has not failed.

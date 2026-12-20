@@ -45,10 +45,11 @@ var pageOrigins = text.ServerOrigins(pageOrigin, nil, nil)
 var issueTabLink = regexp.MustCompile(`^(dispatch://|/issues/)(` + text.IssueKeyShape + `)/([a-z]+)$`)
 
 // Target is what a link names as the bar reads its href: the item a reference or a dashboard path
-// names (text.ParseRef), or, where tab is set, that tab of the page of the issue ref names.
+// names (text.ParseRef), or, where tab is set, that tab of the page of the issue ref names, by its
+// page's segment (tab) and its reference's (tabRef).
 type Target struct {
-	ref text.Ref
-	tab string
+	ref         text.Ref
+	tab, tabRef string
 }
 
 // ParseTarget is what href names, and false for an href that names no item the bar draws: a web
@@ -60,7 +61,7 @@ func ParseTarget(href string) (Target, bool) {
 	value, origins := href, text.Origins{}
 	switch {
 	case strings.HasPrefix(href, "dispatch://"):
-	case strings.HasPrefix(href, "/") && !strings.HasPrefix(href, "//"):
+	case strings.HasPrefix(href, "/"):
 		value, origins = pageOrigin+href, pageOrigins
 	default:
 		return Target{}, false
@@ -71,8 +72,8 @@ func ParseTarget(href string) (Target, bool) {
 		page, _, _ = strings.Cut(page, "?")
 	}
 	if match := issueTabLink.FindStringSubmatch(page); match != nil {
-		if tab, ok := text.IssueTab(match[3], match[1] == "dispatch://"); ok {
-			return Target{ref: text.Ref{Kind: "issue", IssueKey: match[2], ID: match[2]}, tab: tab}, true
+		if tab, tabRef, ok := text.IssueTab(match[3], match[1] == "dispatch://"); ok {
+			return Target{ref: text.Ref{Kind: "issue", IssueKey: match[2], ID: match[2]}, tab: tab, tabRef: tabRef}, true
 		}
 	}
 	ref, ok := text.ParseRef(value, origins)
@@ -128,7 +129,7 @@ func (t Target) drawn(items Items) (string, string, string) {
 	return t.Reference(), "", ""
 }
 
-// Reference is the target's bare reference, as a task of the eval names an item: DEMO-12,
+// Reference is the target's bare reference: DEMO-12,
 // DEMO-3/spec, DEMO-16/artifact/<slug>, OPS/artifact/<slug>, DEMO-3/ask/<id>,
 // OPS/artifact/<slug>/comment/<id>, agent/<session>/artifact/<slug>, DEMO-3/plan, and a block's
 // as its item's with #b-<block id>.
@@ -184,7 +185,7 @@ func (t Target) Short() string {
 	var written string
 	switch {
 	case kind == "issue" && t.tab != "":
-		written = ref.IssueKey + " " + strings.ReplaceAll(t.tab, "conversation", "log")
+		written = ref.IssueKey + " " + t.tabRef
 	case kind == "issue":
 		written = ref.IssueKey
 	case kind == "artifact" && ref.Session != "":

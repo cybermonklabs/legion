@@ -251,6 +251,19 @@ check "warns that entry 403 built a diverged commit" \
   "$(contains "$out" '::warning::entry 403 built a commit that diverged')"
 check "fetches main's history, then SIDE, which main's lacks, by its SHA" \
   "$(is "$(git_runs fetch)/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $SIDE")" 2/true)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# The check above shows the trace holds the run's two fetches. The harness clears every inherited
+# GIT_ variable, GIT_TRACE_BARE among them, so each record starts a line with its time and source
+# line. A path argument holding a newline and then a whole launch record would read as a launch
+# and fail this check; it cannot hide a real one.
+maintenance_launch='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: run_command: git maintenance run --auto\([[:space:]]\|$\)'
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$(cat "$work/git-trace")" "$maintenance_launch")" false)"
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
 echo "case: build mode: an unfetchable build commit keeps the entry whose build order could not be read"
@@ -317,6 +330,22 @@ KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" 
 check "the first-rollout cleanup exits 0" "$(is "$status" 0)"
 check "the first-rollout cleanup deletes its own older and other-ref entries alone (601, 602)" \
   "$(is "$deleted" "601 602")"
+
+echo "case: build mode: a rank-first cleanup deletes its own older and other-ref entries alone"
+rank_first_keep="dispatch-rank-first-build-Linux-X64-$HASH_NEW-$NEW"
+caches_rank_first=$(cat <<JSON
+[
+  {"id": 1000, "key": "$rank_first_keep", "ref": "refs/heads/main"},
+  {"id": 1001, "key": "dispatch-rank-first-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 1002, "key": "$rank_first_keep", "ref": "refs/pull/1/merge"},
+  {"id": 1003, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"}
+]
+JSON
+)
+KEEP=$rank_first_keep REF=refs/heads/main run_superseded "$caches_rank_first" "" build
+check "exits 0" "$(is "$status" 0)"
+check "does not refuse its shape" "$(is "$(contains "$out" 'does not have the shape')" false)"
+check "deletes its own older and other-ref entries alone (1001, 1002)" "$(is "$deleted" "1001 1002")"
 
 echo "case: build mode: the fixed rollback entry survives a newer previous release's cleanup"
 rollback_keep="dispatch-previous-build-Linux-X64-$HASH_NEW-$OLD"

@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -130,7 +130,9 @@ const (
 // The plugin gate waits out host load, and the store open, GitHub App logins and key proof, and
 // image probe have retries of their own (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 // It is a variable registered with programbound, so a test that reads what a step leaves of the
-// boot's budget sets a short one of its own.
+// boot's budget sets a short one of its own. The boot's claim steps after the boot record
+// (supervision.start) have no budget of it: each dependency call of theirs has a bound of its own,
+// bootCallBound, derived from it.
 var bootTimeout = 30 * time.Second
 
 func init() {
@@ -149,6 +151,23 @@ func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout)
 // the boot this long at most, whatever the number of stale claims, and the claims the pass has
 // not read by then are named in one line and left to the next sweep.
 func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
+
+// bootCallBound is the bound of each dependency call of the boot's claim steps
+// (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
+// makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
+// bootTimeout less the store's commit grace (pg.CommitSettleBound), so a call whose statements
+// end inside its bound and whose commit lands in that grace still ends inside bootTimeout. It
+// reads the boot's budget as every reader of it does (programbound.Of).
+func bootCallBound() time.Duration { return programbound.Of(&bootTimeout) - pg.CommitSettleBound }
+
+// bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, its retries included
+// (reconcileBootOrphans), on the context supervision.start runs its steps on (starting), which a
+// stop of the daemon ends. The reconciliation is the one step of that start which ends without
+// failing the boot when its time runs out: it answers false, the unfinished launches stay
+// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
+// (relaunchUnfinished). starting has no deadline (run), so with no bound of its own a
+// reconciliation that does not answer would hold the boot until the daemon's stop.
+func bootOrphanReconcileBound() time.Duration { return programbound.Of(&bootTimeout) }
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
 // can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
@@ -279,7 +298,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -517,11 +536,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
+		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.startAtRefused = workflow.startAtRefused
@@ -780,8 +801,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
-		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// every issue the workflow records that is not done and does not linger and whose log the
+		// listing shows past the issue's cursor, after that cursor, a page at a time, several
+		// issues side by side, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
 		// retry reads on after the last event it handled. checkStatesAttempt classifies the
@@ -824,15 +846,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
-				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
+				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
-		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
-		// what follows gets a budget of its own, as the App mint and the image probe's callers
-		// already do, for supervision's start (starting).
-		var cancelAfterReady context.CancelFunc
-		boot, cancelAfterReady = bootBudget(ctx)
-		defer cancelAfterReady()
 	}
 
 	// The daemon is ready: startedAt is that moment, which the state serves as `daemon.startedAt`
@@ -857,10 +874,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
-	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on
-	// a goroutine of their own, so run waits for them only until the stop's budget runs out
-	// (awaitStop), and then stamps the boot whatever is still running.
-	starting, endStarting := context.WithCancel(boot)
+	// starting, and the settle's, which run on ctx. starting carries the boot's hold mark, as
+	// bootBudget does, and no deadline, since each dependency call of supervision's start has a
+	// bound of its own (plan.claimCall), and its orphan reconciliation too
+	// (bootOrphanReconcileBound). Supervision's start, the settle and serve run on a goroutine of
+	// their own, so run waits for them only until the stop's budget runs out (awaitStop), and then
+	// stamps the boot whatever is still running.
+	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
 		s.halt(context.Cause(ctx))
@@ -871,21 +891,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	lived := make(chan error, 1)
 	// The settle's four steps (the restore of the held catch-ups, the replay of unapplied launch
 	// rows, replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the
-	// late counts, recoverLateCounts) run on ctx, each on a budget of its own, not on starting: the
-	// steps of supervision's start before them can spend the whole of starting's budget. The
-	// restore, replayLaunches and replayTerminal are bounded as each read and fact of a replay is:
-	// each waits at most replayAcquire for a connection of the pool, and each transaction it opens
-	// runs at most bootTimeout from the moment it holds one (pg.BoundAfterAcquire). Each replay
-	// takes that bound per read and per fact, since one budget would end it on the number of facts
-	// no daemon applied. recoverLateCounts runs one transaction on context.WithTimeout(ctx,
-	// bootTimeout), which counts its budget from before the wait for a connection. All four are boot
-	// steps run one after another on start's goroutine after the claims' restore, so they share one
-	// hold mark (a sequential flow).
+	// late counts, recoverLateCounts) run on ctx, each on a bound of its own: starting carries no
+	// deadline, and each fails the boot. The restore, replayLaunches and replayTerminal are bounded
+	// as each read and fact of a replay is: each waits at most replayAcquire for a connection of the
+	// pool, and each transaction it opens runs at most bootTimeout from the moment it holds one
+	// (pg.BoundAfterAcquire; the restore's is a test's bootCall where one is set,
+	// plan.heldCatchUpsRestore). Each replay takes that bound per read and per fact, since one
+	// budget would end it on the number of facts no daemon applied. recoverLateCounts runs one
+	// transaction on context.WithTimeout(ctx, bootTimeout), which counts its budget from before the
+	// wait for a connection. All four are boot steps run one after another on start's goroutine
+	// after the claims' restore, so they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := pg.Track(ctx, pg.ClassBoot)
-			restoring, cancelRestoring := pg.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
+			restoring, cancelRestoring := plan.heldCatchUpsRestore(settling)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
