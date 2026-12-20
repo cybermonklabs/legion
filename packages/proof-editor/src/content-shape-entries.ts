@@ -129,8 +129,9 @@ const anyBlock = (): boolean => true;
  *
  * Every child counts as a block of the `block` group, which the restore cannot ask the editor's
  * schema about. A node the editor builds, or the document service stores, keeps its own rule or
- * a wider one by the true group, and there the count changes no answer; one a concurrent merge
- * leaves outside every rule is read as holding the shape, so the restore keeps it.
+ * a wider one by the true group, and there the count changes no answer. One a concurrent merge
+ * leaves outside every rule is read as holding its type's `block+` shape where the type declares
+ * one and the node keeps at least one child, so the restore keeps it.
  */
 export function heldContentShape(
   blockSchema: BlockSchema,
