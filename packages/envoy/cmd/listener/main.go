@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
@@ -348,7 +349,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
 // process, so those rigs set a value past every guard that runs their rows: the 30-minute deadline
-// of cmd/listener's race targets, listener_test and listener_group1_test, which run its untagged
+// of cmd/listener's race targets, listener_test and its parts, which run its untagged
 // tests (deadline = 1800 in its BUILD.bazel); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
@@ -1353,6 +1354,12 @@ var copiedBucketNoGrantBackoffBuild string
 
 var listenerCopiedBucketNoGrantBackoff = listenerBuildDuration("copiedBucketNoGrantBackoffBuild", copiedBucketNoGrantBackoffBuild, bus.CopiedBucketNoGrantBackoff)
 
+// selfHealthIntervalBuild shortens only the monitor tick in a test listener. An unset value keeps
+// the production interval; the process test waits for completed probes rather than a wall span.
+var selfHealthIntervalBuild string
+
+var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
+
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
 const ciSummaryTick = time.Second
@@ -1659,6 +1666,12 @@ func main() {
 
 	// Metrics registry — /metrics available during startup (like /healthz).
 	met := metrics.New()
+	censusConfig, err := absenceCensusSetting(os.Getenv(absenceCensusEnv))
+	if err != nil {
+		log.Fatal(err)
+	}
+	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
+	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
 	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
 	// main client reads the stream and owns none, no role lane opens, no wake report is published,
@@ -2098,6 +2111,7 @@ func main() {
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
+		session.WithKnownSessionCensusView(censusConfig.Enabled),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -2160,6 +2174,9 @@ func main() {
 	client.AddDisconnectHook(known.Disconnected)
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
+	censusCtx, stopCensus := context.WithCancel(context.Background())
+	go absence.Run(censusCtx, sessions, known)
+	client.AddDrainHook(func(context.Context) { stopCensus() })
 
 	dedupeCache := dedupe.New(10 * time.Minute)
 
@@ -2672,7 +2689,7 @@ func main() {
 				)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
-			30*time.Second,
+			listenerSelfHealthInterval,
 			3,
 		)
 	}()
