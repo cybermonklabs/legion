@@ -1,0 +1,15 @@
+# proxy-keyed-bound-resent: a marker read that stops at its bound with pages left unread is taken for
+# "none made", so the comment is sent again though an unread page could hold it.
+# must fail: TestAMarkerPastTheReadBoundIsUnknown
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_look.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_look.go
+@@ -134,7 +134,7 @@
+ 		}
+ 	}
+ 	if last-keyedPages >= 2 {
+-		return nil, errKeyedBound
++		return nil, nil // MUTANT: a read that stops at its bound is taken for "none made".
+ 	}
+ 	return nil, nil
+ }
