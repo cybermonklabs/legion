@@ -1089,6 +1089,13 @@ type Client struct {
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
+	// publishBoundClock is the clock Publish, PublishReportingDuplicate and PublishCoreContext arm
+	// publishBound on (ownPublishBoundClock), apart from clock, which also runs the re-read of the
+	// connection such a publish waits for (reconnectRecheck); nil, production's, is clock. A test
+	// that needs that re-read on the real clock, and whose row races the bound only because the
+	// machine is slow, sets a fake that holds still until the shared give-up before its first
+	// publish; nothing else sets it.
+	publishBoundClock clock.Clock
 	// dialClock is the clock the wait between a connect's tries runs on (WithDialClock; clock.Real
 	// by default), read through ownDialClock. It is set before the client connects and never
 	// changed.
@@ -3896,11 +3903,18 @@ func (n *byteCount) Write(p []byte) (int, error) {
 // window's sends take publishAcknowledgementTimeout instead. It is also the HTTP client's
 // per-attempt deadline (packages/envoy-client/src/transport.ts), which a publish that spends the
 // whole bound can never be answered inside, and that is what the Within forms below exist for: a
-// caller whose ctx ends sooner. The bound runs on the client's clock (WithClock) where Publish and
+// caller whose ctx ends sooner. The bound runs on the client's publish-bound clock
+// (ownPublishBoundClock), its own clock (WithClock) unless a test set another, where Publish and
 // PublishReportingDuplicate arm it and where PublishCoreContext does, and on the acknowledgement
 // clock (WithPublishAcknowledgementClock) where a stored publish does (publishStoredEnvelope,
 // publishStoredRaw).
 const publishBound = 5 * time.Second
+
+// ownPublishBoundClock is the clock Publish, PublishReportingDuplicate and PublishCoreContext arm
+// publishBound on: publishBoundClock, or the client's own clock (ownClock) where that is nil.
+func (c *Client) ownPublishBoundClock() clock.Clock {
+	return cmp.Or(c.publishBoundClock, c.ownClock())
+}
 
 // Publish routes role lanes, their delivery-exception lanes and every notification topic that
 // neither the deployed stream nor this build captures through core NATS (UsesCoreTransport, a
@@ -3914,7 +3928,7 @@ const publishBound = 5 * time.Second
 // duplicate verdict calls PublishReportingDuplicate instead, and one that has a deadline of its
 // own calls PublishWithin.
 func (c *Client) Publish(item contracts.Envelope) error {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), publishBound)
 	defer cancel()
 	return c.PublishWithin(ctx, item)
 }
@@ -3946,7 +3960,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 // the connection is back (sendStored), and the first send may have stored the very copy the second
 // is answered a duplicate of. PublishAckWithin tells that case apart (StoredAck.Resent).
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), publishBound)
 	defer cancel()
 	return c.PublishReportingDuplicateWithin(ctx, item)
 }
@@ -4576,7 +4590,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err != nil {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err

@@ -82,6 +82,11 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // can wait behind a slow callback queued before it, here the disconnect's, held until the test
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
+// That re-read runs on the client's own clock, so the row leaves that clock real, and holds the
+// publish's bound (publishBound) on the publish-bound clock (publishBoundClock), a fake that stands
+// still until the test's give-up (movedAtTheGiveUp): on the real clock, a server restart and
+// reconnect slower than that bound on a loaded machine would end the publish before the row's
+// give-up, and the row reads only whether the publish returns once the connection is back.
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -90,6 +95,7 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	client.publishBoundClock = movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client.mu.Lock()
 	conn := client.Conn
 	client.mu.Unlock()
