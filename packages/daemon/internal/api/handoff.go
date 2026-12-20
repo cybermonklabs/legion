@@ -361,12 +361,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A reviewer reports a verdict too, pass or fail, on any task, and may send none, as every client
-	// before the contract entry reviewer-verdict does. The workflow core reads it where the task's
-	// own work is on main, where the report of the step's agent alone decides the round; elsewhere
-	// the round stays GitHub's for now (core/workflow's verdictOf, which INFRA-3570 plan task
-	// p-mc-review-pass widens). Any other verdict of a reviewer, and every verdict of a role that
-	// reports none, is refused VERDICT_ROLE_FORBIDDEN, the code that refused every reviewer's verdict
-	// before the entry, so no request meets a code it did not meet before.
+	// before the contract entry reviewer-verdict does. The workflow core reads it where GitHub does
+	// not decide the round (the task's own work, or every input its step attests, is on main), where
+	// the report of the step's agent alone decides; elsewhere the round stays GitHub's for now
+	// (core/workflow's verdictOf, which INFRA-3570 plan task p-mc-review-pass widens). Any other
+	// verdict of a reviewer, and every verdict of a role that reports none, is refused
+	// VERDICT_ROLE_FORBIDDEN, the code that refused every reviewer's verdict before the entry, so no
+	// request meets a code it did not meet before. The core refuses a reviewer's pass that names
+	// failed tasks FAILED_TASKS_NEED_FAILURE, as a tester's, which only a request with a verdict meets.
 	reviewerVerdict := role == claim.RoleReviewer && (req.Verdict == "pass" || req.Verdict == "fail")
 	if role != claim.RoleTester && !deploymentRole && !reviewerVerdict && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", verdictRoleForbidden)

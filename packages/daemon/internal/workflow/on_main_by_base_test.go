@@ -63,7 +63,7 @@ func TestARejectedReviewOfWorkWhosePassedHeadTheBaseHoldsReturnsNothing(t *testi
 			told := 0
 			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
 				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "is already on main") &&
-					strings.Contains(message.Body, "Complete this step with your verdict, naming those tasks if it fails them") {
+					strings.Contains(message.Body, "Complete this step with your verdict: a pass records nothing, and a fail records a defect") {
 					told++
 				}
 			}

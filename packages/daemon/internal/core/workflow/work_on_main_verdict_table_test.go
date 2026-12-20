@@ -114,8 +114,8 @@ func wovRequestWordsOf(task, pull, head string) string {
 // The words c's reviewer is told once of a request for changes on GitHub of c's own pull request at
 // head c1 that fails only a, whose work is on main.
 const wovInputRequestTell = "A review of task c's pull request at head c1 requested changes in task c's step, and every task the request fails, [a], " +
-	"is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict, naming those tasks " +
-	"if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+	"is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict: a pass records nothing, " +
+	"and a fail records a defect of the issue for each task it fails, which the issue's next change carries; name the tasks it fails where the step attests more than one."
 
 func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 	t.Parallel()
@@ -254,6 +254,27 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			event:   wovReview("c", "c1", VerdictFail, "a"),
 			want:    wovOutcome{ended: "failed 0", at: 1, state: TaskRunning},
 			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 1, state: TaskRunning}},
+		// M1 (LEGION 2026-12-20 18:36Z): where GitHub does not decide (githubDecides false), the report
+		// decides, so the reviewer's verdict is read there. c, whose own work is not on main, reviews a
+		// alone, whose work is on main: c's reviewer completes with verdict fail and names no task. The
+		// fail of c's one input stands: a's defect is recorded, c's reviewer is told once, and c goes on
+		// past its one step, its run ending failed. The control, a not on main, is a round GitHub
+		// decides: the verdict is read as none, and with no decision the round waits.
+		{name: "an_integration_fail_verdict_of_work_on_main_naming_nothing_records_one_defect",
+			start: wovIntegration(ReviewDecision{}), task: "c", on: []string{"a"},
+			event: wovReview("c", "c1", VerdictFail),
+			want: wovOutcome{defects: []string{"a reviewer c1"}, told: []string{"L-7:3:c:1:1:task c's pull request:c1"},
+				tells: []string{"v: " + wovInputFailTell}, ended: "failed 0", at: 1, state: TaskPassed},
+			control: wovOutcome{waits: true, at: 1, state: TaskRunning}},
+		// M1 as the reviewer's prompt leads to it: it requests changes on GitHub, then completes with
+		// verdict fail naming nothing. The verdict decides; the request does not. The control, a not on
+		// main, is GitHub's round: the request fails a and returns it.
+		{name: "an_integration_fail_verdict_beside_a_github_request_of_work_on_main_records_one_defect",
+			start: wovIntegration(msDecision(DecisionChangesRequested, "c1")), task: "c", on: []string{"a"},
+			event: wovReview("c", "c1", VerdictFail),
+			want: wovOutcome{defects: []string{"a reviewer c1"}, told: []string{"L-7:3:c:1:1:task c's pull request:c1"},
+				tells: []string{"v: " + wovInputFailTell}, ended: "failed 0", at: 1, state: TaskPassed},
+			control: wovOutcome{ended: "failed 0", at: 1, state: TaskRunning}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -615,5 +636,41 @@ func TestTheLinkedTellKeysOnTheDecisionHeadNotTheMovedPullHead(t *testing.T) {
 	}
 	if want := "L-7:3:m:1:0:o/r#13:l1"; !slices.Contains(told, want) {
 		t.Fatalf("the linked request's told key is %q, want one keyed on the decision head %q", told, want)
+	}
+}
+
+// L3 (LEGION 2026-12-20 18:36Z): a reviewer's completion whose verdict is pass and that names failed
+// tasks contradicts itself, and is refused FAILED_TASKS_NEED_FAILURE, the tester's rule reused. c
+// reviews a (a not on main, no decision); c's reviewer passes naming a. The controls: the tester's
+// same report (t tests a and c, passes naming a) is refused the same code, and a reviewer's
+// completion with no verdict naming a is taken as a fail of a, which returns it.
+//
+// The fault it catches is a reviewer's explicit pass taken as a fail because it named a task, which
+// on main would record a defect against the reviewer's pass.
+func TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs(t *testing.T) {
+	t.Parallel()
+	refused := func(effects []Effect) string {
+		for _, f := range effects {
+			if f.Kind == EffectRefuse {
+				return f.Refuse.Code
+			}
+		}
+		return ""
+	}
+	_, effects := Step(wovIntegration(ReviewDecision{}), wovReview("c", "c1", VerdictPass, "a"))
+	if code := refused(effects); code != "FAILED_TASKS_NEED_FAILURE" {
+		t.Errorf("a reviewer's pass naming a was answered %q (effects %+v), want FAILED_TASKS_NEED_FAILURE", code, effects)
+	}
+	tester := msTReport()
+	tester.Verdict, tester.FailedTasks = VerdictPass, []string{"a"}
+	if _, effects := Step(mfAttester(), NewReport(200, tester)); refused(effects) != "FAILED_TASKS_NEED_FAILURE" {
+		t.Errorf("the control, a tester's pass naming a, was answered %q, want FAILED_TASKS_NEED_FAILURE", refused(effects))
+	}
+	got, effects := Step(wovIntegration(ReviewDecision{}), wovReview("c", "c1", "", "a"))
+	if code := refused(effects); code != "" {
+		t.Fatalf("the control, a reviewer naming a with no verdict, was refused %q, want it taken", code)
+	}
+	if a, _ := taskOf(got.Tasks, "a"); a.Pass != 1 {
+		t.Errorf("the control, a reviewer naming a with no verdict, left a at %+v, want it returned (pass 1)", a)
 	}
 }

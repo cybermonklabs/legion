@@ -47,10 +47,13 @@ func ownRequestOnMainWords(pull, head, task string) string {
 
 // inputsRequestOnMainWords is the words told the reviewer of task where a review of the pull request
 // pull at head requested changes and every task the request fails, failed, is already on main: no
-// return can take that work back, and the verdict of the step's completion decides what it records.
+// return can take that work back, and the verdict of the step's completion decides what it records
+// (verdictOf reads it where GitHub does not decide). A fail that names no task fails the step's one
+// input, so the reviewer names the tasks it fails only where the step attests more than one.
 func inputsRequestOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
-		"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.", pull, head, task, failed)
+		"Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; "+
+		"name the tasks it fails where the step attests more than one.", pull, head, task, failed)
 }
 
 // failStandsOnMainWords is the words told the agent of task's step at head once its fail stands

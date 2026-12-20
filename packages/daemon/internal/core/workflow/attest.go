@@ -244,33 +244,38 @@ func githubDecides(s State, t Task, tasks []string) bool {
 	return !onMain(t) && !onMainFailure(s, tasks)
 }
 
-// verdictOf is the verdict a completion of role in t's step gives that step: a reviewer's only where
-// t's own work is already on main, where its report alone decides the round; elsewhere the round
-// stays GitHub's for now, so a reviewer's verdict there gives none (INFRA-3570 plan task
-// p-mc-review-pass widens this read). Every other role's verdict is as it reported it.
-func verdictOf(t Task, role, verdict string) string {
-	if role == Reviewer && !onMain(t) {
+// verdictOf is the verdict a completion of role in t's step, which attests inputs, gives that step: a
+// reviewer's only where GitHub does not decide the step for that work (githubDecides false: t's own
+// work is on main, or every input it attests is), where its report alone decides the round (LEGION,
+// 2026-12-20 18:36Z: for an attester the work is its inputs); elsewhere the round stays GitHub's for
+// now, so a reviewer's verdict there gives none (INFRA-3570 plan task p-mc-review-pass widens this
+// read). Every other role's verdict is as it reported it.
+func verdictOf(s State, t Task, inputs []string, role, verdict string) string {
+	if role == Reviewer && githubDecides(s, t, inputs) {
 		return ""
 	}
 	return verdict
 }
 
 // rowSendsBack says whether row, the completion of t's step at its place, would send t back: a
-// test, step or review whose verdict is a fail (verdictOf), or, where t stands at its review and
-// GitHub decides it (githubDecides), the reviewer's row requests changes on t's own pull request,
-// which rejects the round (pullRound).
+// test, step or review whose verdict is a fail (verdictOf, of t's own work), or, where t stands at its
+// review and GitHub decides it (githubDecides), the reviewer's row requests changes on t's own pull
+// request, which rejects the round (pullRound).
 func rowSendsBack(s State, t Task, row Row) bool {
 	at := standing(t)
-	return (at == Testing || at == StepPhase || at == Reviewing) && verdictOf(t, row.Role, row.Verdict) == VerdictFail ||
-		at == Reviewing && row.Decision.State == DecisionChangesRequested && githubDecides(s, t, []string{t.ID})
+	own := []string{t.ID}
+	return (at == Testing || at == StepPhase || at == Reviewing) && verdictOf(s, t, own, row.Role, row.Verdict) == VerdictFail ||
+		at == Reviewing && row.Decision.State == DecisionChangesRequested && githubDecides(s, t, own)
 }
 
 // reportFails says whether a completion of role in t's step whose verdict is verdict and that names
 // failed is a failure of the inputs the step attests: its verdict is a fail (verdictOf), or it is a
-// reviewer's that names a task, or one beside a request for changes on GitHub where GitHub decides
-// the step (githubDecides).
+// reviewer's that names a task and does not itself pass, or one beside a request for changes on
+// GitHub where GitHub decides the step (githubDecides). A reviewer's pass that names tasks fails
+// nothing, so attestationReport refuses it FAILED_TASKS_NEED_FAILURE, as it refuses a tester's
+// (LEGION, 2026-12-20 18:36Z).
 func reportFails(s State, t Task, inputs []string, role, verdict string, failed []string, decision ReviewDecision) bool {
-	return verdictOf(t, role, verdict) == VerdictFail || role == Reviewer && (len(failed) > 0 ||
+	return verdictOf(s, t, inputs, role, verdict) == VerdictFail || role == Reviewer && (len(failed) > 0 && verdict != VerdictPass ||
 		decision.State == DecisionChangesRequested && githubDecides(s, t, inputs))
 }
 
@@ -1185,7 +1190,7 @@ func (st *stepping) settleAttestations() {
 		// request that fails an input whose work is on main still rejoins, to read the merged head
 		// (TestLateMergedFailureStillRejoins), so the guard is onMain(t), not onMainFailure.
 		merged := mergedFailure(st.s, t, row)
-		rejected := (verdictOf(t, row.Role, row.Verdict) == VerdictFail ||
+		rejected := (verdictOf(st.s, t, attestedInputs(st.s, t, t.At), row.Role, row.Verdict) == VerdictFail ||
 			row.Decision.State == DecisionChangesRequested && !onMain(t)) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
