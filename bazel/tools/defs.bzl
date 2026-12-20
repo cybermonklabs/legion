@@ -25,7 +25,8 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
   from, LEGION_TEST_OMP for Oh My Pi, and LEGION_TEST_OMP_ROW for the row of the release it holds);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
-- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
+- env: fixed variables of the test's environment (source_tree's LEGION_SOURCE_TREE, which
+  with-tools.sh acts on; go_sdk's GOTOOLCHAIN=local, which go reads).
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
