@@ -1549,7 +1549,12 @@ async function withReplyFixture<T>(
     const navigated = [0, 0];
     for (const [side, page] of pages.entries())
       page.on("framenavigated", (frame) => {
-        if (frame === page.mainFrame()) navigated[side] += 1;
+        if (frame !== page.mainFrame()) return;
+        navigated[side] += 1;
+        stages.observe(`${name}/${side === 0 ? "selected" : "control"}/main-frame-navigation-${navigated[side]}`, {
+          at: Date.now(),
+          url: frame.url(),
+        });
       });
     outcome = {
       value: await run({

@@ -2661,6 +2661,7 @@ function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
  * viewer's: the per-viewer events and the Replies rule read it.
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+  if (event.type.startsWith("comment.") || event.type.startsWith("message.")) window.location.reload();
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(
     ...referenceNameTargets(event),
