@@ -1,0 +1,338 @@
+package reqctx
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+)
+
+// script builds a session's log event by event, as the gateway, driver and executor write it.
+type script struct {
+	t      *testing.T
+	events []event.Event
+}
+
+func (s *script) add(kind event.Kind, author event.Author, body any) int64 {
+	s.t.Helper()
+	ev, err := event.New(kind, author, body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	ev.Seq = int64(len(s.events) + 1)
+	s.events = append(s.events, ev)
+	return ev.Seq
+}
+
+func (s *script) input(text string) int64 {
+	return s.add(event.KindInput, event.AuthorGateway, event.Input{DeliveryID: uuid.NewString(), Source: event.SourceACP, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, text)}})
+}
+
+// reply records a reply of the target's model: a thought, some text and each call.
+func (s *script) reply(model, text string, calls ...event.Item) int64 {
+	items := []event.Item{
+		{Type: modelcall.ItemAnthropicThinking, EncryptedContent: "sig-" + text, Content: event.Parts{{Type: "reasoning_text", Text: "thinking about " + text}}},
+		{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: text}}},
+	}
+	items = append(items, calls...)
+	return s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{Provider: "anthropic", API: string(agentloop.AnthropicMessages),
+		Model: model, Items: items})
+}
+
+func (s *script) failedReply(model string) int64 {
+	return s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{Provider: "anthropic", API: string(agentloop.AnthropicMessages),
+		Model: model, Items: []event.Item{}, Fault: &event.Fault{Detail: "overloaded", Status: 529}})
+}
+
+func call(id, name string, args any) event.Item {
+	encoded, _ := json.Marshal(args)
+	return event.Item{Type: event.ItemFunctionCall, CallID: id, Name: name, Arguments: string(encoded)}
+}
+
+func (s *script) planned(c event.Item) {
+	s.add(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: c.CallID, Name: c.Name, Args: json.RawMessage(c.Arguments),
+		Placement: event.PlacementExecutor})
+}
+
+func (s *script) result(id, text string) int64 {
+	return s.add(event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: id, Status: event.StatusOK,
+		Result: event.TextResult(text, false)})
+}
+
+func (s *script) notes(text string) {
+	s.add(event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: text})
+}
+
+func head() Head {
+	return Head{Role: "You are a worker.", Rules: []string{"Work in the workspace."},
+		Skills: []agentdef.Skill{{Name: "tdd", Description: "Use when writing code.", Path: "/skills/tdd/SKILL.md"}}}
+}
+
+var tools = []agentloop.ToolSpec{{Name: "bash", Description: "Runs a command.", Schema: json.RawMessage(`{"type":"object"}`)}}
+
+const model = "claude-test"
+
+var target = Target{API: agentloop.AnthropicMessages, Model: model}
+
+// TestPrefixStable builds the request of each model call of a session through two turns, a wake
+// input during a tool, calls answered out of order, a failed attempt, and two revisions of the
+// notes document, then a shake and the window after it. Within a window each request only grows
+// at its end: its system prompt and tools are the previous request's, and its history is exactly
+// the previous request's messages, so a provider's cache holds until the compaction.
+func TestPrefixStable(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	var requests []modelcall.Request
+	build := func(w Window) {
+		t.Helper()
+		req, err := Build(head(), w, target, tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, req)
+	}
+	whole := func() Window { return Window{Events: s.events} }
+
+	s.input("List the files, then note what you found.")
+	build(whole())
+	c1 := call("c1", "bash", map[string]string{"command": "ls"})
+	s.reply(model, "I will list them.", c1)
+	s.planned(c1)
+	s.result("c1", strings.Repeat("file\n", 400))
+	build(whole())
+	n1 := call("n1", "notes", map[string]string{"text": "Found 400 files."})
+	c2 := call("c2", "read", map[string]string{"path": "a.go"})
+	s.reply(model, "Noting and reading.", n1, c2)
+	s.planned(n1)
+	s.planned(c2)
+	s.notes("Found 400 files.")
+	s.result("n1", "notes saved")
+	s.input("Also count the Go files.")
+	s.result("c2", "package a\n")
+	build(whole())
+	s.failedReply(model)
+	build(whole())
+	if retry := requests[len(requests)-1]; !reflect.DeepEqual(retry, requests[len(requests)-2]) {
+		t.Error("a failed attempt's record changed the request the next model is sent")
+	}
+	requests = requests[:len(requests)-1]
+	s.reply(model, "There are 400 files, one of them Go.")
+	s.add(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone})
+	s.input("Now check b.go and c.go.")
+	build(whole())
+	c3 := call("c3", "read", map[string]string{"path": "b.go"})
+	c4 := call("c4", "read", map[string]string{"path": "c.go"})
+	s.reply(model, "Reading both.", c3, c4)
+	s.planned(c3)
+	s.planned(c4)
+	s.result("c4", "package c\n")
+	s.result("c3", "package b\n")
+	build(whole())
+	n2 := call("n2", "notes", map[string]string{"text": "Found 400 files; b and c are Go."})
+	s.reply(model, "Updating my notes.", n2)
+	s.planned(n2)
+	s.notes("Found 400 files; b and c are Go.")
+	s.result("n2", "notes saved")
+	build(whole())
+	inWindow := len(requests)
+
+	for i := 1; i < len(requests); i++ {
+		prev, next := requests[i-1], requests[i]
+		if next.System != prev.System {
+			t.Errorf("request %d changed the system prompt:\n%q\nafter\n%q", i, next.System, prev.System)
+		}
+		if !reflect.DeepEqual(next.Tools, prev.Tools) {
+			t.Errorf("request %d changed the tools", i)
+		}
+		was := append(append([]agentloop.Message{}, prev.History...), prev.Input...)
+		if !reflect.DeepEqual(next.History, was) {
+			t.Errorf("request %d's history is not request %d's messages:\n%s\nwant\n%s", i, i-1, render(next.History), render(was))
+		}
+	}
+	all := append(append([]agentloop.Message{}, requests[inWindow-1].History...), requests[inWindow-1].Input...)
+	for i, m := range all {
+		if m.Role != agentloop.Assistant {
+			continue
+		}
+		for j, b := range m.Blocks {
+			if b.Kind == agentloop.ToolCallBlock && (i+1 >= len(all) || all[i+1].Role != agentloop.ToolRole) {
+				t.Errorf("message %d block %d: the call %s is not answered by the next message", i, j, b.ToolCallID)
+			}
+		}
+	}
+
+	// A shake at the end of turn 1 opens the next window: the outputs it covers become
+	// placeholders that name their events, and what follows it stays word for word.
+	coversTo := int64(0)
+	for _, ev := range s.events {
+		if ev.Kind == event.KindTurnEnded {
+			coversTo = ev.Seq
+		}
+	}
+	window := whole()
+	items, err := Shake(window, coversTo, ShakeOptions{MinBytes: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := Checkpoint(event.MethodShake, coversTo, items, []byte("core"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Seq = int64(len(s.events) + 1)
+	s.events = append(s.events, cp)
+	build(windowOf(t, cp, s.events))
+	s.reply(model, "Notes updated.")
+	s.input("Thanks.")
+	build(windowOf(t, cp, s.events))
+	after := requests[inWindow:]
+	if after[0].System != requests[0].System {
+		t.Error("the window after the shake changed the system prompt")
+	}
+	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
+	text := render(opened)
+	firstSeq := strconv.FormatInt(seqOf(t, s.events, "c1"), 10)
+	if strings.Contains(text, strings.Repeat("file\n", 400)) || !strings.Contains(text, "seq "+firstSeq) {
+		t.Errorf("the shaken window keeps c1's output or names no seq %s for it:\n%s", firstSeq, text)
+	}
+	if !strings.Contains(text, "package b") || !strings.Contains(text, "Found 400 files; b and c are Go.") {
+		t.Errorf("the window after the shake lost what followed the covered range:\n%s", text)
+	}
+	thoughts := 0
+	for _, m := range opened {
+		for _, b := range m.Blocks {
+			if b.Kind == agentloop.ThinkingBlock {
+				thoughts++
+			}
+		}
+	}
+	if thoughts != 2 {
+		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
+	}
+	if !reflect.DeepEqual(after[1].History, opened) {
+		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
+	}
+}
+
+func windowOf(t *testing.T, cp event.Event, events []event.Event) Window {
+	t.Helper()
+	w, err := WindowOf(cp, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func seqOf(t *testing.T, events []event.Event, callID string) int64 {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Kind != event.KindToolResult {
+			continue
+		}
+		r, err := event.Decode[event.ToolResult](ev.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.CallID == callID {
+			return ev.Seq
+		}
+	}
+	t.Fatalf("no result of %s", callID)
+	return 0
+}
+
+func render(msgs []agentloop.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		b.WriteString(string(m.Role) + ":")
+		for _, blk := range m.Blocks {
+			b.WriteString(" [" + string(blk.Kind) + " " + blk.ToolCallID + " " + blk.Text + string(blk.Input) + "]")
+			for _, c := range blk.Content {
+				b.WriteString(" {" + c.Text + "}")
+			}
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// TestAReplyOfAnotherModelLosesItsOpaqueItems replays a reply's thinking only to the model that
+// wrote it: a fallback to another model gets the reply's text and calls, not its signature.
+func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Go.")
+	s.reply(model, "Done.")
+	for _, tc := range []struct {
+		target   Target
+		thinking bool
+	}{
+		{target, true},
+		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
+		{Target{API: agentloop.OpenAIResponses, Model: model}, false},
+	} {
+		req, err := Build(head(), Window{Events: s.events}, tc.target, tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		thinking := false
+		for _, m := range append(req.History, req.Input...) {
+			for _, b := range m.Blocks {
+				thinking = thinking || b.Kind == agentloop.ThinkingBlock
+			}
+		}
+		if thinking != tc.thinking {
+			t.Errorf("target %+v: thinking replayed %v; want %v", tc.target, thinking, tc.thinking)
+		}
+	}
+}
+
+// TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes asks the summariser for one summary of the
+// covered range, after the previous window's summary, and opens the next window with it and the
+// latest notes.
+func TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Build the parser.")
+	n := call("n1", "notes", map[string]string{"text": "Parser: half done."})
+	s.reply(model, "Noting.", n)
+	s.planned(n)
+	s.notes("Parser: half done.")
+	s.result("n1", "notes saved")
+	s.reply(model, "Half done.")
+	coversTo := int64(len(s.events))
+	var asked []modelcall.Request
+	summarise := func(_ context.Context, req modelcall.Request) (string, error) {
+		asked = append(asked, req)
+		return "The parser is half done.", nil
+	}
+	prev := &event.Checkpoint{Method: event.MethodSoft, WindowItems: []event.Item{SummaryItem("Earlier: the lexer works.")}}
+	items, err := Soft(context.Background(), Window{Checkpoint: prev, Events: s.events}, coversTo, summarise)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("%d summary requests; want 1", len(asked))
+	}
+	sent := render(asked[0].Input)
+	if !strings.Contains(sent, "Earlier: the lexer works.") || !strings.Contains(sent, "Build the parser.") || len(asked[0].Tools) != 0 {
+		t.Errorf("the summary request holds neither the previous summary nor the covered range, or offers tools:\n%s", sent)
+	}
+	msgs, err := modelcall.Messages(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := render(msgs)
+	if !strings.Contains(opened, "The parser is half done.") || !strings.Contains(opened, "Parser: half done.") || strings.Contains(opened, "Build the parser.") {
+		t.Errorf("the next window opens with\n%s\nwant the summary and the notes, and none of the covered range", opened)
+	}
+}

@@ -1,0 +1,318 @@
+package agentdef
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
+)
+
+// definitionsDir is where the agent definitions a test reads as fixtures are:
+// LEGION_TEST_AGENT_DEFINITIONS, else the dev box's ~/.dotfiles/omp/agents.
+func definitionsDir(t *testing.T) string {
+	t.Helper()
+	if dir := os.Getenv("LEGION_TEST_AGENT_DEFINITIONS"); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no LEGION_TEST_AGENT_DEFINITIONS and no home directory (%v): no agent definitions to read", err)
+	}
+	return filepath.Join(home, ".dotfiles", "omp", "agents")
+}
+
+// TestTheDevBoxDefinitionsResolve reads every agent definition of the dev box by its path, and
+// resolves each through a deployment table: each forms of model the set uses (a role, a list,
+// an effort suffix, a bare alias) lands on routes the definition or the table lists, in order.
+func TestTheDevBoxDefinitionsResolve(t *testing.T) {
+	t.Parallel()
+	dir := definitionsDir(t)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Skipf("UNKNOWN: no agent definition under %s, so none was read; set LEGION_TEST_AGENT_DEFINITIONS", dir)
+	}
+	defs := make([]Definition, 0, len(paths))
+	for _, path := range paths {
+		def, err := Load(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if want := strings.TrimSuffix(filepath.Base(path), ".md"); def.Name != want {
+			t.Errorf("%s: name %q, want the file's stem %q", path, def.Name, want)
+		}
+		if len(def.Digest) != 64 {
+			t.Errorf("%s: digest %q is no SHA-256", path, def.Digest)
+		}
+		defs = append(defs, def)
+	}
+
+	// The table maps every role and alias the definitions name to a model of its own, so each
+	// resolution below goes through the table rather than past it.
+	deploy := Deployment{Roles: map[string][]string{"default": {"table/default-model"}}}
+	forms := map[string]int{}
+	for _, def := range defs {
+		for _, sel := range def.Models {
+			ref, err := ParseSelector(sel)
+			if err != nil {
+				t.Errorf("%s: model %q: %v", def.Name, sel, err)
+				continue
+			}
+			switch {
+			case ref.Role != "" && strings.HasPrefix(sel, "@"):
+				forms["role"]++
+			case ref.Role != "":
+				forms["alias"]++
+			default:
+				forms["model"]++
+			}
+			if ref.Effort != "" {
+				forms["effort"]++
+			}
+			if ref.Role != "" {
+				deploy.Roles[ref.Role] = []string{"table/" + ref.Role + "-model:low"}
+			}
+		}
+		if len(def.Models) > 1 {
+			forms["list"]++
+		}
+	}
+	for _, form := range []string{"role", "alias", "model", "effort"} {
+		if forms[form] == 0 {
+			t.Errorf("no definition under %s names a model in the form %q, so that form went unread", dir, form)
+		}
+	}
+
+	for _, def := range defs {
+		routes, err := deploy.Resolve(def)
+		if err != nil {
+			t.Errorf("%s: %v", def.Name, err)
+			continue
+		}
+		if len(routes) == 0 {
+			t.Errorf("%s: resolved to no model", def.Name)
+		}
+		listed := listedModels(t, deploy, def)
+		for _, r := range routes {
+			if !slices.Contains(listed, r.Provider+"/"+r.Model) {
+				t.Errorf("%s: route %s/%s is listed by neither the definition nor the table (%q)", def.Name, r.Provider, r.Model, listed)
+			}
+		}
+	}
+	t.Logf("read %d definitions under %s; forms met: %v", len(defs), dir, forms)
+}
+
+// listedModels is every provider/model the definition names, directly or through a role of the
+// table.
+func listedModels(t *testing.T, d Deployment, def Definition) []string {
+	t.Helper()
+	sels := def.Models
+	if len(sels) == 0 {
+		sels = []string{"@default"}
+	}
+	var out []string
+	for _, sel := range sels {
+		ref, err := ParseSelector(sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ref.Role == "" {
+			out = append(out, ref.Provider+"/"+ref.Model)
+			continue
+		}
+		for _, entry := range d.Roles[ref.Role] {
+			r, err := ParseSelector(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r.Provider+"/"+r.Model)
+		}
+	}
+	return out
+}
+
+func TestResolve(t *testing.T) {
+	t.Parallel()
+	deploy := Deployment{
+		Roles: map[string][]string{
+			"default": {"anthropic/opus-x:xhigh"},
+			"plan":    {"anthropic/fable-y:max", "anthropic/opus-x"},
+			"review":  {"openai-codex/sol-z:xhigh, openai/sol-z:xhigh"},
+			"opus":    {"anthropic/opus-x:high"},
+		},
+		Agents: map[string][]string{"overridden": {"@review"}},
+	}
+	for _, tc := range []struct {
+		name, text string
+		want       []Route
+		err        string
+	}{
+		{name: "a role expands in its order, and the definition's fallbacks follow",
+			text: "---\nname: a\nmodel: [\"@plan\"]\nfallback_models:\n  - openai/gpt-q:low\n---\nbody\n",
+			want: []Route{{"anthropic", "fable-y", "max"}, {"anthropic", "opus-x", ""}, {"openai", "gpt-q", "low"}}},
+		{name: "an effort on the reference overrides the role's",
+			text: "---\nname: a\nmodel: \"@plan:low\"\n---\n",
+			want: []Route{{"anthropic", "fable-y", "low"}, {"anthropic", "opus-x", "low"}}},
+		{name: "a role written as one comma list",
+			text: "---\nname: a\nmodel: [\"@review\"]\n---\n",
+			want: []Route{{"openai-codex", "sol-z", "xhigh"}, {"openai", "sol-z", "xhigh"}}},
+		{name: "a bare alias is a role of the table",
+			text: "---\nname: a\nmodel: opus\n---\n",
+			want: []Route{{"anthropic", "opus-x", "high"}}},
+		{name: "the deployment's entry for the agent replaces the definition's model",
+			text: "---\nname: overridden\nmodel: anthropic/opus-x\n---\n",
+			want: []Route{{"openai-codex", "sol-z", "xhigh"}, {"openai", "sol-z", "xhigh"}}},
+		{name: "no model takes the default role",
+			text: "---\nname: a\ntools: read\n---\n",
+			want: []Route{{"anthropic", "opus-x", "xhigh"}}},
+		{name: "a colon that is no effort stays in the model id",
+			text: "---\nname: a\nmodel: bedrock/anthropic.claude-v2:1\n---\n",
+			want: []Route{{"bedrock", "anthropic.claude-v2:1", ""}}},
+		{name: "a model listed twice is tried once",
+			text: "---\nname: a\nmodel: [\"anthropic/opus-x\", \"@plan\"]\n---\n",
+			want: []Route{{"anthropic", "opus-x", ""}, {"anthropic", "fable-y", "max"}}},
+		{name: "a role the table lacks is refused, named",
+			text: "---\nname: a\nmodel: \"@vision\"\n---\n",
+			err:  "vision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			def, err := Parse([]byte(tc.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := deploy.Resolve(def)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("Resolve = %v, %v; want an error naming %q", got, err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Resolve = %v; want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseFrontMatter(t *testing.T) {
+	t.Parallel()
+	def, err := Parse([]byte("---\r\nname: worker\r\ndescription: |\r\n  Does work.\r\ntools: Read, Edit, bash, TodoWrite, read\r\nskills: [tdd]\r\nautoloadSkills: [review]\r\n---\r\nYou are a worker.\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Name != "worker" || def.Description != "Does work.\n" {
+		t.Errorf("name %q, description %q", def.Name, def.Description)
+	}
+	if want := []string{"read", "edit", "bash", "todowrite"}; !slices.Equal(def.Tools, want) {
+		t.Errorf("tools %q; want %q", def.Tools, want)
+	}
+	if want := []string{"tdd", "review"}; !slices.Equal(def.Skills, want) {
+		t.Errorf("skills %q; want %q", def.Skills, want)
+	}
+	if def.Prompt != "You are a worker.\n" {
+		t.Errorf("prompt %q", def.Prompt)
+	}
+
+	all, err := Parse([]byte("---\nname: free\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Tools != nil {
+		t.Errorf("a definition with no tools key has tools %q; want nil, every tool", all.Tools)
+	}
+	none, err := Parse([]byte("---\nname: none\ntools: []\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Tools == nil || len(none.Tools) != 0 {
+		t.Errorf("a definition with an empty tools list has tools %#v; want an empty, non-nil list", none.Tools)
+	}
+
+	for _, bad := range []string{
+		"no front matter\n",
+		"---\nname: x\n",
+		"---\nname: [x\n---\n",
+		"---\nname: x\nmodel: {a: b}\n---\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("Parse(%q) accepted it", bad)
+		}
+	}
+}
+
+func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy := Deployment{Providers: map[string]Provider{
+		"gw": {API: agentloop.AnthropicMessages, BaseURL: "http://127.0.0.1:1", TokenFile: token,
+			Account: "team-a", Prices: map[string]agentloop.Price{"m": {Input: 1}}},
+	}}
+	model, err := deploy.Model(Route{Provider: "gw", Model: "m", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.ID != "m" || model.Effort != "high" || model.Endpoint.Kind != agentloop.AnthropicMessages || model.Price.Input != 1 {
+		t.Errorf("model %+v", model)
+	}
+	read := func() string {
+		got, err := model.Endpoint.Token(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(); got != "first" {
+		t.Errorf("token %q; want first", got)
+	}
+	if err := os.WriteFile(token, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != "second" {
+		t.Errorf("token after rotation %q; want second", got)
+	}
+	if _, err := deploy.Model(Route{Provider: "elsewhere", Model: "m"}); err == nil {
+		t.Error("Model accepted a provider the deployment does not list")
+	}
+}
+
+func TestSkillsIndex(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"tdd":   "---\nname: tdd\ndescription: Use when writing code.\n---\nbody\n",
+		"other": "---\nname: other\ndescription: Not named.\n---\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "SKILL.md"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skills, err := LoadSkills([]string{root}, []string{"tdd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "tdd" || skills[0].Description != "Use when writing code." ||
+		skills[0].Path != filepath.Join(root, "tdd", "SKILL.md") {
+		t.Errorf("skills %+v", skills)
+	}
+	if _, err := LoadSkills([]string{root}, []string{"missing"}); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("LoadSkills of a skill no directory holds = %v; want an error naming it", err)
+	}
+}
