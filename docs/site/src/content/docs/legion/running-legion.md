@@ -215,6 +215,21 @@ commit statuses of each open head from GitHub where the Envoy App's token holds 
 permission, and the settlement names each one with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
+The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
+on `notifications.github.<owner>.<repo>.stream.<number>.<type>` under each repository it hears:
+GitHub's `merge_conflict`, `head_changed`, `state_changed`, `review_submitted` and
+`check_suite_status_changed`, with the envelope source `github` and GitHub's CloudEvent as the
+payload, and cipher's own `read` of the pull request and `unwatched` notice, with the source
+`envoy`. The subject names the pull request: the repository is the heard one whose subject prefix
+is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
+`unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
+this release takes them without giving them up, so it can run before cipher publishes any. The
+daemon gives up, as `undecodable`
+([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)), a
+stream message of a type cipher does not publish or of another source than its type's, one whose
+subject prefix two heard repositories share, and a `read` or `unwatched` whose payload breaks its
+contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched` its `reason`.
+
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
 arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again

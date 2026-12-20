@@ -153,6 +153,20 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		!reflect.DeepEqual(decoded.Fact, want) {
 		t.Errorf("decode the conflict = %#v, %v; want %#v", decoded.Fact, err, want)
 	}
+	// GitHub's CloudEvent is GitHub's to change: a time that does not read, or a payload that is no
+	// object, costs the conflict its time alone, named unread.
+	untimed, err := json.Marshal(map[string]any{"specversion": "1.0", "id": "sse-9", "time": "yesterday"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{"an unreadable time": string(untimed), "a payload that is no object": `"conflict"`} {
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil,
+			envelopeJSON(t, "stream-names-conflict", "github", payload), nil)
+		if err != nil || !reflect.DeepEqual(decoded.Fact, PullRequestConflictSeen{Repo: "sjawhar/legion", Number: 9, EventID: "stream-names-conflict-source"}) ||
+			!slices.Equal(decoded.Unread, []string{"time"}) {
+			t.Errorf("decode the conflict with %s = %#v (unread %v), %v; want the conflict with no time and time unread", name, decoded.Fact, decoded.Unread, err)
+		}
+	}
 	// No heard repository's prefix: another repository, and one whose name a heard one's begins
 	// with.
 	for _, subject := range []string{"notifications.github.acme.other.stream.7.read", "notifications.github.sjawhar.legion_x.stream.7.read"} {
@@ -237,6 +251,64 @@ func TestStreamSourcesAreCheckedByType(t *testing.T) {
 		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-unknown-"+source, source, streamAnyFields()), nil); err == nil {
 			t.Errorf("a stream type cipher does not publish, from %s, decoded to %#v; want it refused", source, decoded.Fact)
 		}
+	}
+}
+
+// Cipher is the one writer of a read's and an unwatched notice's payload, so one that breaks its
+// contract is refused, to be given up and told: a read that names no head or no read_at, a field of
+// another JSON type, a negative count of review requests, a payload that is no object, and an
+// unwatched notice that names no reason. A read's `mergeable` and `reviews_requested` may be null
+// or absent: GitHub's null, and no count.
+func TestAStreamPayloadThatBreaksCiphersContractIsRefused(t *testing.T) {
+	t.Parallel()
+	const read, unwatched = "notifications.github.sjawhar.legion.stream.7.read", "notifications.github.sjawhar.legion.stream.7.unwatched"
+	with := func(fields map[string]any, key string, value any) map[string]any {
+		if value == nil {
+			delete(fields, key)
+		} else {
+			fields[key] = value
+		}
+		return fields
+	}
+	for name, tc := range map[string]struct {
+		subject string
+		fields  map[string]any
+	}{
+		"a read with no head_sha":             {read, with(streamReadFields(), "head_sha", nil)},
+		"a read with an empty head_sha":       {read, with(streamReadFields(), "head_sha", "")},
+		"a read with no read_at":              {read, with(streamReadFields(), "read_at", nil)},
+		"a read whose read_at is no time":     {read, with(streamReadFields(), "read_at", "soon")},
+		"a read whose read_at is a number":    {read, with(streamReadFields(), "read_at", 1766199600123)},
+		"a read whose draft is a string":      {read, with(streamReadFields(), "draft", "true")},
+		"a read whose mergeable is a string":  {read, with(streamReadFields(), "mergeable", "MERGEABLE")},
+		"a read with a negative count":        {read, with(streamReadFields(), "reviews_requested", -1)},
+		"a read whose count is a fraction":    {read, with(streamReadFields(), "reviews_requested", 1.5)},
+		"an unwatched notice with no reason":  {unwatched, with(streamUnwatchedFields(), "reason", nil)},
+		"an unwatched notice whose at is bad": {unwatched, with(streamUnwatchedFields(), "at", "later")},
+	} {
+		if decoded, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-broken", "envoy", tc.fields), nil); err == nil {
+			t.Errorf("%s decoded to %#v, want it refused", name, decoded.Fact)
+		}
+	}
+	for _, subject := range []string{read, unwatched} {
+		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "stream-not-object", "envoy", `[1]`), nil); err == nil {
+			t.Errorf("a payload that is no object on %s decoded to %#v, want it refused", subject, decoded.Fact)
+		}
+	}
+	nulls := with(with(streamReadFields(), "mergeable", nil), "reviews_requested", nil)
+	want := wantStreamRead
+	want.Mergeable, want.ReviewsRequested = nil, nil
+	for name, fields := range map[string]map[string]any{"absent": nulls, "null": with(with(streamReadFields(), "mergeable", json.RawMessage("null")),
+		"reviews_requested", json.RawMessage("null"))} {
+		if decoded, err := decodeMessage(read, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-nulls", "envoy", fields), nil); err != nil ||
+			!reflect.DeepEqual(decoded.Fact, want) {
+			t.Errorf("a read whose mergeable and count are %s decoded to %#v, %v; want %#v", name, decoded.Fact, err, want)
+		}
+	}
+	unwatchedNoTime := with(streamUnwatchedFields(), "at", nil)
+	if decoded, err := decodeMessage(unwatched, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-no-at", "envoy", unwatchedNoTime), nil); err != nil ||
+		!reflect.DeepEqual(decoded.Fact, PullRequestUnwatched{Repo: "sjawhar/legion", Number: 7, Reason: "until_reached"}) {
+		t.Errorf("an unwatched notice with no at decoded to %#v, %v; want its reason with no time", decoded.Fact, err)
 	}
 }
 
