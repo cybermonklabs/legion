@@ -13,10 +13,8 @@ body: |-
     `slow_command_timeout_seconds` (300 s by default). The daemon sends that budget to the shim, so
     a pod of an earlier worker image gets it at the daemon's release, though that shim still
     snapshots for its fetch and its track: a start there that also tracks a recreated branch can
-    need `slow_command_timeout_seconds` raised. The adoption of the issue's own working copy reads
-    whether the working copy is described without a snapshot too, so it snapshots only for the
-    change it makes. A command that a budget ends now reports how much of the budget it ran
-    itself, beside how long the budget ran.
+    need `slow_command_timeout_seconds` raised. A command that a budget ends now reports how much
+    of the budget it ran itself, beside how long the budget ran.
 time: 2026-12-19T16:31:52Z
 custom:
     Issue: start-at-branch-slow-checkout

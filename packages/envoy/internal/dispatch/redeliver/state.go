@@ -83,20 +83,6 @@ type cursorRecord struct {
 	// whatever its marker says (backfillIndex). A bucket with no cursor at all has never been
 	// swept, and its records are this build's own.
 	Indexed bool `json:"indexed"`
-	// Judged is the newest attempt GitHub listed to the sweeps up to the one that wrote the cursor,
-	// by GitHub's own id and time; those sweeps judged it and every attempt below it down to where
-	// their listings ended. The next running sweep lists back to it less listingLookback. A cursor
-	// without it, which a build before this one wrote or a sweep wrote before GitHub listed it any
-	// attempt, sends the next sweep back to At less cursorOverlap.
-	Judged *judgedAttempt `json:"judged,omitempty"`
-}
-
-// judgedAttempt is the newest attempt GitHub has listed to the running sweeps, by the id and
-// delivered_at GitHub gave it: the first of a head's first page when the head reads it, or else
-// the one its cursor named (sweepRun.judged).
-type judgedAttempt struct {
-	ID          int64     `json:"id"`
-	DeliveredAt time.Time `json:"delivered_at"`
 }
 
 // key is the key under which this sweeper keeps the state named base: base itself for the App
@@ -250,11 +236,10 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
-// writeCursor records the sweep's start, marked as this build's, and the newest attempt its listing
-// judged (cursorRecord). A lost race means another sweeper wrote a cursor at the same moment;
-// either value serves.
-func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, revision uint64) {
-	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true, Judged: judged}, revision); err != nil && !bus.IsCASConflict(err) {
+// writeCursor records the sweep's start, marked as this build's (cursorRecord). A lost race means
+// another sweeper wrote a cursor at the same moment; either value serves.
+func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
+	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }
