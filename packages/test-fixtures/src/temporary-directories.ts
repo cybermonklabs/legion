@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
+import { frameLocation } from "./timer-record";
 
 /** What {@link temporaryDirectories} takes. */
 export type TemporaryDirectoriesOptions = {
@@ -103,21 +104,108 @@ const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
  * refusals together at the end. It removes them in a process of its own that it awaits, so a
  * removal waiting on a loaded disk holds the hook alone, never the process's event loop, under the
  * hook limit and the clock NO_HOOK_LIMIT describes.
+ *
+ * The maker keeps where each directory was made: the file and line of its call, and the calls
+ * above it up to the first in a `.test.` file, which is the row's own. Bun names no running row
+ * to a hook. An `afterAll`, registered with the `afterEach`, looks again at the end of the scope:
+ * a directory that exists again after its removal, which a write still running after its row
+ * ended makes, and one made after its row's `afterEach`, which nothing removed, each fail that
+ * scope naming where the directory was made and what it holds, and are removed. A write that
+ * lands only after the scope has ended still leaves its directory for the command that ran the
+ * file to find, with no row named.
  */
 export function temporaryDirectories(
   prefix: string,
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
   const root = options.root ?? tmpdir();
-  const made: string[] = [];
+  const made: Made[] = [];
+  const removed: Made[] = [];
+  /** How many times the afterEach below has begun. */
+  let rowsEnded = 0;
   afterEach(async () => {
-    await removeEvery(made.splice(0));
+    rowsEnded += 1;
+    const removing = made.splice(0);
+    await removeEvery(removing.map(({ directory }) => directory));
+    removed.push(...removing);
+  }, NO_HOOK_LIMIT);
+  afterAll(async () => {
+    const back = removed.splice(0).filter(({ directory }) => existsSync(directory));
+    // Every directory still listed was made after the afterEach last began. With none begun yet,
+    // as when the maker was made inside a row and Bun runs a hook registered there in its own
+    // order, the afterEach still removes them.
+    const unremoved = rowsEnded === 0 ? [] : made.splice(0);
+    if (back.length === 0 && unremoved.length === 0) return;
+    // What each holds, two levels down, says what wrote there.
+    const found = [
+      ...back.map((entry) => ({ entry, how: "exists again after its row's afterEach removed it" })),
+      ...unremoved.map((entry) => ({
+        entry,
+        how: "was made after its row's afterEach, so nothing removed it",
+      })),
+    ].map(
+      ({ entry, how }) =>
+        `${entry.directory} ${how}; made at ${entry.madeAt}; it holds ${held(entry.directory, 2).join(", ") || "nothing"}`
+    );
+    // The naming must survive a removal that fails too, so a refusal joins the message.
+    const refused = await removeEvery(
+      [...back, ...unremoved].map(({ directory }) => directory)
+    ).then(
+      () => "",
+      (error: unknown) => `\n${error instanceof Error ? error.message : String(error)}`
+    );
+    throw new Error(
+      `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
+    );
   }, NO_HOOK_LIMIT);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
-    made.push(directory);
+    made.push({ directory, madeAt: madeAt() });
     return directory;
   };
+}
+
+/** A directory a maker made, and where its maker was called (`madeAt`). */
+type Made = { readonly directory: string; readonly madeAt: string };
+
+/** How many frames a maker's call keeps: a row's helpers rarely nest deeper. */
+const MADE_AT_FRAMES = 4;
+
+/**
+ * Where the maker running now was called: the file and line of each call above it, up to the first
+ * in a `.test.` file, at most MADE_AT_FRAMES of them.
+ */
+function madeAt(): string {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 32;
+  let stack: string;
+  try {
+    stack = new Error().stack ?? "";
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+  const calls: string[] = [];
+  for (const frame of stack.split("\n").slice(1)) {
+    const location = frameLocation(frame);
+    if (location === undefined || location.file === import.meta.path) continue;
+    calls.push(location.at);
+    if (/\.test\.[cm]?[jt]sx?$/.test(location.file) || calls.length === MADE_AT_FRAMES) break;
+  }
+  return calls.length === 0 ? "a call whose stack names no file" : calls.join(", called from ");
+}
+
+/** The names `directory` holds, `depth` levels down, each as a path under it. */
+function held(directory: string, depth: number): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => [
+    name,
+    ...(depth > 1 ? held(join(directory, name), depth - 1).map((inner) => `${name}/${inner}`) : []),
+  ]);
 }
 
 /**

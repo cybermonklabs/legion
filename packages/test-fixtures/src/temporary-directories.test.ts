@@ -4,6 +4,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statfsSync,
@@ -637,5 +638,68 @@ describe("a describe whose directory the afterAll removes", () => {
       expect(child.exitCode).not.toBe(0);
     },
     HUNG_CHILD_BOUND_MS + ROW_MARGIN_MS
+  );
+});
+
+/** The bound of the child below: one bun start and its removals, each a bun start of its own. */
+const BACK_CHILD_BOUND_MS = 30_000;
+
+/**
+ * A directory a write still running after its row makes again, and one a row's leftover work makes
+ * after its row's afterEach, each fail the file at its end, naming where it was made. This reads a
+ * `bun test` of its own: its first row makes a directory, and its second makes one of its own,
+ * makes the first again, and asks for one more from a callback the afterEach's removal process
+ * outlasts. Both leftovers are removed with the failure, so the child's TMPDIR ends empty.
+ */
+describe("a directory a row leaves behind", () => {
+  const makeDirectory = temporaryDirectories("test-fixtures-back");
+
+  test(
+    "fails the file at its end, naming where it was made, and is removed",
+    () => {
+      const work = makeDirectory("run");
+      const childTmp = join(work, "tmp");
+      mkdirSync(childTmp);
+      const child = [
+        `import { test } from "bun:test";`,
+        `import { mkdirSync } from "node:fs";`,
+        `import { join } from "node:path";`,
+        `import { temporaryDirectories } from ${fixtureModule};`,
+        `const make = temporaryDirectories("back");`,
+        `let first = "";`,
+        `test("a row whose directory a later write makes again", () => {`,
+        `  first = make("first");`,
+        `  console.log(\`made \${first}\`);`,
+        `});`,
+        `test("a row that writes there, and asks for a directory once it has ended", () => {`,
+        `  make("second");`,
+        `  mkdirSync(join(first, "turns"), { recursive: true });`,
+        `  setImmediate(() => console.log(\`made \${make("late")}\`));`,
+        `});`,
+        "",
+      ];
+      const file = join(work, "back.test.ts");
+      writeFileSync(file, child.join("\n"));
+      // Under GITHUB_ACTIONS, bun prints each failure a second time as a GitHub annotation.
+      const { GITHUB_ACTIONS: _annotations, ...environment } = process.env;
+      const run = spawnWithin(
+        { part: "the child bun test", boundMs: BACK_CHILD_BOUND_MS },
+        [process.execPath, "test", "./back.test.ts"],
+        { cwd: work, env: { ...environment, TMPDIR: childTmp } }
+      );
+      const stdout = run.stdout.toString();
+      const output = `${stdout}${run.stderr.toString()}`;
+      const [first, late] = [...stdout.matchAll(/^made (.+)$/gm)].map((line) => line[1] ?? "");
+
+      expect(output).toContain(
+        `${first} exists again after its row's afterEach removed it; made at ${file}:${child.findIndex((line) => line.includes('make("first")')) + 1}; it holds turns`
+      );
+      expect(output).toContain(
+        `${late} was made after its row's afterEach, so nothing removed it; made at ${file}:${child.findIndex((line) => line.includes('make("late")')) + 1}; it holds nothing`
+      );
+      expect(readdirSync(childTmp)).toEqual([]);
+      expect(run.exitCode).not.toBe(0);
+    },
+    BACK_CHILD_BOUND_MS + ROW_MARGIN_MS
   );
 });
