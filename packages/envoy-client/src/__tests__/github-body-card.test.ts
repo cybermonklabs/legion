@@ -20,9 +20,11 @@ function commentEnvelope(body?: { readonly github_event: string; readonly github
 }
 
 describe("a GitHub envelope with its body", () => {
-  // Until the card is made from the body (EB-S), a card shows what it showed before bodies: the
+  // Until the card is made from the body, a card shows what it showed before bodies: the
   // listener's capped payload and summary, and nothing of github_event or github_body, whose
-  // whole text a card must not hand an agent unread.
+  // whole text a card must not hand an agent unread. The result's parsed envelope keeps every
+  // field it came with, as it keeps any field it does not know, for the host; the card is the
+  // rest of the result.
   test("renders the card the same envelope renders without its body", () => {
     const githubBody = JSON.stringify({
       action: "created",
@@ -39,7 +41,11 @@ describe("a GitHub envelope with its body", () => {
       "ses_reader",
       "notifications.github.acme.widgets.pr.7.comment"
     );
-    expect(withBody).toEqual(without);
+    const { envelope: withBodyEnvelope, ...withBodyCard } = withBody;
+    const { envelope: withoutEnvelope, ...withoutCard } = without;
+    expect(withBodyCard).toEqual(withoutCard);
+    expect(withBodyEnvelope?.github_body).toBe(githubBody);
+    expect(withoutEnvelope?.github_body).toBeUndefined();
     expect(withBody.content).not.toContain("github_body");
     expect(withBody.content).not.toContain("which the card does not show");
   });
