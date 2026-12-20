@@ -106,9 +106,9 @@ func carrierOf50() record.PullRequest {
 // opened no pull request yet, as a root or as LEGION-208's parent, the join branches Legion makes
 // for LEGION-300's tasks, and the branch of LEGION-999, an issue the record does not hold. A merge
 // into the issue's own join branch is no merge of the issue either, and closes none: the change is
-// not on the issue's base (TestAMergeIntoAnyJoinBranchIsNoMergeOfTheIssue). The controls are the
-// merges into main, the issue's own base, for a root and for a child, and into a branch of no
-// Legion name, which queue the close of #45 and #46, "Merged in #42.".
+// not on the issue's base (TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue). The
+// controls are the merges into main, the issue's own base, for a root and for a child, and into a
+// branch of no Legion name, which queue the close of #45 and #46, "Merged in #42.".
 //
 // The fault it catches is a merge into another issue's branch that closes the open pull requests of
 // the other tasks, as if their work had merged in the issue's merge. The branch name identifies

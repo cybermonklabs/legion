@@ -275,11 +275,12 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is not another
-  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
-  merge into another issue's branch closes them, with the same comment, once a later merge carries
-  it to a branch that is not another issue's (the base's merge into the default branch), whether
-  the issue is done by then or not; a path through another issue's join branch closes none. A
+  The merge of the pull request of the task that merges, into a branch that is neither another
+  issue's branch nor a join branch, closes each other task's open pull request, with the comment
+  `Merged in #<n>.`. Its merge into another issue's branch closes them, with the same comment,
+  once a later merge carries it to a branch that is neither another issue's branch nor a join
+  branch (the base's merge into the default branch), whether the issue is done by then or not; a
+  path through any join branch closes none. A
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
