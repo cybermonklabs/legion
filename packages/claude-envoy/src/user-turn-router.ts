@@ -2468,31 +2468,41 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     settleNativeWrite: state.settleNativeWrite,
   }
 
-  /** The answer a frame or a recovery pass gives the Send of the attempt `delivery` names, which
-   *  Dispatch holds accepted with its write receipt still to post (`confirmWrite`) and for which no
-   *  outcome is saved (`savedOutcome`), from the rows the turn file holds of it, read inside an
-   *  action on the attempt, so that a frame and a pass reach one answer for one file:
+  /** The answer a frame or a recovery pass, as the session `actorId`, gives the Send of the attempt
+   *  `delivery` names, which Dispatch holds accepted with its write receipt still to post
+   *  (`confirmWrite`) and for which no outcome is saved (`savedOutcome`), from the rows the turn
+   *  file holds of it, read inside an action on the attempt, so that a frame and a pass reach one
+   *  answer for one file:
    *  - its own row recorded by identity (`UserTurnState.identityRowOf`) shows it reached Claude
    *    Code, so it is taken: its write is recorded once the row sync finds the row, and its receipt
    *    posts, or, where the Legion bridge takes receipts, waits for the bridge's take
    *    (`handSeenAgain`). Where the row sync finds the row missing from the transcript, as a
    *    machine crash before the transcript's fsync leaves it, that write is undone and the Send
    *    gets the cannot-tell reply;
+   *  - otherwise a row of its message recorded by identity with no attempt
+   *    (`UserTurnState.unkeyedRowOf`) decides as its own row does where Dispatch's thread of the
+   *    message holds this one attempt (`threadProves`), the read the thread proof of a row under
+   *    the message's tag takes too (`acceptThreadProof`); a thread that holds another attempt
+   *    leaves whether Claude Code has the Send untold, so it gets the cannot-tell reply; and a
+   *    thread that cannot be read leaves the Send undecided (`UserTurnUndecidedError`), for the
+   *    next frame or pass to read again;
    *  - otherwise a row held while it wrote that a restart found linked to it
    *    (`UserTurnState.restoredRowLinks`), or another row `linked` reads, leaves whether Claude
    *    Code has it untold: it gets the cannot-tell reply, as it does where no frame of it comes
    *    back, since the process before may have settled the frame once the mod took it as a prompt.
    *  The cannot-tell reply posts once, then its record (`errorReplyRecorded`), which confirms the
    *  attempt and so ends its links; a post that fails records nothing, and the links stand for a
-   *  later pass. Nothing is handed over. Undefined where neither stands. */
+   *  later pass. Nothing is handed over. Undefined where none stands. */
   const answerByRows = async (
     delivery: DispatchDelivery,
+    actorId: string,
     confirmWrite: () => Promise<void>,
     linked: () => boolean = () => false,
   ): Promise<"taken" | "cannot-tell" | undefined> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (state.withdrawal(key) !== undefined || savedOutcome(key) !== undefined) return undefined
-    if (state.identityRowOf(key) !== undefined) {
+    const unkeyed = state.unkeyedRowOf(delivery.id) !== undefined
+    if (await rowsShowOwnRow(delivery, key, unkeyed, actorId)) {
       try {
         await state.settleNativeWrite(key, confirmWrite)
         void handSeenAgain(key, confirmWrite)
@@ -2501,11 +2511,35 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (!(error instanceof TranscriptRowMissingError)) throw error
         state.unrecordNativeWrite(key)
       }
-    } else if (!state.restoredRowLinks().some(([held]) => held === key) && !linked()) {
+    } else if (!unkeyed && !state.restoredRowLinks().some(([held]) => held === key) && !linked()) {
       return undefined
     }
     await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply, "transcript_unread")
     return "cannot-tell"
+  }
+
+  /** Whether the turn file holds the attempt `key` names a row of its own (`answerByRows`): one
+   *  recorded as that attempt's by identity, or, where `unkeyed` says it holds a row of the
+   *  message with no attempt, Dispatch's thread of the message, read as the session `actorId`,
+   *  holds this one attempt. A thread that cannot be read rejects with `UserTurnUndecidedError`. */
+  const rowsShowOwnRow = async (
+    delivery: DispatchDelivery,
+    key: string,
+    unkeyed: boolean,
+    actorId: string,
+  ): Promise<boolean> => {
+    if (state.identityRowOf(key) !== undefined) return true
+    if (!unkeyed) return false
+    const only = await threadProves(delivery.id, delivery.attempt, actorId)
+    if (only === undefined) {
+      throw new UserTurnUndecidedError(
+        delivery,
+        new Error(
+          "Dispatch's thread of the message cannot be read, so whether the row the turn file holds of it with no attempt is this attempt's cannot be told",
+        ),
+      )
+    }
+    return only
   }
 
   /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
@@ -2523,7 +2557,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       recovery: {
         kind: "handoff",
         handoff: async ({ delivery, confirmWrite }) => {
-          await answerByRows(delivery, confirmWrite)
+          await answerByRows(delivery, actorId, confirmWrite)
         },
       },
       withdrawals,
@@ -2578,23 +2612,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no
-   *  other (`threadHoldsOnly`), as the session `actorId` reads it: false where it cannot be read,
-   *  which stderr says. */
+   *  other (`threadHoldsOnly`), as the session `actorId` reads it: undefined where it cannot be
+   *  read, which stderr says. */
   const threadProves = async (
     messageId: string,
     attempt: number,
     actorId: string,
-  ): Promise<boolean> => {
+  ): Promise<boolean | undefined> => {
     try {
       const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-      if (dispatch === undefined) return false
+      if (dispatch === undefined) return undefined
       const thread = await dispatch.getMessageThread(messageId, actorId)
       return threadHoldsOnly(thread, { messageId, attempt })
     } catch (error) {
       warn(
         `could not read Dispatch's thread of Claude message ${messageId}, so a row or answer under its message's id proves no write of attempt ${attempt}: ${messageFor(error)}`,
       )
-      return false
+      return undefined
     }
   }
 
@@ -3106,6 +3140,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         : await actOnAttempt(key, () =>
             answerByRows(
               delivery,
+              acceptingSessionId,
               confirmWrite,
               () => state.deliveredRowLink(turn.messageId) === "words",
             ),

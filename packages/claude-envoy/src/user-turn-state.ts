@@ -613,6 +613,11 @@ export interface UserTurnState {
    *  the message's tag alone, or of another attempt of the message, is none, so it decides
    *  nothing for this attempt. Undefined where none is recorded. */
   identityRowOf(key: string): string | undefined
+  /** A row of the message `messageId` recorded by identity with no attempt (`delivered`): one the
+   *  mod stamped as the message alone (`observe` in `./user-turn-router`), or an exact row a
+   *  release before rows kept their attempt wrote. It is most likely a Send's own row, but which
+   *  attempt's the file cannot tell. Undefined where none is recorded. */
+  unkeyedRowOf(messageId: string): string | undefined
   /** How the rows recorded as delivered (`delivered`) tie to the message `messageId`: "identity"
    *  where one is the message by identity, so the message reached Claude Code, as the person's
    *  turn or as its card: a row of the message's family, which the Legion bridge writes a line of
@@ -1762,6 +1767,14 @@ export function userTurnState(
             : attemptOfInboxRow(attempt.messageId, row)?.attempt === attempt.attempt ||
               rowUuidAttempts.get(row) === key
         ) {
+          return row
+        }
+      }
+      return undefined
+    },
+    unkeyedRowOf(messageId) {
+      for (const [row, recorded] of rows) {
+        if (recorded.messageId === messageId && recorded.exact && recorded.attempt === undefined) {
           return row
         }
       }
