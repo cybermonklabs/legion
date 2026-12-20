@@ -675,16 +675,19 @@ A pair started on the stack's database shares its signing key too, so one row ca
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
-`//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
-It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
-Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:
+`//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists, then runs `e2e/multiprocess-target.sh verified-github`.
+That script runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
+CACHE runs whether UI and ACCOUNT passed or not, and the target fails if either run failed.
+`playwright merge-reports` joins the two runs' blob reports into one blob report and one JSON report, each holding every row of both runs, retries and attachments included, which the target keeps in its undeclared outputs beside the row count and the stacks' logs.
+The target runs in the browser container, `.github/docker/browser.Dockerfile`'s image: its Chromium at `PLAYWRIGHT_BROWSERS_PATH` and its PostgreSQL 18 at `/usr/lib/postgresql/18/bin`, and no Docker.
+It is cacheable: Bazel keys the specs, the harness, the builds, the pinned Bun, psql and install, and the image's identities that `runtime-inputs browser` writes; it reads no per-run identity, and its rows reach only the stack the harness starts on the loopback.
+Run it in that container on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its contracts (`bun packages/contracts/scripts/gen-api.ts`, then `bun run build:dispatch` in packages/contracts):
 
 ```bash
-bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packages/dispatch:e2e_verified_github
+bazel test --config=ci --test_env=PLAYWRIGHT_BROWSERS_PATH //packages/dispatch:e2e_verified_github
 ```
 
-`--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
-CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
+CI runs the target in a `test-browser` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, in the same container.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
