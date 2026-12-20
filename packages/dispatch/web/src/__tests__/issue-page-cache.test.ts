@@ -95,9 +95,10 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Reads the page's issue for today's page and the new page's header slot.",
   },
   "features/issue/IssuePage.tsx#IssueDetail": {
-    allowedCallees: ["useIssueDetail"],
+    allowedCallees: ["useIssueDetail", "useIssueRead"],
     classification: "inside-issue-page",
-    reason: "Today's issue page reads its own issue through useIssueDetail under stored_or_live.",
+    reason:
+      "Today's issue page reads its own issue through useIssueDetail, and its documents' addresses through useIssueRead, under stored_or_live.",
   },
   "features/issue-page/IssueOutlinePage.tsx#IssueOutline": {
     allowedCallees: ["useIssueRead"],

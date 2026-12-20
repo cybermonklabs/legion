@@ -215,7 +215,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Delivering a message to a session writes deliveries, not any counted relation.",
     },
-  "features/conversation/ConversationTab.tsx#ConversationTab|request|PUT /api/v1/me/issues/{key}/state|last_read_seq":
+  "features/conversation/ConversationTab.tsx#<top-level>|request|PUT /api/v1/me/issues/{key}/state|last_read_seq":
     {
       countChanging: false,
       reason:
