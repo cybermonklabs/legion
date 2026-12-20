@@ -15,6 +15,7 @@ go_library(
         "cursor_fill.go",
         "document_search_chunks.go",
         "document_search_fill.go",
+        "document_search_rebuild.go",
         "earlier_texts.go",
         "embedding_project_key_fill.go",
         "failover.go",

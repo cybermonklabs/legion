@@ -103,6 +103,9 @@ var subcommands = []subcommand{
 	{"issue-search-widen", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return issueSearchWiden(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{"document-search-rebuild", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return documentSearchRebuild(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -934,6 +937,86 @@ func issueSearchWiden(ctx context.Context, args []string, databaseURL string, ou
 	code := 0
 	if stopped != nil {
 		report += fmt.Sprintf("\nissue-search-widen: stopped: %v", stopped)
+		code = 1
+	}
+	if _, err := fmt.Fprintln(out, report); err != nil {
+		return 1
+	}
+	return code
+}
+
+// documentSearchRebuildUsage is what `envoy-dispatch document-search-rebuild -h` prints.
+const documentSearchRebuildUsage = `usage: envoy-dispatch document-search-rebuild
+The rollback of a document's search chunks (migration 20261220224510) past their cutover, after which a
+version insert writes no document_search row. Before the cutover it refuses the cutover and is done: every
+save wrote document_search. After it, it rebuilds document_search online while this build serves: it
+refuses the cutover (document_search_cutover.cut_refused_at), so no process sets it again, and creates
+document_search_rebuild, which every version insert writes from then on; fills it from each document's
+newest version in batches of whole documents bounded as the fill's are; builds its GIN and its created_at
+index concurrently; then in one transaction that waits 1 ms for its locks and ends at 5 s writes the row of
+each owed document still behind, swaps it in as document_search with its indexes, triggers and view, clears
+each project's term snapshot so the next term pass counts it in full, and clears the cutover; and last
+drops the old table. Start a build that reads document_search alone only once it exits 0. It prints the line
+document-search-rebuild: rebuilt=<n> swapped=<true|false>. Where it stops, a second line says why, and the
+run exits 1; it resumes where its committed steps end when run again. The cutover stays refused until a
+release clears cut_refused_at. It opens and migrates the database DATABASE_URL names, and can be run again
+at any time.
+`
+
+// documentSearchRebuild runs `envoy-dispatch document-search-rebuild`, the rollback of the document
+// search cutover (store.StepDocumentSearchRebuild, step by step until done), so a build that reads
+// document_search alone finds every document by its newest version again. It prints a line of the
+// documents it rebuilt and whether it swapped the rebuilt table in, and a second line where it
+// stopped, and exits 1 then. A write to out that fails exits 1 too, since what it prints is the
+// run's whole report. It writes search rows alone, never a document, so it installs no block schema
+// (openMigratedWithoutBlockSchema). A step that met a held lock, or that waits for older
+// transactions or for the owed builds, is tried again after issueSearchWidenRetry.
+func documentSearchRebuild(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+	flags := flag.NewFlagSet("document-search-rebuild", flag.ContinueOnError)
+	flags.SetOutput(out)
+	var usageErr error
+	flags.Usage = func() { _, usageErr = fmt.Fprint(out, documentSearchRebuildUsage) }
+	if err := flags.Parse(args); err != nil {
+		if usageErr != nil {
+			return 1
+		}
+		return 2
+	}
+	if flags.NArg() > 0 {
+		if _, err := fmt.Fprintf(out, "document-search-rebuild: unexpected argument %q; it takes none\n", flags.Arg(0)); err != nil {
+			return 1
+		}
+		return 2
+	}
+	database, ok := openMigratedWithoutBlockSchema(ctx, "document-search-rebuild", databaseURL, out)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	var rebuilt int
+	var swapped bool
+	var stopped error
+	for {
+		step, err := database.StepDocumentSearchRebuild(ctx)
+		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
+			stopped = err
+			break
+		}
+		rebuilt, swapped = rebuilt+step.Rebuilt, swapped || step.Swapped
+		if step.Done {
+			break
+		}
+		if err != nil || step.Waiting {
+			if err := clock.Real().Sleep(ctx, issueSearchWidenRetry); err != nil {
+				stopped = err
+				break
+			}
+		}
+	}
+	report := fmt.Sprintf("document-search-rebuild: rebuilt=%d swapped=%t", rebuilt, swapped)
+	code := 0
+	if stopped != nil {
+		report += fmt.Sprintf("\ndocument-search-rebuild: stopped: %v", stopped)
 		code = 1
 	}
 	if _, err := fmt.Fprintln(out, report); err != nil {

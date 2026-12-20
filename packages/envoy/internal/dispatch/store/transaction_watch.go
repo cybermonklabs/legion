@@ -217,8 +217,9 @@ type unwatchedKey struct{}
 //   - A concurrent index build, outside the transactions the log covers as autovacuum and the
 //     migration runner are: the search index build's and the meaning-vector index build's call
 //     that sends its CREATE INDEX CONCURRENTLY and the DROP INDEX CONCURRENTLY of its leftover
-//     (buildOutlivingContext), its lock watch's readings included, and issue-search-widen's build
-//     of issues.search_whole's GIN (indexSearchWhole). It bounds each lock wait by
+//     (buildOutlivingContext), its lock watch's readings included, issue-search-widen's build
+//     of issues.search_whole's GIN (indexSearchWhole) and document-search-rebuild's builds of
+//     document_search_rebuild's indexes (indexDocumentSearchRebuild). It bounds each lock wait by
 //     pgmigrate.IndexBuildLockTimeout and runs for minutes at production's volume.
 //
 // traced reads the mark at each call, so a later call on an unmarked context, on the same

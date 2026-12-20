@@ -267,12 +267,22 @@ begin
        set number = excluded.number, created_at = excluded.created_at, search = excluded.search
      where excluded.number >= document_search.number;
   end if;
+  -- A rebuild that swaps its table in as document_search after this read of the cutover row has
+  -- renamed document_search_rebuild away, and the version goes into the table it became.
   if v_cutover.rebuild_started_at is not null then
-    insert into document_search_rebuild (artifact_id, number, created_at, search)
-    values (new.artifact_id, new.number, new.created_at, new.search)
-    on conflict (artifact_id) do update
-       set number = excluded.number, created_at = excluded.created_at, search = excluded.search
-     where excluded.number >= document_search_rebuild.number;
+    begin
+      insert into document_search_rebuild (artifact_id, number, created_at, search)
+      values (new.artifact_id, new.number, new.created_at, new.search)
+      on conflict (artifact_id) do update
+         set number = excluded.number, created_at = excluded.created_at, search = excluded.search
+       where excluded.number >= document_search_rebuild.number;
+    exception when undefined_table then
+      insert into document_search (artifact_id, number, created_at, search)
+      values (new.artifact_id, new.number, new.created_at, new.search)
+      on conflict (artifact_id) do update
+         set number = excluded.number, created_at = excluded.created_at, search = excluded.search
+       where excluded.number >= document_search.number;
+    end;
   end if;
   insert into document_search_owed (artifact_id, number, owed_at, next_attempt_at)
   values (new.artifact_id, new.number, clock_timestamp(), clock_timestamp())
