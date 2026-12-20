@@ -186,6 +186,9 @@ import Cores.Workflow.MergerNoPullRules
 import Cores.Workflow.Faults.MergeAtClosedPull
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffJoinedReplaces
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
