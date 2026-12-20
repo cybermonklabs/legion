@@ -28,7 +28,7 @@ type line struct {
 // stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
 // of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
 // of no place. The load refuses such a plan of an issue whose change has not merged
-// (record.SinksHold, record.ChangeUnmerged, Load), so such lines reach the core only of an issue in
+// (record.SinksHold, record.ChangeMerged, Load), so such lines reach the core only of an issue in
 // verifying or at done.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {

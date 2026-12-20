@@ -37,7 +37,7 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose change has not merged (record.ChangeUnmerged) and whose plan has no one task that
+// An issue whose change has not merged (record.ChangeMerged) and whose plan has no one task that
 // merges (record.SinksHold: other than one task that no task needs, and not one of them standing at
 // its merge with every other done) is held for it, at merging included, and its load is refused
 // with the hold's words (corerun.HeldSubject), so the core steps no event of it and starts no

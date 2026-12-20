@@ -301,7 +301,7 @@ func TestTheWriteThatFirstDerivesTheHoldBeginsIt(t *testing.T) {
 }
 
 // The hold of a plan's tasks that no task needs stands only while the issue's change has not
-// merged (record.ChangeUnmerged), and never where one of them takes the issue's merge
+// merged (record.ChangeMerged), and never where one of them takes the issue's merge
 // (record.MergingTaskOf). An issue in verifying has merged its change, and a version registered
 // there is kept as a request rather than written, so a hold there could not end; an issue at its
 // merge whose one such task there has every other done merges that task. Of a plan of two such
@@ -505,9 +505,12 @@ func TestOneTaskAtItsMergeWhileAnotherHasWorkStartsNoMerger(t *testing.T) {
 // (c) A person merges on GitHub the pull request of one of the tasks of a held issue that stands at
 // its merge: the merge read takes the task whose own pull request merged, which is done at its merge
 // with its merger's run ended, so nothing is stranded; the issue stays held, its one notice standing,
-// as no one task takes its merge yet, and no merger starts. It is held from where its tasks then put
-// it: merging while a stands at its merge, and a's step while a's steps passed. Before, the merge of
-// b was read as no task's merge, or as the issue's.
+// as no one task takes its merge yet, and no merger starts. The merge's own write keeps the hold:
+// where a's steps passed, a and b both stand finished, which derives done, and the issue's record,
+// which shows no merge of the issue, holds it from merging all the same, so no write between ends the
+// hold and a later write begins it again with a second notice and line. Before, the merge of b was
+// read as no task's merge, or as the issue's; and then the merge's write put the issue at done with
+// nothing merged, and the settle's write held it again, telling the architect a second time.
 func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -521,15 +524,23 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, root, _ := seedMergeShape(t, tc.shape)
+			logged := &lockedLog{}
+			engine.log = slog.New(slog.NewTextHandler(logged, nil))
 			mustSpend(t, "the person's merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
 				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
+			if took, held := logged.lines("moves that task alone on"), logged.lines("pullRequest=sjawhar/legion#45 phase=held"); took != 1 || held != 1 {
+				t.Errorf("the merge of b logged %d takes, %d of them with the issue held, want 1 and 1", took, held)
+			}
+			if n := logged.lines(sinksHeldLine); n != 0 {
+				t.Errorf("the merge of b logged %d lines of a hold's beginning, want none: the hold began at the boot", n)
+			}
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
 			for _, run := range openRunsNow(t, pool, root.Key) {
 				if run.Ref.Task().String() == "b" {
 					t.Fatalf("b's run %+v is open after its merge, want it ended", run)
 				}
 			}
-			heldForSinks(t, pool, engine, root.Key, "after the person's merge of b", "")
+			heldForSinks(t, pool, engine, root.Key, "after the person's merge of b", phase.Merging)
 		})
 	}
 }

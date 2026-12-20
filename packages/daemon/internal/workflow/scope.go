@@ -1158,19 +1158,23 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // where its other tasks' work puts it while one of them runs, and in awaiting_children once none
 // runs. The owner counts as unfinished work: no move of another task, its last among them, puts the
 // issue in done, verifying or admitted while the owner waits, and a running task of the same phase
-// as the start the wait holds is no owner and stands where its own work stands. It never reads the
-// copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
-// no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
-// the next write. The one writer writes what it answers (putStanding).
+// as the start the wait holds is no owner and stands where its own work stands. It reads the copy
+// the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold) for one thing alone, below;
+// so a generation with no plan rows and no state of its own stands at admitted, and a copy left
+// stale is written over at the next write. The one writer writes what it answers (putStanding).
 //
-// Over every one of those, an issue whose change has not merged (record.ChangeUnmerged) and whose
-// plan has no one task that merges stands held for it (record.HoldPlanSinks, sinksHeld), at merging
-// included: no task of such a plan merges, and the workflow core steps none of its work. The hold
-// ends with the version that leaves one task that no task needs. An issue in verifying or at done
-// stands where its tasks put it.
+// Over every one of those, an issue whose change has not merged and whose plan has no one task
+// that merges stands held for it (record.HoldPlanSinks, sinksHeld), at merging included: no task of
+// such a plan merges, and the workflow core steps none of its work. The hold ends with the version
+// that leaves one task that no task needs. Whether the change merged is the issue's record, never
+// where its tasks put it (record.ChangeMerged: its copy in verifying or done, or its own state
+// verifying or done): tasks that each stand done or passed derive done with no merge of the issue
+// taken, as a person's merge of one held task's pull request leaves them (takeHeldTaskMerge), and
+// such an issue stays held, its hold never lost to a write between. An issue whose record shows its
+// change merged, or its close, stands where its tasks put it.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	at, hold := tasksStandingOf(issue, tasks)
-	if !record.ChangeUnmerged(at, hold) || !sinksHeld(tasks) {
+	if record.ChangeMerged(issue) || !sinksHeld(tasks) {
 		return at, hold
 	}
 	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
@@ -1214,10 +1218,12 @@ func sinksHeld(tasks []Walk) bool {
 }
 
 // sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's
-// tasks and own states put it at at with hold (tasksStandingOf), its merge still ahead: the origin
+// tasks and own states put it at at with hold (tasksStandingOf), its change not merged: the origin
 // of the hold it stood in (none where the record knows none), and else a phase a hold is from
 // (issues_held_from_check) for each wait of the issue's own: no act (admitted) for a root that waits
-// on a person before its first step, and the start the wait on its open children holds.
+// on a person before its first step, and the start the wait on its open children holds. Tasks that
+// each stand done or passed with no merge of the issue taken put it at done (or verifying): what it
+// lacks is its merge, so its hold is from merging.
 func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.Phase {
 	switch at {
 	case phase.Held:
@@ -1232,6 +1238,8 @@ func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.
 			return issue.ChildrenWait.Start
 		}
 		return phase.Admitted
+	case phase.Done, phase.Verifying:
+		return phase.Merging
 	}
 	return at
 }

@@ -55,7 +55,7 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
-// HoldPlanSinks is the hold of an issue whose change has not merged (ChangeUnmerged) and whose plan
+// HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan
 // of its generation has no one task that merges (SinksHold, MergingTaskOf): other than one task that
 // no task needs, and not one of several standing at its merge with every other done. No task of such
 // a plan merges, so its work would end done with no merge, or each such task passed with no merge to
@@ -82,15 +82,28 @@ func ChangeUnmerged(at phase.Phase, hold *Hold) bool {
 	return from != phase.Verifying && from != phase.Done
 }
 
+// ChangeMerged says whether issue, as its record holds it, has merged its change or left the
+// workflow: its copy stands, or is held from, verifying or done (ChangeUnmerged), or its own state
+// is verifying or done (IssueVerifying, the merge of its task that merges taken, or IssueDone, the
+// issue closed, left or parked at done). It reads the issue's record and never where its tasks put
+// it: tasks that each stand done or passed, with no task's merge taken as the issue's, derive done,
+// and that is the stand the hold of its plan's tasks that no task needs keeps it out of (SinksHold).
+func ChangeMerged(issue Issue) bool {
+	if !ChangeUnmerged(issue.Phase, issue.Hold) {
+		return true
+	}
+	return issue.OwnState == IssueVerifying || issue.OwnState == IssueDone
+}
+
 // SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
 // plan's tasks that no task needs (HoldPlanSinks), and answers those tasks: a plan with no one task
-// that merges (StoredPlan.MergingTask) of an issue whose change has not merged (ChangeUnmerged), at
+// that merges (StoredPlan.MergingTask) of an issue whose change has not merged (ChangeMerged), at
 // merging included (LEGION's ruling of 2026-12-20). A run with no plan rows walks one task. A plan
 // of several such tasks of which one stands at its merge and every other is done gives that one the
 // issue's merge (MergingTaskOf), so its issue is not held and a merged pull request of it moves the
 // issue on; an issue in verifying or at done is left as it stands.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || !ChangeUnmerged(issue.Phase, issue.Hold) {
+	if stored == nil || ChangeMerged(issue) {
 		return nil, false
 	}
 	if _, merges := stored.MergingTask(); merges {

@@ -277,10 +277,13 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 // and a plan stored before intake recorded needs gives, is refused at the load of its issue with
 // the hold's words naming its version (corerun.HeldSubject), and what the load wrote stands: the
 // issue held for the plan from reviewing (record.HoldPlanSinks), so the core steps no state of a
-// plan none of whose tasks merges (linesOf). The same plan with every task done loads, as the hold
-// leaves an issue its rows put at done as it stands. It is the Go test that backs the Lean copy's
-// loader contract that a loaded plan of an issue whose change has not merged has one sink, or one
-// that takes its merge (Progress.OneSink); the case "two merging tasks at the merge" of
+// plan none of whose tasks merges (linesOf). With every task then done, and no merge of the issue
+// taken, the issue's record still shows its change unmerged (record.ChangeMerged), so the load is
+// refused still, the hold now from merging: tasks done with nothing merged are the defect the hold
+// stops. An issue whose record stands at done, as the release before left an issue it finished,
+// loads at done: the hold leaves a done issue as it stands. It is the Go test that backs the Lean
+// copy's loader contract that a loaded plan of an issue whose merge is still ahead has one sink
+// (Progress.OneSink); the case "two merging tasks at the merge" of
 // TestTheLoaderKeepsTheMergeContract loads the same plan with one of them at its merge.
 func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
 	t.Parallel()
@@ -313,8 +316,21 @@ func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
 		}
 		return standTask(ctx, tx, "b", contractStep(2), record.TaskDone)
 	})
+	issue, refused = r.loadRefused(workflow.Event{})
+	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks ||
+		issue.Hold.From != phase.Merging {
+		t.Fatalf("the load of the plan with every task done and no merge taken = %v, the issue %s (hold %+v), want it refused, held from merging",
+			refused, issue.Phase, issue.Hold)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		stood, err := record.NewStore().Issue(ctx, tx, issueKey)
+		if err != nil || stood == nil {
+			return fmt.Errorf("read %s: %v", issueKey, err)
+		}
+		return record.NewStore().PutStanding(ctx, tx, *stood, record.PhaseCopy{Phase: phase.Done})
+	})
 	if issue, refused := r.loadRefused(workflow.Event{}); refused != nil || issue.Phase != phase.Done || issue.Hold != nil {
-		t.Fatalf("the load of the plan with every task done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
+		t.Fatalf("the load of the plan of an issue its record puts at done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
 	}
 }
 
