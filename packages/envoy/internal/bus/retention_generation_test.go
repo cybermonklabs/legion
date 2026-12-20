@@ -388,22 +388,3 @@ func TestAStreamWithASubjectNoRetentionDurableCoversIsNotSwitched(t *testing.T) 
 		t.Fatalf("retention = %s once %s covers %s; want interest", got, lower.Durable, added)
 	}
 }
-
-func TestIsRetentionDurableNamesTheGenerationsDurables(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]bool{
-		"keep-to-max-age-g5":       true,
-		"keep-to-max-age-g12":      true,
-		RetentionDurable:           true,
-		"keep-to-max-age-g":        false,
-		"keep-to-max-age-g6x":      false,
-		"keep-to-max-age-g-1":      false,
-		"keep-to-max-age-6":        false,
-		"xkeep-to-max-age-g6":      false,
-		"clickhouse-notifications": false,
-	} {
-		if got := IsRetentionDurable(name); got != want {
-			t.Errorf("IsRetentionDurable(%q) = %t; want %t", name, got, want)
-		}
-	}
-}

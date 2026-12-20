@@ -5,8 +5,10 @@
 // own, so a server build's interest retention can be held to limits retention's publish rate.
 //
 // With -servers it measures the running cluster those client URLs name, such as a cluster of the
-// server build under test; without, it runs three servers of the nats-server module it is built
-// with, in a cluster in this process. It prints the version the server it connects to reports. It
+// server build under test, and -monitors names the same servers' monitoring URLs; without, it runs
+// three servers of the nats-server module it is built with, in a cluster in this process. Before it
+// measures, it prints each server's name, version and git commit from its /varz: the git commit
+// identifies the build, since a fork's release can keep upstream's version string. It
 // keeps three copies of the stream as production does, fills it with -stored messages of -payload
 // bytes, and makes -consumers session-like consumers, each over one subject of its own. Each
 // session consumer's ack floor lies -lag messages behind the stream's last message, drawn
@@ -23,12 +25,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,7 +57,7 @@ type settings struct {
 
 func main() {
 	var s settings
-	var rates, retentions, servers string
+	var rates, retentions, servers, monitors string
 	flag.IntVar(&s.stored, "stored", 2_500_000, "messages stored before the measurement")
 	flag.IntVar(&s.consumers, "consumers", 873, "session-like consumers, each over one subject of its own")
 	flag.IntVar(&s.active, "active", 50, "session consumers that receive publishes and acknowledge them")
@@ -61,6 +65,7 @@ func main() {
 	flag.StringVar(&rates, "rates", "11.8,70.9", "publishes a second, one measurement each")
 	flag.StringVar(&retentions, "retentions", "interest,limits", "the retentions measured, each on a stream of its own: interest, limits")
 	flag.StringVar(&servers, "servers", "", "comma-separated client URLs of a running cluster to measure; empty runs three servers in this process")
+	flag.StringVar(&monitors, "monitors", "", "with -servers, the comma-separated monitoring URLs (http://host:8222) of the same servers, whose /varz names each build")
 	flag.DurationVar(&s.length, "for", 2*time.Minute, "how long each rate is measured")
 	flag.DurationVar(&s.deleteEvery, "delete-every", 3100*time.Millisecond, "how often an idle session consumer is deleted and made again")
 	flag.Uint64Var(&s.seed, "seed", 1, "the seed of the lags and the subjects")
@@ -84,6 +89,7 @@ func main() {
 		}
 	}
 	urls := strings.Split(servers, ",")
+	monitorURLs := strings.Split(monitors, ",")
 	if servers == "" {
 		root, err := os.MkdirTemp("", "interest-load-")
 		if err != nil {
@@ -91,12 +97,17 @@ func main() {
 		}
 		defer os.RemoveAll(root)
 		var started []*natsserver.Server
-		started, urls = startCluster(3, root)
+		started, urls, monitorURLs = startCluster(3, root)
 		defer func() {
 			for _, server := range started {
 				server.Shutdown()
 			}
 		}()
+	} else if monitors == "" {
+		fail("-servers needs -monitors: the git commit in each server's /varz is what identifies the build measured")
+	}
+	for _, monitor := range monitorURLs {
+		printBuild(monitor)
 	}
 	nc, err := nats.Connect(strings.Join(urls, ","), nats.MaxReconnects(-1))
 	if err != nil {
@@ -300,8 +311,8 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 }
 
 // startCluster starts n servers of one cluster in this process, each with its JetStream store
-// under root, and returns them with their client URLs once the cluster answers.
-func startCluster(n int, root string) ([]*natsserver.Server, []string) {
+// under root, and returns them with their client URLs and monitoring URLs once the cluster answers.
+func startCluster(n int, root string) ([]*natsserver.Server, []string, []string) {
 	ports := make([]int, n)
 	var holds []net.Listener
 	for i := range n {
@@ -320,10 +331,11 @@ func startCluster(n int, root string) ([]*natsserver.Server, []string) {
 		_ = l.Close()
 	}
 	var servers []*natsserver.Server
-	var urls []string
+	var urls, monitorURLs []string
 	for i := range n {
 		opts := &natsserver.Options{
 			ServerName: "load-" + strconv.Itoa(i), Host: "127.0.0.1", Port: natsserver.RANDOM_PORT,
+			HTTPHost: "127.0.0.1", HTTPPort: natsserver.RANDOM_PORT,
 			JetStream: true, StoreDir: filepath.Join(root, strconv.Itoa(i)),
 			JetStreamMaxMemory: 1 << 30, JetStreamMaxStore: 64 << 30,
 			Cluster: natsserver.ClusterOpts{Name: "load", Host: "127.0.0.1", Port: ports[i]},
@@ -341,8 +353,41 @@ func startCluster(n int, root string) ([]*natsserver.Server, []string) {
 			fail("server %d is not ready", i)
 		}
 		urls = append(urls, server.ClientURL())
+		monitorURLs = append(monitorURLs, "http://"+server.MonitorAddr().String())
 	}
-	return servers, urls
+	return servers, urls, monitorURLs
+}
+
+// printBuild prints the server name, version and git commit that monitor's /varz reports. A build
+// made without the release's -ldflags reports no git commit, and the line says so.
+func printBuild(monitor string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(monitor, "/")+"/varz", nil)
+	if err != nil {
+		fail("varz %s: %v", monitor, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		fail("varz %s: %v", monitor, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		fail("varz %s: %s", monitor, response.Status)
+	}
+	var varz struct {
+		Name      string `json:"server_name"`
+		Version   string `json:"version"`
+		GitCommit string `json:"git_commit"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&varz); err != nil {
+		fail("varz %s: %v", monitor, err)
+	}
+	commit := varz.GitCommit
+	if commit == "" {
+		commit = "none (a build without the release's -ldflags reports none)"
+	}
+	fmt.Printf("server %s at %s: nats-server %s, git commit %s\n", varz.Name, monitor, varz.Version, commit)
 }
 
 func add(js nats.JetStreamContext, cfg *nats.ConsumerConfig) {

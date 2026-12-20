@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -27,13 +26,6 @@ var RetentionDurable = retentionDurableName(streamConfigGeneration)
 
 func retentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
-}
-
-// IsRetentionDurable reports whether name is a stream generation's retention durable: the prefix
-// followed by the generation's digits. A census of the stream's consumers keeps each one.
-func IsRetentionDurable(name string) bool {
-	generation, ok := strings.CutPrefix(name, retentionDurablePrefix)
-	return ok && generation != "" && strings.Trim(generation, "0123456789") == ""
 }
 
 // retentionFilters are the filters of the retention durable for a stream that carries subjects:
