@@ -27,8 +27,8 @@ const DispatchCIDurable = "dispatch-ci"
 // delivery limit and no inactivity threshold, so no message leaves the durable's pending set but by
 // leaving the stream and the durable itself is never removed for being idle (the intake's gap check
 // relies on both), at most 1,000 messages unacknowledged, 2 minutes for each acknowledgement, and no
-// replica count of its own, so it keeps as many copies as the stream: W1-C's row for dispatch-ci
-// (dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md). It starts at the stream's next message
+// replica count of its own, so it keeps as many copies as the stream: W1-C's row for dispatch-ci.
+// It starts at the stream's next message
 // (DeliverNew), the start of a first creation; the intake creates a durable it lost again at the
 // sequence after the one it last fetched (DeliverByStartSequence). Each call returns fresh values.
 func DispatchCIDurableConfig() nats.ConsumerConfig {

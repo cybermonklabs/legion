@@ -400,7 +400,7 @@ func attemptsGap(w *Workflow) (reason string, below int) {
 
 // heldBelow reports whether the record holds each attempt of workflow run run below below under a
 // suite other than suiteID: GitHub may give an attempt a suite of its own (V7-5 (c); unobserved:
-// the re-runs dispatch://INFRA-3663/artifact/facts-suite-count-md read stay in one suite), and then
+// the re-runs read so far stay in one suite), and then
 // the attempts below it are that run's, not a hole of this suite (plan D5). A hole no suite of the
 // run holds stays a gap.
 func heldBelow(ctx context.Context, q store.Queryer, run, suiteID int64, below int) (bool, error) {

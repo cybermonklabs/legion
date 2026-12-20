@@ -9,9 +9,8 @@ import (
 // CICopySubject is the subject of the GitHub lane's raw copy of a CI delivery of event from the
 // repository owner/repo, notifications.github.<owner>.<repo>.ci.<event>.<token>, where token is the
 // delivery's action, or a status's state: each name one subject token as the GitHub lane makes them
-// (contracts.SanitizeSubjectSegment). It is the form of the listener's contracts.GithubCICopySubject
-// (INFRA-3663/ci-on-github-lane), which this build does not have yet; that function replaces this one
-// once it lands.
+// (contracts.SanitizeSubjectSegment). It is the form of the listener's contracts.GithubCICopySubject,
+// which this build does not have yet; that function replaces this one once it lands.
 func CICopySubject(owner, repo, event, token string) string {
 	return contracts.GithubSubject(owner, repo, "ci."+contracts.SanitizeSubjectSegment(event)+"."+contracts.SanitizeSubjectSegment(token))
 }
