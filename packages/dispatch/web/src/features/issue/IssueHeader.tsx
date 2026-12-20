@@ -60,7 +60,6 @@ import { HeaderPullRequest } from "./HeaderPullRequest";
 import { HeaderTree } from "./HeaderTree";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
 import { SidebarRefusals, sidebarRowSelector, useRowRefusals } from "./IssueSidebar";
-import { IssueSidebarGroups, PARENT_ERROR_ID } from "./IssueSidebarGroups";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
 import { stateForIssue } from "./pins";
@@ -70,6 +69,8 @@ import {
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { IssueSidebarGroups } from "./sidebar/IssueSidebarGroups";
+import { PARENT_ERROR_ID } from "./sidebar/WhereItSitsGroup";
 import { useSidebarBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
