@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# W2-E4 Step 6's run (README.md beside this file, "Step 6"): the CI repair measured at 10x the
+# busiest hour. Run it in a remote build Job, as load.sh is:
+#
+#   repair.sh [--phases NAME=DURATION,…]
+#
+# It drives a simulated GitHub CI (ci-repair-sim) through the real listener and lane into
+# dispatchd-test, withholding deliveries it records, and answers the repair's reads from a
+# stand-in that knows the true state. It exits 0 when every reading passed, 1 when one failed, and
+# 2 when it could not see what a reading reads (UNKNOWN), or on a usage error.
+#
+# No wait of the repair is shortened: the build carries the test hooks, and
+# DISPATCH_TEST_CI_OVERDUE_AFTER is never set, so the step runs production's waits and its
+# delivery reconcile runs at production's 5-minute interval.
+set -euo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd -- "$HERE/../../../.." && pwd)
+ENVOY=$ROOT/packages/envoy
+PHASES=1x=1h,10x=3h,1x-after=2h
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --phases)
+      [ "$#" -ge 2 ] || { echo "usage: repair.sh [--phases NAME=DURATION,…]" >&2; exit 2; }
+      PHASES=$2
+      shift
+      ;;
+    *) echo "usage: repair.sh [--phases NAME=DURATION,…]" >&2; exit 2 ;;
+  esac
+  shift
+done
+OUT=${OUT:-/work/out/ci-repair}
+DATA=${DATA:-/work/data/ci-repair}
+NATS_URL=nats://127.0.0.1:14222
+NATS_URLS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
+LISTENER_URL=http://127.0.0.1:19020
+DISPATCH_URL=http://127.0.0.1:19031
+STANDIN_ADDR=127.0.0.1:19040
+SECRET=ci-repair-test-secret
+PIDS=()
+RUNNER=
+
+unknown() { printf 'UNKNOWN: %s\n' "$*" >&2; exit 2; }
+failed() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+cleanup() {
+  local p
+  for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null || :; done
+  for p in "${PIDS[@]}"; do wait "$p" 2> /dev/null || :; done
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+LISTENER_ROOT=${RT_SECOND_ROOT:-}
+[ -n "$LISTENER_ROOT" ] || unknown "no listener under test: run the Job with --second-ref <commit> (RT_SECOND_ROOT)"
+: "${DISPATCH_TEST_DATABASE_URL:?the Job must name its PostgreSQL server in DISPATCH_TEST_DATABASE_URL}"
+for cmd in go curl jq psql python3 tar sha256sum base64; do command -v "$cmd" > /dev/null || unknown "missing $cmd"; done
+mkdir -p "$OUT" "$DATA"
+[ ! -e "$OUT/run-started" ] || unknown "$OUT was used by another run; set OUT to a new directory"
+date -u +%FT%T.%NZ > "$OUT/run-started"
+mkdir -p "$DATA/bin" "$DATA/tools" "$DATA/home/.config" "$DATA/home/.cache" "$DATA/home/.local/share" "$DATA/web" "$DATA/tmp"
+mark() { printf '%s\t%s\n' "$1" "$(date -u +%FT%T.%NZ)" >> "$OUT/phases.tsv"; }
+
+# The stream holds the run's deliveries: about 9M messages over 6 hours.
+STREAM_MAX_BYTES=42949672960
+FILE_STORE=51539607552
+
+# The tools, each held to its release's sha256 (.github/ci-tools.yaml's rows), as load.sh does.
+curl -fsSL -o "$DATA/tools/nats-server.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
+printf '%s  %s\n' f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85 "$DATA/tools/nats-server.tgz" | sha256sum -c -
+tar -xzf "$DATA/tools/nats-server.tgz" -C "$DATA/tools"
+NATSD=$DATA/tools/nats-server-v2.15.4-linux-amd64/nats-server
+curl -fsSL -o "$DATA/tools/natscli.zip" https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip
+printf '%s  %s\n' 9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2 "$DATA/tools/natscli.zip" | sha256sum -c -
+python3 -m zipfile -e "$DATA/tools/natscli.zip" "$DATA/tools/natscli"
+NATSCLI=$DATA/tools/natscli/nats-0.5.2-linux-amd64/nats
+chmod +x "$NATSCLI"
+nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
+
+# The rig and Dispatch from this checkout, Dispatch with the test hooks (dispatchd-test), and the
+# listener and envoy-infra from the Job's second tree.
+(cd "$ENVOY" && go build -o "$DATA/bin/sim" ./loadtest/cmd/ci-repair-sim &&
+  go build -tags testhooks -o "$DATA/bin/dispatch" ./cmd/dispatch)
+git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
+(cd "$LISTENER_ROOT/packages/envoy" && go build -o "$DATA/bin/listener" ./cmd/listener)
+(cd "$LISTENER_ROOT/packages/envoy/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+git -C "$LISTENER_ROOT" rev-parse HEAD > "$OUT/listener-revision.txt"
+sha256sum "$DATA/bin/"* "$NATSD" "$NATSCLI" > "$OUT/binaries.sha256"
+printf '%s' "$SECRET" > "$DATA/secret"
+"$DATA/bin/sim" keygen -out "$DATA/app.pem"
+mark built
+
+# Three nats-server 2.15.4 in one cluster on loopback, as load.sh starts them.
+for i in 0 1 2; do
+  mkdir -p "$DATA/js-$i"
+  cat > "$DATA/nats-$i.conf" << EOF
+server_name: ci-repair-$i
+host: 127.0.0.1
+port: $((14222 + i))
+http_port: $((18222 + i))
+jetstream { store_dir: "$DATA/js-$i", max_file_store: $FILE_STORE }
+cluster { name: ci-repair, host: 127.0.0.1, port: $((16222 + i)), routes: [nats://127.0.0.1:16222, nats://127.0.0.1:16223, nats://127.0.0.1:16224] }
+EOF
+  "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
+  PIDS+=("$!")
+done
+for i in 0 1 2; do
+  ready=0
+  for _ in $(seq 1 120); do
+    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz?js-enabled-only=true" > /dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
+done
+"$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
+
+LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-repair-rig NATS_URLS="$NATS_URLS" \
+  ENVOY_API_TOKEN="$LISTENER_KEY" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" \
+  ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES="$STREAM_MAX_BYTES" ENVOY_GITHUB_CI_COPIES=on \
+  "$DATA/bin/listener" > "$OUT/listener.log" 2>&1 &
+LPID=$!
+PIDS+=("$LPID")
+ready=0
+for _ in $(seq 1 300); do
+  if grep -q 'envoy-listener webhooks open' "$OUT/listener.log"; then ready=1; break; fi
+  kill -0 "$LPID" 2> /dev/null || break
+  sleep 1
+done
+[ "$ready" = 1 ] || unknown "the listener did not open its webhooks; see $OUT/listener.log"
+for _ in $(seq 1 300); do
+  if nats stream info ENVOY_NOTIFICATIONS --json > "$OUT/stream-start.json" 2> /dev/null; then break; fi
+  sleep 1
+done
+[ -s "$OUT/stream-start.json" ] || unknown "the listener did not create ENVOY_NOTIFICATIONS; see $OUT/listener.log"
+mark listener-ready
+
+# Dispatch on a database of its own, reading GitHub through the stand-in. The App key is the run's
+# own, which the stand-in's JWT check accepts.
+DBNAME=ci_repair_$$
+DATABASE=$(python3 -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[2], p.query, p.fragment)))' \
+  "$DISPATCH_TEST_DATABASE_URL" "$DBNAME")
+psql "$DISPATCH_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" > "$OUT/database-create.txt"
+psql "$DATABASE" -v ON_ERROR_STOP=1 -X -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" >> "$OUT/database-create.txt" 2>&1 ||
+  echo "pg_stat_statements is not available: the report reads no Dispatch execution count" >> "$OUT/database-create.txt"
+
+# The stand-in and the traffic: the run waits for the start file, so the seed and the first EXPLAIN
+# happen before any delivery.
+"$DATA/bin/sim" run -listener "$LISTENER_URL/webhook/github" -secret-file "$DATA/secret" -key "$DATA/app.pem" \
+  -addr "$STANDIN_ADDR" -database "$DATABASE" -nats "$NATS_URL" -dispatch "$DISPATCH_URL" -out "$OUT" \
+  -start-file "$DATA/start" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" -phases "$PHASES" \
+  > "$OUT/sim.log" 2>&1 &
+RUNNER=$!
+PIDS+=("$RUNNER")
+ready=0
+for _ in $(seq 1 120); do
+  if grep -q 'stand-in ready' "$OUT/sim.log"; then ready=1; break; fi
+  kill -0 "$RUNNER" 2> /dev/null || break
+  sleep 1
+done
+[ "$ready" = 1 ] || unknown "the stand-in did not come up; see $OUT/sim.log"
+
+env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
+  XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
+  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
+  ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" \
+  DISPATCH_APP_CLIENT_ID=Iv1.ci-repair-sim DISPATCH_APP_ID=4242 DISPATCH_APP_SLUG=ci-repair-sim \
+  DISPATCH_APP_PEM_B64="$(base64 -w0 "$DATA/app.pem")" DISPATCH_GITHUB_API_BASE="http://$STANDIN_ADDR" \
+  "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
+DPID=$!
+PIDS+=("$DPID")
+ok=0
+for _ in $(seq 1 600); do
+  if curl -fsS --max-time 5 "$DISPATCH_URL/healthz" > /dev/null 2>&1 &&
+    nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$OUT/dispatch-ci-start.json" 2> /dev/null; then
+    ok=1
+    break
+  fi
+  kill -0 "$DPID" 2> /dev/null || break
+  sleep 1
+done
+[ "$ok" = 1 ] || unknown "Dispatch did not answer /healthz and create dispatch-ci; see $OUT/dispatch.log"
+mark dispatch-ready
+
+# The seed: 30 days of the CI record, the askable heads and the year's given-up rows, then the
+# view's query time over them.
+"$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
+  unknown "the seed failed; see $OUT/seed.log"
+ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
+"$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
+  -out "$OUT/explain-before.json" > "$OUT/explain-before.log" 2>&1 || unknown "the first EXPLAIN failed; see $OUT/explain-before.log"
+mark seeded
+
+# The traffic starts; the run ends when every owed object is applied or its tail passes.
+: > "$DATA/start"
+mark traffic-started
+wait "$RUNNER" || unknown "the run failed; see $OUT/sim.log"
+for i in "${!PIDS[@]}"; do [ "${PIDS[$i]}" != "$RUNNER" ] || unset 'PIDS[i]'; done
+mark traffic-ended
+
+"$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
+  -out "$OUT/explain-after.json" > "$OUT/explain-after.log" 2>&1 || unknown "the second EXPLAIN failed; see $OUT/explain-after.log"
+psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 -c "select json_build_object('parked', count(*)) from ci_event_parked" > "$OUT/parked.json" ||
+  unknown "the parked count could not be read"
+nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$OUT/dispatch-ci-end.json" 2> /dev/null || :
+nats stream info ENVOY_NOTIFICATIONS --json > "$OUT/stream-end.json" 2> /dev/null || :
+mark measured
+
+"$DATA/bin/sim" report -dir "$OUT" -dispatch-log "$OUT/dispatch.log" -askable "$ASKABLE" > "$OUT/report.log" 2>&1 ||
+  unknown "the report failed; see $OUT/report.log"
+cat "$OUT/report.md"
+mark reported
+VERDICTS=$(jq -r '[.readings[].verdict] | join(" ")' "$OUT/report.json")
+case $VERDICTS in
+  *UNKNOWN*) unknown "a reading could not be read: $VERDICTS" ;;
+  *FAIL*) failed "a reading failed: $VERDICTS" ;;
+esac
+echo "every reading passed: $VERDICTS"

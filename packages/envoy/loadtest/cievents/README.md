@@ -112,6 +112,58 @@ The run passes when the lag reads 0 within 10 minutes of the 10x phase, the rebi
 drained within an hour, and the sampled live age stays under 10 minutes until then. A missing
 sample, metric or snapshot gives UNKNOWN, never a zero.
 
+## Step 6: the CI repair at 10x
+
+`repair.sh` measures W2-E4's CI repair (plan v12.6 §6, Step 6). It starts the same NATS cluster
+and the same listener build as `load.sh`, and beside them `ci-repair-sim`, which is both the
+traffic and GitHub:
+
+- it generates a world of heads, suites, workflow runs, jobs and check runs from the busiest hour
+  2026-12-18T20Z (`ci-busiest-hour.json`, read from BigQuery `theorem-app-spend.agent_spend`), at
+  1x for an hour, 10x for three hours and 1x for two;
+- it withholds the deliveries plan line 779-784 names, and records each one;
+- it serves a GitHub stand-in that answers the repair's reads from the world's true state, so a
+  read finds what GitHub holds whatever was withheld, and it logs every request with its
+  `User-Agent`;
+- it writes the pull requests' heads into `pull_request_heads` and `pull_request_former_heads`
+  directly, each row already read, so neither reconcile polls them.
+
+Dispatch is the `testhooks` build (`dispatchd-test`), with `DISPATCH_TEST_CI_OVERDUE_AFTER`
+unset, so no wait of the repair is shortened and its delivery reconcile runs at production's
+5-minute interval. Its App key is the run's own, which the stand-in's JWT check accepts, and
+`DISPATCH_GITHUB_API_BASE` names the stand-in.
+
+Before the traffic the run seeds 30 days of the CI record, the askable heads and a year's
+given-up need-10 rows (`sim seed`), and times the step's own query over them
+(`sim explain`, `EXPLAIN (ANALYZE, BUFFERS)` of the query read from `repair.go` with `go/ast`, so
+it is never a copy that can drift). It times it again after the run.
+
+`sim report` then writes `report.json` and `report.md`: one row for each reading of plan lines
+787-792, with its pass rule and its verdict, from the run's own files (`requests.jsonl`,
+`reads.jsonl`, `reruns.jsonl`, `withheld.jsonl`, `backlog.jsonl`, `samples.jsonl`, `sends.json`,
+`explain-*.json`, `parked.json`) and Dispatch's pass log lines. A reading whose input is missing
+is UNKNOWN, never a pass and never a zero. `repair.sh` exits 1 on a failed reading and 2 on an
+UNKNOWN.
+
+The full run (`--class build-nosandbox`, about 6.5 hours) is:
+
+```
+legion-remote-test.sh --ref <head> --second-ref <listener build> --class build-nosandbox \
+  --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi --postgres-data-disk 96Gi \
+  --work-disk 160Gi --deadline 43200 --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
+```
+
+A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m` and a deadline of about two hours.
+
+### Limits of this measurement
+
+- The skew between related deliveries is drawn from G's 2-minute floor, not from Step 0b's
+  production measurement, so every reading of a run before Step 0b is provisional.
+- The askable heads are a BigQuery estimate, not production's count: `seed.json` holds the
+  estimate, its query and its read time, and the report names it.
+- The stand-in verifies a JWT's signature, not its expiry.
+- The run sends no background corpus: only the CI kinds it generates.
+
 ## Limits of the measurement
 
 - The bodies are the recorded ones in `scripts/fixtures/github/recorded`, compacted. Check runs
