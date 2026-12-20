@@ -654,7 +654,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				}
 				// The registry's connection is closed, so a connection of its own reads the committed write.
 				reader := testnats.Connect(t, testnats.URL(t))
-				js, err := reader.JetStream()
+				js, err := reader.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
 				}
