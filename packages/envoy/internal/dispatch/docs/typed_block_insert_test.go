@@ -211,6 +211,11 @@ const readingHeadingFixture = "## Latency\n\n::::decision{#d1}\nWe ship on Frida
 const freeTextAskFixture = "::::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n" +
 	":::reading{#r4}\nThe agent reads it as Friday.\n:::\n\n:::reading{#r5}\nThe agent reads it as Monday.\n:::\n::::\n"
 
+// nestedDecisionFixture holds a decision holding a paragraph and a decision closing with two
+// readings, under ids of their own.
+const nestedDecisionFixture = ":::::decision{#d1}\nOuter.\n\n::::decision{#d8}\nWe ship on Friday.\n\n" +
+	":::reading{#r1}\nThe agent reads it as Friday.\n:::\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::\n:::::\n"
+
 // readingOutline is blocks as the rows of TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent
 // write a document, joined by " | ": a paragraph as its text, a heading as "# " and its text, a
 // bullet list as each item's text after "- ", and any other block, a typed block, as its id and
@@ -278,7 +283,11 @@ var namedAnchor = regexp.MustCompile(`\((after|before): "block:([^"]*)"\)`)
 // the decision's other reading, and refused where it would stand after a reading or after the
 // ask's options; a delete of the decision keeping a reading an earlier insert wrote into it is
 // refused advising that reading's own delete alone; a move of a reading is refused naming the
-// block holding it. Each row says main's answer, and why the edit's answer differs where it does.
+// block holding it. Markdown naming an id the document carries is refused for that id, naming no
+// anchor, where the same markdown under an id of its own is refused naming anchors that take it;
+// and a reading lands among the children of the decision its anchor's reading stands in, though
+// a decision enclosing that one carries its id. Each row says main's answer, and why the edit's
+// answer differs where it does.
 func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.ParseRendering(readingFixture)
@@ -301,6 +310,18 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	withAsk, err := pmdoc.ParseRendering(readingHeadingFixture + "\n" + freeTextAskFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No route writes a tree in which a block carries the id of a block enclosing it, since an
+	// edit gives a repeated id a new one first (stampAskBlockIDs), so the inner decision is given
+	// its outer decision's id once parsed.
+	enclosed, err := pmdoc.ParseRendering(nestedDecisionFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enclosed.Children[0].Children[1].SetID("d1")
 	// long is a paragraph that puts the free-text ask over its length limit wherever the ask holds
 	// it, and longFirst a document holding it ahead of that ask.
 	long := strings.Repeat("a", contracts.DispatchEventBodyMax)
@@ -324,6 +345,10 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	a1 := func(children ...string) string { return "a1[" + outline(children...) + "]" }
 	a2 := func(children ...string) string { return "a2[" + outline(children...) + "]" }
 	decision, theAsk, freeTextAsk := d1(decided, r1, r2), a1(asked, options, r3), a2(asked, r4, r5)
+	const (
+		repeatsAsk, ownID = ":::callout{#a2 kind=\"note\"}\nRepeated.\n:::", ":::callout{#c9 kind=\"note\"}\nRepeated.\n:::"
+		outer, callout    = "Outer.", "c9[Repeated.]"
+	)
 	type followed struct {
 		// field and block are an anchor the refusal names, and want the edit's answer once its last
 		// op is sent again on that anchor.
@@ -620,6 +645,33 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 			want: "INVALID_OP", main: outline(moved, decision, a1(asked, options), kept, closing),
 			why:  "main writes the paragraph beside the ask, so the delete takes the reading alone; R3 writes it in the reading, and the delete would keep it after the ask's options, where its rule cannot hold it",
 			says: `they would stand in the ask "a1", whose content rule, paragraph+ bullet_list?, cannot hold a paragraph after its options there`,
+		},
+		{
+			name: "a callout repeating the ask's id after the decision's first reading",
+			tree: withAsk,
+			ops:  []model.EditOp{{Op: "insert", After: "block:r1", Markdown: repeatsAsk}},
+			want: "INVALID_OP", main: "INSERT_DOES_NOT_FIT",
+			why:  "main refuses the callout as one the decision cannot hold after a reading, naming the anchor before its first reading and the anchor on the decision itself, and the same edit sent on either is refused for the repeated id; an id the document carries is refused wherever the markdown lands, so the edit refuses it before it weighs the anchor, and names no anchor",
+			says: `invalid document operation field "markdown": block id "a2" would name two blocks; give one of them another id, or omit {#a2} to have one minted`,
+		},
+		{
+			name: "a callout under an id of its own after the decision's first reading",
+			tree: withAsk,
+			ops:  []model.EditOp{{Op: "insert", After: "block:r1", Markdown: ownID}},
+			want: "INSERT_DOES_NOT_FIT", main: "INSERT_DOES_NOT_FIT",
+			holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			says: `insert after "block:r1" lands inside the decision block "d1", after its reading "r1", and the readings it closes with stand last, after its content; anchor the insert on that reading (before: "block:r1") to write the markdown ahead of them, or anchor the insert on the decision block itself (after: "block:d1") to write the markdown beside it`,
+			follow: []followed{
+				{field: "before", block: "r1", want: outline(heading, d1(decided, callout, r1, r2), freeTextAsk)},
+				{field: "after", block: "d1", want: outline(heading, decision, callout, freeTextAsk)},
+			},
+		},
+		{
+			name: "a reading beside the reading of a decision inside a decision carrying its id",
+			tree: enclosed,
+			ops:  []model.EditOp{{Op: "insert", After: "block:r1", Markdown: reading}},
+			want: d1(outer, d1(decided, r1, r9, r2)), main: d1(decided, r1, r9, r2),
+			why: "main writes the reading into the first decision carrying the id of the decision it lands in, the outer one, whose text and inner decision it drops, and its read-back does not catch it; the edit writes it among the children of the decision the anchor's reading stands in, found by its place in the tree, and keeps the outer decision's text",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
