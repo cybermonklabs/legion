@@ -246,14 +246,6 @@ jobs:
       # The quality report reads its own job's start, which its job limit counts from.
       actions: read
     steps:
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
-          exit 1
-
       # A pull request's quality report reads the whole tree; a merge group's text check reads
       # .github alone.
       - if: github.event_name != 'schedule'
@@ -377,10 +369,11 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's staging push (its first attempt, as on a merge group) it runs as
-    # private-names; workflow_paths.py holds this name and if:.
-    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
+    # It runs on every attempt of a merge group, so a re-run clears a scan an infrastructure
+    # failure cut, and on the first attempt of the merge bot's staging push, as private-names;
+    # workflow_paths.py holds this name and if:.
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -989,12 +982,12 @@ jobs:
       # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.
       actions: write
     steps:
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt != '1' }}
+      - name: Refuse a re-run attempt of a merge-bot staging run
+        if: ${{ github.event_name == 'push' && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
+          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-bot staging run, whatever its jobs did: the bot reads attempt 1 alone, so this attempt judges a tree it is not waiting on."
           exit 1
       - *checkout
       - uses: ./.github/actions/setup-bun
