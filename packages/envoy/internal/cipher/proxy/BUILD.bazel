@@ -77,6 +77,7 @@ go_test(
         "github_account_test.go",
         "github_conditional_test.go",
         "github_events_test.go",
+        "github_graphql_cost_test.go",
         "grant_read_bound_test.go",
         "h2_test.go",
         "held_test.go",

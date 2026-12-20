@@ -209,24 +209,28 @@ func graphQLNode(document string, variables any) (string, int64, bool) {
 // request or issue a create made, numbered and linked under the repository, or the comment an
 // addComment made on the pull request or issue the id names (addCommentByGraphQL) - and for any
 // other token GitHub's own answer to a node it does not show that token, 200 with no data and a
-// NOT_FOUND error naming the id. A credential GitHub does not know (readerScope) is
-// answered 401, a body that is no GraphQL request 400, and a document calling none of the five
-// fields 200 with an error naming them. Permissions are not read: the route is about which
-// installation a request reaches, which the scope's account decides.
+// NOT_FOUND error naming the id. The request is read once, first, and the call records the field
+// it asks for (GitHubCall.GraphQL) whether or not it is answered. A credential GitHub does not know
+// (readerScope) is answered 401, a body that is no GraphQL request 400, and a document calling none
+// of the five fields 200 with an error naming them. Permissions are not read: the route is about
+// which installation a request reaches, which the scope's account decides.
 func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *GitHubCall) {
+	document, variables, read := readGraphQL(seen.Body)
+	field := graphQLField(document)
+	if read {
+		call.GraphQL = field
+	}
 	scope, live := g.readerScope(githubCredential(seen))
 	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 		return
 	}
-	document, variables, read := readGraphQL(seen.Body)
 	if !read {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Problems parsing JSON"})
 		return
 	}
-	field := graphQLField(document)
 	if field == "" {
 		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "the GitHub stand-in answers enqueuePullRequest, createPullRequest, createIssue, addComment and node"}}})
 		return

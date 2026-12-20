@@ -9,6 +9,7 @@ go_library(
         "github_comments.go",
         "github_events.go",
         "github_nodes.go",
+        "github_tokens.go",
         "model.go",
         "stands.go",
     ],

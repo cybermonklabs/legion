@@ -11,10 +11,7 @@ package proxy
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -22,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // refusedSubscriptionUnknown is the code of a call by the id of a subscription the broker holds no
@@ -60,33 +56,6 @@ func (g *subscriptionGrants) recorded() map[string]requests.EventSubscription {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return maps.Clone(g.records)
-}
-
-// secondRoutedPod is another broker pod beside rr's: a Server of its own on grants, the rig's
-// GitHub API host, CA and way out. It answers the address this returns.
-func secondRoutedPod(t *testing.T, rr *routedRig, grants GrantSource) string {
-	t.Helper()
-	second := New(Options{
-		Grants:        grants,
-		GitHubAPIHost: boundHost,
-		CA:            rr.authority,
-		Log:           slog.New(rr.logs),
-		Dial:          rr.dial,
-		Clock:         rr.proxy.clock,
-		Resolve:       rr.resolve,
-		UpstreamRoots: rr.service.Authority().Pool(),
-	})
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind the second pod's proxy port: %v", err)
-	}
-	go func() {
-		if err := second.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("the second pod stopped serving: %v", err)
-		}
-	}()
-	t.Cleanup(func() { second.Shutdown(testwait.Context(t)) })
-	return listener.Addr().String()
 }
 
 // subscribe is the body of an Event Streams create for resource.
@@ -166,7 +135,7 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		t.Fatalf("the create answered %d %s; want 201", answer.StatusCode, body)
 	}
 	id := subscriptionID(t, rr.standCalls(0)[len(rr.standCalls(0))-1])
-	other := rr.clientAt(secondRoutedPod(t, rr, grants), rr.password)
+	other := rr.clientAt(secondPod(t, rr.rig), rr.password)
 	for j, row := range []struct {
 		method, path, says string
 		status             int
