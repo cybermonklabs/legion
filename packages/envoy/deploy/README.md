@@ -596,7 +596,7 @@ The Dispatch signing material is a named volume; the database is external.
 ### Dispatch's grant for its delivery durable comes first
 
 Dispatch from consumer generation 3 on, the first `legion-envoy` release after v40.32.3 that holds
-INFRA-3663's CI copies, creates its delivery durable `delivery-events` with several filter
+the CI copies on GitHub's lane, creates its delivery durable `delivery-events` with several filter
 subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
 subject before Dispatch runs that release, to get the narrowed filter: move the hub's
 `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release that

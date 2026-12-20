@@ -128,7 +128,8 @@ granularity they need using wildcard patterns.
 
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
-A session's `*` or `>` at or before the kind token does not reach `ci`: only a topic that names `ci` as its kind receives CI subjects.
+A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
+A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
 
 `{owner}` and `{repo}` are each one level: a dot in either is written `_`, as
 `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under
