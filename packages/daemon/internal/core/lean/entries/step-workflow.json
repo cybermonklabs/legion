@@ -8540,6 +8540,36 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_control_naming_failed_beside_approval_refused"
     },
     {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_approval_without_report_waits_on_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_approval_without_report_waits_on_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_approval_ends_at_its_head_off_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_approval_ends_at_its_head_off_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_approval_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_attester_review_passes_at_approval_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_fail_off_main_tells_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_none_off_main_tells_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_linked_tell_keys_on_decision_head"
+    },
+    {
       "name": "Workflow.Faults.ReviewerVerdictRead.needRejection_names",
       "module": "Cores.Workflow.Faults.ReviewerVerdictRead",
       "test": "TestLean_Faults_ReviewerVerdictRead_needRejection_names"
