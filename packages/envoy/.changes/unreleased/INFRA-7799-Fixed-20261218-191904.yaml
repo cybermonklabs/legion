@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  The three `internal/dispatch/delivery` tests of the standby's lapse timer no longer time the
+  standby's polls and timer on the wall clock. Each runs the standby on a hold clock that only the
+  test moves, reads its verdict from what the standby armed on that clock, and writes the hold's
+  row itself where time on the database's clock matters.
+
+  - `TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire` failed on a loaded run: the
+    standby's take came 4.0 s after its first attempt, where the test wanted it at the next poll,
+    2 s on. It now requires that the poll which takes the hold leaves no lapse timer armed, only
+    the timers of a standby that holds the hold, and runs beside the package's other tests.
+  - `TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold` sets its order on the
+    clocks it moves, where it aimed reads within 250 ms windows of the wall clock, and runs beside
+    the package's other tests. It still drives the holder's own renewal and a failed standby poll
+    between the standby's read and its lapse timer, and holds each read's time left to the hold's
+    expiry in the database.
+  - `TestAStandbyThatStopsLeavesNoLapseTimerToFire` stays serial, since it counts every goroutine
+    of the process, and no longer waits out a 6 s hold. It now also fails when a stopped standby
+    leaves its lapse timer armed.
+time: 2026-12-18T19:19:04Z
+custom:
+    Issue: INFRA-7799

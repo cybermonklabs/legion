@@ -5,7 +5,7 @@
 # another revision than the commit the job checks out, so the step can meet a head from before the
 # cutover to entry files (dispatch://INFRA-1569): in such a head, version.go declares
 # `const DaemonAPIVersion = <n>`, no scripts/daemon-contract-order.sh exists, and its Dockerfile
-# takes no stamp (.github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch).
+# takes no stamp.
 # The cases require:
 #
 #   - a head from before the cutover: the step exits 0 and writes an empty stamp;

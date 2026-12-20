@@ -3,6 +3,7 @@ import type { EventType } from "./dispatch-api-events";
 /** Each member of `EventType` once. The type import lets the compiler check the record against
  *  the event union without bringing its payload schemas into the dashboard's event feed. */
 export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
+  "access_group.changed": true,
   "architecture.sync_failed": true,
   "architecture.synced": true,
   "artifact.approved": true,
