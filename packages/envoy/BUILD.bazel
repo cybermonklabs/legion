@@ -1289,10 +1289,11 @@ harness_test(
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
 # in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# resources and cpu: what its go vet's compiles hold, which Bazel would otherwise count as one
-# test's 250 MB and one CPU: 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its
-# leg's `ci-leg: machine` line, 06:53:24Z), with margin; go builds up to four packages at once on a
-# 4-CPU leg, and cpu:2 leaves the leg two CPUs for the tests beside it.
+# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
+# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
+# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
+# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
+# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",

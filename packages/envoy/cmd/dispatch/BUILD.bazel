@@ -534,9 +534,10 @@ go_test_part(
 # it with `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one
 # commit (source_tree_git), so it takes no declared binary (its env is empty); it runs on
 # dispatch_test's Postgres, in the sandbox. resources and cpu: what its go builds hold, which Bazel
-# would otherwise count as one test's 250 MB and one CPU: 5,216 MB resident at once in run
+# would otherwise count as one test's 100 MB and one CPU: 5,216 MB resident at once in run
 # 50601219288's test-arm64 (3) (its leg's `ci-leg: machine` line, 08:35:10Z, load 32 on 4 CPUs),
-# with margin; go builds up to four packages at once, and cpu:2 leaves the leg two CPUs.
+# with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile more
+# packages at once, since Bazel admits a cpu:4 request beside at most one running action.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -624,9 +625,6 @@ harness_test(
 # merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
 # group and never on a pull request, before the graph chose CI's work, and they keep that placement,
 # which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
-# resources and cpu on the previous and same-build scenarios, as dispatch_checkout_builds_test's:
-# their builds held 5,018 MB (previous, run 50592398535's test-x86_64 (14), 07:03:07Z) and 3,362 MB
-# (same, its test-x86_64 (13), 06:57:24Z) at once, each with margin.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -646,6 +644,8 @@ go_tagged_inner(
 # first-rollout build for the one row that reads it, the keyed-write rollback build
 # (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
 # and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# resources and cpu, as dispatch_checkout_builds_test's: its builds held 5,018 MB at once (run
+# 50592398535's test-x86_64 (14), 07:03:07Z), with margin.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -717,6 +717,8 @@ dispatch_build_test(
 # it rather than once a release carries that change. The first-rollout row skips here, since
 # DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
 # is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
+# resources and cpu, as dispatch_checkout_builds_test's: its builds held 3,362 MB at once (run
+# 50592398535's test-x86_64 (13), 06:57:24Z), with margin.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",

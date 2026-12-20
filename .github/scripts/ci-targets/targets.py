@@ -158,15 +158,16 @@ LEG_SECONDS = 600
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag, or one that
-# reserves more of the runner than Bazel's one CPU and 250 MB (a RESOURCE_TAG_PREFIXES tag), keeps
-# its whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
-# execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
+# The hosted test runners have four CPUs. A test with the exclusive or external tag, or with a
+# RESOURCE_TAG_PREFIXES tag, keeps its whole cost; ordinary running work shares the runner.
+# INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
+# the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
 EXCLUSIVE_TAG = "exclusive"
-# The tags through which a test reserves CPUs or memory from Bazel's local resources. Such a test
-# holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
+# The tags through which a test reserves CPUs or memory from Bazel's local resources. The packing
+# counts any value: this repository sets them only to reserve more than a test's default. Such a
+# test holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
 # 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
 # Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
 RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")

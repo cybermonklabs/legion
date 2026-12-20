@@ -90,7 +90,8 @@ If validation fails before a new leg directory exists, no new artifact is upload
 
 On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.
 No job of the run reads these artifacts, and `verdict` reads the BEP on the runner, not the artifact.
-Their readers come later. Three say when one is missing, and one reads around it:
+Their readers come later.
+Three say when one is missing, and one reads around it:
 `merge-bot-check staging` prints `UNKNOWN: leg … has no bazel-bep-… artifact` and exits 3 (`packages/envoy/cmd/merge-bot-check/native_cache.go`).
 `bazel/coverage-list.py --from-bep` and the test-times table writer (`tools/bazelci/cmd/test-times table`) refuse such a run as UNKNOWN, naming the leg, since a list or table without that leg would be partial;
 `test-times supplement`, which folds later runs into the committed table, reads around the leg and prints one warning that names it, so that leg's tests keep their earlier rows.
@@ -128,12 +129,18 @@ The largest actions now reserve what they were measured to use:
 
 - A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 7 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
   The dispatch API package's compiles (1,876 and 1,904 files at 24995b3d) peaked at 5.4 and 6.3 GB with 4 CPUs, so two of them still never run at once.
-  Its reservation stays within the leg's 8,000 MB (below): a reservation above that runs only when nothing else does, and at 8.5 GB its race compile waited 20 minutes behind one 250 MB test in run 50601219288's `test-arm64 (11)`.
+  Its reservation stays within the leg's 8,000 MB (below): a reservation above that runs only when nothing else does, and at 8.5 GB its race compile waited 20 minutes behind one other test in run 50601219288's `test-arm64 (11)`.
+  Bazel starts it only while the leg's other reservations total 1,000 MB or less, so it and a test with a `resources:memory:` tag (below) never run at once: whichever starts second waits for the other to end.
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
-- The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
+- The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` and its parts (7,500 MB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
+  `api_test`'s binary reached 8,268 MB in run 50592398535's `test-arm64 (10)`, above its tag; a tag above the leg's 8,000 MB would make Bazel run it only when nothing else runs, so it keeps 7,500.
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
-  The tests whose host go processes reached 2 GB or more at once in group runs 50592398535 and 50601219288 (their machine lines) and are not `exclusive` reserve that with a `resources:memory:<MB>` tag and `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's cipher and modellive vets, the dispatch command's checkout-build, merge-bot runtime and two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`. Each stays within the leg's 8,000 MB and 4 CPUs, so it runs beside other tests, and the packing counts it whole ([graph selection and partitioning](ci-job-targets.md#graph-selection-and-partitioning)).
+  The tests whose host go processes reached 2 GB or more at once in group runs 50592398535 and 50601219288 and are not `exclusive` reserve that, with margin, in a `resources:memory:<MB>` tag, and `cpu:2`.
+  A machine line lists the three largest processes every 15 s, so each figure is a lower bound.
+  They are `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's checkout-build and merge-bot runtime tests and its previous-release and same-build two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`; `api_norace_counted_test` (5.1 GB) already reserved 7,500 MB.
+  `cpu:2` counts each as two of the leg's four CPUs, although its go can run more compiles at once: Bazel admits a `cpu:4` request beside at most one running action.
+  Each stays within the leg's 8,000 MB and 4 CPUs, so it runs beside other tests, and the packing counts it whole ([graph selection and partitioning](ci-job-targets.md#graph-selection-and-partitioning)).
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 

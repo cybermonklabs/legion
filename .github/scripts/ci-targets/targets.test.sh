@@ -1141,6 +1141,34 @@ class WorkThatRuns(unittest.TestCase):
                                      [["//h:first_test"], ["//h:second_test"]])
                     self.assertGreaterEqual(min(leg["expected_test_seconds"] for leg in legs.values()), 250)
 
+    def test_resource_tagged_tests_count_whole_in_a_merge_group(self):
+        # A merge group cannot see what its change reaches, so each test costs its measured chance
+        # of running times its run cost plus a cache check otherwise. A resource-tagged test's run
+        # cost is its whole estimate, an untagged one's a quarter of it. Two 1,100 s tagged tests
+        # then cost about 0.19 x 1,100 s each, more than a third of a leg's share, so each takes a
+        # leg of its own; untagged, they and five 10 s tests share one leg.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 1100} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        chance, cache = 0.19, 0.7
+        short_cost = 5 * (chance * 10 / 4 + (1 - chance) * cache)
+        for tags, legs_wanted, heavy_run in (([], [1], 1100 / 4), (["cpu:2"], [1, 2], 1100),
+                                             (["resources:memory:5500"], [1, 2], 1100)):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()),
+                                       2 * (chance * heavy_run + (1 - chance) * cache) + short_cost, places=5)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+
     def test_an_unreached_test_adds_only_its_cache_check(self):
         # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
         # the change reaches: the unreached 900 s test is a remote-cache hit, so both tests share
