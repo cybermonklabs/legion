@@ -344,13 +344,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
-93. A copy of a record's marked words, beside 9.
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
+94. A copy of a record's marked words, beside 9.
     `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
     It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
 
-94. `src/editor/schema/block-ids.ts`'s head comment states the one rule for a duplicated id, which `./block-ids-plugin.ts` and the document service's `ensureBlockIDs` both follow, a cut's move with it, in place of the fork's sentences on where an edit that leaves one id on two blocks mints.
+95. `src/editor/schema/block-ids.ts`'s head comment states the one rule for a duplicated id, which `./block-ids-plugin.ts` and the document service's `ensureBlockIDs` both follow, a cut's move with it, in place of the fork's sentences on where an edit that leaves one id on two blocks mints.
 
-95. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
+96. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
 
 ## The two micromark copies
 
