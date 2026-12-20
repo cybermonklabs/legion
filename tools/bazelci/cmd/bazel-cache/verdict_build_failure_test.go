@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 // nativeBuildFailure is the captured failing test's events rewritten, synthetically, to the shape
@@ -57,7 +59,9 @@ func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 // Bazel ends a run in which every target it asked for ran to a result with exit 0, 1 (a build
 // failure) or 3 (a test failure). Any other exit, such as 34 (remote), 36 (local environment), 39
 // (remote cache eviction), 37 (internal error) or 8 (interrupted), says the run did not, so the
-// verdict is incomplete even where a target failed, and stays a failure.
+// verdict is incomplete even where a target failed, and stays a failure. It names that exit as
+// infrastructure_exit, which failed-targets carries into the file, so the merge bot reads the
+// run's cause as unknown and no member leaves on it; an exit of 0, 1 or 3 names none.
 func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 	t.Parallel()
 	const label = "//:fail_test"
@@ -77,16 +81,26 @@ func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 		{name: "a failed test that exits 3 is complete", data: failedTest, labels: labels, want: fail},
 		{name: "a failed build that exits 1 is complete", data: failedBuild, labels: labels, want: fail},
 	}
+	// infrastructureExit is the infrastructure_exit each case's verdict names, by its name.
+	infrastructureExit := map[string]int32{}
 	for _, e := range []struct {
-		code int
+		code int32
 		name string
 	}{{34, "REMOTE_ERROR"}, {36, "LOCAL_ENVIRONMENTAL_ERROR"}, {39, "REMOTE_CACHE_EVICTED"}, {37, "BLAZE_INTERNAL_ERROR"}, {8, "INTERRUPTED"}} {
 		reason := fmt.Sprintf("BuildFinished exit %d (%s)", e.code, e.name)
+		test, build := fmt.Sprintf("a failed test that exits %d", e.code), fmt.Sprintf("a failed build that exits %d", e.code)
+		infrastructureExit[test], infrastructureExit[build] = e.code, e.code
 		cases = append(cases,
-			nativeCase{name: fmt.Sprintf("a failed test that exits %d", e.code), data: exit(failedTest, e.code, e.name), labels: labels, want: failOpen, targets: failed, reason: reason},
-			nativeCase{name: fmt.Sprintf("a failed build that exits %d", e.code), data: exit(failedBuild, e.code, e.name), labels: labels, want: failOpen, targets: failed, reason: reason})
+			nativeCase{name: test, data: exit(failedTest, int(e.code), e.name), labels: labels, want: failOpen, targets: failed, reason: reason},
+			nativeCase{name: build, data: exit(failedBuild, int(e.code), e.name), labels: labels, want: failOpen, targets: failed, reason: reason})
 	}
 	requireNativeCases(t, cases)
+	for _, tc := range cases {
+		s, err := bep.ReadPrefix(bytes.NewReader(tc.data))
+		if got := nativeVerdicts(s, err, tc.labels, "test").InfrastructureExit; got != infrastructureExit[tc.name] {
+			t.Errorf("%s: infrastructure_exit %d, want %d", tc.name, got, infrastructureExit[tc.name])
+		}
+	}
 }
 
 // The verdict names each target whose own build failed with its failure class, the category and

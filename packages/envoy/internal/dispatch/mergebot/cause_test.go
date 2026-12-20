@@ -365,13 +365,16 @@ func buildFailure(t *testing.T, class string, infrastructure bool, log string) [
 	return data
 }
 
-// A target that failed to build for a cause of infrastructure (the class failed-targets lists, such
-// as a remote cache's eviction), or with no log line or failure class to show the failure is its
-// action's own, names no member, even one whose change alone reaches it: the cause is unknown, and
-// the group splits rather than a member leaving, whatever the other failed targets say. A member's
-// own compile error still names that member, with its log line, and a failed test needs no log line.
-// On a staging, the infrastructure failure leaves no departure, and the compile error's departure
-// keeps its log line for R8's comment.
+// A target that failed to build for a cause of infrastructure (every class but the action's own
+// error, such as a remote cache's eviction), or with no log line or failure class to show the
+// failure is its action's own, names no member, even one whose change alone reaches it: the cause
+// is unknown, and the group splits rather than a member leaving, whatever the other failed targets
+// say. So does a file the writer marks infrastructure, for a Bazel exit none of 0, 1 and 3 or a
+// kept infrastructure target. A member's own compile error still names that member, with its log
+// line, and a failed test needs no log line. On a staging, the infrastructure failure leaves no
+// departure, and the compile error's departure keeps its log line for R8's comment. A one-member
+// staging whose run exited 36 with a failed test that no member reaches, or that its member alone
+// reaches, ends with an unknown cause, not that member's departure.
 func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing.T) {
 	t.Parallel()
 	const line = "a/a.go:3:2: undefined: b"
@@ -458,5 +461,46 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			left[0].Test != "//pkg:x_test" || left[0].Log != "pkg/x.go:7:1: syntax error" {
 			t.Fatalf("verdict %s, departures %+v; want #2 to leave with its log line; %s", s.Verdict, left, r.logs.String())
 		}
+	})
+	// exited is the failed-target file of the one failed test given that the writer writes for a
+	// run that exited 36: not complete, and marked infrastructure.
+	exited := func(t *testing.T, targets map[string][]string) []byte {
+		t.Helper()
+		var file mergebot.FailedTargetsFile
+		if err := json.Unmarshal(failedTargets(t, false, targets), &file); err != nil {
+			t.Fatal(err)
+		}
+		file.Infrastructure = "Bazel exited 36, none of 0, 1 and 3"
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, tc := range []struct {
+		name    string
+		targets map[string][]string
+		member  mergebot.Member
+	}{
+		{"a one-member staging that exited 36, its failed test reached by no member", zTest, mergebot.Member{Number: 1, Head: "head-1"}},
+		{"a one-member staging that exited 36, its failed test reached by its member alone", xTest, mergebot.Member{Number: 2, Head: "head-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := redGroupRig(t, []mergebot.Member{tc.member}, false, tc.targets)
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(exited(t, tc.targets))}
+			r.step(t)
+			if s := r.first(t); s.Verdict != mergebot.StagingUnknown || len(recoveryLeft(t, r)) != 0 {
+				t.Fatalf("verdict %s, departures %+v; want an unknown cause and no departure; %s", s.Verdict, recoveryLeft(t, r), r.logs.String())
+			}
+		})
+	}
+	t.Run("a file marked infrastructure", func(t *testing.T) {
+		t.Parallel()
+		c := mergebot.FindCause(failureEntries(exited(t, aTest)), members)
+		if !strings.Contains(c.Unknown, "Bazel exited 36") || len(c.Targets) != 1 {
+			t.Fatalf("cause %+v, want unknown for the exit, its failed test kept", c)
+		}
+		wantVerdict(t, c, mergebot.CauseSplits, nil)
 	})
 }

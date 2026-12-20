@@ -526,9 +526,45 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		if verdict, leave := c.Verdict(); c.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
 			t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
 		}
+		if want := "//a:a_test failed to build for a cause of infrastructure (" + class + ")"; infra.Infrastructure != want {
+			t.Fatalf("%s: the file's infrastructure %q, want %q", class, infra.Infrastructure, want)
+		}
+		// A file cut to fit the reader's limit can lose the infrastructure target, and keeps its mark:
+		// a limit of the file's own size leaves no room for its newline, so the target goes.
+		whole, err := json.Marshal(infra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, cut, err := limited(infra, len(whole))
+		if err != nil || len(cut.Targets) != 0 || cut.Infrastructure != infra.Infrastructure {
+			t.Fatalf("%s: the cut file %+v, %v; want no target and the mark kept", class, cut, err)
+		}
+		b, err := json.Marshal(cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, nil); c.Unknown == "" {
+			t.Fatalf("%s: the cut file named a cause: %+v", class, c)
+		}
+	}
+	if own.Infrastructure != "" {
+		t.Fatalf("a compile error's file has the infrastructure mark %q", own.Infrastructure)
+	}
+	// A run whose Bazel exit is none of 0, 1 and 3 did not run every target to a result, so even a
+	// failed test that one member alone reaches names no member.
+	w := newLegWorkspace(t)
+	rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`, `{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 36"],"infrastructure_exit":36,`)
+	exited := failedTargetsFile(w.in)
+	if exited.Complete || exited.Infrastructure != "Bazel exited 36, none of 0, 1 and 3" || len(exited.Targets) != 1 {
+		t.Fatalf("an exit-36 file %+v, want it incomplete, marked and holding //a:a_test", exited)
+	}
+	if c := cause(t, exited); c.Unknown == "" || len(c.Targets) != 1 {
+		t.Fatalf("an exit-36 file: cause %+v, want unknown, its failed test kept", c)
+	} else if verdict, leave := c.Verdict(); verdict != mergebot.CauseSplits || len(leave) != 0 {
+		t.Fatalf("an exit-36 file: %s leaving %v, want a split and no member", verdict, leave)
 	}
 	file := failedTargetsFile(newLegWorkspace(t).in)
-	if target := file.Targets[0]; target.Class != "" || target.Log != "" || target.Infrastructure {
-		t.Fatalf("a failed test %+v carries a build failure's class or log line", target)
+	if target := file.Targets[0]; target.Class != "" || target.Log != "" || target.Infrastructure || file.Infrastructure != "" {
+		t.Fatalf("a failed test %+v (file mark %q) carries a build failure's class, log line or mark", target, file.Infrastructure)
 	}
 }
