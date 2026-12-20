@@ -3795,7 +3795,8 @@ func restoredShimCopy(c Claim) shimCopy {
 // TakenCopy): the compaction's end gives the claim back ready, and the parked prompt can start its
 // turn in that copy at any moment after. Its turn's start hands the copy to the turn, and what ends
 // an acknowledged prompt's hold ends this one's: a take-back of the task unread, the process's end,
-// a let-go.
+// a let-go. So does the wait for its turn running out with the agent in no prompt, which drops the
+// prompt (noTurn, dropHeldTaken).
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {

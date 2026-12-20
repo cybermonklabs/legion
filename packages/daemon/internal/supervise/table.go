@@ -3818,9 +3818,10 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
 // the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
 // while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
-// under its id once nothing holds it. The shim answers a prompt it has a record of from that
-// record, without a second turn (shimwire's dedupe), so a task that adopts nothing goes again
-// unasked: its re-send moves no edits.
+// under its id once nothing holds it. The working copy the held prompt held goes with it
+// (dropHeldTaken): the daemon has decided that prompt starts no turn of the task. The shim answers
+// a prompt it has a record of from that record, without a second turn (shimwire's dedupe), so a
+// task that adopts nothing goes again unasked: its re-send moves no edits.
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
@@ -3845,6 +3846,7 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
+		m.dropHeldTaken(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
 			"delivery", id)
 		return m.sendPending(ctx)
@@ -3861,6 +3863,18 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.waitedOut = w
 	return m.promptFailed(ctx, outcome, read)
+}
+
+// dropHeldTaken ends the copy hold of the prompt id a compaction held (keepHeldPrompt, Machine.taken)
+// once the daemon has decided that prompt starts no turn of the task (noTurn). A hold an
+// acknowledgement of the task's prompt set in the claim's process stays: that is the agent's own
+// word that it took a prompt, whose turn only its start, a refusal or the process's end settles.
+func (m *Machine) dropHeldTaken(id string) {
+	p := m.claim.Pending
+	if m.taken.Delivery != id || p == nil || (!p.DeliveredAt.IsZero() && p.MarkedIn == m.taken.Incarnation) {
+		return
+	}
+	m.taken = TakenPrompt{}
 }
 
 // adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
