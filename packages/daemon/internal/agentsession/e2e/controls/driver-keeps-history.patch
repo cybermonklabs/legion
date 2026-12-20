@@ -9,7 +9,7 @@
  // session is one session this driver holds the lease of: the core's State and what the driver
  // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
  type session struct {
-@@ -132,6 +134,7 @@
+@@ -137,6 +139,7 @@
  		}
  		if s.idle() {
  			if d.leave(e) {

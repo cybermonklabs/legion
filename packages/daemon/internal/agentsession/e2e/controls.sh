@@ -56,12 +56,14 @@ for control in "${controls[@]}"; do
 		IFS=,
 		printf '{"Replace":{%s}}\n' "${replace[*]}"
 	) >"$work/overlay.json"
-	if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion) >"$work/build.log" 2>&1; then
+	# The executor starts each tool under the legion-toolwrap beside its own binary.
+	if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion &&
+		go build -overlay "$work/overlay.json" -o "$work/legion-toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
 		echo "control $control: the mutant does not build ($work/build.log)"
 		failed=1
 		continue
 	fi
-	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion go test -count=1 -timeout 120m -run "$run" .) >"$work/test.log" 2>&1; then
+	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test -count=1 -timeout 120m -run "$run" .) >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
 		continue

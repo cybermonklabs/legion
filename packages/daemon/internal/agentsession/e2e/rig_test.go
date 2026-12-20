@@ -22,10 +22,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,9 +35,10 @@ import (
 // The binaries a run starts. A Bazel test names each by its runfile path in the variable;
 // a run outside Bazel builds each once with go build. A control run names a mutant legion here.
 var binaries = map[string]struct{ env, pkg string }{
-	"legion":         {"LEGION_HARNESS_E2E_LEGION", "github.com/sjawhar/legion/daemon/cmd/legion"},
-	"mockmodel":      {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
-	"historyfixture": {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
+	"legion":          {"LEGION_HARNESS_E2E_LEGION", "github.com/sjawhar/legion/daemon/cmd/legion"},
+	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
+	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
+	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
 }
 
 var builds struct {
@@ -56,6 +58,19 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// buildDir is the directory this process builds and copies binaries into; builds.mu is held.
+func buildDir(t *testing.T) string {
+	t.Helper()
+	if builds.dir == "" {
+		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds.dir, builds.paths = dir, map[string]string{}
+	}
+	return builds.dir
+}
+
 // binary is the path of the named binary.
 func binary(t *testing.T, name string) string {
 	t.Helper()
@@ -71,19 +86,45 @@ func binary(t *testing.T, name string) string {
 	if path, ok := builds.paths[name]; ok {
 		return path
 	}
-	if builds.dir == "" {
-		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		builds.dir, builds.paths = dir, map[string]string{}
-	}
-	path := filepath.Join(builds.dir, name)
+	path := filepath.Join(buildDir(t), name)
 	if out, err := exec.Command("go", "build", "-o", path, b.pkg).CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
 	builds.paths[name] = path
 	return path
+}
+
+// harnessBinary is the legion the rig starts, in a directory that holds legion-toolwrap too: the
+// executor starts each tool under the legion-toolwrap beside its own binary. Binaries a variable
+// names (Bazel's runfiles, a control's mutant) are copied into one directory once.
+func harnessBinary(t *testing.T) string {
+	t.Helper()
+	legion, toolwrap := binary(t, "legion"), binary(t, "legion-toolwrap")
+	if filepath.Dir(legion) == filepath.Dir(toolwrap) && filepath.Base(toolwrap) == "legion-toolwrap" {
+		return legion
+	}
+	builds.mu.Lock()
+	defer builds.mu.Unlock()
+	if path, ok := builds.paths["harness"]; ok {
+		return path
+	}
+	dir := filepath.Join(buildDir(t), "harness")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{legion: "legion", toolwrap: "legion-toolwrap"} {
+		src, err := os.Open(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = programfile.Write(filepath.Join(dir, to), os.O_EXCL, 0o755, src)
+		_ = src.Close()
+		if err != nil {
+			t.Fatalf("copy %s beside legion: %v", from, err)
+		}
+	}
+	builds.paths["harness"] = filepath.Join(dir, "legion")
+	return builds.paths["harness"]
 }
 
 // mode is how the harness runs: every part in one `legion harness run`, or the gateway, the driver
@@ -279,7 +320,7 @@ func (r *rig) start(role string) *proc {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(binary(r.t, "legion"), r.args(role)...)
+	cmd := exec.Command(harnessBinary(r.t), r.args(role)...)
 	cmd.Dir = r.workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
@@ -408,7 +449,7 @@ func (r *rig) dumpLog(sid uuid.UUID) {
 }
 
 // killGroup kills a call's toolwrap and its tool's process group.
-func killGroup(rec executor.Record) {
+func killGroup(rec toolwrap.Record) {
 	if rec.Supervisor > 0 {
 		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
 	}
@@ -418,15 +459,15 @@ func killGroup(rec executor.Record) {
 }
 
 // records is every executor record of the rig's executor directory.
-func (r *rig) records() []executor.Record {
+func (r *rig) records() []toolwrap.Record {
 	paths, _ := filepath.Glob(filepath.Join(r.executorDir, "*", "*.json"))
-	var out []executor.Record
+	var out []toolwrap.Record
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-		var rec executor.Record
+		var rec toolwrap.Record
 		if json.Unmarshal(data, &rec) == nil {
 			out = append(out, rec)
 		}
@@ -439,12 +480,12 @@ func (r *rig) recordPath(sid uuid.UUID, call string) string {
 }
 
 // record reads a call's executor record.
-func (r *rig) record(sid uuid.UUID, call string) (executor.Record, bool) {
+func (r *rig) record(sid uuid.UUID, call string) (toolwrap.Record, bool) {
 	data, err := os.ReadFile(r.recordPath(sid, call))
 	if err != nil {
-		return executor.Record{}, false
+		return toolwrap.Record{}, false
 	}
-	var rec executor.Record
+	var rec toolwrap.Record
 	return rec, json.Unmarshal(data, &rec) == nil
 }
 

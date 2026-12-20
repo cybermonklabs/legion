@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,7 +27,7 @@ func TestExecutorReconcile(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		t.Run("a running tool is attached", func(t *testing.T) {
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-long", "long")
-			if rec, ok := r.record(sid, call); !ok || rec.State != executor.StateRunning {
+			if rec, ok := r.record(sid, call); !ok || rec.State != toolwrap.StateRunning {
 				t.Fatalf("the tool's record is %+v, want it running while no driver runs", rec)
 			}
 			r.start(r.driverRole())
@@ -37,7 +37,7 @@ func TestExecutorReconcile(t *testing.T) {
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-exited", "exited")
 			testwait.Eventually(t, "the tool to exit while no driver runs", func() bool {
 				rec, ok := r.record(sid, call)
-				return ok && rec.State == executor.StateExited
+				return ok && rec.State == toolwrap.StateExited
 			})
 			r.start(r.driverRole())
 			r.checkCollected(sid, call, "exited", "exited-finished")
