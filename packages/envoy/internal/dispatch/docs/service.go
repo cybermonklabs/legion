@@ -2687,16 +2687,14 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // lock as every writer of the document does (lockDocumentRoom).
 //
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
-// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint
-// that is itself inside another. A lock still held when that runs out fails the statement
-// (lock_not_available, 55P03); rolling back the inner savepoint and then releasing the outer one
-// undoes the statement and the timeout alone and ends both savepoints, so the transaction stays
-// usable outside them, and the settlement leaves the document to resume. The outer savepoint is
-// there because pgx rolls a savepoint back without releasing it, which would leave the rest of the
-// settlement in a subtransaction. Taken, the lock moves to the transaction as the savepoints are
-// released, and the previous lock_timeout, read before the wait, is set again first: a setting
-// made with set_config's local flag outlives a released savepoint (as SET LOCAL does,
-// writeAdvice), and the rest of the settlement runs under the timeout it had.
+// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
+// lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
+// to the savepoint, and then releasing it, in one list (store.RollbackAndRelease), undoes the
+// statement and the timeout alone, so the transaction stays usable, and the settlement leaves the
+// document to resume. Taken, the lock moves to the transaction as the savepoint is released, and
+// the previous lock_timeout, read before the wait, is set again first: a setting made with
+// set_config's local flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the
+// rest of the settlement runs under the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2713,12 +2711,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
-	outer, err := tx.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
-	}
-	defer outer.Rollback(ctx)
-	savepoint, err := outer.Begin(ctx)
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
 	}
@@ -2733,11 +2726,8 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err = savepoint.SendBatch(ctx, wait).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		if err := savepoint.Rollback(ctx); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if err := outer.Commit(ctx); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
@@ -2748,9 +2738,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	if err := savepoint.Commit(ctx); err != nil {
-		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
-	}
-	if err := outer.Commit(ctx); err != nil {
 		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
 	}
 	return nil

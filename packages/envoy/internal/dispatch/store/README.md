@@ -228,6 +228,7 @@ A step's context carries the transaction's own attempt (`AttemptFrom`), the one 
 The request-key mark checks for a transaction ID in its update and shares that answer with `Commit` (`RecordTransactionWrote`), which uses it in place of the recorded writes.
 `Pool.Snapshot` and `SnapshotOn` open repeatable-read, read-only transactions that refuse non-read statements and transaction-mode changes before sending them.
 The transaction refuses raw connection and prepared-statement access, rewritten SQL arguments, and transaction-control SQL; use its methods to begin, commit and roll back.
+`RollbackAndRelease` ends a savepoint both ways in one round trip, rolling back to it and releasing it, so the transaction is usable again outside it, also after a statement in it failed; a savepoint's own `Rollback` leaves it open.
 On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed for the event horizon.
 
 `WithAttempt` starts a request's attempt record.

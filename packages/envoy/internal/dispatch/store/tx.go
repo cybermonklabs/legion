@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -129,17 +130,19 @@ func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.T
 
 // transactionState is shared by the outer transaction and every savepoint. Each handle
 // tracks one level; SQL sent on a parent while a savepoint is open still runs in the
-// innermost active level, just as it does in PostgreSQL.
+// innermost active level, just as it does in PostgreSQL. savepoints is the number in the name
+// of the savepoint the last Begin tried to open (sp_<n>), so each Begin names a new one.
 type transactionState struct {
-	active   *classedTx
-	attempt  *Attempt
-	steps    []BeforeCommit
-	observer func(RanStatement)
-	history  []RanStatement
-	cut      asof.Cut
-	ordinal  int
-	atCut    bool
-	snapshot bool
+	active     *classedTx
+	attempt    *Attempt
+	steps      []BeforeCommit
+	observer   func(RanStatement)
+	history    []RanStatement
+	cut        asof.Cut
+	ordinal    int
+	savepoints int
+	atCut      bool
+	snapshot   bool
 }
 
 // classedTx implements pgx.Tx and records statement effects.
@@ -155,21 +158,159 @@ type classedTx struct {
 
 var _ pgx.Tx = (*classedTx)(nil)
 
-// Begin opens a savepoint of the same classed type.
+// Begin opens a savepoint of the same classed type, under a name of this package's.
 // Committing it releases the savepoint and keeps its recorded writes.
-// Rolling it back drops those writes.
+// Rolling it back drops those writes. RollbackAndRelease does both ends at once, and needs the
+// savepoint's name for it, which pgx's nested transaction keeps to itself: so Begin sends the
+// SAVEPOINT sp_<n> itself, with n counted by this transaction, outside the statement record, as
+// Commit and Rollback send theirs.
 func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if t.closed {
 		return nil, pgx.ErrTxClosed
 	}
-	inner, err := t.inner.Begin(ctx)
-	if err != nil {
+	driver := t.inner
+	if open, ok := driver.(*savepoint); ok {
+		driver = open.driver
+	}
+	t.state.savepoints++
+	name := "sp_" + strconv.Itoa(t.state.savepoints)
+	if _, err := driver.Exec(ctx, "savepoint "+name); err != nil {
 		t.state.attempt.refused(err, AtStatement)
 		return nil, err
 	}
-	child := &classedTx{inner: inner, state: t.state, parent: t.state.active}
+	open := &savepoint{driver: driver, name: name}
+	child := &classedTx{inner: open, state: t.state, parent: t.state.active}
+	open.owner = child
 	t.state.active = child
 	return child, nil
+}
+
+// savepoint is the driver under a savepoint that classedTx.Begin opened: its statements run on
+// the driver of the outermost transaction, and its Commit and Rollback send RELEASE SAVEPOINT and
+// ROLLBACK TO SAVEPOINT of its name. Once its classedTx (owner) has ended, each method that would
+// send something on its own answers pgx.ErrTxClosed and sends nothing, so the statements of a
+// batch that reads lazily, at a cut (cutBatchResults) or under the census (sampleBatch), cannot
+// run in the parent after the savepoint ended. LargeObjects is refused, as its owner refuses it.
+type savepoint struct {
+	driver pgx.Tx
+	name   string
+	owner  *classedTx
+}
+
+var _ pgx.Tx = (*savepoint)(nil)
+
+func (s *savepoint) Begin(ctx context.Context) (pgx.Tx, error) { return s.owner.Begin(ctx) }
+
+func (s *savepoint) Commit(ctx context.Context) error {
+	return s.send(ctx, "release savepoint "+s.name)
+}
+
+func (s *savepoint) Rollback(ctx context.Context) error {
+	return s.send(ctx, "rollback to savepoint "+s.name)
+}
+
+// rollbackAndRelease sends ROLLBACK TO SAVEPOINT and then RELEASE SAVEPOINT of s's name as one
+// list. The Exec carries no argument, so pgx sends the list as one query of the simple protocol:
+// one round trip. Postgres runs a rollback to a savepoint in a transaction that a failed
+// statement aborted (SQLSTATE 25P02), and the release after it in the transaction the rollback
+// left usable.
+func (s *savepoint) rollbackAndRelease(ctx context.Context) error {
+	return s.send(ctx, "rollback to savepoint "+s.name+"; release savepoint "+s.name)
+}
+
+func (s *savepoint) send(ctx context.Context, control string) error {
+	_, err := s.Exec(ctx, control)
+	return err
+}
+
+func (s *savepoint) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if s.owner.closed {
+		return pgconn.CommandTag{}, pgx.ErrTxClosed
+	}
+	return s.driver.Exec(ctx, sql, args...)
+}
+
+func (s *savepoint) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if s.owner.closed {
+		return nil, pgx.ErrTxClosed
+	}
+	return s.driver.Query(ctx, sql, args...)
+}
+
+func (s *savepoint) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if s.owner.closed {
+		return errRow{err: pgx.ErrTxClosed}
+	}
+	return s.driver.QueryRow(ctx, sql, args...)
+}
+
+func (s *savepoint) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if s.owner.closed {
+		return errBatchResults{err: pgx.ErrTxClosed}
+	}
+	return s.driver.SendBatch(ctx, batch)
+}
+
+func (s *savepoint) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	if s.owner.closed {
+		return 0, pgx.ErrTxClosed
+	}
+	return s.driver.CopyFrom(ctx, table, columns, source)
+}
+
+func (s *savepoint) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	if s.owner.closed {
+		return nil, pgx.ErrTxClosed
+	}
+	return s.driver.Prepare(ctx, name, sql)
+}
+
+func (s *savepoint) LargeObjects() pgx.LargeObjects { return s.owner.LargeObjects() }
+
+func (s *savepoint) Conn() *pgx.Conn { return s.driver.Conn() }
+
+// ErrNotSavepoint is RollbackAndRelease's refusal of a pgx.Tx that is not a savepoint Begin opened
+// on a transaction of this package: the outer transaction, or a pgx.Tx of another type, such as
+// one that wraps such a savepoint. RollbackAndRelease sends nothing then.
+var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint that Begin opened on a store transaction")
+
+// RollbackAndRelease ends tx, a savepoint that Begin opened on a transaction of this package, both
+// ways in one round trip: it rolls back to the savepoint and then releases it, sent as one list.
+// The rollback undoes what tx and the savepoints under it did, including a `set local` and the
+// failure of a statement, so it also ends a savepoint in which a statement failed (such as
+// SQLSTATE 55P03, after which each statement answers 25P02). The release then ends the
+// subtransaction tx opened, so the statements after it run where tx's SAVEPOINT ran: where that
+// was the transaction itself, Postgres takes pg_export_snapshot again, which it refuses in a
+// subtransaction (SQLSTATE 25001). A pgx.Tx ends a savepoint one way only: its Rollback leaves
+// the savepoint open, and its Commit keeps what the savepoint did and fails where a statement in
+// it failed.
+//
+// The list is the transaction type's own, as Begin's SAVEPOINT is, so a caller still sends no
+// transaction control as SQL (TransactionControlError). The type sends it as it sends Begin's,
+// Commit's and Rollback's: outside the statement record, so it has no class, no observer
+// (ObserveStatements) and no census entry sees it, and at a cut asof.Bind does not bind it.
+//
+// It closes tx and each savepoint opened under it and drops their recorded writes, so the
+// before-commit steps (WithBeforeCommit) follow the writes that remain; tx's parent keeps its own
+// writes and stays open. Where the list fails, Postgres may have run none of it, so tx and the
+// savepoints under it close and their recorded writes move to the parent, as a release moves
+// them. A closed tx answers pgx.ErrTxClosed, and any other pgx.Tx ErrNotSavepoint; neither sends
+// anything.
+func RollbackAndRelease(ctx context.Context, tx pgx.Tx) error {
+	t, ok := tx.(*classedTx)
+	var open *savepoint
+	if ok {
+		open, ok = t.inner.(*savepoint)
+	}
+	if !ok {
+		return ErrNotSavepoint
+	}
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	err := open.rollbackAndRelease(ctx)
+	t.end(err != nil)
+	return err
 }
 
 func (t *classedTx) end(keep bool) {

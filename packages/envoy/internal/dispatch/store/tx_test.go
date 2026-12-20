@@ -202,6 +202,208 @@ func TestASavepointsRecordIsDroppedOnRollbackAndKeptOnRelease(t *testing.T) {
 	}
 }
 
+// RollbackAndRelease ends a savepoint both ways in one round trip, whether it is clean or a
+// statement in it failed: the savepoint's `set local` and its writes, and those of the savepoint
+// under it, are undone, no subtransaction stays open (pg_export_snapshot, which Postgres refuses
+// in one, runs on the transaction), and the transaction keeps its own setting and writes, which
+// alone decide whether its before-commit steps run and whether its commit counts as durable. The
+// savepoints it ended refuse everything after it, and it refuses a pgx.Tx that is not such a
+// savepoint, each without sending anything. At a cut it ends a savepoint the same way.
+func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	traced := new(storetest.StatementRecorder)
+	p := storetest.Traced(t, database.Pool, traced, nil)
+	sentSince := func(from int) []string { return traced.Statements()[from:] }
+	// Another transaction holds the lock the aborted rows wait for under the savepoint's bound.
+	const heldLock = `select pg_advisory_xact_lock(7304)`
+	execute(t, ctx, begin(t, ctx, database.Pool), heldLock)
+	lockTimeout := func(t *testing.T, tx pgx.Tx) string {
+		t.Helper()
+		var got string
+		if err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&got); err != nil {
+			t.Fatalf("read lock_timeout: %v", err)
+		}
+		return got
+	}
+	// openSavepoint opens a savepoint on tx and answers the name its SAVEPOINT gave it.
+	openSavepoint := func(t *testing.T, tx pgx.Tx) (pgx.Tx, string) {
+		t.Helper()
+		from := len(traced.Statements())
+		savepoint := begin(t, ctx, tx)
+		sent := sentSince(from)
+		name, ok := "", len(sent) == 1
+		if ok {
+			name, ok = strings.CutPrefix(sent[0], "savepoint ")
+		}
+		if !ok {
+			t.Fatalf("Begin sent %q, want one SAVEPOINT", sent)
+		}
+		return savepoint, name
+	}
+	// rollbackAndRelease ends savepoint, which root holds, and requires what that leaves: no
+	// subtransaction (SQLSTATE 25001 refuses pg_export_snapshot in one), root's lock_timeout, and
+	// one round trip, which sent the rollback to the savepoint and its release together.
+	rollbackAndRelease := func(t *testing.T, root, savepoint pgx.Tx, name, rootLockTimeout string) {
+		t.Helper()
+		from := len(traced.Statements())
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+			t.Fatalf("RollbackAndRelease: %v", err)
+		}
+		sent := sentSince(from)
+		var snapshot string
+		if err := root.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
+			t.Fatalf("export a snapshot after RollbackAndRelease: %v; want it exported, as no savepoint is left open", err)
+		}
+		if got := lockTimeout(t, root); got != rootLockTimeout {
+			t.Fatalf("lock_timeout after RollbackAndRelease = %q, want the transaction's own %q", got, rootLockTimeout)
+		}
+		if want := []string{"rollback to savepoint " + name + "; release savepoint " + name}; !slices.Equal(sent, want) {
+			t.Fatalf("RollbackAndRelease sent %q, want %q: the rollback to the savepoint and its release in one round trip", sent, want)
+		}
+	}
+	for _, row := range []struct {
+		name                 string
+		parentWrote, aborted bool
+	}{
+		{"clean savepoint under a transaction that wrote", true, false},
+		{"aborted savepoint under a transaction that wrote", true, true},
+		{"clean savepoint under a transaction that did not write", false, false},
+		{"aborted savepoint under a transaction that did not write", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `truncate classed_items`); err != nil {
+				t.Fatal(err)
+			}
+			marks := 0
+			var observed []store.RanStatement
+			opened, attempt := store.WithAttempt(store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { marks++; return nil }))
+			opened = store.ObserveStatements(opened, func(s store.RanStatement) { observed = append(observed, s) })
+			root := begin(t, opened, p)
+			execute(t, ctx, root, `set local lock_timeout = '7s'`)
+			var want []int32
+			wantMarks := 0
+			if row.parentWrote {
+				execute(t, ctx, root, writeItem, 1)
+				want, wantMarks = []int32{1}, 1
+			}
+			child, name := openSavepoint(t, root)
+			execute(t, ctx, child, `set local lock_timeout = '10ms'`)
+			if got := lockTimeout(t, child); got != "10ms" {
+				t.Fatalf("lock_timeout in the savepoint = %q, want its own 10ms", got)
+			}
+			execute(t, ctx, child, writeItem, 2)
+			grandchild, _ := openSavepoint(t, child)
+			execute(t, ctx, grandchild, writeItem, 3)
+			if row.aborted {
+				var pg *pgconn.PgError
+				if _, err := grandchild.Exec(ctx, heldLock); !errors.As(err, &pg) || pg.Code != "55P03" {
+					t.Fatalf("wait for the held lock = %v, want lock_not_available (55P03) under the savepoint's 10ms", err)
+				}
+				if _, err := root.Exec(ctx, `select 1`); !errors.As(err, &pg) || pg.Code != "25P02" {
+					t.Fatalf("statement after the failed wait = %v, want 25P02 from the aborted transaction", err)
+				}
+			}
+			from := len(traced.Statements())
+			for _, other := range []pgx.Tx{root, struct{ pgx.Tx }{child}} {
+				if err := store.RollbackAndRelease(ctx, other); !errors.Is(err, store.ErrNotSavepoint) {
+					t.Fatalf("RollbackAndRelease of %T = %v, want store.ErrNotSavepoint", other, err)
+				}
+			}
+			if sent := sentSince(from); len(sent) != 0 {
+				t.Fatalf("the refused RollbackAndRelease sent %q", sent)
+			}
+			rollbackAndRelease(t, root, child, name, "7s")
+			from = len(traced.Statements())
+			for _, ended := range []pgx.Tx{child, grandchild} {
+				if err := store.RollbackAndRelease(ctx, ended); !errors.Is(err, pgx.ErrTxClosed) {
+					t.Fatalf("RollbackAndRelease of an ended savepoint = %v, want pgx.ErrTxClosed", err)
+				}
+				if _, err := ended.Exec(ctx, writeItem, 4); !errors.Is(err, pgx.ErrTxClosed) {
+					t.Fatalf("write on an ended savepoint = %v, want pgx.ErrTxClosed", err)
+				}
+				if _, err := ended.Begin(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+					t.Fatalf("Begin on an ended savepoint = %v, want pgx.ErrTxClosed", err)
+				}
+				for _, end := range []func(context.Context) error{ended.Commit, ended.Rollback} {
+					if err := end(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+						t.Fatalf("end of an ended savepoint = %v, want pgx.ErrTxClosed", err)
+					}
+				}
+			}
+			if sent := sentSince(from); len(sent) != 0 {
+				t.Fatalf("the ended savepoints sent %q", sent)
+			}
+			// The transaction goes on: a savepoint it opens next reads only the writes it kept.
+			next, _ := openSavepoint(t, root)
+			var kept []int32
+			if err := next.QueryRow(ctx, `select array(select id from classed_items order by id)`).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, ctx, next)
+			commit(t, ctx, root)
+			var saved []int32
+			if err := database.Pool.QueryRow(ctx, `select array(select id from classed_items order by id)`).Scan(&saved); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(kept, want) || !slices.Equal(saved, want) {
+				t.Fatalf("rows read after RollbackAndRelease %v and committed %v, want the transaction's own %v", kept, saved, want)
+			}
+			if marks != wantMarks {
+				t.Fatalf("before-commit step ran %d times, want %d: the steps follow the writes the transaction kept", marks, wantMarks)
+			}
+			if durable, why := attempt.Durable(); durable != row.parentWrote {
+				t.Fatalf("durable = %t, %v; want %t", durable, why, row.parentWrote)
+			}
+			for _, statement := range observed {
+				if strings.Contains(statement.SQL, "savepoint") {
+					t.Fatalf("the statement record holds %+v, the transaction's own control", statement)
+				}
+			}
+		})
+	}
+	t.Run("at a cut", func(t *testing.T) {
+		cut, err := asof.ParseCut("2026-10-01T00:00:00Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := begin(t, asof.WithCut(ctx, cut), p)
+		before := lockTimeout(t, root)
+		savepoint, name := openSavepoint(t, root)
+		execute(t, ctx, savepoint, `set local lock_timeout = '10ms'`)
+		if got := lockTimeout(t, savepoint); got != "10ms" {
+			t.Fatalf("lock_timeout in the savepoint = %q, want its own 10ms", got)
+		}
+		rollbackAndRelease(t, root, savepoint, name, before)
+		// At a cut a batch sends each statement when its result is read, through the savepoint's
+		// Exec or Query, so a read after the batch's savepoint ended sends nothing and answers
+		// that the savepoint ended.
+		for _, read := range []struct {
+			name string
+			read func(pgx.BatchResults) error
+		}{
+			{"Exec", func(results pgx.BatchResults) error { _, err := results.Exec(); return err }},
+			{"Query", func(results pgx.BatchResults) error { _, err := results.Query(); return err }},
+		} {
+			lazy, _ := openSavepoint(t, root)
+			batch := &pgx.Batch{}
+			batch.Queue(`select 1`)
+			results := lazy.SendBatch(ctx, batch)
+			if err := store.RollbackAndRelease(ctx, lazy); err != nil {
+				t.Fatalf("RollbackAndRelease of the batch's savepoint: %v", err)
+			}
+			from := len(traced.Statements())
+			if err := read.read(results); !errors.Is(err, pgx.ErrTxClosed) {
+				t.Fatalf("the batch's %s after its savepoint ended = %v, want pgx.ErrTxClosed", read.name, err)
+			}
+			_ = results.Close()
+			if sent := sentSince(from); len(sent) != 0 {
+				t.Fatalf("the batch's %s after its savepoint ended sent %q", read.name, sent)
+			}
+		}
+	})
+}
+
 func requireRefusal(t *testing.T, err error) {
 	t.Helper()
 	var method *store.RefusedMethodError

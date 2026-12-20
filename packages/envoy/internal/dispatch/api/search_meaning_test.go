@@ -1676,7 +1676,7 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
 // probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
 // snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
-// rolled back to stays open, which is what pgx's nested Rollback sends (ROLLBACK TO SAVEPOINT).
+// rolled back to stays open.
 //
 // The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
 // read before it, so a release that kept the read's `set local` would fail here, and the
@@ -1688,8 +1688,8 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // answers is the failed read's and not the row's.
 //
 // The last caller opens its transaction at a cut but passes the read a present-time context: the
-// end of the savepoint must follow the transaction it ran in, not that context, so a cut
-// transaction still ends the savepoint in two statements rather than one list its cut refuses.
+// read's savepoint and its end are the transaction's, whatever context the read is given, and the
+// read itself runs at the transaction's cut.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})

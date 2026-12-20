@@ -3534,9 +3534,9 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // the joined statement's page. Both failures were measured that way at this change's head
 // (INFRA-988) - the progress table missing, and a value this process cannot scan, whose first
 // search on each pooled connection met `cached plan must not change result type` (SQLSTATE
-// 0A000), which pgx does not retry inside a transaction. Rolling back the savepoint leaves the
-// transaction exactly as it was, and ending it then hands the caller the transaction itself, not
-// a subtransaction of it (endEmbeddingProjectKeysFilledRead).
+// 0A000), which pgx does not retry inside a transaction. Rolling back to the savepoint leaves the
+// transaction exactly as it was, and releasing it then hands the caller the transaction itself,
+// not a subtransaction of it (endEmbeddingProjectKeysFilledRead).
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3554,9 +3554,9 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // embeddingProjectKeysFilledLockWait before the read and the rollback to it takes it back off
 // the transaction the meaning statement then runs on.
 //
-// What it costs is five round trips on a connection the caller already holds - the two
-// savepoints, the lock bound, the rollback of the read's savepoint and the release of the one
-// that holds it (endEmbeddingProjectKeysFilledRead) - for every search that reads
+// What it costs is three round trips on a connection the caller already holds - the savepoint,
+// the lock bound, and the rollback to the savepoint sent together with its release
+// (endEmbeddingProjectKeysFilledRead) - for every search that reads
 // it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
 // search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
 // project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
@@ -3572,18 +3572,13 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 			"error", err)
 		return false
 	}
-	outer, err := tx.Begin(ctx)
+	read, err := tx.Begin(ctx)
 	if err != nil {
-		return degraded(err)
-	}
-	read, err := outer.Begin(ctx)
-	if err != nil {
-		_ = outer.Rollback(ctx)
 		return degraded(err)
 	}
 	// Ended whether the read answered or failed: it wrote nothing either way, and the rollback
 	// is what hands the transaction back usable when it failed.
-	defer endEmbeddingProjectKeysFilledRead(ctx, outer, read)
+	defer endEmbeddingProjectKeysFilledRead(ctx, read)
 	// Inside the savepoint, so the rollback restores whatever the transaction had: a `set local`
 	// is undone by a rollback to the savepoint it was made in, exactly as the read's own failure
 	// is.
@@ -3597,24 +3592,18 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 	return done
 }
 
-// endEmbeddingProjectKeysFilledRead ends the progress read's savepoints on every path the read
-// takes: it rolls back the read's savepoint, which undoes the read's lock bound and, where the read
-// failed, the failure, and then releases the savepoint that holds it, which ends both, so what the
-// caller runs next - a search's keyword read and its meaning statement - runs in the transaction
-// itself. A savepoint only rolled back to stays open, and every statement after it runs in a
-// subtransaction, in which Postgres refuses pg_export_snapshot (SQLSTATE 25001). pgx's nested
-// transaction ends a savepoint one way and not both: its Rollback sends ROLLBACK TO SAVEPOINT
-// alone, and its Commit RELEASE SAVEPOINT alone, which keeps the `set local` lock bound for the
-// statements after the read and which Postgres refuses once the read has failed (SQLSTATE
-// 25P02). Hence the second savepoint, released once the read's is rolled back. Both are pgx's,
-// since the store's transactions refuse a savepoint sent as SQL (store.TransactionControlError),
-// and pgx sends each of their statements alone, which a transaction at a cut also takes. A failed
-// end leaves the end there: a transaction that cannot end the savepoint fails the caller's next
-// statement, whose error is the one the caller reports.
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, outer, read pgx.Tx) {
-	if err := read.Rollback(ctx); err == nil {
-		_ = outer.Commit(ctx)
-	}
+// endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
+// takes: it rolls back to the savepoint, which undoes the read's lock bound and, where the read
+// failed, the failure, and then releases it, so what the caller runs next - a search's keyword
+// read and its meaning statement - runs in the transaction itself (store.RollbackAndRelease). A
+// savepoint only rolled back to stays open, and every statement after it runs in a
+// subtransaction, in which Postgres refuses pg_export_snapshot (SQLSTATE 25001); a savepoint only
+// released keeps the `set local` lock bound for the statements after the read, and Postgres
+// refuses the release once the read has failed (SQLSTATE 25P02). A failed end leaves the end
+// there: a transaction that cannot end the savepoint fails the caller's next statement, whose
+// error is the one the caller reports.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, read pgx.Tx) {
+	_ = store.RollbackAndRelease(ctx, read)
 }
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can

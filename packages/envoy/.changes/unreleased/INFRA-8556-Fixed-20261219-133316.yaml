@@ -6,7 +6,8 @@ body: |-
   to the savepoint and the release in one pgx batch. pgx prepares each statement of a batch that
   its connection has not prepared before it runs any of them, so on a connection that had not
   prepared the release yet, Postgres refused it in the transaction the timed-out wait had aborted,
-  and the rollback never ran. The rollback now goes alone, and the release after it. The document
+  and the rollback never ran. The rollback and the release now go as one query that is not
+  prepared, which Postgres runs in order: the rollback first, then the release. The document
   is left for the next process to settle, as before, and nothing stored changes; a settlement that
   takes the lock is unchanged.
 time: 2026-12-19T13:33:16Z
