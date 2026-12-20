@@ -10,6 +10,8 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
@@ -177,7 +179,8 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, stub and nesting-layout rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
@@ -190,6 +193,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -206,6 +210,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -224,6 +229,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -273,6 +279,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -307,6 +314,16 @@ const parallelProjects = [
     },
   },
 ] satisfies Project[];
+
+// The complete nesting-layout specs in a project of their own, in the default selection so the
+// duplicate-row and no-browser listings still read them; the regular shards name their projects
+// and omit it (e2e/README.md, "The Playwright configuration").
+const nestingLayoutProject = {
+  name: nestingLayoutProjectName,
+  testMatch: nestingLayoutSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  retries: 0,
+} satisfies Project;
 
 /** Wall-clock projects with `default: false`, `workers: 1` and `retries: 0` so timing rows run
  * alone without retrying past regressions (e2e/README.md, "The Playwright configuration"). */
@@ -563,6 +580,7 @@ export default defineConfig({
       ? multiprocessProjects
       : [
           ...parallelProjects,
+          nestingLayoutProject,
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,

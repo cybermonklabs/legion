@@ -5,8 +5,10 @@ body: |-
   of being written again with that ask's record; the record's own part keeps its mark after it,
   for the next call about the same record. `agentloop.Request.CacheSystem` asks for the mark, and
   a run that sets it marks one boundary fewer in its history, so a call still carries at most the
-  four marks Anthropic allows. Each run record now logs `first_piece_ms`, how long after the run
-  began the model began to answer, beside `first_text_ms`, when the page could draw the words.
+  four marks Anthropic allows. Each run record of Rewrite and Define now logs `first_piece_ms`, how
+  long after the run began the model began to answer, beside `first_text_ms`, when the page could
+  draw the words. A command bar card's record, which measures neither its first piece nor its
+  queue time, logs neither `first_piece_ms` nor `queued_ms`: a value nobody measured is absent.
   Every `agentloop` run with effort `off` on an Anthropic endpoint (`anthropic-messages` and
   `azure-anthropic`) now sends `output_config.effort: "low"` beside `thinking: disabled`, since
   the model still thought before its first word with thinking disabled alone: Rewrite, Define and

@@ -76,6 +76,7 @@ linters:
             - github.com/sjawhar/envoy/internal/contracts$ # the contracts kit, dispatch://INFRA-6472: shared generated contracts, until dispatch://INFRA-7099 and dispatch://INFRA-7100 publish Envoy's wire
             - github.com/sjawhar/envoy/internal/cipher/ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/ciphertoken$ # Cipher, dispatch://INFRA-6724: not Envoy's
+            - github.com/sjawhar/envoy/internal/cipherclient$ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/buildversion$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/nettimeout$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/clock$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
@@ -123,6 +124,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -168,6 +170,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -194,6 +197,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -201,6 +205,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
         dispatch-module-order-app:
           list-mode: lax
           files:
@@ -208,6 +213,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -218,6 +224,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
         dispatch-module-order-architecture:
           list-mode: lax
           files:
@@ -237,6 +244,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -292,6 +300,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -324,6 +333,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -369,6 +379,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -404,6 +415,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -446,6 +458,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -484,6 +497,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -511,6 +525,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -546,6 +561,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -593,6 +609,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -612,6 +629,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '!$test'
@@ -626,6 +644,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -681,7 +700,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -697,6 +718,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -730,6 +752,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -771,6 +794,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -799,6 +823,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -841,6 +866,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -848,7 +874,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -864,6 +892,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -897,6 +926,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -939,6 +969,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -954,7 +985,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs/refstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -970,6 +1003,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -986,7 +1020,9 @@ linters:
         dispatch-module-order-issues:
           list-mode: lax
           files:
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '!$test'
@@ -1001,6 +1037,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1057,6 +1094,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -1090,6 +1128,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1136,6 +1175,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -1199,6 +1239,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1241,6 +1282,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -1259,7 +1301,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1275,6 +1319,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -1391,6 +1436,7 @@ linters:
             - github.com/sjawhar/envoy/cmd/dispatch$
             - github.com/sjawhar/envoy/cmd/dispatch-seed$
             - github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1433,6 +1479,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - github.com/sjawhar/envoy/going$
             - github.com/sjawhar/envoy/going/chips$
             - github.com/sjawhar/envoy/going/goingtest$
@@ -1451,7 +1498,9 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/identity$
             - github.com/sjawhar/envoy/internal/dispatch/cipher$
             - github.com/sjawhar/envoy/internal/dispatch/auth$
+            - github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - github.com/sjawhar/envoy/internal/dispatch/legion$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1485,6 +1534,7 @@ linters:
             - github.com/sjawhar/envoy/loadtest/browsertype$
             - github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - github.com/sjawhar/envoy/loadtest/listenerclient$
+            - github.com/sjawhar/envoy/loadtest/natsmem$
             - github.com/sjawhar/envoy/internal/dispatch/model$
             - github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -1565,6 +1615,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1607,6 +1658,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -1625,7 +1677,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1658,6 +1712,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -1735,6 +1790,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1808,6 +1864,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -1850,6 +1907,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -1868,7 +1926,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1884,6 +1944,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
@@ -1996,6 +2057,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -2038,6 +2100,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -2056,7 +2119,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2072,6 +2137,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -2105,6 +2171,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -2150,6 +2217,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -2179,6 +2247,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -2221,6 +2290,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
@@ -2239,7 +2309,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2255,6 +2327,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -2290,6 +2363,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
@@ -2335,6 +2409,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -2399,6 +2474,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -2437,6 +2513,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
@@ -2457,7 +2534,9 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -2565,6 +2644,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -2603,6 +2683,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
@@ -2623,7 +2704,9 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -2765,6 +2848,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
@@ -2792,6 +2876,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/groups/groupstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/identity/identitytest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/policy/policytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest$
@@ -2801,6 +2886,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest$
             - pkg: github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest$
             - pkg: github.com/sjawhar/envoy/internal/clock/clocktest$
             - pkg: github.com/sjawhar/envoy/internal/cmdtest$
@@ -2812,6 +2898,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
+            - pkg: github.com/sjawhar/envoy/internal/lint/internal/linttest$
             - pkg: github.com/sjawhar/envoy/internal/listenertest$
             - pkg: github.com/sjawhar/envoy/internal/logtest$
             - pkg: github.com/sjawhar/envoy/internal/oidc/oidctest$
@@ -3258,9 +3345,6 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/mergewindow' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/refs' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/reviewer' is not allowed from list 'dispatch-module-order-platform'

@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { api } from "../../api/client";
 import type { Ask, AskRead, TextRewrite } from "../../api/types";
@@ -71,14 +72,6 @@ function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
 }
 
-/** Lets the turns after an act run, so what the card draws is what its settled reads and timers
- *  leave. */
-async function turns(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  await act(() => promise);
-}
-
 // While the model writes the rewrite, the card draws the question so far in place of the
 // question, and the options as they are, until the read carries the rewrite.
 test("Rewrite draws the model's draft as the question while it runs, then the rewrite", async () => {
@@ -118,15 +111,6 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship today?" })));
     expect(await card().findByText("Ship today?")).toBeTruthy();
 
-    // The stream's end reads the ask again, and the card keeps the draft while that read is out:
-    // it goes from the draft to what a read says of how the run ended, here the host's.
-    getAsk.mockReturnValue(Promise.withResolvers<AskRead>().promise);
-    const readsBefore = getAsk.mock.calls.length;
-    act(() => streams.reads[0]?.give(END_FRAME));
-    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
-    await turns();
-    expect(card().getByText("Ship today?")).toBeTruthy();
-    expect(card().queryByText(ask.question)).not.toBeInTheDocument();
     const rewritten = "Ship it today, or hold it a week?";
     rerender(
       keyedCard({
@@ -190,7 +174,7 @@ test("the end frame keeps the draft until the read of the rewritten ask lands", 
     const readsBefore = getAsk.mock.calls.length;
     act(() => streams.reads[0]?.give(END_FRAME));
     await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
-    await turns();
+    await afterFrameAndTasks();
     expect(card().getByText("Ship it today?")).toBeTruthy();
 
     // The read lands, and the host draws what it says.
@@ -199,7 +183,7 @@ test("the end frame keeps the draft until the read of the rewritten ask lands", 
       rerender(keyedCard(rewritten));
     });
     expect(await card().findByText(rewritten.question)).toBeTruthy();
-    await turns();
+    await afterFrameAndTasks();
     expect(card().queryByText("Ship it today?")).not.toBeInTheDocument();
     expect(questionDrawn).toEqual([]);
   } finally {
@@ -478,9 +462,7 @@ test("only a run the card's own press started opens a draft stream", async () =>
     await press();
     await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
     // The press's landing draws in the turns after its read again: the count waits them out.
-    const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-    setTimeout(land, 0);
-    await act(() => landed);
+    await afterFrameAndTasks();
     expect(card().getByRole("status").textContent).toBe("Rewriting…");
     expect(streams.reads).toHaveLength(0);
     rerender(keyedCard(ended("2026-10-08T00:07:00Z")));

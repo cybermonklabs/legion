@@ -85,9 +85,10 @@ type tourStep struct {
 	// Empty for every other step, whose repeat answers its first answer whole.
 	ReplayMoves []string
 	// RefusesUndeclared is a step whose route refuses a body member it does not declare, 400
-	// INVALID_JSON naming it, rather than ignore it (cmd/dispatch/README.md, "Two builds at once",
-	// "Request bodies"): the instructed Rewrite, whose misspelled instructions would otherwise run a
-	// Rewrite that read none. False for every other step.
+	// INVALID_JSON naming it, rather than ignore it
+	// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request
+	// bodies"): the instructed Rewrite, whose misspelled instructions would otherwise run a Rewrite
+	// that read none. False for every other step.
 	RefusesUndeclared bool
 }
 

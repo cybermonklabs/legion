@@ -2087,7 +2087,8 @@ export class DispatchApiClient {
    *  person's own, which the run follows within the rules of what a rewrite keeps. They go to a
    *  route of their own, which a build that does not serve it answers `404`, so the page sends the
    *  write again and then says it is not offered yet; a build that does not know the member would
-   *  have rewritten without them (`cmd/dispatch/README.md`, "Two builds at once"). */
+   *  have rewritten without them (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two
+   *  builds at once"). */
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
     const { body, method, path } =
       instructions === undefined

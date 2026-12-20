@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "lender": {
+      "type": "string"
+    },
+    "lender_pull_request": {
+      "$ref": "#/components/schemas/PullRequestRef"
+    },
+    "pass_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/PullRequestRef"
+    },
+    "stack": {
+      "$ref": "#/components/schemas/StackRef"
+    }
+  },
+  "required": [
+    "issue",
+    "pull_request",
+    "lender",
+    "lender_pull_request",
+    "stack",
+    "pass_at"
+  ],
+  "type": "object"
+}

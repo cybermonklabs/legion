@@ -116,17 +116,18 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // cut makes (prepared.messages), and a reply that must be one object of schema, decoded as T,
 // which usable may still refuse with a detail ("" for a reply it can use; nil refuses none). A
 // reply that is not such an object, or that usable refuses, is FaultMalformed, and the call asks
-// again, callTries tries in all; so does a try whose stream broke with no error status
-// (FaultProviderError with Status 0, such as an Anthropic stream a proxy ended before its
-// message_stop). Every try waits for the pacer first, charged with the prompt's estimated tokens
-// and the whole reply's bound, so every try is paid for, and settles that charge to the tokens the
-// provider reported it used, where the provider reported them. Every try runs inside the call's
-// one time bound (Model.Timeout, and ctx's own deadline where it is sooner): a try that cannot
-// start inside it is not made, and the call ends on the fault of the try before it. So a retry
-// never makes a call last longer. The bound runs on the model's clock, and each try is given it as
-// a moment as well as through ctx, since a deadline context on a fake clock reports no deadline.
-// s hands the reply on as the model writes it (drafting). Every failure is a *ModelError, and the
-// Call holds every try made.
+// again, callTries tries in all; so does a try that failed with no error status
+// (FaultProviderError with Status 0): an Anthropic stream a proxy ended before its message_stop,
+// and also a dial failure, a refused redirect or a token that could not be read. Every try waits
+// for the pacer first, charged with the prompt's estimated tokens and the whole reply's bound, so
+// every try is paid for, and settles that charge to the tokens the provider reported it used,
+// where the provider reported them. Every try runs inside the call's one time bound
+// (Model.Timeout, and ctx's own deadline where it is sooner): a try that cannot start inside it is
+// not made, and the call ends on the fault of the try before it. So a retry never makes a call
+// last longer. The bound runs on the model's clock, and each try is given it as a moment as well
+// as through ctx, since a deadline context on a fake clock reports no deadline. s hands the reply
+// on as the model writes it (drafting). Every failure is a *ModelError, and the Call holds every
+// try made.
 func call[T any](ctx context.Context, m Model, purpose string, p prepared, schema json.RawMessage, usable func(T) string, s streaming) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
@@ -146,7 +147,7 @@ func call[T any](ctx context.Context, m Model, purpose string, p prepared, schem
 		case err != nil:
 			var failed *ModelError
 			if !errors.As(err, &failed) || !(failed.Fault == agentloop.FaultMalformed ||
-				failed.Fault == agentloop.FaultProviderError && failed.Status == 0 && failed.Err == nil) {
+				failed.Fault == agentloop.FaultProviderError && failed.Status == 0) {
 				return none, c, err
 			}
 			last = err
