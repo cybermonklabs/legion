@@ -6,6 +6,7 @@ go_library(
         "authority.go",
         "backfill.go",
         "batch.go",
+        "chain.go",
         "confirm.go",
         "contender.go",
         "copy.go",
