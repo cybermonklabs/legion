@@ -1071,11 +1071,12 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
-			// its text, and each text here holds one: a migration's own, which concurrentIndex
-			// refused for more than one statement before the session was touched
+			// its text, and each text here holds one: a migration's own, which scanConcurrentIndex
+			// refused for any token after the statement's semicolon before the session was touched
 			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
 			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
-			// which dropOwnLeftover writes from one sanitized identifier.
+			// which dropOwnLeftover writes from one sanitized identifier. Postgres refuses CREATE
+			// INDEX CONCURRENTLY in a query string of several statements too (SQLSTATE 25001).
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
@@ -1215,8 +1216,8 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 }
 
 // diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
-// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
-// cmd/dispatch/README.md ("Database migrations") for running by hand against a live database.
+// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. The store's README
+// documents the operator's diagnostic query for running by hand against a live database.
 const diagnosisQuery = `
 	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
 		l.locktype, l.mode, l.granted, l.relation::regclass::text
@@ -1415,15 +1416,21 @@ func sessionList(sessions []Session) string {
 
 // LockTimeoutError is a migration that gave up waiting for a lock, when its lock_timeout ran out
 // or, once its attempt would take the run past its retry budget, when the lock watch cancelled
-// the wait (RunDeadline). A transactional migration rolled back; a concurrent build or drop may
-// have left an INVALID index, which the next attempt, or the next start, drops, and a build then
-// builds again.
+// the wait (RunDeadline). A transactional migration rolled back; a concurrent build may have left
+// an INVALID index, which the next attempt, or the next start, drops, and a build then builds
+// again; a concurrent drop may have left its index INVALID, which the next attempt drops.
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
-	// Drop reports that the timed-out statement was a marked migration's concurrent drop of an
-	// index (ExecNonTransactional sets it), not a concurrent build or the drop of a build's leftover.
+	// Drop reports that the timed-out statement was a concurrent drop of an index, a marked
+	// migration's (ExecNonTransactional sets it) or ExecIndexDrop's, not a concurrent build or the
+	// drop of a build's leftover.
 	Drop bool
+	// CallerRetries reports that the timed-out statement's caller tries it again itself, later
+	// (ExecIndexDrop sets it, for the drop of an index a release retires), so the text names the
+	// statement by its own Migration name rather than as a migration, and says it is tried again
+	// rather than that the service must start again.
+	CallerRetries bool
 	// FirstLock reports that the timeout ended the runner's SHARE UPDATE EXCLUSIVE first lock
 	// (FirstLockTimeout) rather than one of the migration's own statements.
 	FirstLock bool
@@ -1462,8 +1469,15 @@ func (e *LockTimeoutError) Error() string {
 		next = "the next start"
 	}
 	effect := " and applied nothing"
-	if e.NonTransactional {
+	switch {
+	case e.NonTransactional && e.Drop:
+		effect = "; a concurrent drop may have left the index INVALID; " + next + " drops it"
+	case e.NonTransactional:
 		effect = "; a concurrent build or drop may have left an INVALID index; " + next + " drops that leftover, and a build then builds the index again"
+	}
+	subject := "migration " + e.Migration
+	if e.CallerRetries {
+		subject = e.Migration
 	}
 	bound := fmt.Sprintf("%s unless the migration sets its own", e.Timeout)
 	switch {
@@ -1479,13 +1493,13 @@ func (e *LockTimeoutError) Error() string {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
 	}
 	if e.Wait == nil {
-		fmt.Fprintf(&b, "migration %s gave up waiting for a lock %s%s; the lock watch did not see which lock", e.Migration, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
 			fmt.Fprintf(&b, " (%v)", e.WatchErr)
 		}
 		fmt.Fprintf(&b, ". Find the transactions open longer than that: select pid, usename, application_name, state, xact_start, query from pg_stat_activity where xact_start < now() - interval '%d milliseconds' order by xact_start", e.Timeout.Milliseconds())
 	} else {
-		fmt.Fprintf(&b, "migration %s gave up waiting for %s on %s %s%s", e.Migration, e.Wait.Mode, e.Wait.Object, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for %s on %s %s%s", subject, e.Wait.Mode, e.Wait.Object, ended, effect)
 		if len(e.Wait.Holders) > 0 {
 			fmt.Fprintf(&b, "; it was queued behind %s", sessionList(e.Wait.Holders))
 		}
@@ -1505,9 +1519,12 @@ func (e *LockTimeoutError) Error() string {
 	for _, diagnosis := range e.Diagnoses {
 		b.WriteString("; " + diagnosis)
 	}
-	if e.RunDeadline {
+	switch {
+	case e.RunDeadline:
 		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
-	} else {
+	case e.CallerRetries:
+		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
+	default:
 		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
 	}
 	return b.String()

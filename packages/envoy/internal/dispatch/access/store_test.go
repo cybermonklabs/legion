@@ -33,11 +33,12 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 }
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
-// appends one project.access_changed on that project, carrying the project and the change alone,
-// with the server's own record of the event (project_access_changes) naming the person or group the
-// change named - for an owner change, the person the project was taken from - and the owner and
-// visibility as the write left them; each write of a group appends one access_group.changed, and a
-// group's delete also takes it off every list that named it, with that list's own event.
+// appends one project.access_changed on that project, carrying the project, the change and the
+// project's visibility as the write left it alone, with the server's own record of the event
+// (project_access_changes) naming the person or group the change named - for an owner change, the
+// person the project was taken from - and the owner and visibility as the write left them; each
+// write of a group appends one access_group.changed, and a group's delete also takes it off every
+// list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -49,7 +50,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 		write  func(tx pgx.Tx) ([]model.Event, error)
 		checks func(t *testing.T, appended []model.Event)
 	}
-	projectChange := func(project, change, principal string, holds func(model.ProjectAccess) bool) func(*testing.T, []model.Event) {
+	projectChange := func(project, change, principal, visibility string, holds func(model.ProjectAccess) bool) func(*testing.T, []model.Event) {
 		return func(t *testing.T, appended []model.Event) {
 			t.Helper()
 			if len(appended) != 1 {
@@ -57,12 +58,12 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 			event := appended[0]
 			payload, ok := event.Payload.(model.ProjectAccessEventPayload)
-			want := model.ProjectAccessEventPayload{Project: project, Change: change}
+			want := model.ProjectAccessEventPayload{Project: project, Change: change, Visibility: visibility}
 			if event.Type != "project.access_changed" || event.ProjectKey == nil || *event.ProjectKey != project || !ok || withoutRankRevision(t, database, payload) != want {
 				t.Fatalf("appended %s on %v payload %+v, want project.access_changed on %s carrying %+v and its rank revision alone", event.Type, event.ProjectKey, event.Payload, project, want)
 			}
 			access, err := ReadProject(ctx, database.Pool, project, viewerArg(t, *model.ServerViewer))
-			if err != nil || !holds(access) {
+			if err != nil || !holds(access) || access.Visibility != visibility {
 				t.Fatalf("%s's access after the write = %+v, %v", project, access, err)
 			}
 			var named, owner, visibility string
@@ -77,23 +78,23 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 		{"the owner gives PUB to carol, and the event names olga, whom PUB was taken from", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := SetOwner(ctx, tx, broker, "PUB", carol, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessOwnerChanged, olga, func(a model.ProjectAccess) bool { return a.Owner == carol })},
+		}, projectChange("PUB", model.AccessOwnerChanged, olga, model.ProjectPublic, func(a model.ProjectAccess) bool { return a.Owner == carol })},
 		{"PUB is made private", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessVisibilityChanged, "", func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessPersonAdded, alice, func(a model.ProjectAccess) bool { return slices.Equal(a.People, []string{alice}) })},
+		}, projectChange("PUB", model.AccessPersonAdded, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return slices.Equal(a.People, []string{alice}) })},
 		{"the group crew is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "crew", olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessGroupAdded, "crew", func(a model.ProjectAccess) bool { return slices.Equal(a.Groups, []string{"crew"}) })},
+		}, projectChange("PUB", model.AccessGroupAdded, "crew", model.ProjectPrivate, func(a model.ProjectAccess) bool { return slices.Equal(a.Groups, []string{"crew"}) })},
 		{"alice is removed from PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
+		}, projectChange("PUB", model.AccessPersonRemoved, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err
@@ -121,7 +122,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 				t.Fatalf("%d events appended, want one per list that named crew and the group's own", len(appended))
 			}
 			for index, project := range []string{"OTHER", "PUB"} {
-				projectChange(project, model.AccessGroupRemoved, "crew", func(a model.ProjectAccess) bool { return len(a.Groups) == 0 })(t, appended[index:index+1])
+				projectChange(project, model.AccessGroupRemoved, "crew", model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.Groups) == 0 })(t, appended[index:index+1])
 			}
 			groupChange(t, appended[2:], "crew", model.AccessGroupDeleted)
 		}},

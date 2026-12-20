@@ -271,8 +271,10 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+# The drivers under scripts/role-takeover import nats from this workspace's own install: the root
+# manifest lists no runtime dependency, and Bun's isolated install links none into the root.
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"

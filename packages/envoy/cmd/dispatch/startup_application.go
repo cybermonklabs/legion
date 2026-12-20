@@ -26,11 +26,11 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
-	// A process that finds the lease held waits for that record. The fix runs here, before the
-	// outbox, every loop and the listen, so the server takes no write and no loop writes until it is
-	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
-	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
-	// no record, and the next boot plans again from what stands.
+	// A process that finds the lease held waits for that record. The API's HTTP listener and
+	// the background loops started after this stage, including the events outbox, wait for it.
+	// With the setting off the fix reads and writes nothing. A stop during the wait is clean;
+	// a failed step ends boot with no record, so the next boot plans from what stands.
+	// Boot pass.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
@@ -46,8 +46,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// (giveOwnerlessProject), and while one still has none the boot refuses, naming each and both
 	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
-	// just before it), and before the outbox, every loop and the listen, so the server serves no
-	// project without an owner.
+	// just before it), and before the API's HTTP listener and the background loops started
+	// after this stage, including the events outbox. The server serves no project without an owner.
+	// Boot pass.
 	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
@@ -83,14 +84,16 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		os.Exit(1)
 	}
 	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
-	// the merge window reconcile's, which startGitHubLoops gives the reconcile and which reads the
-	// one key a head's identity builds, and the check states settler's, which the API's
-	// dependencies carry (api.Deps.CIRecords) and which reads a head under every case spelling of
-	// its repository's name. With NATS off the settler has no reader, and each check a CI job
-	// proves reads unknown for read_failed.
+	// the merge window reconcile's, which startGitHubLoops gives the reconcile, and which the API's
+	// CI verification read shares (api.Deps.CIStamps, through ciRecordStamps), reads the one key a
+	// head's identity builds, and the check states settler's, which the API's dependencies carry
+	// (api.Deps.CIRecords) and which reads a head under every case spelling of its repository's
+	// name. With NATS off neither route has a reader: each check a CI job proves reads unknown for
+	// read_failed, and the CI verification read fails.
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
+		built.CIStamps = ciRecordStamps{records: windowRecords}
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
 		// head again once its record expires, so the settler wakes itself at that expiry and
 		// publishes the head's state from what the bucket then holds.
@@ -113,7 +116,8 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// a reopen does, so it runs on the API's own dependencies (appCtx.APIDeps), which the routes run
 	// on, and never on a set built here beside them that could leave a field out. It appends events
 	// and takes no copy lock, so it runs after restoreDecidedWordings, which takes the copy lock
-	// (see above), and after the parent status fix, before which nothing writes.
+	// (see above), and after the parent status fix.
+	// Boot pass (unleased).
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval

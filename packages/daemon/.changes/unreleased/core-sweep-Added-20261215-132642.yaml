@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Each obligation's work, controller and outage points fire within the runner's allowance (ten
+    seconds) of their time: the owner notice, the controller notice and the outage join. Each point
+    is a `core_point` row of the outbox, due at the point's time, on a lane of its own, and the
+    lane's timer runs it then; a point that fell due while the daemon was down runs at the outbox's
+    first sweep after the boot. Each daemon runs only its own project's points, a project's pause
+    holds none of them, and a point whose run fails is retried on the outbox's backoff. Store
+    migration 20261217084910_core_point_due_index adds `core_point` to the partial index
+    `outbox_project_kind_due`, and its way back takes it out again; store migration
+    20261217084904_core_obligations's way back deletes each queued `core_point` row, which an earlier
+    release cannot decode.
+time: 2026-12-15T13:26:42Z
+custom:
+    Issue: INFRA-3570
