@@ -1412,7 +1412,7 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
     (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
       (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
-    (Ledger.always hcore.ledger _ hTm) (fun _ o hm he => ?_) (fun x hx _ => hx) ?_
+    (fun hp => Ledger.always hcore.ledger _ hTm hp) (fun _ o hm he => ?_) (fun x hx _ => hx) ?_
   · exfalso
     obtain ⟨t, htm, htid, hti⟩ := hcore.occupants.2 o hm
     have ht : t = st.s.tasks.getD i default :=
@@ -2118,13 +2118,16 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
   · exact core_same (by same_rfl) h3
-  refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_,
-    fun h => ?_, fun h => ?_, fun _ _ => ?_⟩
-  · rcases h with h | h
+  refine ⟨Or.inl hrun, Or.inr (Or.inl ⟨hrun, Or.inl rfl⟩), fun _ => Or.inl hstep, fun h => ?_, fun h => ?_,
+    fun h => ?_, fun h => ?_, fun h => ?_, fun _ _ => ?_⟩
+  · rcases h with h | h | h
     · rw [hrun] at h; exact absurd h (by decide)
-    · exact absurd h (by dsimp only; decide)
+    · exact absurd (show WaitAgent = WaitAttestation from h) (by decide)
+    · exact absurd (show WaitAgent = WaitVerifying from h) (by decide)
   · rw [hrun] at h; exact absurd h (by decide)
-  · exact absurd h (by dsimp only; decide)
+  · rcases h with h | ⟨-, h⟩
+    · exact absurd (show WaitAgent = WaitAttestation from h) (by decide)
+    · exact absurd (show WaitAgent = WaitVerifying from h) (by decide)
   · exact absurd h.2 (by dsimp only; decide)
   · exact absurd h.2 (by dsimp only; decide)
   rw [heldStart_iff]

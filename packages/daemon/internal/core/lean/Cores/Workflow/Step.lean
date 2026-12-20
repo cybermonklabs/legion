@@ -754,6 +754,54 @@ theorem releaseVerifying_states (C : Stepping) :
     show (releasedTask x).state = x.state
     rw [hw]
 
+/-- The release writes the tasks alone: every other field of the state, the effects and the time are as they were. -/
+theorem releaseVerifying_fields (C : Stepping) :
+    releaseVerifying C = { C with s.tasks := (releaseVerifying C).s.tasks } := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_issue (C : Stepping) : (releaseVerifying C).s.issue = C.s.issue := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_waiters (C : Stepping) :
+    (releaseVerifying C).s.agentWaiters = C.s.agentWaiters := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_generation (C : Stepping) : (releaseVerifying C).s.generation = C.s.generation := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_openRuns (C : Stepping) : (releaseVerifying C).s.openRuns = C.s.openRuns := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_runs (C : Stepping) : (releaseVerifying C).s.runs = C.s.runs := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_owed (C : Stepping) : (releaseVerifying C).s.owed = C.s.owed := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_at (C : Stepping) : (releaseVerifying C).«at» = C.«at» := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_effects (C : Stepping) : (releaseVerifying C).effects = C.effects := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_agents (C : Stepping) :
+    (releaseVerifying C).s.runningAgents = C.s.runningAgents := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
+theorem releaseVerifying_attests (C : Stepping) : (releaseVerifying C).s.attests = C.s.attests := by
+  rw [releaseVerifying_eq]
+  split <;> rfl
+
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's

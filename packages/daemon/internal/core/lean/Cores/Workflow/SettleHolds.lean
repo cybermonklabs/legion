@@ -196,8 +196,12 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
           · rw [hv] at h; exact absurd h (by decide)
       · right
         refine verifies_frame hF hv fun hnv => ?_
+        have h1 : (TaskVerifying == TaskPassed) = false := by decide
+        have h2 : (TaskVerifying == TaskRunning) = false := by decide
         have hnh : holdable (x.s.tasks.getD n default) = false := by
-          simp [holdable, hnv, TaskVerifying, TaskPassed, TaskRunning]
+          unfold holdable
+          rw [hnv, h1, h2]
+          simp
         rcases rejoin_of_verifying x n hv with e | e
         · rw [e]; exact hnv
         · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]; exact hnv
@@ -236,6 +240,113 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
       | with_reducible exact ⟨hxI.skip, hxQ⟩
       | with_reducible exact ⟨rejoin_step hxI hS, hrej⟩
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
+
+/-- **A task that verifies at any step of the attestation settle's loop verifies when the loop is done**: the rejoin
+of a stepping a task of which verifies is the wait for that verifying, which keeps every state, and a move takes a
+running task, so no pass of the loop makes a verifying task another (LEGION's rule, INFRA-3570). -/
+theorem settleAt_verifies (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hl : st.s.lingers = false) {k : Nat}
+    (hv : aTaskVerifies (SettleAttest.settleAt st k).s.tasks = true) :
+    aTaskVerifies (settleAttestations st).s.tasks = true := by
+  have hW := whole_finishAttested st
+  have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+  have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length := length_of_ids hids
+  -- a step of the loop keeps the invariant, and keeps a verifying task
+  have hstep : ∀ n, n < (finishAttested st).s.tasks.length →
+      ∀ x, Inv st (finishAttested st).s.tasks n x →
+        Inv st (finishAttested st).s.tasks (n + 1) (SettleAttest.settleStep (finishAttested st).s
+            ((finishAttested st).s.tasks.getD n default) x) ∧
+          (aTaskVerifies x.s.tasks = true → aTaskVerifies (SettleAttest.settleStep (finishAttested st).s
+            ((finishAttested st).s.tasks.getD n default) x).s.tasks = true) := by
+    intro n hn x hxI
+    have hxl : n < x.s.tasks.length := by rw [length_of_ids hxI.1.2.2.1]; exact hn
+    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hxI.1.2.2.1, hids]; exact hN
+    have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
+      rw [← getD_id (hxI.1.2.2.1.trans hids.symm) n]
+      exact taskIndex_nodup hxN hxl
+    have hrej : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n).s.tasks = true := by
+      intro hvx
+      refine verifies_frame (rejoin_frame x n).1 hvx fun hnv => ?_
+      have h1 : (TaskVerifying == TaskPassed) = false := by decide
+      have h2 : (TaskVerifying == TaskRunning) = false := by decide
+      have hnh : holdable (x.s.tasks.getD n default) = false := by
+        unfold holdable
+        rw [hnv, h1, h2]
+        simp
+      rcases rejoin_of_verifying x n hvx with e | e
+      · rw [e]; exact hnv
+      · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]; exact hnv
+    unfold SettleAttest.settleStep settleBody
+    dsimp only [Id.run, pure, bind]
+    rw [hti]
+    try dsimp only
+    split
+    · exact ⟨rejoin_step hxI hW.2, hrej⟩
+    split
+    · exact ⟨hxI.skip, fun hvx => hvx⟩
+    rename_i hB
+    obtain ⟨hr, hwt⟩ := guard_bools hB
+    have hxS : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
+      rcases hxI.2 n (Nat.le_refl n) with e | ⟨hp, -⟩
+      · exact e
+      · rw [hr] at hp; exact absurd hp (by decide)
+    have hxr : (x.s.tasks.getD n default).state = TaskRunning := by rw [hxS]; exact hr
+    have hmove : ∀ c e w, aTaskVerifies x.s.tasks = true →
+        aTaskVerifies (moveOn x n c e w).s.tasks = true := fun c e w hvx =>
+      verifies_frame (moveOn_frame x n c e w hxl hxN).1 hvx fun hnv => by
+        rw [hxr] at hnv
+        exact absurd hnv (by decide)
+    repeat' split
+    all_goals first
+      | with_reducible exact ⟨hxI.skip, fun hvx => hvx⟩
+      | with_reducible exact ⟨rejoin_step hxI hW.2, hrej⟩
+      | with_reducible exact ⟨move_step hxI hW.2 hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
+  -- the loop, carrying its index and what it has kept
+  have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) := by
+    obtain ⟨⟨ha', hm, hid, l, hl'⟩, hd⟩ := hW
+    refine ⟨⟨ha', hm, hid, l, hl', fun j => ?_⟩, fun j _ => DoneOrSame.refl _⟩
+    rcases hd j with h | ⟨-, h⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+  have key : (Inv st (finishAttested st).s.tasks (finishAttested st).s.tasks.length
+        (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)).run ∧
+      (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)).run =
+        SettleAttest.settleAt st (finishAttested st).s.tasks.length) ∧
+      ∀ j, j ≤ (finishAttested st).s.tasks.length →
+        aTaskVerifies (SettleAttest.settleAt st j).s.tasks = true →
+        aTaskVerifies (forIn (finishAttested st).s.tasks (finishAttested st)
+          (settleBody (finishAttested st).s)).run.s.tasks = true := by
+    refine forIn_pos (P := fun n x => (Inv st (finishAttested st).s.tasks n x ∧
+        x = SettleAttest.settleAt st n) ∧ ∀ j, j ≤ n →
+          aTaskVerifies (SettleAttest.settleAt st j).s.tasks = true → aTaskVerifies x.s.tasks = true)
+      _ _ _ ⟨⟨h0, rfl⟩, fun j hj hvj => by
+        have hj0 : j = 0 := Nat.le_zero.mp hj
+        subst hj0
+        exact hvj⟩ ?_
+    intro n hn x hx
+    obtain ⟨⟨hxI, hxAt⟩, hxV⟩ := hx
+    obtain ⟨hI', hV'⟩ := hstep n hn x hxI
+    refine ⟨_, SettleAttest.settleBody_yield _ _ _, ⟨⟨hI', ?_⟩, ?_⟩⟩
+    · rw [SettleAttest.settleAt_succ st hn, ← hxAt]
+    · intro j hj hvj
+      rcases Nat.lt_or_ge j (n + 1) with hjn | hjn
+      · exact hV' (hxV j (by omega) hvj)
+      · have hjeq : j = n + 1 := by omega
+        subst hjeq
+        rw [SettleAttest.settleAt_succ st hn, ← hxAt] at hvj
+        exact hvj
+  have hfinal : settleAttestations st =
+      (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)).run := by
+    rw [settleAttestations_eq, if_neg (by simp [ha, hl])]
+  rw [hfinal]
+  rcases Nat.lt_or_ge k (finishAttested st).s.tasks.length with hk | hk
+  · exact key.2 k (Nat.le_of_lt hk) hv
+  · refine key.2 (finishAttested st).s.tasks.length (Nat.le_refl _) ?_
+    have hsat : SettleAttest.settleAt st k = SettleAttest.settleAt st (finishAttested st).s.tasks.length := by
+      unfold SettleAttest.settleAt
+      rw [List.take_of_length_le hk, List.take_of_length_le (Nat.le_refl _)]
+    rw [← hsat]
+    exact hv
 
 /-- info: 'Workflow.SettleHolds.moveOn_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_wait

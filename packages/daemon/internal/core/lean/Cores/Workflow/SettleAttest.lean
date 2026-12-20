@@ -1706,8 +1706,12 @@ theorem settleAttestations_verifying (st : Stepping) (hN : (st.s.tasks.map (·.i
               exact List.getElem_mem hxl
             exact aTaskVerifies_eq_false.mp h _ hmem hxv
           · rfl
+        have h1 : (TaskVerifying == TaskPassed) = false := by decide
+        have h2 : (TaskVerifying == TaskRunning) = false := by decide
         have hnh : holdable (x.s.tasks.getD n default) = false := by
-          simp [holdable, hxv, TaskVerifying, TaskPassed, TaskRunning]
+          unfold holdable
+          rw [hxv, h1, h2]
+          simp
         rcases rejoin_of_verifying x n hav with e | e
         · rw [e]
         · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]
@@ -2189,7 +2193,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
         y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
           ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) ∧
         (aTaskVerifies (settleAt st n).s.tasks = true →
-          DoneOrSame (verifyingHeld (st.s.tasks.getD n default)) (y.s.tasks.getD n default))) →
+          DoneOrSame (verifyingHeld (st.s.tasks.getD n default)) (y.s.tasks.getD n default)))) →
       (MovesOn st.s (st.s.tasks.getD n default) →
         ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
           (∃ l, y.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD n default) l) ∧

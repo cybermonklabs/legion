@@ -904,7 +904,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     show KeepsStarts a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact KeepsStarts.returnMoved hp
+    · split
+      · exact KeepsStarts.waitVerifying hp
+      · exact KeepsStarts.returnMoved hp
     · split
       · exact KeepsStarts.rejoinAttester hp
       · exact hp
@@ -1120,7 +1122,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
+        (KeepsStarts.releaseVerifying (KeepsStarts.refl _)))))))
+      (releaseVerifying_waiters _) (releaseVerifying_issue _)
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
