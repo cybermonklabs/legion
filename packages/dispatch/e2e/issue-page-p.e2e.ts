@@ -40,6 +40,7 @@ import {
   approvalEntry,
   asAgent,
   assigneeTrigger,
+  attachHeaderLabels,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -50,6 +51,7 @@ import {
   HEADER_PROJECT,
   headerFamilies,
   headerLabels,
+  headerLimit,
   headerParts,
   headerReading,
   holdClipboard,
@@ -857,10 +859,21 @@ test("the approval entries stay in the header and read the document each step ap
   });
 });
 
-for (const [name, offset, overflow, extraCounted] of [
-  ["fully clipped extra line is excluded", 26, "hidden", false],
-  ["partially visible extra line exceeds the limit", 14, "hidden", true],
-  ["visibly overflowing extra line exceeds the limit", 26, "visible", true],
+// `offset` places the extra line from the top of the box that holds it: the clip where the clip
+// is positioned, else the header's band, since an absolute box is held by its nearest positioned
+// ancestor.
+for (const [name, position, offset, overflow, partlyVisible, extraCounted] of [
+  ["fully clipped extra line is excluded", "absolute", 26, "hidden", false, false],
+  ["partially visible extra line exceeds the limit", "absolute", 14, "hidden", true, true],
+  ["visibly overflowing extra line exceeds the limit", "absolute", 26, "visible", false, true],
+  [
+    "an extra line its clipping parent does not hold exceeds the limit",
+    "static",
+    226,
+    "hidden",
+    false,
+    true,
+  ],
 ] as const) {
   test(`the header reader respects overflow clips: ${name}`, async ({ page }) => {
     const baseLines = Array.from({ length: 9 }, (_, index) => `Header line ${index + 1}`);
@@ -876,8 +889,8 @@ for (const [name, offset, overflow, extraCounted] of [
                   .slice(1)
                   .map((line) => `<div>${line}</div>`)
                   .join("")}
-                <div data-clip style="height: 20px; left: 0; overflow: hidden; position: absolute; top: 200px; width: 280px">
-                  <span data-extra style="left: 0; position: absolute; top: 26px; white-space: nowrap">Extra line</span>
+                <div data-clip style="height: 20px; left: 0; overflow: ${overflow}; position: ${position}; top: 200px; width: 280px">
+                  <span data-extra style="left: 0; position: absolute; top: ${offset}px; white-space: nowrap">Extra line</span>
                 </div>
               </div>
             </header>
@@ -886,41 +899,40 @@ for (const [name, offset, overflow, extraCounted] of [
         </body>
       </html>
     `);
-    const geometry = await page.locator("[data-clip]").evaluate(
-      (clip, { offset, overflow }) => {
-        const extra = clip.querySelector<HTMLElement>("[data-extra]");
-        const row = document.querySelector("[data-filter-row]");
-        if (extra === null || row === null) throw new Error("the clipping fixture is incomplete");
-        (clip as HTMLElement).style.overflow = overflow;
-        extra.style.top = `${offset}px`;
-        const range = document.createRange();
-        range.selectNodeContents(extra);
-        const text = range.getBoundingClientRect();
-        const box = clip.getBoundingClientRect();
-        return {
-          bandBottom: row.getBoundingClientRect().top,
-          clipBottom: box.bottom,
-          overflow: getComputedStyle(clip).overflowY,
-          textBottom: text.bottom,
-          textTop: text.top,
-        };
-      },
-      { offset, overflow }
-    );
+    const geometry = await page.locator("[data-clip]").evaluate((clip) => {
+      const extra = clip.querySelector("[data-extra]");
+      const row = document.querySelector("[data-filter-row]");
+      if (extra === null || row === null) throw new Error("the clipping fixture is incomplete");
+      const range = document.createRange();
+      range.selectNodeContents(extra);
+      const text = range.getBoundingClientRect();
+      return {
+        bandBottom: row.getBoundingClientRect().top,
+        clipBottom: clip.getBoundingClientRect().bottom,
+        overflow: getComputedStyle(clip).overflowY,
+        position: getComputedStyle(clip).position,
+        textBottom: text.bottom,
+        textTop: text.top,
+      };
+    });
     expect(geometry.overflow).toBe(overflow);
+    expect(geometry.position).toBe(position);
     expect(geometry.textBottom).toBeLessThan(geometry.bandBottom);
     expect(geometry.textBottom).toBeGreaterThan(geometry.clipBottom);
-    if (offset === 14) {
-      expect(geometry.textTop).toBeLessThan(geometry.clipBottom);
-    } else {
-      expect(geometry.textTop).toBeGreaterThan(geometry.clipBottom);
-    }
-    expect(await headerReading(page)).toEqual({
+    expect(geometry.textTop < geometry.clipBottom, "the extra line starts inside the clip").toBe(
+      partlyVisible
+    );
+    const reading = await headerReading(page);
+    expect(reading).toEqual({
       height: 260,
       lines: extraCounted ? [...baseLines, "Extra line"] : baseLines,
     });
-    if (extraCounted) test.fail(true, "the painted tenth line must fail the nine-line limit");
-    await expectHeaderWithinItsLimit(page, IPHONE_13.width, true, "the clipping control");
+    const limit = headerLimit(IPHONE_13.width, true, 1);
+    if (limit === undefined) throw new Error("390 px has no header limit");
+    expect(
+      (reading?.lines.length ?? 0) > limit.lines,
+      `${reading?.lines.length} lines against the ${limit.lines}-line limit`
+    ).toBe(extraCounted);
   });
 }
 
@@ -1008,78 +1020,7 @@ test("the header holds its limits when the typeface does not load @phone", async
             })
             .toEqual(["error"]);
           if (requestWaiting && width === IPHONE_13.width) {
-            const geometry = await without.evaluate(() => {
-              const root = document.querySelector("[data-issue-page]");
-              const header = root?.querySelector("header[data-issue-header]");
-              const row = root?.querySelector("[data-filter-row]");
-              const labels = header?.querySelector('[data-testid="issue-header-labels"]');
-              if (
-                header === null ||
-                header === undefined ||
-                row === null ||
-                row === undefined ||
-                labels === null ||
-                labels === undefined
-              ) {
-                throw new Error("the fallback header draws no labels or view row");
-              }
-              const labelBox = labels.getBoundingClientRect();
-              return {
-                band: {
-                  bottom: row.getBoundingClientRect().top,
-                  parts: [...header.children].map((part) => part.getBoundingClientRect().toJSON()),
-                },
-                labels: {
-                  box: labelBox.toJSON(),
-                  chips: [...labels.querySelectorAll("[data-header-label]")].map((chip) => {
-                    const range = document.createRange();
-                    range.selectNodeContents(chip);
-                    const clips: {
-                      box: DOMRectInit;
-                      element: string;
-                      overflowX: string;
-                      overflowY: string;
-                    }[] = [];
-                    for (let at: Element | null = chip; at !== null; at = at.parentElement) {
-                      const style = getComputedStyle(at);
-                      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-                      clips.push({
-                        box: at.getBoundingClientRect().toJSON(),
-                        element: at.getAttribute("data-testid") ?? at.tagName,
-                        overflowX: style.overflowX,
-                        overflowY: style.overflowY,
-                      });
-                    }
-                    const rects = [...range.getClientRects()].map((rect) => rect.toJSON());
-                    return {
-                      box: chip.getBoundingClientRect().toJSON(),
-                      clips,
-                      rects,
-                      text: chip.textContent,
-                    };
-                  }),
-                  count: header.querySelector('[data-testid="issue-labels-left"]')?.textContent,
-                  overflowX: getComputedStyle(labels).overflowX,
-                  overflowY: getComputedStyle(labels).overflowY,
-                },
-              };
-            });
-            await test.info().attach("fallback-header-390-waiting.json", {
-              body: JSON.stringify(
-                {
-                  geometry,
-                  reading: await headerReading(without),
-                  labelsAgainstTheCount: await labelsAgainstTheCount(without),
-                },
-                null,
-                2
-              ),
-              contentType: "application/json",
-            });
-            await test.info().attach("fallback-header-390-waiting.png", {
-              body: await without.screenshot(),
-              contentType: "image/png",
-            });
+            await attachHeaderLabels(without, "fallback-header-390-waiting");
           }
           await expectHeaderWithinItsLimit(without, width, requestWaiting, "the fallback");
           if (requestWaiting && (width === DESKTOP.width || width === IPHONE_13.width)) {
