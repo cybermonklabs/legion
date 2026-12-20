@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "rolenotice",
@@ -6,7 +6,19 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/rolenotice",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "rolenotice_test",
+    srcs = ["rolenotice_test.go"],
+    deps = [
+        ":rolenotice",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
     ],
 )

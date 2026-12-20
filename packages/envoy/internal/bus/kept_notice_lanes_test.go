@@ -33,9 +33,9 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 		KeptDaemonSubject(contracts.NoProject, "legion-infra-infra-12-architect"),
 	}
 	session := []string{
-		KeptSessionSubject(project, "ses_a"),
-		KeptSessionSubject(other, "ses_b"),
-		KeptSessionSubject(contracts.NoProject, "ses_c"),
+		keptSession(t, project, "ses_a"),
+		keptSession(t, other, "ses_b"),
+		keptSession(t, contracts.NoProject, "ses_c"),
 	}
 	filters := slices.Concat(consumerFilterSubjects(StreamCarriedSubjects()), StreamSubjects(), SessionConsumerFilters(StreamSubjects()))
 	if len(filters) < 2*len(StreamSubjects()) {
@@ -88,4 +88,14 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 			t.Errorf("the daemon durable of %s, %q, takes the session notice %q", project, durable, subject)
 		}
 	}
+}
+
+// keptSession is KeptSessionSubject of an id a session can hold, so the builder builds it.
+func keptSession(t testing.TB, project, sid string) string {
+	t.Helper()
+	subject, err := KeptSessionSubject(project, sid)
+	if err != nil {
+		t.Fatalf("KeptSessionSubject(%q, %q): %v", project, sid, err)
+	}
+	return subject
 }

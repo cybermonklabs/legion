@@ -1348,11 +1348,15 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 		return recorder
 	}
 	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
+	forged, err := bus.KeptSessionSubject("INFRA", "ses_kept_lane_forged")
+	if err != nil {
+		t.Fatalf("the kept session subject of ses_kept_lane_forged: %v", err)
+	}
 	for _, subject := range []string{
 		bus.KeptRoleSubject(role),
 		bus.KeptRoleCursorSubject(role),
 		bus.KeptDaemonSubject("INFRA", role),
-		bus.KeptSessionSubject("INFRA", "ses_kept_lane_forged"),
+		forged,
 	} {
 		t.Run(subject, func(t *testing.T) {
 			t.Parallel()

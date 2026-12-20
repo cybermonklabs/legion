@@ -1084,16 +1084,21 @@ Envoy dropped the message (`rolenotice.Drop`) by a reason of an open set (`rolen
 build does not know as `expired`, without the forwarded qualifier. Its caller hands in what only
 the caller can read, such as the key the sender gave the message (`rolenotice.Notice.Key`). A
 letter has one of two identities. The listener's (`rolenotice.ListenerDeadLetter`, through
-`keptRoleDeadLetter`) keeps the one it had: message id and dedupe key
-`envoy.dead-letter.<role>.<sequence>`, and an event id of the first 32 hexadecimal characters of
-that key's SHA-256 (`rolenotice.KeyedEventID`). A role service's (`rolenotice.ServiceDeadLetter`)
-takes the complete id of its notice, `role-expired:<publication id>:<nonce>`, and writes it whole
-as both `event_id` and `dedupe_key`, so a session's client applies the letter once by its event id
-and the notices of one publication under two nonces are two letters; it reads none of the id's
-parts, and the `Nats-Msg-Id` is its caller's to set. Either letter is from source `envoy` on the
-sender's agent subject. A drop's read state (`rolenotice.Drop.ReadState`, an open string or none)
-is carried verbatim as the letter's optional `read_state` (`listenerwire.Envelope.ReadState`), the
-empty string as a present value. A present one adds to every reason's text but a refusal's that
+`keptRoleDeadLetter`) keeps the one it had: message id `envoy.dead-letter.<role>.<sequence>` of
+the whole role, an event id of the first 32 hexadecimal characters of that key's SHA-256
+(`rolenotice.KeyedEventID`), and the same key as its dedupe key, with the role rendered at its cap,
+so listeners of two versions store one letter for one copy. A role service's
+(`rolenotice.ServiceDeadLetter`) takes the complete id of its notice,
+`role-expired:<publication id>:<nonce>`, and writes it as both `event_id` and `dedupe_key`, whole
+within its cap, so a session's client applies the letter once by its event id and the notices of
+one publication under two nonces are two letters; it reads none of the id's parts, and the
+`Nats-Msg-Id`, which keeps the id whole, is its caller's to set. Either letter is from source
+`envoy` with the sender's whole agent subject as its `topic`, and the trace id is `KeyedEventID` of
+its event id, so one notice builds the same bytes every time. A drop's read state
+(`rolenotice.Drop.ReadState`, an open string or none) is carried as the letter's optional
+`read_state` (`listenerwire.Envelope.ReadState`): verbatim within 32 escaped bytes, the empty string
+as a present value, and as `unknown` past them. A present one adds to every reason's text but a
+refusal's that
 Envoy cannot tell whether a session read or handled the message, and the text of an expired
 message that Envoy did not start to forward then says only that its hour ended, with the session
 that holds the role now where a walk found one, never that no session held the role or that the
@@ -1102,6 +1107,25 @@ listener writes no read state, and no claim of `lost` or `recipient_refused` eit
 takes such a claim over from the drain cursor (`keptCopyClaimOf`) ends the copy for that reason
 whatever its age, keeping an `_unconfirmed` qualifier, and a cursor reason this build does not know
 falls back to expiry without the qualifier.
+
+The builder refuses no field for its length, and every body it builds stays within
+`rolenotice.MaxBody(sender)` as `json.Marshal` writes it: 4,096 bytes plus the sender's escaped
+bytes past 128. For every sender a session can hold that is at most `rolenotice.Ceiling`, 4,096
+bytes plus `native.NativeSessionIDMaxBytes` less 128. Each field it copies renders unchanged within
+its cap, measured on its escaped JSON bytes: 128 bytes for the role, the holder and the source event
+id, 256 for the key, 64 for the delivery mode and 192 for a service notice id. Past its cap a field
+renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32
+hexadecimal digits of the SHA-256 of the whole value. The line that names the message keeps the
+first line's cut at 160 runes, and names a Dispatch post only while its post id, counted at each
+place the line copies it, and the reference's owner come to at most 160 runes and 960 escaped
+bytes; past that it names the message by its event id alone, since a cut reference would point
+nowhere. The sender is never cut: a letter whose `topic` is not the subject it is stored on is a
+stored forward to the listener (`storedForwardDelivery`), and the edge, `envoy-client` and the
+handover read the session from `topic` too. `rolenotice.DecodeSenderNotice` is the one decoder of a
+sender notice stored on a kept session subject: it refuses as malformed a body past `MaxBody` of the
+sender the subject names, before it reads anything else. `bus.KeptSessionSubject` refuses a session
+id that `native.ValidNativeSessionID` refuses, so no kept session subject names a sender whose
+letter could pass the ceiling.
 
 `cmd/role-notice-probe` serves the role proof's notice-meaning capture alone
 (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or

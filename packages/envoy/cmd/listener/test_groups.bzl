@@ -510,6 +510,7 @@ GROUPS = [
         "TestTheAgentPathReadsTheSessionOfEitherForm",
         "TestTheConsumerDeleteReadsTheSessionBucketsLeader",
         "TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan",
+        "TestTheDeadLetterOfALongSenderGoesToItsWholeSubject",
         "TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon",
         "TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption",
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",

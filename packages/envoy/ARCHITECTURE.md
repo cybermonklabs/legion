@@ -83,7 +83,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` and `internal/id` alone.
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts`, `internal/bus` and `listenerwire/native` alone.
+  It bounds every letter's encoded body (`MaxBody`, at most `Ceiling` for a sender a session can hold) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
   `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
   Nothing imports `cmd/role-notice-probe`.
 
