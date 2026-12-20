@@ -277,11 +277,7 @@ function ShortcutSection({
 }): ReactNode {
   return (
     <section aria-label={label} className="mb-4 last:mb-0">
-      <h3
-        className={`mb-1 px-2 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}
-      >
-        {label}
-      </h3>
+      <h3 className={`mb-1 px-2 text-xs font-semibold ${textMutedOnSurface}`}>{label}</h3>
       <ul>
         {rows.map((entry) => (
           <li
