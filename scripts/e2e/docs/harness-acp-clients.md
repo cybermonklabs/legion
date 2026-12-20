@@ -94,13 +94,14 @@ For each pair, in this order:
 | --- | --- | --- |
 | S1 | Start the client; wait for its ready pattern, then for the agent's answer to the session it opens | every agent |
 | S2 | Submit `Reply with the word ok-<nonce>.`; answer each permission request or elicitation the tap shows open; wait until the tap holds the prompt's answer and the pane is idle | every agent |
-| S3 | Submit `Run sleep 20 with your shell tool, then reply done-<nonce>.`; 3 s later, once any permission the shell tool asked for is answered, submit `Also reply extra-<nonce>.` with `client_keys_submit_busy` where the adapter has it | `omp`, `claude` |
-| S4 | Submit S3's first prompt again; 3 s later, once any permission is answered, press the cancel keys | `omp`, `claude` |
+| S3 | Submit `Run sleep 20 with your shell tool, then reply done-<nonce>.`; once the shell tool runs (at least 3 s, at most 45 s), answering any permission it asks for, submit `Also reply extra-<nonce>.` with `client_keys_submit_busy` where the adapter has it | `omp`, `claude` |
+| S4 | Submit S3's first prompt again; once the shell tool runs, press the cancel keys | `omp`, `claude` |
 | S6 | Quit; start the client with its attach form for S2's session, else through its resume picker; wait up to 90 s for the agent's answer to the session it opens | every agent |
 | S5 | Two more runs of S1 and S2, each with frames injected after the agent's first answer: `inject/legion-ext.jsonl` (`_dev.theorem.legion/turn_ended`, a `session_info_update` title, a `usage_update`), then `inject/acp-new.jsonl` (a completed `compaction_update` with a summary, a `subagent_update` and one child `agent_message_chunk`, a `notice`); after the first, one more prompt | every agent |
 
 S6 runs before S5, so the session that S2 made is the newest in every client's list, and the only one in Toad's.
-S3 and S4 answer a permission before their second key because Oh My Pi asks one for `sleep 20`: a key typed while its dialog is open reaches the dialog, not the composer.
+S3 and S4 wait for the shell tool, not a fixed time, because Oh My Pi asks a permission for `sleep 20` 3 to 10 s after the prompt, and a key typed while that dialog is open reaches the dialog, not the composer (Toad's Allow key is `a`).
+The tool runs when Oh My Pi reports its `tool_call_update` as `in_progress`, or, for claude-agent-acp, which reports no status, when its `tool_call` is in and no request has been open for 1 s.
 The kit measures each quit: S6's, after S6, and after each run of S5.
 After each step it captures the pane with `capture-pane -p -J -S -` into `panes/<step>.txt`, and it keeps the tap records the step added in `steps/<step>.records.jsonl`, each with its file and line.
 

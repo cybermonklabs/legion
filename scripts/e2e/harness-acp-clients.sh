@@ -324,14 +324,35 @@ EOF
         sleep 0.5
       done
     }
-    # The 3 s of S3 and S4, during which the kit answers a permission the agent asks for its shell
-    # tool, so the key that follows reaches the composer and not the permission's dialog.
-    settle() {
-      local until=$((SECONDS + $1))
-      while [ $SECONDS -lt $until ]; do
-        if answer_requests; then sleep 1.5; else sleep 0.5; fi
+    # Waits, answering the agent's requests on the way, until the shell tool that S3 and S4 ask for
+    # runs, so the key that follows reaches the running turn and not a permission dialog that opens
+    # under it. Oh My Pi reports the tool's tool_call_update as in_progress; claude-agent-acp sends
+    # the tool_call and updates with no status, so for it a tool_call with no request open for 1 s
+    # counts. At least 3 s, at most $1 s; 1 when the tool never ran.
+    wait_tool() {
+      local start=$SECONDS quiet='' state
+      while [ $((SECONDS - start)) -lt "$1" ]; do
+        if answer_requests; then
+          quiet='' && sleep 1.5 && continue
+        fi
+        state=$(records peek | jq -rs '(map(select(.frame != null))) as $r
+          | ([$r[] | select(.dir == "a2c" and .frame.method == "session/update") | .frame.params.update]) as $u
+          | ([$r[] | select(.dir == "a2c" and (.frame.method == "session/request_permission" or .frame.method == "elicitation/create")) | . as $q
+              | select(any($r[]; .dir == "c2a" and .file == $q.file and (.frame | has("method") | not) and .frame.id == $q.frame.id) | not)] | length) as $open
+          | if any($u[]; .sessionUpdate == "tool_call_update" and .status == "in_progress") then "running"
+            elif $open == 0 and any($u[]; .sessionUpdate == "tool_call") then "called" else "wait" end')
+        if [ $((SECONDS - start)) -ge 3 ]; then
+          case $state in
+            running) sleep 1 && return 0 ;;
+            called)
+              [ -n "$quiet" ] || quiet=$SECONDS
+              [ $((SECONDS - quiet)) -lt 1 ] || return 0 ;;
+            *) quiet='' ;;
+          esac
+        fi
+        sleep 0.5
       done
-      ! answer_requests || sleep 1.5
+      return 1
     }
     turn() {
       local rc=0
@@ -400,7 +421,7 @@ EOF
     if [ "$holds_turn" = true ]; then
       step_begin s3
       submit "$p3"
-      settle 3
+      if wait_tool 45; then note tool true; else note tool false; fi
       busy_keys=$submit_keys
       if [ -z "${ACP_KIT_SUBMIT_KEY:-}" ] && has client_keys_submit_busy; then busy_keys=$(client_keys_submit_busy); fi
       submit "$p3b" "$busy_keys"
@@ -408,7 +429,7 @@ EOF
       step_end
       step_begin s4
       submit "$p3"
-      settle 3
+      if wait_tool 45; then note tool true; else note tool false; fi
       send_keys "$(client_keys_cancel)"
       turn "$turn_timeout"
       step_end
