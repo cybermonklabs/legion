@@ -267,6 +267,10 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+	for _, at := range slices.Sorted(slices.Values(l.task.JoinReported)) {
+		t.GroupTaken = append(t.GroupTaken, l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at}))
+	}
+	t.GroupReturnTo = int64(l.task.JoinReturnTo)
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
 		if err != nil {
@@ -658,7 +662,27 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		StartHead:  groupStartHead(l, run)}, true
+}
+
+// groupStartHead is the head run started on (record.Run.StartCommit) where its place is a step of a
+// group of joined steps, whose members report on one head; "" for every other run, whose start
+// head the core does not read.
+func groupStartHead(l line, run record.Run) string {
+	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+	if place.Kind != record.PlaceStep {
+		return ""
+	}
+	at := place.Position
+	joined := func(p int) bool {
+		step, ok := record.StepOfPlace(l.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p})
+		return ok && step.Together
+	}
+	if joined(at) || joined(at+1) {
+		return run.StartCommit
+	}
+	return ""
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the

@@ -1737,17 +1737,13 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
-	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
-	// review step's report, which moves the task once each step of the join has reported
-	// (reportJoined).
-	joined := s.walk.joinedPlace(claim.RoleReviewer)
-	if joined > 0 && r.invalidated {
-		task, _ := s.plan.TaskOf(s.walk.Task)
-		if slices.Contains(task.JoinReported, joined) {
-			// A later fact can invalidate a review after every agent reported. Recheck the
-			// barrier on the original join scope, so only its stale reviewer starts again.
-			return false, e.settleJoin(ctx, tx, s, pulls.own)
-		}
+	// At a group (tester+reviewer), the workflow core decides: the round's end, an approval or a
+	// request for changes, is the review step's report, and a round a later fact invalidates after
+	// every step reported starts its reviewer again. The core moves the task once each step of the
+	// group has reported on one head (the core's reviewGroup, settleGroup).
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 &&
+		(r.invalidated || r.outcome == roundRejected || r.outcome == roundApproved) {
+		return !r.invalidated, e.settleGroup(ctx, tx, s, pulls.own, by)
 	}
 	switch r.outcome {
 	case roundRejected:
@@ -1760,17 +1756,11 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				return false, err
 			}
 		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
-		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
 			return false, err
-		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
@@ -1806,6 +1796,18 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+// settleGroup raises the workflow core's pull_request event of s's task on own, its own pull request
+// as the fact left it, under the key of by, the fact that reached the group's reviewer: the core
+// takes the end of the reviewer's round and moves the task once every step of the group reported
+// (the core's reviewGroup). A task with no pull request has no review round to end.
+func (e *Engine) settleGroup(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest, by string) error {
+	if own == nil {
+		return nil
+	}
+	at := e.now()
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey("group:"+by, *own, at), s.taskID.String(), *own, true, false, at)
 }
 
 // tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review

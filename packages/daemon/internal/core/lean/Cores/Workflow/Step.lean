@@ -29,11 +29,11 @@ def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentId
   if s.runningAgentsKnown then
     s.runningAgents.any fun running =>
       running.task == t.id && running.place != place && !running.childrenHeld &&
-        !(t.groupReports.any fun report => report.place == running.place) &&
+        !(t.groupTaken.contains running.place) &&
         agentsMatch identity { planned := running.agent, claim := running.claimAgent }
   else
     (groupOf t).any fun other =>
-      other != place && !(t.groupReports.any fun report => report.place == other) &&
+      other != place && !(t.groupTaken.contains other) &&
         (s.openRuns.any (fun run => run.task == t.id && run.place == other && run.generation == s.generation) ||
           s.owed.any (fun owed => owed.task == t.id && owed.place == other)) &&
         agentsMatch identity (agentOfStep (stepAt t other).1 (claimOf s t other))
@@ -42,13 +42,13 @@ def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentId
 def groupWaitBusy (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
   s.agentWaiters.any fun w =>
     w.task == t.id && w.place != place && w.generation == s.generation && !w.childrenHeld &&
-      (groupOf t).contains w.place && !(t.groupReports.any fun report => report.place == w.place) &&
+      (groupOf t).contains w.place && !(t.groupTaken.contains w.place) &&
       agentsMatch identity { planned := w.agent, claim := w.claimAgent }
 
 theorem groupAgentRunning_of_occupant (s : State) (t : Task) (place : Int64) (identity : AgentIdentity)
     (a : AgentOccupant) (known : s.runningAgentsKnown = true) (mem : a ∈ s.runningAgents)
     (sameTask : a.task = t.id) (otherPlace : a.place ≠ place) (notHeld : a.childrenHeld = false)
-    (unreported : (t.groupReports.any fun report => report.place == a.place) = false)
+    (unreported : t.groupTaken.contains a.place = false)
     (sameAgent : agentsMatch identity { planned := a.agent, claim := a.claimAgent } = true) :
     groupAgentRunning s t place identity = true := by
   simp only [groupAgentRunning, known, ↓reduceIte, List.any_eq_true]

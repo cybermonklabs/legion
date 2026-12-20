@@ -386,3 +386,28 @@ func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue str
 	noteRecordWrite(ctx)
 	return nil
 }
+
+// SetJoinReports writes reported, the places of the steps of the join at the place of the running
+// task of the plan of issue at generation whose reports the join has taken, in place order, and
+// returnTo, the earliest step a failed report named as the one the task returns to (0 for none),
+// as the workflow core decides them (PlanTask.JoinReported, JoinReturnTo). A place below 1, a step
+// to return to below 0, and a task that is not running or not in the plan are refused.
+func (s *Postgres) SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error {
+	describe := fmt.Sprintf("write the reports the join of task %s of %s at generation %d has taken", task, issue, generation)
+	if returnTo < 0 || slices.ContainsFunc(reported, func(place int) bool { return place < 1 }) {
+		return fmt.Errorf("%s: places %v returning to %d name no step of a task", describe, reported, returnTo)
+	}
+	if reported == nil {
+		reported = []int{}
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set join_reported = $4, join_return_to = $5
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, reported, returnTo)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}

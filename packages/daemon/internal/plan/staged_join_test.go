@@ -18,8 +18,9 @@ func TestAJoinIsAccepted(t *testing.T) {
 		})
 	}
 	t.Run("owner acceptance", func(t *testing.T) {
-		if got := Refusals(oneTask("change", "implementer tester+acceptance:owner"), builtin); len(got) != 0 {
-			t.Fatalf("a join containing the owner's acceptance was refused: %+v", got)
+		want := []Refusal{{Task: "change", Reason: "task change runs the steps tester+acceptance:owner together, at steps 2 to 3, and one of them is the owner's acceptance, which runs alone: the owner signs off the work the steps before it passed."}}
+		if got := Refusals(oneTask("change", "implementer tester+acceptance:owner"), builtin); !slices.Equal(got, want) {
+			t.Fatalf("a join holding the owner's acceptance = %+v, want %+v", got, want)
 		}
 	})
 }
@@ -53,4 +54,3 @@ func TestAJoinBesideARoleOfThePlanKeepsModelChecks(t *testing.T) {
 		})
 	}
 }
-

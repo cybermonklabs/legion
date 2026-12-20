@@ -28,19 +28,22 @@ import (
 // the moment the core's await_agent holds the start from where owed is that await's start
 // obligation, which the start keeps its wait from (keepStart), and zero otherwise. It answers
 // whether it started the step: a step whose role or model the deployment no longer defines starts
-// nothing (refuseLostStart), and its obligation stays open.
+// nothing (refuseLostStart), and its obligation stays open. reports is the row of each member of a
+// group whose reports the move carries, which the task names beside handoff (moveReport); at a
+// group, role's member starts alone, at its own place (startWith).
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	reports []record.PhaseRow, from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+	agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return false, err
 	}
-	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
+	if why, named, lost := s.walk.lostWork(s.of(role).walk.Place, e.cfg.Deployment); lost {
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
-	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
+	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
@@ -221,7 +224,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // deployment no longer defines the role or model of the step at place, the move stands and nothing
 // of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
-	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	handoff record.PhaseRow, reports []record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+	agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -258,7 +262,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
+		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
 			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }

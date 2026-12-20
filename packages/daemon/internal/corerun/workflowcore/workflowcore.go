@@ -32,20 +32,24 @@ type Engine interface {
 	// stores beside its runner time.
 	Now() time.Time
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
-	// from where the work stands, handoff, the row of the report the step follows, and reason; the
-	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
-	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
-	// step's role or model, the refusal is recorded and told, and the obligation stays open.
+	// from where the work stands, handoff, the row of the report the step follows, reports, the row
+	// of each member of a group whose reports the move carries (none for a move of no group), and
+	// reason; the start names owed, the owe_task effect it carries out, or the start obligation of an
+	// await_agent, whose start keeps its wait from agentWaitSince, the moment that await holds it from
+	// (zero for an owe_task). It answers false where it started nothing: the deployment no longer
+	// defines the step's role or model, the refusal is recorded and told, and the obligation stays
+	// open. At a group, it starts role's member alone, at its own place.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		reports []record.PhaseRow, from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+		agentWaitSince time.Time) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
-	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// agentWaitSince and carrying reports as StartStep does; the end of the run the task left stays
+	// the one the core named. It answers false where the move stands but the step started nothing:
+	// the deployment no longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		reports []record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+		agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
