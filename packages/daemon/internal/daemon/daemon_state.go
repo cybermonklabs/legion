@@ -58,7 +58,7 @@ func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run str
 			err = w.records.Enqueue(ctx, tx, row)
 		}
 		if err != nil {
-			return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
+			return fmt.Errorf("queue the %s row of %s's boot: %w", payload.OutboxKind(), w.dispatchProject, err)
 		}
 	}
 	return nil

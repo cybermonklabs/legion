@@ -28,7 +28,7 @@ type builtSQL string
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
-	// on. While it is nil the issue and slot writes PublishState lists queue no state change, and
+	// on. While it is nil the writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
 	// writes of internal/store call under their own switch (store.Store.PublishState), nor Enqueue,
 	// which takes each run's boot row, and the design-gate changes of its reset, before this switch
