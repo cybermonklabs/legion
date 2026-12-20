@@ -1,0 +1,5 @@
+kind: Added
+body: A refused upload over 25 MiB says what to do with the file. The new setting `DISPATCH_LARGE_FILE_STORAGE` (at most 200 bytes) names the place the deployment keeps larger files, and the refusal ends `put a larger file in <setting>, and link it from the issue`; with no setting it tells the agent to split the file into parts of at most 25 MiB, or to keep it outside Dispatch and link it from the issue. The status and the codes are unchanged.
+time: 2026-12-18T15:27:14.652569657Z
+custom:
+    Issue: pr10427
