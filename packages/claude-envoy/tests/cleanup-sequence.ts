@@ -1,77 +1,99 @@
-import * as wait from "@legion/test-fixtures/wait"
+import { readFileSync } from "node:fs"
 
 /**
- * The waits of one `afterEach`'s stops, which share the hook's deadline. Each waits by name
- * (`settled`, `until`) until one gives up or its promise rejects, and that first failure is kept.
- * Past the deadline a named wait would give up at once, and its error would stand in for the
- * first: so from then on each wait ends with what it waits for, and each later failure is kept
- * behind the first. No wait throws, so no failure skips a later step of a stop.
+ * A stop a row registers for its `afterEach`. Each stop chooses on its own how it ends what it
+ * started: by its named waits (`settled`, `until`), or, once one of them fails or its fixture has
+ * failed, by a kill followed by plain waits only for what that kill makes certain.
  */
-export interface CleanupSequence {
-  /** Whether a wait of the sequence, or a stop before this one, has failed. */
-  readonly failed: boolean
-  /** Waits for `promise`: by name while nothing has failed, else until it settles. A failure is
-   *  kept with `state()`, if given, after its message. */
-  settled(what: string, promise: PromiseLike<unknown>, state?: () => string): Promise<void>
-  /** Waits until `probe` holds: by name while nothing has failed, else reading `probe` again at
-   *  each turn of the event loop. A failure is kept with `state()`, if given, after its message. */
-  until(what: string, probe: () => boolean, state?: () => string): Promise<void>
-}
-
-/** A stop a row registers for its `afterEach`; one with no wait ignores the sequence. */
-export type Stop = (cleanup: CleanupSequence) => Promise<void> | void
+export type Stop = () => Promise<void> | void
 
 /**
- * Runs and empties `stops`, the last registered first, each one even after another has failed: a
- * stop left out would leave its processes and servers running into later rows. A stop that throws
- * fails the sequence as a wait does. Throws the first failure alone, or with each later one behind
- * it in an `AggregateError` whose message is the first's.
+ * Runs each of `stops`, the last registered first, until none is left, one registered while this
+ * runs included, each even after another has failed: a stop left out would leave its processes
+ * and servers running into later rows. Throws the first failure alone, or with each later one
+ * behind it in an `AggregateError` whose message is the first's (`throwFirst`).
+ *
+ * `releaseAll` of `@legion/envoy-client/test/envoy-stack` runs its releases the same way, but
+ * names its `AggregateError` `<n> of <what> failed`. A stop's first failure here is often the
+ * named failure the row must fail with, so the message stays that failure's own.
  */
 export async function runStops(stops: Stop[]): Promise<void> {
   const failures: unknown[] = []
-  const keep = (error: unknown, state?: () => string): void => {
-    if (state === undefined) failures.push(error)
-    else {
-      const message = error instanceof Error ? error.message : String(error)
-      failures.push(new Error(`${message}; ${state()}`, { cause: error }))
-    }
-  }
-  const cleanup: CleanupSequence = {
-    get failed() {
-      return failures.length > 0
-    },
-    async settled(what, promise, state) {
-      try {
-        if (failures.length === 0) await wait.settled(what, promise)
-        else await promise
-      } catch (error) {
-        keep(error, state)
-      }
-    },
-    async until(what, probe, state) {
-      try {
-        if (failures.length === 0) await wait.until(what, probe)
-        else {
-          while (!probe()) {
-            const turn = Promise.withResolvers<void>()
-            setImmediate(turn.resolve)
-            await turn.promise
-          }
-        }
-      } catch (error) {
-        keep(error, state)
-      }
-    },
-  }
-  for (const stop of stops.splice(0).reverse()) {
+  for (let stop = stops.pop(); stop !== undefined; stop = stops.pop()) {
     try {
-      await stop(cleanup)
+      await stop()
     } catch (error) {
-      keep(error)
+      failures.push(error)
     }
   }
+  throwFirst(failures)
+}
+
+/** Throws the first of `failures` alone, or with each later one behind it in an `AggregateError`
+ *  whose message is the first's; returns when there is none. */
+export function throwFirst(failures: readonly unknown[]): void {
   const [first] = failures
   if (failures.length === 0) return
   if (failures.length === 1) throw first
   throw new AggregateError(failures, first instanceof Error ? first.message : String(first))
+}
+
+/** The pace of `afterKill`'s looks: the pace `until` of `@legion/test-fixtures/wait` asks at. */
+const LOOK_PACE_MS = 10
+
+/**
+ * Looks with `look` until it returns true, with no deadline: for a stop's kill phase alone, whose
+ * `look` reads the end of processes that stop has just killed, so the looks end however late the
+ * stop runs. A named wait there, past the row's deadline, would give up at its first look and
+ * leave a process the next look would have killed. Its looks come at `until`'s pace, since each
+ * may read every process's command line.
+ */
+export async function afterKill(look: () => boolean): Promise<void> {
+  while (!look()) await Bun.sleep(LOOK_PACE_MS)
+}
+
+/** A process by its pid and its start (`/proc/<pid>/stat`), so that a later process that took the
+ *  pid is never taken for it. */
+export interface Owned {
+  readonly pid: number
+  readonly start: string
+}
+
+/** Process `pid`'s state (`S`, `R`, `Z`...), process group and start, from `/proc/<pid>/stat`;
+ *  undefined once it is gone. */
+export function procStat(
+  pid: number,
+): { readonly state: string; readonly group: number; readonly start: string } | undefined {
+  let stat: string
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  } catch {
+    return undefined
+  }
+  // "pid (comm) state ppid pgrp ...": comm can hold spaces and parentheses, so the fields are read
+  // after its last ")". The start is field 22, the 20th after comm.
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  return { state: fields[0] ?? "", group: Number(fields[2]), start: fields[19] ?? "" }
+}
+
+/** Process `pid` with its start read now, as the one element, or none once it is gone. */
+export function ownedNow(pid: number): Owned[] {
+  const start = procStat(pid)?.start
+  return start === undefined ? [] : [{ pid, start }]
+}
+
+/** Whether `owned` still runs: its pid names it still, and it is no zombie. */
+export function runs(owned: Owned): boolean {
+  const stat = procStat(owned.pid)
+  return stat !== undefined && stat.start === owned.start && stat.state !== "Z"
+}
+
+/** Sends SIGKILL to `owned` if its pid still names it. */
+export function killProcess(owned: Owned): void {
+  if (procStat(owned.pid)?.start !== owned.start) return
+  try {
+    process.kill(owned.pid, "SIGKILL")
+  } catch {
+    // It ended between the look and the kill.
+  }
 }

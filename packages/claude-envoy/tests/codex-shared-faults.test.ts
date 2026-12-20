@@ -7,6 +7,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -27,6 +28,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import * as wait from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -50,7 +52,14 @@ import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
-import { runStops, type Stop } from "./cleanup-sequence"
+import {
+  killProcess,
+  type Owned,
+  ownedNow,
+  runStops,
+  type Stop,
+  throwFirst,
+} from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -68,6 +77,21 @@ const controlDirectory = temporaryDirectories(controlPrefix, {
 /** Whether this process can read a file whatever its mode (root can), so a refused read cannot be
  *  made here. */
 const readsAnything = process.getuid?.() === 0
+
+/** Each separate standby (`--codex-standby`) an owner whose bundle is `bundle` started, from
+ *  /proc. */
+function standbysOf(bundle: string): Owned[] {
+  return readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    let args: string[]
+    try {
+      args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
+    } catch {
+      return []
+    }
+    return args.includes(bundle) && args.includes("--codex-standby") ? ownedNow(Number(name)) : []
+  })
+}
 
 describe("a thread's record that cannot be read", () => {
   test("is no record when it is missing or not JSON", async () => {
@@ -771,21 +795,42 @@ describe("a shared owner's standby startup failures", () => {
     const readStderr = (async () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
+    // Ends the row's thread and its owner, each wait by name. Once one of them fails, it kills the
+    // owner and each separate standby its bundle started, then waits plainly only for the owner's
+    // exit, which the kill makes certain, and stops the hub and the listener waiting on nothing a
+    // client does.
     stops.push(async () => {
-      await markSharedCodexThreadEnded(threadFile, generation)
-      if (!shutdownRequested) owner.kill("SIGTERM")
-      await owner.exited
-      if (shutdownRequested) {
-        await waitFor(
-          async () =>
-            (await currentOwner(join(stateDirectory, "codex-servers", String(process.pid)))) ===
-            undefined,
-          "the shutdown successor to stop after the thread ends",
-          () => stderr,
-        )
+      const failures: unknown[] = []
+      try {
+        await markSharedCodexThreadEnded(threadFile, generation)
+        if (!shutdownRequested) owner.kill("SIGTERM")
+        await wait.settled("the owner's exit", owner.exited)
+        if (shutdownRequested) {
+          await waitFor(
+            async () =>
+              (await currentOwner(join(stateDirectory, "codex-servers", String(process.pid)))) ===
+              undefined,
+            "the shutdown successor to stop after the thread ends",
+            () => stderr,
+          )
+        }
+        listener.stop(true)
+        await wait.settled("the stand-in NATS hub to stop", hub.stop())
+        return
+      } catch (error) {
+        failures.push(error)
       }
-      listener.stop(true)
-      await hub.stop()
+      try {
+        owner.kill("SIGKILL")
+        for (const standby of standbysOf(bundle)) killProcess(standby)
+        await owner.exited
+      } catch (error) {
+        failures.push(error)
+      } finally {
+        hub.stopNow()
+        listener.stop(true)
+      }
+      throwFirst(failures)
     })
     const snapshot = async (count: number) => {
       while (snapshots.length < count) {
