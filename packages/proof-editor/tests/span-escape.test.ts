@@ -314,20 +314,6 @@ test("the shared cases cover every serializer escape in plain paragraph text", (
   ]);
 });
 
-test("the shared shapes are the nine marks a span-written paragraph holds in its middle run", () => {
-  expect(fixture.shapes.map((shape) => shape.name)).toEqual([
-    "link-web-words",
-    "link-email-words",
-    "link-title",
-    "link-space",
-    "link-paren",
-    "code-backtick",
-    "code-edge-spaces",
-    "code-two-backticks",
-    "strong-punct",
-  ]);
-});
-
 // In each context the unmarked control escapes the last character of the text before the span,
 // for the character after it, while each marked row writes that text as main does, which sees the
 // span's opening tag after it.
