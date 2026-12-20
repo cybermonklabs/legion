@@ -126,10 +126,12 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 // directory built as ".", an import path in gathered arguments, a method's call and an e2e file.
 // In cmd/legion, a "." build of another directory is left out only where its command's own
 // receiver takes that directory, so neither an unrelated command's Dir nor a shadowed receiver
-// hides a build of legion, and a "." that the walk cannot tie to one receiver keeps the build in:
-// a receiver passed to a call or returned is one, as an alias is. A variable that a var
-// declaration binds to the package's own checkout, in a function or the file, names that
-// checkout as one an assignment binds does. A CommandContext build of another directory is left
+// hides a build of legion, also one that a function literal the go/types check never reached, as a
+// map value after a key it cannot resolve, declares for itself, while a name such a literal does
+// not declare is still the enclosing function's. A "." that the walk cannot tie to one receiver
+// keeps the build in: a receiver passed to a call or returned is one, as an alias is. A variable
+// that a var declaration binds to the package's own checkout, in a function or the file, names
+// that checkout as one an assignment binds does. A CommandContext build of another directory is left
 // out as a Command build is, its context argument read as no argument of the command.
 // Noncandidate files need not parse, but a malformed candidate must refuse the walk.
 func TestTheLegionBuildWalkFindsEachShapeOfABuild(t *testing.T) {
@@ -293,6 +295,30 @@ func contextForeign(ctx context.Context, src string) {
 	build.Run()
 }
 `,
+		"cmd/legion/skipped_test.go": "package main\n\nimport \"os/exec\"\n" + `
+func mapShadow(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			build := exec.Command("git", "status")
+			build.Dir = src
+			build.Run()
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func mapForeign(src string) {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			build.Dir = src
+		},
+	}
+	_ = steps
+	build.Run()
+}
+`,
 		"internal/rig/rig_test.go": "package rig\n\n" +
 			"func standins() {\n\targs := []string{\"build\", \"-o\", \"legion\"}\n" +
 			"\tfor _, source := range []string{\"github.com/sjawhar/legion/daemon/cmd/legion\"} {\n\t\texec.Command(\"go\", append(args, source)...).Run()\n\t}\n}\n\n" +
@@ -369,6 +395,7 @@ func cyclicConst() { const (a = b; b = a); exec.Command("go", a, "./cmd/legion")
 		want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#" + name})
 	}
 	want = append(want, []legionBuildSite{
+		{at: "cmd/legion/skipped_test.go#mapShadow"},
 		{at: "internal/rig/encoded_test.go#encoded"},
 		{at: "internal/rig/encoded_test.go#constant"},
 		{at: "internal/rig/live_test.go#buildProofLegion"},
@@ -458,13 +485,20 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 // legionObjects resolves each identifier of file to the object it denotes, by a go/types check of
 // file alone in which each import is a package that declares nothing (legionNoImports), since the
 // walk runs no go command and builds nothing a file imports. So a name that another file of the
-// package or an import declares resolves to no object. The check's errors are dropped, and it
-// evaluates no expression past one it gives up on, such as a map literal's value after a key it
-// cannot resolve. A name it did not reach is looked up in the scope it stands in where it is a
-// use. Where it declares something, as a definition, a spec, a parameter, a field or a label does,
-// or is a selector's name, it resolves to nothing: the object it would denote is unknown.
+// package or an import declares resolves to no object, and the check's errors, which those names
+// raise in nearly every file, say nothing about the walk. The check evaluates no expression past
+// one it gives up on, such as a map literal's value after a key it cannot resolve, so a function
+// literal there gets no scope: legionSkippedNames resolves the names such a literal declares within
+// the literal. Any other name the check did not reach is looked up in the scope it stands in where
+// it is a use. Where it declares something, as a definition, a spec, a parameter, a field or a
+// label does, or is a selector's name, it resolves to nothing: the object it would denote is
+// unknown.
 func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.Object {
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{
+		Defs:   map[*ast.Ident]types.Object{},
+		Uses:   map[*ast.Ident]types.Object{},
+		Scopes: map[ast.Node]*types.Scope{},
+	}
 	config := types.Config{Importer: legionNoImports{}, Error: func(error) {}}
 	pkg, _ := config.Check(file.Name.Name, fset, []*ast.File{file}, info)
 	notUses := map[*ast.Ident]bool{}
@@ -504,20 +538,126 @@ func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.O
 		}
 		return true
 	})
+	skipped := legionSkippedNames(file, info.Scopes, pkg, notUses)
 	return func(id *ast.Ident) types.Object {
 		if obj, declared := info.Defs[id]; declared {
+			return obj
+		}
+		if obj, ok := skipped[id]; ok {
 			return obj
 		}
 		if obj := info.Uses[id]; obj != nil || notUses[id] {
 			return obj
 		}
-		scope := pkg.Scope().Innermost(id.Pos())
-		if scope == nil {
-			return nil
-		}
-		_, obj := scope.LookupParent(id.Name, id.Pos())
+		_, obj := pkg.Scope().Innermost(id.Pos()).LookupParent(id.Name, id.Pos())
 		return obj
 	}
+}
+
+// legionSkippedNames resolves the names that each function literal the check never reached, one
+// with no scope in scopes, declares for itself: its parameters and results, and each name a
+// statement of its body declares. Each such declaration is an object of its own in the block that
+// holds it, from the end of its declaration on, as Go scopes it, so within the literal it shadows
+// the enclosing function's name, and a := of a name its block already declares assigns that one.
+// The result maps each identifier that names one of these declarations, the declaring one
+// included; a name the literal does not declare is the enclosing scope's to resolve. notUses are
+// the identifiers that name no declaration in scope, such as a selector's name or a label.
+func legionSkippedNames(file *ast.File, scopes map[ast.Node]*types.Scope, pkg *types.Package, notUses map[*ast.Ident]bool) map[*ast.Ident]types.Object {
+	type declared struct {
+		block ast.Node
+		from  token.Pos
+		obj   types.Object
+	}
+	decls := map[string][]declared{}
+	names := map[*ast.Ident]types.Object{}
+	var stack []ast.Node
+	block := func() ast.Node {
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch stack[i].(type) {
+			case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt,
+				*ast.TypeSwitchStmt, *ast.SelectStmt, *ast.CaseClause, *ast.CommClause:
+				return stack[i]
+			}
+		}
+		return nil
+	}
+	declare := func(expr ast.Expr, in ast.Node, from token.Pos) {
+		id, ok := expr.(*ast.Ident)
+		if !ok || id == nil || id.Name == "_" {
+			return
+		}
+		for _, d := range decls[id.Name] {
+			if d.block == in {
+				names[id] = d.obj
+				return
+			}
+		}
+		obj := types.NewVar(id.Pos(), pkg, id.Name, nil)
+		decls[id.Name] = append(decls[id.Name], declared{block: in, from: from, obj: obj})
+		names[id] = obj
+	}
+	unchecked := func(node ast.Node) bool {
+		lit, ok := node.(*ast.FuncLit)
+		return ok && scopes[lit.Type] == nil
+	}
+	depth := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		if node == nil {
+			if unchecked(stack[len(stack)-1]) {
+				depth--
+			}
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if unchecked(node) {
+			depth++
+			lit := node.(*ast.FuncLit)
+			for _, list := range []*ast.FieldList{lit.Type.Params, lit.Type.Results} {
+				if list == nil {
+					continue
+				}
+				for _, field := range list.List {
+					for _, name := range field.Names {
+						declare(name, lit.Body, lit.Body.Lbrace)
+					}
+				}
+			}
+		}
+		if depth > 0 {
+			switch n := node.(type) {
+			case *ast.AssignStmt:
+				if n.Tok == token.DEFINE {
+					for _, lhs := range n.Lhs {
+						declare(lhs, block(), n.End())
+					}
+				}
+			case *ast.RangeStmt:
+				if n.Tok == token.DEFINE {
+					declare(n.Key, n, n.X.End())
+					declare(n.Value, n, n.X.End())
+				}
+			case *ast.ValueSpec:
+				for _, name := range n.Names {
+					declare(name, block(), n.End())
+				}
+			case *ast.TypeSpec:
+				declare(n.Name, block(), n.Name.Pos())
+			case *ast.Ident:
+				if _, done := names[n]; done || notUses[n] {
+					break
+				}
+				innermost := -1
+				for _, d := range decls[n.Name] {
+					if at := slices.Index(stack, d.block); at >= 0 && at >= innermost && d.from <= n.Pos() {
+						innermost, names[n] = at, d.obj
+					}
+				}
+			}
+		}
+		stack = append(stack, node)
+		return true
+	})
+	return names
 }
 
 // legionNoImports imports each path as a complete package that declares nothing, named for the
@@ -841,9 +981,10 @@ func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Ob
 	return foreign
 }
 
-// legionConstStrings resolves literals and file/local const references to the objects objectOf
-// resolves them to. An omitted const initializer repeats the preceding expression list, not just
-// its first value. Cycles in syntactically valid but ill-typed fixture code resolve to no string.
+// legionConstStrings resolves a string literal, or a file or local const reference, to its string,
+// following each name to the object objectOf resolves it to. An omitted const initializer repeats
+// the preceding expression list, not just its first value. Cycles in syntactically valid but
+// ill-typed fixture code resolve to no string.
 func legionConstStrings(file *ast.File, objectOf func(*ast.Ident) types.Object) func(ast.Expr) (string, bool) {
 	initializers := map[types.Object]ast.Expr{}
 	ast.Inspect(file, func(node ast.Node) bool {
