@@ -347,25 +347,30 @@ func seedDay(ctx context.Context, pool *pgxpool.Pool, day time.Time, suites, hea
 	return rows, nil
 }
 
-// seedAskable writes the askable heads onto the seeded pull-request heads, newest first: the open
-// pull requests, each with its share of the former heads and its current head the newest, then the
-// merged ones, each its final head, merged an hour after it. Each row is read (checked_at, the
-// build's attribution rule, ci_read_sha at its head), so neither reconcile reads it from GitHub.
+// seedAskable writes the askable heads onto the seeded pull-request heads, newest first, in each of
+// the 8 repositories its eighth of each count: the open pull requests, each with its share of the
+// former heads and its current head the newest, then the merged ones, each its final head, merged
+// an hour after it, spread over 29 days. A former head and its pull request's row are of one
+// repository. Each row is read (checked_at, the build's attribution rule, ci_read_sha at its head),
+// so neither reconcile reads it from GitHub.
 func seedAskable(ctx context.Context, pool *pgxpool.Pool, a AskableCount, heads int64, at time.Time) (map[string]int, error) {
 	rows := map[string]int{}
 	kind := fmt.Sprintf(seedHeadKind, "h")
 	sha := fmt.Sprintf(seedSHA, "h::text")
-	// pr_heads numbers the seeded pull-request heads newest first.
-	prHeads := fmt.Sprintf(`select row_number() over (order by h desc) - 1 as k, h, %s as sha,
-			'simorg/repo-' || lpad((h %% 8)::text, 2, '0') as repo
-		from generate_series(0, $1::bigint - 1) h where %s = 'pull_request'`, sha, kind)
+	const repos = 8
+	// pr_heads numbers the seeded pull-request heads of each repository newest first.
+	prHeads := fmt.Sprintf(`select row_number() over (partition by repo order by h desc) - 1 as k, h, sha, repo
+		from (select h, %s as sha, 'simorg/repo-' || lpad((h %% %d)::text, 2, '0') as repo
+			from generate_series(0, $1::bigint - 1) h where %s = 'pull_request') x`, sha, repos, kind)
+	openFormer := (a.OpenPRs + a.FormerHeads) / repos
+	merged := max(a.MergedPRs/repos, 1)
 	perPR := float64(a.OpenPRs+a.FormerHeads) / float64(a.OpenPRs)
 	tag, err := pool.Exec(ctx, fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at,
 			checked_at, attribution_rule, ci_read_sha)
-		select repo, 200000 + (k / $2::float8)::integer, sha, 'seed-pr', 'main', 'open', $4::timestamptz - (k * interval '30 seconds'), now(), $5, sha
+		select repo, 200000 + floor(k / $2::float8)::integer, sha, 'seed-pr', 'main', 'open', $4::timestamptz - (k * interval '30 seconds'), now(), $5, sha
 		from (%s) p
 		where k < $3 and k = ceil(floor(k / $2::float8) * $2::float8)
-		on conflict do nothing`, prHeads), heads, perPR, a.OpenPRs+a.FormerHeads, at, delivery.AttributionRuleVersion)
+		on conflict do nothing`, prHeads), heads, perPR, openFormer, at, delivery.AttributionRuleVersion)
 	if err != nil {
 		return rows, fmt.Errorf("open pull requests: %w", err)
 	}
@@ -373,20 +378,20 @@ func seedAskable(ctx context.Context, pool *pgxpool.Pool, a AskableCount, heads 
 	tag, err = pool.Exec(ctx, fmt.Sprintf(`insert into pull_request_former_heads (repo, number, head_sha, event_at, left_at)
 		select p.repo, h.number, p.sha, $4::timestamptz - (p.k * interval '30 seconds'), $4::timestamptz - (p.k * interval '30 seconds') + interval '10 minutes'
 		from (%s) p
-		join pull_request_heads h on h.repo = p.repo and h.number = 200000 + (p.k / $2::float8)::integer and h.head_sha <> p.sha
+		join pull_request_heads h on h.repo = p.repo and h.number = 200000 + floor(p.k / $2::float8)::integer and h.head_sha <> p.sha
 		where p.k < $3
-		on conflict do nothing`, prHeads), heads, perPR, a.OpenPRs+a.FormerHeads, at)
+		on conflict do nothing`, prHeads), heads, perPR, openFormer, at)
 	if err != nil {
 		return rows, fmt.Errorf("former heads: %w", err)
 	}
 	rows["pull_request_former_heads"] += int(tag.RowsAffected())
 	tag, err = pool.Exec(ctx, fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at,
 			checked_at, attribution_rule, ci_read_sha, merged_at)
-		select repo, 300000 + k::integer, sha, 'seed-merged', 'main', 'merged', $3::timestamptz - (k * $4::float8 * interval '1 second'), now(), $5, sha,
-			$3::timestamptz - (k * $4::float8 * interval '1 second') + interval '1 hour'
+		select repo, 300000 + k::integer, sha, 'seed-merged', 'main', 'merged', $3::timestamptz - ((k - $2) * $4::float8 * interval '1 second'), now(), $5, sha,
+			$3::timestamptz - ((k - $2) * $4::float8 * interval '1 second') + interval '1 hour'
 		from (%s) p
 		where k >= $2 and k < $2 + $6
-		on conflict do nothing`, prHeads), heads, a.OpenPRs+a.FormerHeads, at, 29*86400/float64(max(a.MergedPRs, 1)), delivery.AttributionRuleVersion, a.MergedPRs)
+		on conflict do nothing`, prHeads), heads, openFormer, at, 29*86400/float64(merged), delivery.AttributionRuleVersion, merged)
 	if err != nil {
 		return rows, fmt.Errorf("merged pull requests: %w", err)
 	}
