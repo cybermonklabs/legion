@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { recordStep } from "../task-drawing/transitions-main";
+import { recordStep } from "../task-drawing/transitions-hiding-off";
 
 const state = {
   selection: { anchor: 1, head: 1, type: "text" },

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Re-record packages/dispatch/e2e/task-drawing/transitions-main.json, the expected editor state after
+# Re-record packages/dispatch/e2e/task-drawing/transitions-hiding-off.json, the expected editor state after
 # each step of "Drawing transitions": what each key and input-method step does to the document and
 # the selection when the task form's comment is SHOWN.
 #
@@ -19,7 +19,7 @@
 # Run from the repository root with a clean tree, the PostgreSQL binaries on DISPATCH_E2E_PG_BIN.
 set -euo pipefail
 patch=packages/dispatch/e2e/task-drawing/hiding-off.patch
-snapshot=packages/dispatch/e2e/task-drawing/transitions-main.json
+snapshot=packages/dispatch/e2e/task-drawing/transitions-hiding-off.json
 git apply "$patch"
 trap 'git apply -R "$patch"' EXIT
 # A row that fails (a duplicate step key, a hidden node, any assertion) fails the capture, and the

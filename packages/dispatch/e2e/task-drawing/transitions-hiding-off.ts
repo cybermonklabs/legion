@@ -1,10 +1,10 @@
 /** The expected editor state after each step of "Drawing transitions", kept in
- *  `transitions-main.json` beside this file: what each key and input-method step does to the
+ *  `transitions-hiding-off.json` beside this file: what each key and input-method step does to the
  *  document and the selection when the task form's comment is shown.
  *
  *  It is captured from this tree with comment hiding switched off, in the browser and the server
  *  (`hiding-off.patch`, the patch the hiding-off control applied), by
- *  `capture-transitions-main.sh`. A step's entry is the document after the step, made comparable to
+ *  `capture-transitions-hiding-off.sh`. A step's entry is the document after the step, made comparable to
  *  the fixture (its block ids kept, the ids of blocks a step made renamed by order: `comparable`),
  *  the editor's selection, and whether each html node was drawn shown, which the capture asserts
  *  for every node of every step. The head hides the comment, and its transition rows hold each
@@ -24,7 +24,7 @@ export interface StepSnapshot {
   readonly shown: readonly boolean[];
 }
 
-const SNAPSHOT_PATH = new URL("transitions-main.json", import.meta.url);
+const SNAPSHOT_PATH = new URL("transitions-hiding-off.json", import.meta.url);
 
 /** Whether this run records the snapshot instead of asserting it, set by the capture. */
 export const capturingTransitions = process.env.DISPATCH_E2E_CAPTURE_TRANSITIONS === "1";
@@ -44,7 +44,9 @@ function snapshot(): Record<string, StepSnapshot> {
 export function expectationFor(key: string): StepSnapshot {
   const entry = snapshot()[key];
   if (entry === undefined) {
-    throw new Error(`transitions-main.json has no entry for ${key}; re-record with the capture`);
+    throw new Error(
+      `transitions-hiding-off.json has no entry for ${key}; re-record with the capture`
+    );
   }
   return entry;
 }

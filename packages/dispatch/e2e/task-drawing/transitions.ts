@@ -1,6 +1,6 @@
 /** The rows of "Drawing transitions": a fixture's own tree and block ids seeded in a document by
  *  the stored-version hook of Dispatch A, read back from a fresh socket of that document, opened
- *  live on A, and the steps a row takes on that page, each followed by `readStep` (`./keys.ts`).
+ *  live on A, and the steps a row takes on that page, each followed by `readStep` (below).
  *
  *  A step is a real key of the browser's keyboard, or a step of an input method, which Chromium's
  *  DevTools protocol drives on the page as a platform's input method drives it: it sets the
@@ -33,12 +33,18 @@ import { frameOf, manifestOf, schemaQuery } from "../witness/room-probe";
 import { pendingIn, treeOf } from "../witness/shadow";
 import { headContext } from "./builds";
 import type { DrawingFixture } from "./fixtures";
-import { holdsForm, placeCaretInTask, readStep, type StepReading } from "./keys";
+import { holdsForm, placeCaretInTask, type StepReading } from "./keys";
 import { openLiveDocument } from "./mounts";
 import { PROJECT } from "./rows";
 import { seedDocument } from "./seed";
-import { type RowEvidence, settledEditor } from "./surfaces";
-import { blockIdsOf, comparable, comparableDifferences } from "./trees";
+import {
+  expectHtmlFollowsPredicate,
+  expectMarksFollowSelection,
+  type RowEvidence,
+  settledEditor,
+} from "./surfaces";
+import { capturingTransitions, expectationFor, recordStep } from "./transitions-hiding-off";
+import { blockIdsOf, comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
 /** A document holding one fixture's tree, open live on Dispatch A, writable and settled. */
 export interface SeededEditor {
@@ -47,8 +53,6 @@ export interface SeededEditor {
   readonly ids: ReadonlySet<string>;
   /** The document's issue. */
   readonly key: string;
-  /** The fixture's name, which keys its steps in the snapshot. */
-  readonly form: string;
   /** The snapshot key of the next step read on this editor: `<form>/<row>/<step index>:<step
    *  name>`, unique per row and step, since step names repeat across rows and within one. */
   nextKey(name: string): string;
@@ -163,7 +167,6 @@ export async function seededEditor(
     let steps = 0;
     return {
       close: () => context.close(),
-      form: fixture.name,
       head,
       ids,
       key: seeded.issueKey,
@@ -298,7 +301,7 @@ function composing(page: Page, text: string): Promise<{ composing: boolean; hold
 }
 
 /** Takes `step` on `page`, and for an input method's step waits until the page's editor holds it. */
-export async function take(page: Page, step: Step, name: string): Promise<void> {
+async function take(page: Page, step: Step, name: string): Promise<void> {
   if ("key" in step) {
     await page.keyboard.press(step.key);
     return;
@@ -323,6 +326,34 @@ export async function take(page: Page, step: Step, name: string): Promise<void> 
     .toEqual({ composing: "compose" in step, holds: true });
 }
 
+/** Reads the head's editor after the step `step` names, under the next snapshot key
+ *  (`editor.nextKey`). In the capture (`capturingTransitions`, run with hiding switched off) it
+ *  asserts that every html node is drawn shown and records the step's comparable document,
+ *  selection and drawn nodes. Otherwise it holds each `html` node's drawing to the predicate read
+ *  off the editor's own tree and each hidden comment's mark to the selection, and holds the
+ *  document and the selection to the recorded entry (`transitions-hiding-off.json`), so a key that
+ *  edits differently while the comment is hidden fails here, naming its step. */
+export async function readStep(editor: SeededEditor, step: string): Promise<StepReading> {
+  const key = editor.nextKey(step);
+  const state = await settledEditor(editor.head, "document");
+  const tree = comparable(state.doc, editor.ids);
+  const shown = state.html.map((node) => node.shown);
+  if (capturingTransitions) {
+    expect(shown, `${step}: with hiding off, every html node is drawn shown`).toEqual(
+      shown.map(() => true)
+    );
+    recordStep(key, { selection: state.selection, shown, tree });
+    return { head: state, step };
+  }
+  const occurrences = htmlOccurrences(state.doc);
+  expectHtmlFollowsPredicate(state, occurrences, `${step} on the head`);
+  expectMarksFollowSelection(state, occurrences, `${step} on the head`);
+  const expected = expectationFor(key);
+  expect(tree, `${step}: the document after the step`).toEqual(expected.tree);
+  expect(state.selection, `${step}: the selection after the step`).toEqual(expected.selection);
+  return { head: state, step };
+}
+
 /** Takes `step` on the head's page and reads it. */
 export async function takeStep(
   editor: SeededEditor,
@@ -330,7 +361,7 @@ export async function takeStep(
   name: string
 ): Promise<StepReading> {
   await take(editor.head, step, `${name} on the head`);
-  return readStep(name, editor.head, editor.ids, editor.nextKey(name));
+  return readStep(editor, name);
 }
 
 /** Records a read step, with what `beside` answers after the reading, including the complete
@@ -344,9 +375,7 @@ async function recordedStep(
 ): Promise<StepReading> {
   try {
     const reading =
-      step === undefined
-        ? await readStep(name, editor.head, editor.ids, editor.nextKey(name))
-        : await takeStep(editor, step, name);
+      step === undefined ? await readStep(editor, name) : await takeStep(editor, step, name);
     evidence.add({ step: reading, ...beside?.() });
     return reading;
   } catch (error) {

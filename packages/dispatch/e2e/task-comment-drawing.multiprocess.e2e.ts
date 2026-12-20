@@ -39,7 +39,7 @@ import {
   secondItemFixture,
   slicedFixture,
 } from "./task-drawing/fixtures";
-import { holdsForm, placeCaretInTask, readStep } from "./task-drawing/keys";
+import { holdsForm, placeCaretInTask } from "./task-drawing/keys";
 import {
   askCardQuestion,
   hoverPreview,
@@ -77,6 +77,7 @@ import {
 import {
   COMPOSITIONS,
   readAfter,
+  readStep,
   runRemoteText,
   runSelection,
   runTransition,
@@ -85,7 +86,10 @@ import {
   TRANSITIONS,
   takeStep,
 } from "./task-drawing/transitions";
-import { capturingTransitions, writeCapturedTransitions } from "./task-drawing/transitions-main";
+import {
+  capturingTransitions,
+  writeCapturedTransitions,
+} from "./task-drawing/transitions-hiding-off";
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
 
@@ -444,12 +448,7 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
   const editor = await seededEditor(browser, fixture, evidence, "move-or-untask");
   try {
     await placeCaretInTask(editor.head, 0);
-    const start = await readStep(
-      "move-or-untask: start",
-      editor.head,
-      editor.ids,
-      editor.nextKey("move-or-untask: start")
-    );
+    const start = await readStep(editor, "move-or-untask: start");
     expect(holdsForm(start.head.doc), "the comment starts hidden as the form's").toBe(true);
     const moved = await takeStep(editor, { key: "Backspace" }, "move-or-untask: Backspace");
     expect(
@@ -476,7 +475,7 @@ test.afterEach(async ({}, testInfo) => {
   await attachRowEvidence(testInfo);
 });
 
-// The capture writes transitions-main.json, what each step does with hiding off, from the steps the transition rows recorded.
+// The capture writes the hiding-off snapshot from the steps the transition rows recorded.
 test.afterAll(() => {
   if (capturingTransitions) writeCapturedTransitions();
 });
