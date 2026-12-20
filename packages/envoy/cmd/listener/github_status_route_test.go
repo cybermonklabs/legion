@@ -18,9 +18,10 @@ import (
 )
 
 // The listener's GitHub route records a commit status only from the webhook of the App
-// ENVOY_MERGE_WINDOW_APP_ID names (webhook.GitHubWebhook.MergeWindowAppID): once the listener's
-// copy holds pull request 7's record of a commit, a `status` delivery of another App's webhook goes
-// onto no record, and one of that App's webhook goes onto pull request 7's.
+// ENVOY_MERGE_WINDOW_APP_ID names (webhook.GitHubWebhook.MergeWindowAppID): a `status` delivery of
+// that App's webhook goes onto pull request 7's record of its commit, delivered again until the
+// listener's copy holds that record, and then a newer status of another App's webhook goes onto no
+// record.
 func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.T) {
 	client := setupPublishTestClient(t)
 	ctx := testwait.Context(t)
@@ -45,15 +46,6 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:04:00Z"}); err != nil {
 		t.Fatalf("record pull request 7's check run: %v", err)
 	}
-	testwait.Until(t, "the CI store's copy to hold pull request 7's record", func() (int, bool) {
-		records := ciStore.List()
-		for _, st := range records {
-			if cistore.Key(st.Owner, st.Repo, st.Number, st.SHA) == key {
-				return len(records), true
-			}
-		}
-		return len(records), false
-	})
 	js, err := jetstream.New(client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -91,12 +83,13 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		}
 	}
 
-	post(t, "d-other-app", "902", 4020, "failure", "2026-11-17T05:05:00Z")
-	if got := statuses(t); len(got) != 0 {
-		t.Fatalf("a status of another App's webhook left pull request 7's record holding %+v, want no status", got)
-	}
-	post(t, "d-app", app, 4021, "success", "2026-11-17T05:06:00Z")
+	testwait.Until(t, "a status of the merge window App's webhook on pull request 7's record", func() (cistore.Status, bool) {
+		post(t, "d-app", app, 4021, "success", "2026-11-17T05:06:00Z")
+		got := statuses(t)["ci/preview"]
+		return got, got.State == "success" && got.ID == "4021"
+	})
+	post(t, "d-other-app", "902", 4022, "failure", "2026-11-17T05:07:00Z")
 	if got := statuses(t)["ci/preview"]; got.State != "success" || got.ID != "4021" {
-		t.Fatalf("a status of the merge window App's webhook left pull request 7's record holding %+v, want the success 4021", statuses(t))
+		t.Fatalf("a newer status of another App's webhook left pull request 7's record holding %+v, want the success 4021", statuses(t))
 	}
 }

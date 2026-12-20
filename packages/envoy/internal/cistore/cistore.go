@@ -219,12 +219,16 @@ type Suite struct {
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
 }
 
-// Status is the newest terminal commit status of one context on a commit (recordStatus). A status
+// Status is the newest terminal commit status of one context on a commit (applyStatus). A status
 // is an entry of its own kind: a check run of its name is another entry, it never stands for a
 // check run nor for the tester or architect check run that carries a verdict, and it takes no
 // part in whether the head is ready to settle (SettlementReady). Dispatch's CI reconcile records
-// it from GitHub's read of the head; no webhook does, since a status event names no pull request.
+// it from GitHub's read of the head (recordStatus), and the listener from a `status` delivery of
+// its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
 type Status struct {
+	// ID is GitHub's decimal id of the status, which orders two statuses created at the same time
+	// (statusMayReplace); empty for a status of the reconcile's read, which carries none.
+	ID      string `json:"id,omitempty"`
 	Context string `json:"context"`
 	State   string `json:"state"` // success|failure|error
 	// CreatedAt is GitHub's created_at, which orders two statuses of one context.
@@ -1862,23 +1866,61 @@ const mergeBotRunMarked = "merge bot run marked"
 // those and answers the delivery as it answers a failed attributed write, and nothing is
 // published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(head contracts.CIHead) func(*State) bool {
+		held := observation
+		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
+		if held.CheckName == "" {
+			return func(st *State) bool { return s.applySuite(st, held) }
+		}
+		return func(st *State) bool { return s.applyCheckRun(st, held) }
+	})
+}
+
+// RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
+// pull request (contracts.GithubStatusEventObservation), into every record the store already
+// holds of its commit, as RecordHeld folds a check run, and answers how many records it changed.
+// Each write is the read's own rule (applyStatus): the record keeps the newest terminal status of
+// each context, and a new context, or a newer status in another state, re-arms the record. It
+// keeps the record's webhook mark as it finds it (byHeld), makes no record, and at the record's
+// bounds the status gives way (write), as RecordHeld's write does.
+//
+// A status in a state the record does not keep (contracts.TerminalStatusState), pending among
+// them, changes no record and is no error, nor is one whose delivery lists branches that contain
+// the commit, none at it (contracts.StatusObservation.NoBranchHead): no pull request from a branch
+// of the repository was at the commit when GitHub made the status, so a record the store holds of
+// it is a head a pull request has moved past, which the status would re-arm and settle again. A
+// status with no context is refused before anything is read. It answers, waits and fails as
+// RecordHeld does.
+func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) (records int, err error) {
+	if observation.Context == "" {
+		return 0, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
+			observation.State, observation.Owner, observation.Repo, observation.SHA)
+	}
+	if !contracts.TerminalStatusState(observation.State) || observation.NoBranchHead {
+		return 0, nil
+	}
+	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, func(contracts.CIHead) func(*State) bool {
+		return func(st *State) bool { return s.applyStatus(st, observation) }
+	})
+	return len(heads), err
+}
+
+// recordHeld writes the mutation write gives for each head into every record the store already
+// holds of the commit sha of owner/repo (heldHeads), as RecordHeld says, and answers the heads of
+// the records it changed, in the order it wrote them. status is the context of the commit status
+// the mutation records, and empty for a check run or a check suite (update).
+func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
 	if err := s.watcher.Servable(); err != nil {
 		return nil, err
 	}
-	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
+	heads := s.heldHeads(owner, repo, sha)
 	written := make([]contracts.CIHead, 0, len(heads))
 	var refused error
 	for _, head := range heads {
-		held := observation
-		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		mutate := func(st *State) bool { return s.applyCheckRun(st, held) }
-		if held.CheckName == "" {
-			mutate = func(st *State) bool { return s.applySuite(st, held) }
-		}
-		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
+		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, s.marked(byHeld, write(head)))
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
@@ -2377,60 +2419,83 @@ func cutPath(path string) string {
 	return path[:cut]
 }
 
-// recordStatus folds one commit status into the head's record and reports whether that changed
-// it. The record keeps the newest status of each context by GitHub's created_at (statusMayReplace),
-// so an older status than the kept one changes nothing. A new context, or a newer status in
-// another state, re-arms a settled head, clears SettledHash and restarts its quiet period, as a
-// late check run does, so the head settles again and that settlement names it. A newer status in
-// the same state is recorded, its time, link and description replacing the kept ones, and moves
-// neither the snapshot (Hash) nor the quiet period, so no settlement follows it. At the record's
-// bounds a status gives way and is not recorded (write). A status with no context, or in a state
-// the record does not keep (contracts.TerminalStatusState), is refused before anything is read.
+// recordStatus folds one commit status of a read into the head's record (applyStatus) and reports
+// whether that changed it. At the record's bounds a status gives way and is not recorded (write).
+// A status with no context, or in a state the record does not keep
+// (contracts.TerminalStatusState), is refused before anything is read.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)
 	}
-	name := observation.Context
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, func(st *State) bool {
-		next := Status{
-			Context:     name,
-			State:       observation.State,
-			CreatedAt:   observation.CreatedAt,
-			URL:         observation.URL,
-			Description: observation.Description,
-		}
-		current, held := st.Statuses[name]
-		if held {
-			if !statusMayReplace(observation.CreatedAt, current.CreatedAt) {
-				return false
-			}
-			next.ObservedAt = current.ObservedAt
-			if current == next {
-				return false
-			}
-		}
-		now := s.clock.Now().UnixMilli()
-		next.ObservedAt = now
-		if st.Statuses == nil {
-			st.Statuses = map[string]Status{}
-		}
-		st.Statuses[name] = next
-		if !held || current.State != next.State {
-			rearm(st)
-			st.SettledHash = ""
-			st.LastEventAt = now
-		}
-		return true
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, observation.Context, s.marked(byRead, func(st *State) bool {
+		return s.applyStatus(st, observation)
 	}))
 }
 
-// statusMayReplace reports whether a commit status created at incomingAt may replace the kept
-// status of its context, created at storedAt: an older one may not. Every status the record keeps
-// is terminal, so at an equal time, or with neither time readable, the later one read wins, as
-// observationMayReplace orders two observations of one rank.
-func statusMayReplace(incomingAt, storedAt string) bool {
-	return observationMayReplace(incomingAt, storedAt, "completed", "completed")
+// applyStatus folds one terminal commit status into st and reports whether that changed it. The
+// record keeps the newest status of each context (statusMayReplace), so an older status than the
+// kept one changes nothing. A new context, or a newer status in another state, re-arms a settled
+// head, clears SettledHash and restarts its quiet period, as a late check run does, so the head
+// settles again and that settlement names it. A newer status in the same state is recorded, its
+// time, id, link and description replacing the kept ones, and moves neither the snapshot (Hash)
+// nor the quiet period, so no settlement follows it.
+func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) bool {
+	name := observation.Context
+	next := Status{
+		ID:          observation.ID,
+		Context:     name,
+		State:       observation.State,
+		CreatedAt:   observation.CreatedAt,
+		URL:         observation.URL,
+		Description: observation.Description,
+	}
+	current, held := st.Statuses[name]
+	if held {
+		if !statusMayReplace(next, current) {
+			return false
+		}
+		next.ObservedAt = current.ObservedAt
+		if current == next {
+			return false
+		}
+	}
+	now := s.clock.Now().UnixMilli()
+	next.ObservedAt = now
+	if st.Statuses == nil {
+		st.Statuses = map[string]Status{}
+	}
+	st.Statuses[name] = next
+	if !held || current.State != next.State {
+		rearm(st)
+		st.SettledHash = ""
+		st.LastEventAt = now
+	}
+	return true
+}
+
+// statusMayReplace reports whether the commit status incoming may replace stored, the kept status
+// of its context: one GitHub created earlier may not, and of two created at the same time, one of a
+// lower id may not (statusIDOrder), as GitHub numbers the statuses it makes
+// (cievidence.CompareStatus). Every status the record keeps is terminal, so where neither time nor
+// id orders them, the later one read wins, as observationMayReplace orders two observations of one
+// rank.
+func statusMayReplace(incoming, stored Status) bool {
+	if !observationMayReplace(incoming.CreatedAt, stored.CreatedAt, "completed", "completed") {
+		return false
+	}
+	return observedOrder(incoming.CreatedAt, stored.CreatedAt) != 0 || statusIDOrder(incoming.ID, stored.ID) >= 0
+}
+
+// statusIDOrder orders two of GitHub's decimal status ids, above zero where a is the higher, and 0
+// where either is none: a status of the reconcile's read carries no id.
+func statusIDOrder(a, b string) int {
+	an, aErr := strconv.ParseUint(a, 10, 64)
+	bn, bErr := strconv.ParseUint(b, 10, 64)
+	if aErr != nil || bErr != nil {
+		return 0
+	}
+	return cmp.Compare(an, bn)
 }
 
 func rearm(st *State) {
@@ -2710,13 +2775,15 @@ func suiteOrder(a, b Suite) int {
 }
 
 // statusOrder ranks two records' copies of one context's commit status for MergeStates: the one
-// GitHub created later, as statusMayReplace keeps it, and where neither time orders them, the rest
-// of the copy as written.
+// GitHub created later, as statusMayReplace keeps it, then of two created at the same time the one
+// of the higher id (statusIDOrder), and where neither orders them, the rest of the copy as written.
 func statusOrder(a, b Status) int {
 	return cmp.Or(
 		observedOrder(a.CreatedAt, b.CreatedAt),
+		statusIDOrder(a.ID, b.ID),
 		strings.Compare(a.State, b.State),
 		strings.Compare(a.CreatedAt, b.CreatedAt),
+		strings.Compare(a.ID, b.ID),
 		cmp.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Description, b.Description),

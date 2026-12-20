@@ -252,8 +252,10 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}`, head.number, head.sha, repository), "d0")
 	// Each status goes through contracts.NormalizeStatusObservation, which the reconcile's mapping
 	// of a listed status ends in, into its writer, as Dispatch's CI reconcile records what it reads
-	// of GitHub: the listener drops every status webhook. They are recorded before the check runs,
-	// so the settlement that names every run already holds them.
+	// of GitHub: the captured head's statuses are what GitHub listed for it, not deliveries, and
+	// this route serves no App's webhook (webhook.WithWebhookApp), so it records no `status`
+	// delivery. They are recorded before the check runs, so the settlement that names every run
+	// already holds them.
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
 		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{

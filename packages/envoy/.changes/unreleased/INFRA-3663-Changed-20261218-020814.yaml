@@ -11,8 +11,7 @@ body: |-
   webhook-refused alarm counts, and answers 503, publishing nothing, while the
   listener's copy of the CI records cannot be served: until it has read them whole after a start,
   and whenever it has stopped following them for longer than its stale bound. A finished
-  default-branch job's envelope then goes out on the redelivery. Commit statuses are still not
-  recorded.
+  default-branch job's envelope then goes out on the redelivery.
 time: 2026-12-18T02:08:14Z
 custom:
   Issue: INFRA-3663

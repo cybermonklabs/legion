@@ -53,6 +53,8 @@ type GitHubWebhook struct {
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
 	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// The listener serves this App's webhook, and records a `status` delivery only where that
+	// webhook delivered it (WithWebhookApp); with it empty no status is recorded.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// MergeBotAppID is the merge bot's App id, trimmed, from ENVOY_MERGE_BOT_APP_ID: the App that
