@@ -62,6 +62,39 @@ instance (t : Task) : Decidable (Idle t) := by unfold Idle; infer_instance
 /-- The phase of the step a task stands at. -/
 def phaseAt (t : Task) : Phase := (stepAt t t.«at»).1.phase
 
+/-- The task stands idle at its merge, and the first of its stale steps, at place `p`, runs again in place there
+(INFRA-3570 R13, R24; LEGION 2026-12-17 23:31Z, points 1-3; `oweRerun`, `Step.lean`): the moves of that step stand at
+`p`, not at the task's place. -/
+def MergeRerunAt (t : Task) (p : Int64) : Prop := Idle t ∧ phaseAt t = Merging ∧ t.reruns.head? = some p
+
+instance (t : Task) (p : Int64) : Decidable (MergeRerunAt t p) := by unfold MergeRerunAt; infer_instance
+
+/-- M10's owed start: Legion owes the start of the stale step at `p` (`oweRerun`: `rerunStart`, then `enterReady`'s
+`owe_task`; Go `core/workflow/approval.go:131-145` at CoreDeletions' S3 51454527), which the delivery hands on as M1's
+(`daemon/outbox.go:5026-5038`; the run opens in its transaction, `corerun/workflowcore/carry.go:166-202`). -/
+def MergeRerunOwed (s : State) (t : Task) (p : Int64) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunOwed s t p) := by
+  unfold MergeRerunOwed; infer_instance
+
+/-- M10's held start: the core's own held start of the stale step at `p`, keyed to that place (`holdRerun`,
+`rerunWaits`), of the issue's generation, valid and not held by children. The start pass starts it at its own place
+(Go `core/workflow/agent_wait.go:245-270`), as M2's held start. -/
+def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
+  i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
+    (s.agentWaiters.getD i default).place = p ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
+    (s.agentWaiters.getD i default).childrenHeld = false
+
+instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
+  unfold MergeRerunHeld; infer_instance
+
+/-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
+open, or its held start. -/
+def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
+  MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
+    ∃ i, MergeRerunHeld s t p i
+
 /-- R7 and INFRA-6532 R7's `step` row: the core owes the start of the task's step at its place (`owe`,
 `Stepping.lean:343-350`); the owe stays in `owed` until its delivery, the report of its run, or its withdrawal. -/
 def StartOwed (s : State) (t : Task) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at»
@@ -451,12 +484,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
   (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
   running at that step, waiting for nothing (the engine starts the step its task stands at, `workflow/steps.go:319-369`
-  `standingStep`). -/
+  `standingStep`). Since S3 a task it starts at its merge while the first of its stale steps runs again at `p` carries
+  that rerun (`MergeRerunCarried`): the core owes the merge's start and the first rerun's start in the same output, its
+  `enter` then `afterEntry` (Go `core/workflow/approval.go:204-211` at CoreDeletions-2's 095e77b9; the test
+  `TestAMergeEntryOwesTheFirstRerunInTheSameOutput`, `approval_entry_rerun_test.go` on `infra-6532/s3-on-main-go`
+  7019b295, fails with `afterEntry` broken). A premise of the P1-P3 class, LEGION's yes of 2026-12-20 17:22Z. -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
           (phaseAt t = Merging → t.pullState = PullRequestMerged →
-            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+          (∀ p, MergeRerunAt t p → MergeRerunCarried s t p)) →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from

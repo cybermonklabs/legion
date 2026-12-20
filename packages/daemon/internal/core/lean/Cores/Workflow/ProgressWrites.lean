@@ -586,27 +586,25 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
     (hrun : ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
       t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
         (phaseAt t = Merging → t.pullState = PullRequestMerged →
-          t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true))
+          t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+        (∀ p, MergeRerunAt t p → MergeRerunCarried s t p))
     (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ [(r.task, r.place)]) { s with openRuns := s.openRuns ++ [r] } := by
   refine ledger_intro (fun u hu => Ledger.passed hL hu)
     (fun u hu => heldOwn_keeps (s := s) rfl rfl rfl rfl (Same.refl _) (Same.refl _) (Ledger.held hL hu))
     (fun u hu hnot => ?_)
   by_cases he : u.id = r.task ∧ u.«at» = r.place
-  · obtain ⟨hs, hw, hstep, hmerge⟩ := hrun u hu he.1 he.2
+  · obtain ⟨hs, hw, hstep, hmerge, hrc⟩ := hrun u hu he.1 he.2
     have hna : u.wait ≠ WaitAgent := by rw [hw]; decide
     refine (carried_iff _ u).2 ⟨?_, fun _ hph hpm => (hmerge hph hpm).imp_right Or.inl,
       fun _ => Or.inr (Or.inl ⟨r, List.mem_append_right _ (List.mem_singleton_self _), he.1.symm, he.2.symm, hg⟩),
       fun _ ha => absurd ha hna, fun p hra => ?_⟩
     · unfold Local
       simp [hs, hw, hstep, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
-    · -- OPEN for Main's decision (no premise of `EngineWrite.startRun` reads reruns): the task the fact owed at its own
-      -- place (`pos`), idle at its merge with a rerun, carries nothing its premise gives at the rerun's place.
-      by_cases hP : (u.id, u.«at») ∈ P
-      case neg =>
-        exact rerunCarried_keep (s := s) (fun o hm => hm) (fun r0 h0 => List.mem_append_left _ h0) rfl rfl
-          (fun w _ => invalidAgentWait_eq (s := s) rfl rfl rfl (Same.refl _)) rfl
-          (((carried_iff s u).1 (Ledger.carried hL hu hP)).2.2.2.2 p hra)
+    · -- the engine starts a task at its merge only where its first rerun is carried (`EngineWrite.startRun`'s
+      -- premise, backed by `afterEntry`); the open runs only grow, so it stays carried
+      exact rerunCarried_keep (s := s) (fun o hm => hm) (fun r0 h0 => List.mem_append_left _ h0) rfl rfl
+        (fun w _ => invalidAgentWait_eq (s := s) rfl rfl rfl (Same.refl _)) rfl (hrc p hra)
   · have hn : (u.id, u.«at») ∉ P := by
       intro hp
       apply hnot
@@ -802,6 +800,16 @@ does not model. -/
 def ReadmitStalls (s' : State) : Prop :=
   ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ IdleCarried s' t
 
+/-- A re-admission into a new generation where a task idle at its merge has a pending stale step that nothing of the
+new generation carries (the old generation's open run and held start count in no generation of `s'`; only an owed start
+carries over). A named stall of S3's Go, pending CoreDeletions-2's fix (LEGION 2026-12-20 18:17Z: `CarryPlan`'s carried
+insert carries `reruns`, and the core owes the pending rerun of a task re-admitted at its merge): the witness is
+`TestARerunPendingAcrossAReadmissionStalls` (`core/workflow/approval_readmit_rerun_test.go`, run at 839b3874), where
+the settle ends the old run, withdraws its owed and held starts, and nothing owes the rerun again. The copy's
+`Readmitted` keeps the reruns, as the fixed Go will. -/
+def ReadmitRerunStalls (s' : State) : Prop :=
+  ∃ t ∈ s'.tasks, ∃ p, MergeRerunAt t p ∧ ¬ MergeRerunCarried s' t p
+
 /-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
 request, which the re-admission merges nowhere new, so a merge it carried stays held, and its wait for its agent, which
 the re-admission ends. A running task idle at a step carries its history in the new generation (`ReadmitStalls`
@@ -810,7 +818,8 @@ false). A task that waited for its agent held a held start before the re-admissi
 there, with nothing of its merge to carry. Every other task keeps what it carried, one that has not started that. No
 task waits for its agent after the re-admission, so none needs a held start. -/
 theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
-    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
+    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hrs : ¬ ReadmitRerunStalls s')
+    (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
   obtain ⟨-, -, hlen, ht, -, hs'⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
@@ -890,10 +899,10 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
     · exact hidleC _ hu hi' hs
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
-  · -- OPEN for Main's decision (`ReadmitStalls` reads no rerun): a rerun carried by an open run or a held start of the
-    -- old generation (`inr.inl`, `inr.inr`) is of no generation of `s'`; an owed rerun start carries over.
-    rcases hrc with ⟨o, hmo, h1, h2⟩ | hrc | hrc
-    case inl => exact Or.inl ⟨o, by rw [hown]; exact hmo, h1.trans hid.symm, h2⟩
+  · -- outside the named stall (`ReadmitRerunStalls`) the new generation carries the pending rerun
+    have hra' : MergeRerunAt (s'.tasks.getD k default) p :=
+      ⟨hS.idle.2 hp.1, hS.phase.trans hp.2.1, hrr ▸ hp.2.2⟩
+    exact Classical.byContradiction fun hn => hrs ⟨_, hu, p, hra', hn⟩
 
 /-! ## A re-admission that does not carry the plan, and the first step's plan -/
 
@@ -1025,7 +1034,12 @@ theorem writeKeeps : WriteKeeps := by
     by_cases hst : Writes.ReadmitStalls s'
     · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` and, for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls` (ProgressStalls.lean)
       sorry
-    · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hL
+    · by_cases hrs : Writes.ReadmitRerunStalls s'
+      · -- S3 stall (pending, S3's Go): a pending rerun is lost across a re-admission into a new generation. Pending
+        -- CoreDeletions-2's fix (LEGION 2026-12-20 18:17Z: carry `reruns` in `CarryPlan`, owe the pending rerun of a task
+        -- re-admitted at its merge). Witness: `TestARerunPendingAcrossAReadmissionStalls` (at 839b3874).
+        sorry
+      · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hrs hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
   | firstPlan s' hfp => exact Writes.ledger_firstPlan hfp
   | runStarted s' hrs => exact Writes.ledger_runStarted hrs
