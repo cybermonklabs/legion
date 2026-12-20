@@ -265,7 +265,7 @@ A later installation can put a new directory in a role's Secret, but the existin
 The drift check compares each slot of an issue pod with the owners of the App the slot's role acts as now (`slotGhOwners`, `internal/runtime/sandbox/addresses.go`), and reads the slot's Secret and the issue's stored claims only where the slot lacks an owner one of the two Apps reaches.
 An owner the slot's own App was installed on after the pod was made is `gh_owner` drift, which drains: an added directory is available once a replacement pod projects it.
 An owner the slot was never handed breaks as `gh_narrowed_owner`, so one update round asks the roles to push and replaces the pod: the slot's role moved to the other App than the one its annotation records, or the pod was made under the `narrowed-github-credentials` contract, whose bundles held only the task's owners.
-A slot of a pod made before the annotation existed carries no record, so its lack drains.
+A slot of a pod made before the annotation existed carries no record, so its lack after its role moved drains, unless the pod was made under `narrowed-github-credentials`, whose slots break as above.
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
