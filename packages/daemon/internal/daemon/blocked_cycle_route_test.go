@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -117,15 +116,7 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 		t.Errorf("the current caller's admission.blocked = %v, want %v: the merged row of LEGION-301 keeps its cycle", current, want)
 	}
 
-	below := 0
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == "blocked-cycle-and-merge-read" {
-			below = entry.Number - 1
-		}
-	}
-	if below <= 0 {
-		t.Fatalf("this build registers no contract entry blocked-cycle-and-merge-read; it registers %+v", api.NumberedEntries())
-	}
+	below := contractEntryNumber(t, "blocked-cycle-and-merge-read") - 1
 	delete(want["LEGION-301"], "cycle")
 	if old := servedBlockedRows(t, rig, below, "LEGION-300"); !maps.EqualFunc(old, want, maps.Equal) {
 		t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the same rows with no cycle", below, old, want)
