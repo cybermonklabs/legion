@@ -44,7 +44,7 @@ import (
 // head's Nats-Stream-Source names the consumer by the server's hash of its name
 // (contextstate.SourceHash), the first epoch is 1, and each restore of either stream starts the
 // next.
-const ContextHeadsConsumerPrefix = "envoy_context_heads_"
+const ContextHeadsConsumerPrefix = contextstate.HeadSourceConsumerPrefix
 
 // ContextRecordsStream is envoy_context_records' stream, which a sourced head's Nats-Stream-Source
 // names.
@@ -169,6 +169,35 @@ func NewHeadRecords(bucket ContextBucket, epoch uint64) *HeadRecords {
 
 // Epoch is the current epoch of the bucket's source the adapter knows.
 func (h *HeadRecords) Epoch() uint64 { return h.epoch }
+
+// ReadContextEpoch is the epoch of the bucket's source an owner reads heads under: the newest whose
+// consumer ENVOY_NOTIFICATIONS's source of the bucket names, by catch-up's rule
+// (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
+// each read at its stream's leader. An owner reads it at its activation and at each recovery in
+// place, since the restore it recovers from may have attached the next epoch's consumer.
+func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
+	bucket, err := client.StreamStatus(ctx, ContextRecordsStream, "")
+	if err != nil {
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
+	if err != nil {
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	}
+	notifications, err := client.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, err)
+	}
+	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
+	for _, source := range notifications.Sources {
+		sources = append(sources, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
+	}
+	epochs, err := contextstate.HeadEpochOf(chain, sources)
+	if err != nil {
+		return 0, fmt.Errorf("store: %w", err)
+	}
+	return epochs.Last, nil
+}
 
 // ContextHeadsConsumer is the name of epoch's durable consumer of the bucket's stream.
 func ContextHeadsConsumer(epoch uint64) string {

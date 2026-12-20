@@ -60,8 +60,9 @@ type Router struct {
 	halted   chan struct{}
 	haltOnce sync.Once
 
-	// heads is the head-record adapter, reading envoy_context_records through client, and
-	// contexts each context's state as the router's index holds it, by the rule in force.
+	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
+	// readAfterHold read last, and contexts each context's state as the router's index holds it, by
+	// the rule in force.
 	heads       *store.HeadRecords
 	contexts    map[protocol.ContextKey]protocol.ContextState
 	viewChanges []routingChange
@@ -134,7 +135,6 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()
@@ -209,8 +209,10 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 // readAfterHold reads what a writer hold may have changed. It stops the router, which routes
 // nothing more, where a restore of envoy_fanout took the router's owner key back
 // (store.Owner.HoldsOwnerKey); it refreshes the source identity and recovery chain, since positions
-// above a restored tail name lost sources, not the new sources that reuse their sequences; and it
-// takes the router back to a checkpoint a restore of envoy_fanout put back (rewind).
+// above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
+// the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
+// the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
+// put back (rewind).
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -236,6 +238,11 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	epoch, err := store.ReadContextEpoch(ctx, r.client)
+	if err != nil {
+		return err
+	}
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
 		mapPosition := func(seq uint64) uint64 {
 			mapped, _ := chain.Map(r.identity, seq)

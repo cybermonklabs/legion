@@ -4,15 +4,24 @@ body: |-
   read-once router arm, in `internal/fanout/replay`. Each trace module, `restartTrace` and
   `forcedRestartTrace` among them, sampled `deliveryPromise` traces and sampled traces of each
   restore row module, seed `0x51a7`, drive the arm's real code on an in-process cluster through
-  one row for each action of the model's step relation. After each state the replay compares the
-  model's fan-out record and each mailbox's copies, keyed by mailbox, kind and source, and fails
-  at the first difference. A trace whose expectation rests on the notifications-restore rule of
-  delivery spec v62 is listed in `heldForSpecV17` and not driven, which
-  `TestHeldForSpecV17HoldsOnlyTheTracesItsRuleNames` holds to its rule.
-  `TestEveryModelActionHasAReplayRow` fails for an action of the model with no row. The four
-  tests are `go_tests` of the `delivery-promise` model, which its formal-model target runs. The
-  controls `ack-before-copy` and `rebuild-from-newer-checkpoint` each make a replay disagree with
-  a trace.
+  one row for each action of the model's step relation; every trace of every profile is driven.
+  A restore of ENVOY_NOTIFICATIONS alone restores that stream to the model's kept records under
+  the arm's writer hold, and attaches the next epoch of the context-records source, which lands
+  again each context record the restore lost. After each state the replay compares the model's
+  fan-out record and each mailbox's copies, keyed by mailbox, kind and source, and fails at the
+  first difference. It excuses two kinds of message the model writes and the arm does not, and
+  logs each one it excuses with the trace, the context and the model positions: a
+  `stream_replaced` marker that the model's `lateReplacedMarker` stores for a context that the arm
+  applied only after the restore, and the registration marker and the copies of a registration
+  whose record the source landed again after the restore, which the model places at the new
+  record. It checks the arm's term markers by their own rule: one before each owner term's first
+  write to a mailbox, and one before the first write after a restore that gave ENVOY_MAILBOXES a
+  new identity. `TestEveryModelActionHasAReplayRow` fails for an action of the model with no row.
+  The three tests are `go_tests` of the `delivery-promise` model, which its formal-model target
+  runs. The controls `ack-before-copy` and `rebuild-from-newer-checkpoint` each make a replay
+  disagree with a trace, `owner-keeps-configured-epoch` makes the notifications-restore traces
+  that land a registration again fail, and `drop-registration-marker` shows that the excusal
+  leaves a registration whose record did not land again compared exactly.
 time: 2026-12-13T14:00:00Z
 custom:
     Issue: INFRA-8633

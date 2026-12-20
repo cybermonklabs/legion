@@ -55,9 +55,10 @@
 // bucket's source stored it, and a head the context takes copies by waits until its authority parts
 // and its topics' texts are read, holding its source as every held read does. An owner recovers
 // each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
-// from the bucket. The epoch of the bucket's source the adapter knows comes from the arm's
-// configuration (Config.ContextEpoch), 0 being the first epoch, and a head of an epoch past it
-// holds its source. A registration the core would apply with no position is confirmed first; a
+// from the bucket. The epoch of the bucket's source the adapter knows is the one ENVOY_NOTIFICATIONS'
+// source names, by catch-up's rule (store.ReadContextEpoch), which the owner reads at its activation
+// and again at each recovery in place; a head of an epoch past it holds its source. A registration
+// the core would apply with no position is confirmed first; a
 // confirmation the head key does not settle yet holds its source too.
 package scan
 
@@ -161,10 +162,6 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// ContextEpoch is the epoch of envoy_context_records' source into ENVOY_NOTIFICATIONS, whose
-	// consumer each sourced head names (store.ContextHeadsConsumer): 1 for a bucket never restored,
-	// and 0 is taken as 1.
-	ContextEpoch uint64
 	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits

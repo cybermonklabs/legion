@@ -39,7 +39,8 @@ type Partition struct {
 	// client makes the leader-answered reads of single subjects on the same connection
 	// (bus.Client.NextBySubject).
 	client *bus.Client
-	// heads is the head-record adapter, reading envoy_context_records through client.
+	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
+	// readHeads read last.
 	heads *store.HeadRecords
 
 	owner     *store.Owner
@@ -257,7 +258,6 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}),
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, cfg.ContextEpoch)
 	go func() {
 		<-running.Done()
 		p.runs.Wait()
@@ -357,8 +357,9 @@ func (a *Acquisition) InstallMailboxFence(ctx context.Context) error {
 func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
 // Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
-// and keeps the owner's intervals from then on; opens the copy writer, reads recovery from the
-// checkpoint witnessed after the owner-key CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority writer, from the
+// and keeps the owner's intervals from then on; opens the copy writer, reads the epoch of the
+// bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
+// CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority writer, from the
 // authority that state holds; and starts the rebuild through the owner
 // (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
 // decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
@@ -385,6 +386,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		}
 	}()
 	if p.cw, err = owner.CopyWriter(ctx, store.WriterConfig{ContextCap: p.cfg.ContextCap, TTL: p.cfg.TTL, Records: p.cfg.Records}); err != nil {
+		return nil, err
+	}
+	if err := p.readHeads(ctx); err != nil {
 		return nil, err
 	}
 	var rec *store.Recovery
@@ -480,7 +484,8 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 
 // RecoverAfterHold reads the chains of recovery records again where a writer hold may have come
 // since the copy writer last read them (store.CopyWriter.Restored). Where they hold a restore since,
-// the owner recovers in place under its own term, as a live owner after a writer hold does: its
+// the owner reads the epoch of the bucket's source again (readHeads) and recovers in place under
+// its own term, as a live owner after a writer hold does: its
 // copy writer checks that both fences still name its term, which stops it otherwise, and reads the
 // recovery whose rebuild ends at the source the owner had reached, the last whose copy step ran
 // (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until the
@@ -499,6 +504,9 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	}
 	restored, err := p.cw.Restored(ctx)
 	if err != nil || !restored {
+		return false, err
+	}
+	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
 	reached := p.settled
@@ -545,6 +553,18 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
+// (store.ReadContextEpoch): at its activation, and at each recovery in place, since the restore it
+// recovers from may have attached the next epoch's consumer.
+func (p *Partition) readHeads(ctx context.Context) error {
+	epoch, err := store.ReadContextEpoch(ctx, p.client)
+	if err != nil {
+		return err
+	}
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, epoch)
+	return nil
 }
 
 // survivors are the sources of sources that the stream recovered from, rec, still holds past its

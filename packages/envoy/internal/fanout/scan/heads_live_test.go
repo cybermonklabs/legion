@@ -29,7 +29,8 @@ import (
 // of epoch 1 stay retained in ENVOY_NOTIFICATIONS. Then session "after" registers and follows.
 // Fan-out's head-record adapter of epoch 2 takes each retained head of epoch 1 as a record of epoch
 // 1, each head of epoch 2 as a record of epoch 2, and a head whose first field carries another
-// prefix's hash as no record; the arm copies each followed source to its context.
+// prefix's hash as no record. The arm's owner reads epoch 2 from ENVOY_NOTIFICATIONS's source at
+// its activation, and copies each followed source to its context.
 func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T) {
 	const alpha, bravo, charlie = "notifications.team.alpha", "notifications.team.bravo", "notifications.team.charlie"
 	w := startWorldOf(t, 1, fanouttest.Options{}, nativeaccounts.Placement{store.ContextRecordsStream: nativeaccounts.StoreAccount},
@@ -99,9 +100,7 @@ func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T)
 		t.Fatalf("a head whose first field carries another prefix's hash reads as %+v, %v; want no record", rec, err)
 	}
 
-	cfg := w.config("replica-a", unbounded)
-	cfg.ContextEpoch = 2
-	w.startArm(t, 0, cfg)
+	w.startArm(t, 0, w.config("replica-a", unbounded))
 	sA, sB, sC := w.topic(t, alpha), w.topic(t, bravo), w.topic(t, charlie)
 	w.awaitCopies(t, "the registration of epoch 1", before, ctxN(1), sA)
 	w.awaitCopies(t, "the registration and the follow of epoch 2", after, ctxN(1), sB, sC)

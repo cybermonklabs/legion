@@ -419,6 +419,9 @@ type mailboxMessage struct {
 	sourceSeq    uint64
 	// msgID is its Nats-Msg-Id, from which a repository_withheld marker's source is read.
 	msgID string
+	// writer names who wrote a message other than a term marker: the mailbox fence its write
+	// expects, which names the owner's term, and the ENVOY_MAILBOXES identity it names.
+	writer string
 }
 
 // mailbox is every message of model context c's mailbox, oldest first, at the leader.
@@ -428,12 +431,17 @@ func (w *world) mailbox(c string) []mailboxMessage {
 		header := natsgo.Header(msg.Header)
 		m := mailboxMessage{seq: msg.Sequence, kind: "copy", sourceStream: header.Get(native.HeaderSourceStreamID), msgID: header.Get(native.HeaderNatsMsgID)}
 		switch marker := header.Get(native.HeaderMarker); {
+		case marker == native.MarkerTerm:
+			m.kind = native.MarkerTerm
 		case marker == native.MarkerRegistration:
 			m.kind = "register"
 		case marker == native.MarkerRebuildComplete:
 			m.kind = "rebuild_complete"
 		case marker != "":
 			m.kind = header.Get(native.HeaderGapKind)
+		}
+		if m.kind != native.MarkerTerm {
+			m.writer = header.Get(native.HeaderNatsExpectedLastSubjectSequence) + "@" + header.Get(native.HeaderMailboxStreamID)
 		}
 		if seq := header.Get(native.HeaderSourceSeq); seq != "" {
 			n, err := strconv.ParseUint(seq, 10, 64)

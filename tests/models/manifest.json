@@ -351,8 +351,7 @@
         { "name": "tracesDecode", "kind": "hold", "go_test": "traces" },
         { "name": "fanoutScanAgrees", "kind": "hold", "go_test": "fanout-scan-replay" },
         { "name": "fanoutRouterAgrees", "kind": "hold", "go_test": "fanout-router-replay" },
-        { "name": "fanoutReplayActions", "kind": "hold", "go_test": "fanout-replay-actions" },
-        { "name": "fanoutReplayHeld", "kind": "hold", "go_test": "fanout-replay-held" }
+        { "name": "fanoutReplayActions", "kind": "hold", "go_test": "fanout-replay-actions" }
       ],
       "go_tests": [
         {
@@ -380,13 +379,6 @@
           "module": "packages/envoy",
           "package": "./internal/fanout/replay",
           "run": "^TestEveryModelActionHasAReplayRow$",
-          "tags": ["natslive"]
-        },
-        {
-          "name": "fanout-replay-held",
-          "module": "packages/envoy",
-          "package": "./internal/fanout/replay",
-          "run": "^TestHeldForSpecV17HoldsOnlyTheTracesItsRuleNames$",
           "tags": ["natslive"]
         }
       ],
