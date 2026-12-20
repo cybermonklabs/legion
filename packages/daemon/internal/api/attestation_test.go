@@ -375,8 +375,8 @@ func earlierGenerationRaised(t *testing.T, h *harness, key string, tester liveCl
 	t.Helper()
 	at := time.Now().Add(-time.Hour)
 	if _, err := h.store.Pool().Exec(context.Background(), `insert into step_starts
-		(issue, generation, task, kind, place, starts, claim, entry, entry_task, started_at, run, record, role)
-		values ($1, 0, 'c', 'step', 1, 1, $2, $3, 'Attest the work of A and B.', $4, 'ended', '{}'::jsonb, 'tester')`,
+		(issue, generation, task, kind, place, starts, claim, entry, entry_task, started_at, run, record, role, branch)
+		values ($1, 0, 'c', 'step', 1, 1, $2, $3, 'Attest the work of A and B.', $4, 'ended', '{}'::jsonb, 'tester', '')`,
 		key, string(tester.token), entry, at); err != nil {
 		t.Fatalf("record the earlier generation's run of %s: %v", key, err)
 	}
