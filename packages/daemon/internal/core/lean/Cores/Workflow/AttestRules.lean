@@ -40,13 +40,13 @@ def FailedHolds (inputs : List String) (row : Row) (r : Report) : Prop :=
 instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHolds inputs row r) := by
   unfold FailedHolds; infer_instance
 
-/-- doc.go lines 555-563, rule 14c's ATTESTATION_STALE_READ: `r.Read` read a head, and of another task or place, of an
-entry that stands for no entry of the run `entry` it is read against (`readEntryStale`: not that run's entry, and not
-one behind it that no run of another step raised), of an entry other than `r`'s, or of another attempt, head or
-inputs. -/
+/-- doc.go rule 14c's ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place or entry than `entry`'s,
+the run's, which the route reads; or `r`'s own entry, the one its claim serves, stands for no entry of `entry`
+(`entryStale`: above 0, not that run's entry, and not one below it that no run of another step raised); or the read is
+of another attempt, head or inputs. -/
 def StaleRead (runs : List Run) (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
-    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ readEntryStale runs entry r = true ∨ r.read.entry ≠ r.entry ∨
+    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨ entryStale runs entry r = true ∨
       r.read.attempt ≠ t.joinAttempt ∨ r.read.head ≠ r.commit ∨ r.read.inputs ≠ expected)
 
 instance (runs : List Run) (t : Task) (entry : Run) (r : Report) (expected : List Input) :
@@ -515,9 +515,9 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   by_cases hRd : ready = false
   · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
   rw [ite_f (show ¬ ((!ready) = true) by simpa using hRd), ite_f hRd]
-  have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» ||
-      readEntryStale s.runs entry r || r.read.entry != r.entry || r.read.attempt != t.joinAttempt ||
-      r.read.head != r.commit || r.read.inputs != expected)) = true ↔ StaleRead s.runs t entry r expected := by
+  have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» || r.read.entry != entry.entry ||
+      entryStale s.runs entry r || r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
+      r.read.inputs != expected)) = true ↔ StaleRead s.runs t entry r expected := by
     unfold StaleRead
     simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
   by_cases hSt : StaleRead s.runs t entry r expected

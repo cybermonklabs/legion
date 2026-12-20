@@ -282,29 +282,27 @@ def otherStepOfEntry (runs : List Run) (r : Report) (e : Int64) (run : Run) : St
       return (other.task, other.place, true)
   return ("", 0, false)
 
-/-- Go's `readEntryStale`: the entry of `r`'s ancestry read stands for no entry of `run`, the run of the step `r` is
-read against: it is not `run`'s entry, and not one behind it (above 0, below `run`'s) that no run of another step
-raised. -/
-def readEntryStale (runs : List Run) (run : Run) (r : Report) : Bool :=
-  r.read.entry != run.entry &&
-    !(0 < r.read.entry && r.read.entry < run.entry && !(otherStepOfEntry runs r r.read.entry run).2.2)
+/-- Go's `entryStale`: `r`'s entry, the one its claim serves, stands for no entry of `run`, the run of the step `r` is
+read against: it is above 0 and not `run`'s entry, and not one below it that no run of another step raised. -/
+def entryStale (runs : List Run) (run : Run) (r : Report) : Bool :=
+  r.entry != 0 && r.entry != run.entry && !(r.entry < run.entry && !(otherStepOfEntry runs r r.entry run).2.2)
 
-/-- Go's `staleReadWords`: the first field of `r`'s ancestry read that is not of what `t`'s step attests at `r`'s
+/-- Go's `staleReadWords`: the first field of what `r` read or serves that is not what `t`'s step attests at `r`'s
 commit, `r` read against `run`. -/
 def staleReadWords (runs : List Run) (t : Task) (run : Run) (r : Report) (expected : List Input) : String :=
   let read := r.read
-  let other := otherStepOfEntry runs r read.entry run
+  let other := otherStepOfEntry runs r r.entry run
   if read.task != t.id then
     s!"the ancestry read is of task {read.task}, and this completion is of task {t.id}; nothing was recorded"
   else if read.position != t.«at» then
     s!"the ancestry read is of step {read.position} of task {t.id}, and the task stands at step {t.«at»}; nothing was recorded"
-  else if readEntryStale runs run r then
+  else if read.entry != run.entry then
+    s!"the ancestry read is of entry {read.entry}, and step {t.«at»} of task {t.id} runs at entry {run.entry}; nothing was recorded"
+  else if entryStale runs run r then
     if other.2.2 then
-      s!"the ancestry read is of entry {read.entry}, the entry of the run of step {other.2.1} of task {other.1}, and step {t.«at»} of task {t.id} runs at entry {run.entry}; nothing was recorded"
+      s!"this completion is of entry {r.entry}, the entry of the run of step {other.2.1} of task {other.1}, and step {t.«at»} of task {t.id} runs at entry {run.entry}; nothing was recorded"
     else
-      s!"the ancestry read is of entry {read.entry}, and step {t.«at»} of task {t.id} runs at entry {run.entry}; nothing was recorded"
-  else if read.entry != r.entry then
-    s!"the ancestry read is of entry {read.entry}, and this completion is of entry {r.entry}; nothing was recorded"
+      s!"this completion is of entry {r.entry}, and step {t.«at»} of task {t.id} runs at entry {run.entry}; nothing was recorded"
   else if read.attempt != t.joinAttempt then
     s!"the ancestry read is of join attempt {read.attempt} of task {t.id}, and its join is at attempt {t.joinAttempt} now; nothing was recorded"
   else if read.head != r.commit then
@@ -557,7 +555,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || readEntryStale s.runs entry r || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || entryStale s.runs entry r ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords s.runs t entry r expected)
   for «in» in expected do

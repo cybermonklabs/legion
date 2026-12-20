@@ -19,10 +19,11 @@ func failedTaskInvalidWords(id, task string) string {
 }
 
 // staleReadWords is the refusal of r, a report of t's step read against run, whose ancestry read is
-// not of what the step attests at r's commit (attestationOf), naming the first field of the read
-// that differs: its task, its step, its entry, held to run's (readEntryStale, naming the run of
-// another step that raised it, where one did) and then to r's, its join attempt, its head, held to
-// r's commit, and else the input heads it compared, held to expected.
+// not of what the step attests at r's commit (attestationOf), naming the first field that differs:
+// the read's task, its step, its entry, held to run's, then r's own entry where it stands for no
+// entry of run (entryStale, naming the run of another step that raised it, where one did), the
+// read's join attempt, its head, held to r's commit, and else the input heads it compared, held to
+// expected.
 func staleReadWords(runs []Run, t Task, run Run, r Report, expected []Input) string {
 	read := r.Read
 	switch {
@@ -30,14 +31,14 @@ func staleReadWords(runs []Run, t Task, run Run, r Report, expected []Input) str
 		return fmt.Sprintf("the ancestry read is of task %s, and this completion is of task %s; nothing was recorded", read.Task, t.ID)
 	case read.Position != t.At:
 		return fmt.Sprintf("the ancestry read is of step %d of task %s, and the task stands at step %d; nothing was recorded", read.Position, t.ID, t.At)
-	case readEntryStale(runs, run, r):
-		if task, place, other := otherStepOfEntry(runs, r, read.Entry, run); other {
-			return fmt.Sprintf("the ancestry read is of entry %d, the entry of the run of step %d of task %s, and step %d of task %s runs at entry %d; nothing was recorded",
-				read.Entry, place, task, t.At, t.ID, run.Entry)
-		}
+	case read.Entry != run.Entry:
 		return fmt.Sprintf("the ancestry read is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", read.Entry, t.At, t.ID, run.Entry)
-	case read.Entry != r.Entry:
-		return fmt.Sprintf("the ancestry read is of entry %d, and this completion is of entry %d; nothing was recorded", read.Entry, r.Entry)
+	case entryStale(runs, run, r):
+		if task, place, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+			return fmt.Sprintf("this completion is of entry %d, the entry of the run of step %d of task %s, and step %d of task %s runs at entry %d; nothing was recorded",
+				r.Entry, place, task, t.At, t.ID, run.Entry)
+		}
+		return fmt.Sprintf("this completion is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", r.Entry, t.At, t.ID, run.Entry)
 	case read.Attempt != t.JoinAttempt:
 		return fmt.Sprintf("the ancestry read is of join attempt %d of task %s, and its join is at attempt %d now; nothing was recorded",
 			read.Attempt, t.ID, t.JoinAttempt)

@@ -352,7 +352,9 @@ func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Write
 // shared check alone, where one runs, and the daemon's boot has said once that the deployment
 // names no rule file.
 // Separately, a push can print one `legion leak-check:` line if the guard could not read a fork
-// parent, and one if it could not remove a scratch repository. Neither line refuses the push.
+// parent, one if it could not remove a scratch repository, and one if, in a partial clone, it
+// could not fetch together the blobs the clone lacks that the push is read from. No such line
+// refuses the push.
 //
 // A refusal prints the guard's own report. One by the private-name rules — the deployment's rule
 // file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the

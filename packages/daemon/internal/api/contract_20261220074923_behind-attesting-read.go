@@ -10,16 +10,15 @@ package api
 // same run, and so does a review submission (`POST /legion/v1/reviews/submit`): one that names no
 // pull request is posted to the own pull request of that run's task.
 //
-// The route also takes a completion of an attesting step whose entry is behind the entry of the
-// step's run, where the entry fence takes it (its commit is the head the pull request stands at,
-// and no move back raised the entry) and its entry is above 0 and is no entry of a run of another
-// step. Before, the workflow core refused every such completion `409 ATTESTATION_STALE_READ`, so a
-// worker whose task of the new entry had not yet reached it was refused at every try. A read of
-// entry 0, a read against a run of entry 0, and a read of an entry of another step's run are
-// refused as before. The words of `ATTESTATION_STALE_READ` now name the first field of the read
-// that differs, with the read's value and the expected one, and the run of another step that
-// holds its entry. The code, its status and its unspent key do not change. No request or answer
-// shape changes, and no value table widens.
+// At an attesting step the route's ancestry read names the entry of the run the completion is read
+// against (since #11012, cf729ac2), and a completion one entry behind that run at the pull request's
+// head is taken. The core now refuses `409 ATTESTATION_STALE_READ`, unspent,
+// a completion whose own entry, the one its claim serves, is above 0 and stands for no entry of that
+// run: an entry of another step's or task's run, an entry above the run's, or any entry against a
+// run whose start raised none. A claim that serves no entry is taken, as rule 8 compares it with
+// nothing. The words of `ATTESTATION_STALE_READ` now name the first field that differs, with both
+// values, and the run of another step that holds the entry. The code, its status and its unspent key
+// do not change. No request or answer shape changes, and no value table widens.
 const behindAttestingReadContract = 20261220074923
 
 func init() {
