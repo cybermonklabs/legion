@@ -14,6 +14,8 @@ const (
 	trClaim2  = "LEG-7/critic-2"
 	trHeadOne = "1111111111111111111111111111111111111111"
 	trHeadTwo = "2222222222222222222222222222222222222222"
+	// trHead64 is a head of a SHA-256 repository, 64 digits.
+	trHead64 = "6464646464646464646464646464646464646464646464646464646464646464"
 )
 
 func TestStepTechread(t *testing.T) {
@@ -166,6 +168,9 @@ func techreadSequences() []sequence {
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
 	keptOne := trCriticRow("c0ffee")
 	keptOne.ReviewedHead = "c0ffee"
+	sha256Row := trCriticRow(trHead64)
+	sha256Row.ReviewedHead = trHead64
+	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHead64, Entry: 1}}
 
 	return []sequence{
 		{
@@ -267,6 +272,15 @@ func techreadSequences() []sequence {
 			start: secondAgent,
 			steps: []step{
 				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
+			},
+		},
+		{
+			name:    "a review step of a role the plan defines keeps a SHA-256 repository's head of 64 digits",
+			control: "the plan role's head is held to the 40 digits of a SHA-1 head",
+			start:   trReviewStep(true),
+			steps: []step{
+				{NewReport(200, trCriticReport(trHead64)), trMovedOn(trReviewStep(true), trCriticReport(trHead64), sha256Row),
+					trTesterOwed(trHead64, 1)},
 			},
 		},
 		{

@@ -2241,7 +2241,7 @@ var stepRules = []string{
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
-	"review step completed at a commit of 64 hex characters",
+	"review step keeps a reviewed head of 64 hex characters",
 	"pull request holding the deletion of its branch at 64 zeros",
 	"reviewer's completion at the conflicting head, out of the workflow",
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
@@ -2726,7 +2726,9 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) == 64 &&
 				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
 				t.Line[t.At-1].Phase == workflow.StepPhase {
-				seen["review step completed at a commit of 64 hex characters"] = true
+				if row, ok := genRowOf(after.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: rep.Role}); ok && row.ReviewedHead == rep.Commit {
+					seen["review step keeps a reviewed head of 64 hex characters"] = true
+				}
 			}
 			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
 			// decision at the confirmed conflicting head owes no read of the merge state.
