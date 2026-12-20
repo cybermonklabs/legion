@@ -38,7 +38,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; and `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
@@ -273,6 +273,42 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 | `reason` | `String` | Why the body was left out. |
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery. |
 | `project_key` | `String` | Always empty: a marker names no project of Legion's. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+
+### events.github_rate
+
+GitHub API use: one row for each `github_rate` message a program publishes on the notification stream `ENVOY_NOTIFICATIONS`, keyed by its message id, with each field as published.
+Dispatch, each Legion daemon and the broker publish one message every minute for each scope they call GitHub under (an installation, an App's own key, or the program's `none` scope), quiet minutes included, on `notifications.envoy.github_rate.<account>._`, `notifications.envoy.github_rate._app.<app id>` and `notifications.envoy.github_rate._none.<program>`, each part a subject token. A message on another stream or subject, the retired `notifications.ci.<scope>.<id>.github_rate` among them, is no row.
+The message id, `github-rate.<program>.<deployment>.<process>.<process_started_at, unix ns>.<scope_kind>.<scope_id>.<seq>`, is the envelope's `source_event_id` and `dedupe_key` and the publish's Nats-Msg-Id. The stream's duplicate window covers every message it keeps, so it drops a publish again under the same id; a copy the store takes anyway, delivered again or published under a new `event_id`, is one row.
+A message lost from its sequence is no row: its `seq` is missing from its (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`), and no row of zero calls stands in for it.
+A row whose message breaks the contract names each field it breaks in `malformed`: a time that is not RFC 3339 in UTC with `Z` and 0 to 9 fraction digits (another offset, `+00:00` among them, a unix time as a string or a number, an empty string) holds null; `previous_read_at` set on seq 1 or null on a later seq; `leaving` absent; a value outside its closed set; a value of another JSON type than the lane's example of the kind gives it (`seq`, the ids, a window's numbers, a call's count are numbers; a hold's `detail` is a string); a source that is not the program; a message id that is not the one built from the payload. `events.github_rate_malformed` counts them, and the table's skip index `has_malformed` lets it read only the granules that hold a malformed row.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `message_id` | `String` | The message id, the envelope's `source_event_id`: the row's key. |
+| `scope_kind` | `LowCardinality(String)` | The message's scope: `installation`, `app` (the calls under the App's own key, which GitHub charges to no installation) or `none` (the calls with a person's token, and each hold of scope `user`). |
+| `scope_id` | `String` | The installation id, the App id, or the program's name for `none`. |
+| `app_id` | `UInt64` | The App the scope belongs to; 0 where the message names none. |
+| `installation_id` | `UInt64` | The installation; 0 where the message names none. |
+| `account` | `String` | The installation's account; empty where the message names none. |
+| `deployment` | `String` | The Kubernetes Deployment the process runs in (Dispatch, the broker), or the daemon's box id. |
+| `project` | `LowCardinality(String)` | The Legion project a daemon serves; empty for Dispatch and the broker. |
+| `program` | `LowCardinality(String)` | `dispatch`, `legion-daemon` or `broker`. |
+| `process` | `String` | The pod name or host, with the pid. |
+| `process_started_at` | `Nullable(DateTime64(9, 'UTC'))` | When the process started; with the process, it tells a restart under the same name and pid apart. Null where the message's time is out of the form. |
+| `seq` | `UInt64` | The message's number, from 1 for each process, start time and scope. |
+| `read_at` | `Nullable(DateTime64(9, 'UTC'))` | When the process read its counter for the message: its calls belong to the minute and hour of this time. Null where the message's time is out of the form. |
+| `previous_read_at` | `Nullable(DateTime64(9, 'UTC'))` | The `read_at` of the process's message before it for the scope; null on seq 1. |
+| `leaving` | `UInt8` | 1 on the last message of a scope that leaves the process's set, after which the scope's `seq` is no longer expected. |
+| `windows` | `Array(Tuple(resource String, limit UInt64, remaining UInt64, used UInt64, reset Nullable(DateTime64(9, 'UTC'))))` | Each live rate window of the scope at the reading, as GitHub's answers gave it: its resource, limit, remaining, used and reset. |
+| `callers` | `Array(Tuple(caller String, calls Array(Tuple(resource String, status_class String, count UInt64))))` | Every caller kind of the program's caller list, with its calls since the previous message by rate resource (`none` where no answer named one) and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer); a caller that made none is listed with no call. Status class `refused` counts the calls the program refused locally under a hold: they never reached GitHub, so they are no call to it. |
+| `holds_set` | `Array(Tuple(hold_id String, scope_kind String, scope_id String, stops String, stops_name String, started_at Nullable(DateTime64(9, 'UTC')), until Nullable(DateTime64(9, 'UTC')), cause String, detail String))` | Each hold the process set or moved since its previous message: its id (`<scope>@<started_at, unix ms>`, one for two processes that set the same hold, and one for a hold whose end a later write moved, so a later message can carry it again with a later `until` and a new detail), its scope (`installation`, `app` or `user`) and scope id, what it stopped (`all`, `resource` or `caller`, with `stops_name`), its start and end, its cause (`primary_limit`, `secondary_limit`, `budget_floor` or `own_backoff`) and the detail the program recorded. |
+| `malformed` | `Array(String)` | Each field the message breaks the contract on, such as `read_at`, `windows.reset` or `holds_set.cause`; empty for a message in the form. |
+| `source` | `String` | The envelope's source, which is the program. |
+| `payload` | `String` | The message's payload as published, JSON. |
+| `subject` | `String` | The subject it arrived on. |
+| `project_key` | `String` | The project the message names, as `project`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.envoy_delivery_ends
@@ -536,6 +572,18 @@ How fresh the store is, with no subject and no body: one row for each stream, la
 | `row_count` | `UInt64` | How many typed rows were written in that minute. |
 | `newest_written_at` | `DateTime64(3, 'UTC')` | The newest of their `written_at`. |
 
+### events.github_rate_malformed
+
+The `github_rate` messages that break their contract (`events.github_rate`'s `malformed`), counted: for each hour a message was first written in, its program and deployment, and each field it breaks, how many messages, of the messages of no project and of a project marked public. It names no project and no subject, so `legion_reader` reads it. A message delivered twice counts once.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour the store first wrote the message in: a malformed message may hold no `read_at`. |
+| `program` | `String` | The program that published it. |
+| `deployment` | `String` | Its deployment. |
+| `field` | `String` | A field it breaks, as `events.github_rate`'s `malformed` names it. |
+| `messages` | `UInt64` | How many messages break that field. |
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
@@ -624,4 +672,29 @@ SELECT stream, lane, max(newest_written_at) AS newest, sum(row_count) AS typed_r
 FROM events.bus_freshness
 WHERE minute > now() - INTERVAL 1 HOUR
 GROUP BY stream, lane
+```
+
+Each caller's calls to GitHub under one installation by hour, rate resource and status class, as `legion_dispatch_reader` reads them, from the messages in the form; a caller listed with no call is listed with 0, and a call refused under a hold, which never reached GitHub, is left out:
+
+```sql
+SELECT toStartOfHour(read_at) AS hour, program, caller, resource, status_class, sum(count) AS calls
+FROM (
+    SELECT read_at, program, tupleElement(c, 'caller') AS caller, tupleElement(x, 'resource') AS resource,
+        tupleElement(x, 'status_class') AS status_class, tupleElement(x, 'count') AS count
+    FROM events.github_rate FINAL
+    ARRAY JOIN callers AS c
+    LEFT ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') != 'refused', tupleElement(c, 'calls')) AS x
+    WHERE scope_kind = 'installation' AND scope_id = '171974194' AND empty(malformed)
+)
+GROUP BY hour, program, caller, resource, status_class
+ORDER BY hour, program, caller, resource, status_class
+```
+
+The malformed `github_rate` messages of the last day, by field:
+
+```sql
+SELECT field, program, sum(messages) AS messages
+FROM events.github_rate_malformed
+WHERE hour > now() - INTERVAL 1 DAY
+GROUP BY field, program
 ```
