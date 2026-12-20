@@ -47,6 +47,8 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import * as conversationCards from "../conversation/ConversationCards";
+import * as conversationTurns from "../conversation/ConversationTurns";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -2388,6 +2390,109 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
     );
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// Every event of an issue reads the issue again, and the answer moves its sequence and its time
+// at least. The header draws the issue's fields again; the Conversation shows none of these, so
+// none of its list is drawn again.
+test("a new answer of the issue read draws the header again and none of the Conversation's list", async () => {
+  const restore = stubIssuePage(issue);
+  api.listCommentThreads = async () => commentThreadPage([itemComment]);
+  const lists = spyOn(conversationTurns, "DrawnTurns");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+
+  try {
+    await screen.findByText("Anchored note.");
+    const drawn = lists.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        title: "Review the spec again",
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    expect(await screen.findByText("Review the spec again")).toBeTruthy();
+  } finally {
+    view.unmount();
+    lists.mockRestore();
+    restore();
+  }
+});
+
+// A comment's card reads where the document its anchor is in stands, for its link, and nothing
+// else of the document. A new version of the document moves none of that, so no card is drawn
+// again; a new address of it draws the card's link at the new address.
+test("a document's new version draws no card of the Conversation, and its new address moves the card's link", async () => {
+  const spec = issue.artifacts[0];
+  const notes = {
+    ...spec,
+    id: "artifact-notes",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes",
+    slug: "notes",
+  };
+  const withNotes: IssueDetails = { ...issue, artifacts: [spec, notes] };
+  const restore = stubIssuePage(withNotes);
+  api.listCommentThreads = async () =>
+    commentThreadPage([
+      { ...itemComment, anchor: { ...itemComment.anchor, artifact_id: notes.id } },
+    ]);
+  const cards = spyOn(conversationCards, "CommentTurn");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const documentLink = () => screen.getByRole("link", { name: "View in document" });
+
+  try {
+    await screen.findByText("Anchored note.");
+    expect(documentLink().getAttribute("href")).toContain("/notes");
+    const drawn = cards.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [spec, { ...notes, versions: [documentVersion(1, null)] }],
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [
+          spec,
+          {
+            ...notes,
+            name: "meeting-notes.md",
+            slug: "meeting-notes",
+            versions: [documentVersion(1, null)],
+          },
+        ],
+        last_seq: issue.last_seq + 2,
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/meeting-notes"));
+  } finally {
+    view.unmount();
+    cards.mockRestore();
     restore();
   }
 });
