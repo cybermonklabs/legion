@@ -83,7 +83,13 @@ And, where the client needs them:
 
 - `broken`: `sh -c 'printf "not json\n"; exec <sdk-example>'`.
 
-- `legion` and `legion-split` need `lib/acp-clients/legion.sh`, and the kit refuses them without it.
+- `legion` and `legion-split`: Legion's own harness (`lib/acp-clients/legion.sh`).
+  `ACP_KIT_HARNESS_LEGION` names a `legion` that has `harness run --stdio`, with `legion-toolwrap` beside it, and `ACP_KIT_MOCKMODEL` names the binary of `packages/daemon/internal/agentsession/e2e/mockmodel`.
+  For the run the kit starts a private Postgres cluster in `<out>/legion/` on a socket of its own and the mock model with `lib/acp-clients/mock-scenario.json`, and it stops both by their pids when it exits.
+  Each pair gets a database of its own, brought up to date with `legion harness migrate`.
+  `legion` is `legion harness run --stdio` with the agent `worker` of `<out>/legion/agents/`.
+  `legion-split` starts the pair's `legion harness driver` and `legion harness executor` beside the client, and the client's agent is `legion harness gateway --stdio`.
+  The mock model answers `Run sleep 20 with your shell tool` with a `bash` call of `sleep 20`, and quotes every other prompt back.
 
 The kit drops `PI_SESSION_FILE`, `PI_SESSION_ID`, `PI_TOOL_CALL_ID`, `OMP_SESSION_*`, `ENVOY_*` and `DISPATCH_*` from its own environment, and names them in `<out>/notes.txt`.
 Without that, an Oh My Pi agent would inherit the caller's own session and write into it.

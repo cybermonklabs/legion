@@ -101,6 +101,7 @@ agent_lines() {
   case $agent in
     sdk-example) printf 'set -- %q\n' "$(sdk_example_bin)" ;;
     broken) printf 'set -- sh -c %q %q\n' 'printf "not json\n"; exec "$0"' "$(sdk_example_bin)" ;;
+    legion | legion-split) legion_agent_lines "$agent" "$out" "$pair" ;;
     omp)
       # Oh My Pi gets an environment of its own: in a Legion pod the rest of the pod's environment
       # kept its initialize answer 20 to 30 s away, past Nori's 15 s and acp-tui's 30 s, where with
@@ -151,7 +152,7 @@ run_pair() {
     pair_cleanup() {
       local f
       tmux -S "$pair/tmux.sock" kill-server 2>/dev/null || true
-      for f in "$pair"/pids/*.tap "$pair"/pids/*.agent; do
+      for f in "$pair"/pids/*.tap "$pair"/pids/*.agent "$pair"/pids/*.agent-part; do
         if [ -e "$f" ] && alive "$f"; then kill -TERM "$(cut -d' ' -f1 "$f")" 2>/dev/null || true; fi
       done
     }
@@ -570,6 +571,19 @@ EOF
   [ -n "$keep" ] || [ ! -d "$pair/client" ] || rm -rf -- "$pair/client"
   return $rc
 }
+
+# The legion agents share one cluster and mock model for the run (lib/acp-clients/legion.sh),
+# stopped by their pids when the kit exits.
+for a in "${agents[@]}"; do
+  case $a in
+    legion | legion-split)
+      # shellcheck source=lib/acp-clients/legion.sh
+      source "$KIT_LIB/legion.sh"
+      legion_up "$out" || { legion_down "$out"; exit 1; }
+      trap 'legion_down "$out"' EXIT
+      break ;;
+  esac
+done
 
 failed=()
 for c in "${clients[@]}"; do
