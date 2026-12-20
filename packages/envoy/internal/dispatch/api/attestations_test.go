@@ -307,6 +307,41 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 	}
 }
 
+// The daemon's rating and experiment writes take no end_commit, as its step write takes none: a
+// run's commits are the commits route's. A rating or an experiment body naming end_commit, at
+// /api/v1 and /api/v2 alike, leaves the record with no end commit. The control is the commits
+// route, which sets it.
+func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Commits through their own route")
+	daemon := daemonSessionOf("LEG")
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		rated := uuid.NewString()
+		ratedAt := sessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+rated+"/rating",
+			withFields(retroIdentity(daemon, 1), map[string]any{"rating": 4, "rating_reason": "It fit.", "end_commit": hexOf("a")}))
+		if ratedAt.Code != http.StatusOK {
+			t.Fatalf("the rating at %s: status=%d body=%s, want 200", prefix, ratedAt.Code, ratedAt.Body.String())
+		}
+		drawn := uuid.NewString()
+		drawnAt := sessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+drawn+"/experiment",
+			withFields(implementerStart(daemon), map[string]any{"experiment": "pace", "variant": "fast", "end_commit": hexOf("b")}))
+		if drawnAt.Code != http.StatusOK {
+			t.Fatalf("the experiment at %s: status=%d body=%s, want 200", prefix, drawnAt.Code, drawnAt.Body.String())
+		}
+		for _, id := range []string{rated, drawn} {
+			if record := stepOf(t, handler, issue, id); record.EndCommit != nil {
+				t.Errorf("run %s written at %s holds end_commit %s, want none: the daemon's commits are the commits route's", id, prefix, *record.EndCommit)
+			}
+		}
+	}
+	controlled := uuid.NewString()
+	putStepOK(t, handler, issue, controlled, implementerStart(daemon))
+	if record := putCommitsOK(t, handler, "/api/v1", issue, controlled, withFields(stepIdentity(daemon), map[string]any{"end_commit": hexOf("c")})); record.EndCommit == nil || *record.EndCommit != hexOf("c") {
+		t.Fatalf("the control, the commits route, answers %s, want end_commit %s", asJSON(t, record), hexOf("c"))
+	}
+}
+
 // A person's write never takes /api/v2's no-op rule, which answers a body the record already holds
 // with the record: bob's write of alice's acceptance with her exact body, and alice's commits of the
 // daemon's acceptance with the end commit it already holds, each change nothing the record holds,
