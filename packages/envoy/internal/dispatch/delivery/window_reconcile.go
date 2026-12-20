@@ -331,7 +331,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
-		err := r.Repair(ctx)
+		err := r.Pass(ctx) // PLANTED FAULT: every period reads each repository whole
 		if passFailed = err != nil; passFailed {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
 		}
