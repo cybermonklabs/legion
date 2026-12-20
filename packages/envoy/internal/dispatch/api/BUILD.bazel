@@ -1140,6 +1140,7 @@ go_test(
         "check_states_handoff_test.go",
         "check_states_marks_test.go",
         "check_states_publish_test.go",
+        "check_states_refusals_test.go",
         "check_states_route_test.go",
         "check_states_settle_test.go",
         "check_states_subjects_test.go",
@@ -1286,6 +1287,7 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "edit_decode_cap_plain_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "embedding_project_key_test.go",
@@ -2307,9 +2309,11 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2483,13 +2487,15 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# Five of the seven tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
-# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
-# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# (priority_read_fields_fill_test.go); the test of what that fill costs an append
+# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1); and the
+# edits route's answer to an edit past the decode cap of 1 << 20 items
+# (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
+# api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2498,6 +2504,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",

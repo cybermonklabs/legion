@@ -5,7 +5,7 @@ import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LegionErrorResponse } from "@legion/contracts/legion-api";
+import { LegionErrorResponse, LegionStateResponse } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -31,7 +31,7 @@ import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixt
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { StandInFault } from "./owner-cases-contracts";
 import { ReplayWrites } from "./replay-writes";
-import { worldIssueKey } from "./rig-world";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
@@ -126,13 +126,14 @@ function stubDispatch(document: {
 }
 
 /** `--issues` and the file of a world whose plan document's issue (number 8) is a backlog issue
- *  of tree number 7, the claim of the register_plan rows. */
+ *  the daemon records, admitted in tree number 7, the claim of the register_plan rows; so the
+ *  stand-in reads no issue from Dispatch for it. */
 function plannedIssue(dir: string): string[] {
   const file = path.join(dir, "issues.json");
   writeFileSync(
     file,
     JSON.stringify([
-      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: null, status: "backlog" },
+      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: "admitted", status: "backlog" },
     ])
   );
   return ["--issues", file];
@@ -416,7 +417,9 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
       }
     );
 
-    // A stand-in given no label and no Dispatch cannot ask the label, so it says so.
+    // A stand-in given no label and no Dispatch cannot ask the label, so it says so; and it cannot
+    // read an issue it records nothing of (number 40), which the daemon answers as it answers a
+    // daemon with no Dispatch (api/plan.go planOwner).
     const bare = freshDir();
     await withStandin(
       bare,
@@ -434,6 +437,18 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
         const { error } = LegionErrorResponse.parse(await response.json());
         expect(error).toContain("--label");
         expect(error).toContain("--dispatch");
+        const unread = await post(standin, "/legion/v1/plans/register", {
+          ...body,
+          issue: worldIssueKey(40),
+        });
+        expect({
+          status: unread.status,
+          ...LegionErrorResponse.parse(await unread.json()),
+        }).toEqual({
+          status: 500,
+          code: "DISPATCH_UNAVAILABLE",
+          error: "Dispatch is unavailable",
+        });
       }
     );
   } finally {
@@ -553,10 +568,12 @@ test("register_plan refuses a document on no issue 404 ARTIFACT_NOT_ON_ISSUE, an
   });
 });
 
-// Catches: a register_plan that takes another issue's document, or a plan for an issue outside the
-// claim's tree, both of which the label's route refuses before it reads a block (api/plan.go
-// planOwner and planAt): the agent would read a 200 where the daemon answers it a refusal.
-test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, and an issue outside the claim's tree 403 ISSUE_OUTSIDE_TREE, and runs no entry for either", async () => {
+// Catches: a register_plan that takes another issue's document, a plan for an issue another tree's
+// record holds, or one Dispatch does not hold, each of which the label's route refuses before it
+// reads a block (api/plan.go planOwner and planAt, api/architect.go notOwned and
+// cachedIssueReader), in its own words: the agent would read a 200 where the daemon answers it a
+// refusal.
+test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, an issue another tree's record holds 403 ISSUE_OUTSIDE_TREE and one Dispatch does not hold 404 ISSUE_NOT_FOUND, and runs no entry for any", async () => {
   const dir = freshDir();
   const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
   writeFileSync(path.join(entryDir, "planted-answer.json"), RAN_ANYWAY);
@@ -576,9 +593,9 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
   writeFileSync(
     issuesFile,
     JSON.stringify([
-      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: null, status: "backlog" },
-      { key: worldIssueKey(9), tree: worldIssueKey(7), phase: null, status: "backlog" },
-      { key: worldIssueKey(30), tree: worldIssueKey(29), phase: null, status: "backlog" },
+      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: "admitted", status: "backlog" },
+      { key: worldIssueKey(9), tree: worldIssueKey(7), phase: "admitted", status: "backlog" },
+      { key: worldIssueKey(30), tree: worldIssueKey(29), phase: "admitted", status: "backlog" },
     ])
   );
   const flags = ["--issues", issuesFile, "--label", label, "--dispatch", dispatch.url, tokenFile];
@@ -601,25 +618,290 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
           code: "ARTIFACT_NOT_ON_ISSUE",
           error: `${artifactId} is not a document of ${worldIssueKey(8)}`,
         });
-        // An issue of another tree, and one the world does not hold.
-        for (const issue of [worldIssueKey(30), worldIssueKey(40)]) {
-          const outside = await registerPlan(issue);
-          expect(outside.status).toBe(403);
-          expect(LegionErrorResponse.parse(await outside.json())).toMatchObject({
-            code: "ISSUE_OUTSIDE_TREE",
-            error: `${issue} is outside the architect tree ${worldIssueKey(7)}`,
-          });
-        }
+        // An issue another tree's record holds, and one the stand-in records nothing of, which it
+        // reads from Dispatch, whose stub holds no issue.
+        const outside = await registerPlan(worldIssueKey(30));
+        expect({
+          status: outside.status,
+          ...LegionErrorResponse.parse(await outside.json()),
+        }).toEqual({
+          status: 403,
+          code: "ISSUE_OUTSIDE_TREE",
+          error: "issue is outside the architect tree",
+        });
+        const missing = await registerPlan(worldIssueKey(40));
+        expect({
+          status: missing.status,
+          ...LegionErrorResponse.parse(await missing.json()),
+        }).toEqual({
+          status: 404,
+          code: "ISSUE_NOT_FOUND",
+          error: `${worldIssueKey(40)} is not a Dispatch issue`,
+        });
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
         // The document's own issue, in the claim's tree, reaches the label's check.
         expect((await registerPlan(worldIssueKey(9))).status).toBe(200);
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(true);
-        expect(planStatuses(standin)).toEqual([404, 403, 403, 200]);
+        expect(planStatuses(standin)).toEqual([404, 403, 404, 200]);
       }
     );
   } finally {
     dispatch.server.stop(true);
   }
+});
+
+/** The tree root of the rows of an issue the stand-in records nothing of (number 20), and the
+ *  owner's issue under it (number 21), the issue of the claim, an architect's. */
+const ROOT = worldIssueKey(20);
+const OWNER = worldIssueKey(21);
+/** A root of another tree (number 30), an issue of the world's project under a root of another
+ *  project (number 31), and that root. */
+const OTHER_TREE = worldIssueKey(30);
+const UNDER_OTHER_PROJECT = worldIssueKey(31);
+const OTHER_PROJECT = "OTHER-5";
+/** The keys the replay gives the run's filings: the case's planned key, then two spare keys. */
+const PLANNED = worldIssueKey(22);
+const SPARES = [worldIssueKey(24), worldIssueKey(25)] as const;
+/** The label's check's answer once it ran. */
+const TAKEN = { status: 200, body: '{"taken":true}' };
+/** What the state and the record route answer of an issue the stand-in records nothing of. */
+const UNRECORDED = { inState: false, record: 404, code: "RECORD_NOT_FOUND" };
+
+/** The run of an owner case as the daemon's planOwner sees it (api/plan.go): the replay's Dispatch
+ *  over captures of ROOT, OWNER, OTHER_TREE, UNDER_OTHER_PROJECT and OTHER_PROJECT, with the
+ *  tests' parser, whose filings take PLANNED, then SPARES; and the owner's stand-in on it, the
+ *  architect of OWNER in the tree of ROOT at planning, its `--issues` the record's issues, ROOT
+ *  and OWNER, and PLANNED in no phase, which records nothing of it. `body` gets `file`, the run's
+ *  filing of an issue under a parent, answering its key; `move`, the run's update of an issue's
+ *  status; `registerPlan`, the owner's register_plan of version 1 of a plan the run uploads to an
+ *  issue once; and `recorded`, what the state and the record route answer of a key. The label's
+ *  check answers TAKEN where it runs. */
+async function withFilings(
+  body: (run: {
+    readonly file: (parent: string) => Promise<string>;
+    readonly move: (key: string, status: string) => Promise<void>;
+    readonly registerPlan: (key: string) => Promise<Response>;
+    readonly recorded: (
+      key: string
+    ) => Promise<{ inState: boolean; record: number; code: string | undefined }>;
+    readonly entryDir: string;
+  }) => Promise<void>
+): Promise<void> {
+  const dir = freshDir();
+  const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
+  writeFileSync(path.join(entryDir, "planted-answer.json"), JSON.stringify(TAKEN));
+  const at = "2026-01-01T00:00:00Z";
+  const captured = (key: string, parent: string | null) =>
+    capturedAnswer(
+      `/api/v1/issues/${key}`,
+      dispatchIssue(key, parent, { created_at: at, status: "in_progress" })
+    );
+  const reads = [
+    captured(ROOT, null),
+    captured(OWNER, ROOT),
+    captured(OTHER_TREE, null),
+    captured(UNDER_OTHER_PROJECT, OTHER_PROJECT),
+    captured(OTHER_PROJECT, null),
+    blockSchemaRead(parser.embeddedSchema()),
+  ];
+  const writes = new ReplayWrites(reads, { at, filed: [PLANNED], spareKeys: [...SPARES] }, parser);
+  const replayDir = path.join(dir, "replay");
+  mkdirSync(replayDir);
+  const faults: StandInFault[] = [];
+  const replay = await dispatchReplayStandIn(replayDir, {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault: (fault) => faults.push(fault),
+  });
+  /** One write of the run's to the replay, its answer's JSON; any answer but a 2xx throws. */
+  const send = async (method: string, route: string, payload: Record<string, unknown>) => {
+    const answered = await fetch(new URL(route, replay.url), {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...payload, actor: { kind: "session", id: "ses-owner" } }),
+    });
+    const text = await answered.text();
+    if (!answered.ok)
+      throw new Error(`the replay answered ${method} ${route} ${answered.status}: ${text}`);
+    return JSON.parse(text) as unknown;
+  };
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: ROOT, tree: ROOT, phase: "implementing", status: "in_progress" },
+      { key: OWNER, tree: ROOT, phase: "planning", status: "in_progress" },
+      { key: PLANNED, tree: ROOT, phase: null, status: "backlog" },
+    ])
+  );
+  const plans = new Map<string, string>();
+  try {
+    await withStandin(
+      dir,
+      [
+        PROJECT,
+        OWNER,
+        "architect",
+        ...REPO,
+        "planning",
+        "--tree",
+        ROOT,
+        "--issues",
+        issuesFile,
+        "--label",
+        label,
+        "--dispatch",
+        replay.url.origin,
+      ],
+      async (standin) => {
+        const claim = await register(standin);
+        await body({
+          entryDir,
+          file: async (parent) =>
+            z.object({ key: z.string() }).parse(
+              await send("POST", "/api/v1/issues", {
+                project: WORLD_PROJECT.key,
+                title: `A child of ${parent}`,
+                parent,
+              })
+            ).key,
+          move: async (key, status) => {
+            await send("PATCH", `/api/v1/issues/${key}`, { status });
+          },
+          registerPlan: async (key) => {
+            const artifactId =
+              plans.get(key) ??
+              z.object({ artifact: z.object({ id: z.string() }) }).parse(
+                await send("POST", `/api/v1/issues/${key}/artifacts`, {
+                  name: "plan.md",
+                  content: '# Plan\n\n:::plan_task{#build steps="implementer"}\nBuild it.\n:::\n',
+                })
+              ).artifact.id;
+            plans.set(key, artifactId);
+            return post(standin, "/legion/v1/plans/register", {
+              grantId: await grant(standin, claim),
+              issue: key,
+              artifactId,
+              version: 1,
+            });
+          },
+          recorded: async (key) => {
+            const state = LegionStateResponse.parse(
+              await (await fetch(`${standin.url}/legion/v1/state`)).json()
+            );
+            const record = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+            const { code } = z.object({ code: z.string().optional() }).parse(await record.json());
+            return { inState: Object.hasOwn(state.issues, key), record: record.status, code };
+          },
+        });
+      }
+    );
+  } finally {
+    await replay.stop(true);
+  }
+  expect(faults).toEqual([]);
+}
+
+// Catches: a register_plan of an issue the stand-in records nothing of decided by the tree its
+// --issues file gives it, or by its key's absence from that file, where the daemon's planOwner
+// reads the issue from Dispatch and walks its parent chain to the claim's tree, ending before an
+// issue of another project (api/architect.go treeChain): a planned key the run filed under a root
+// of another tree would reach the label's check, as would the daemon's 403 ISSUE_OUTSIDE_TREE in
+// other words than its own; or such an issue recorded in the state or the record route, which the
+// daemon records nothing of.
+test("register_plan refuses an issue the run filed outside the claim's tree 403 ISSUE_OUTSIDE_TREE, as the daemon reads it from Dispatch, and records it nowhere", async () => {
+  await withFilings(async ({ file, registerPlan, recorded, entryDir }) => {
+    const keys = [
+      await file(OTHER_TREE),
+      await file(OTHER_PROJECT),
+      await file(UNDER_OTHER_PROJECT),
+    ];
+    expect(keys).toEqual([PLANNED, ...SPARES]);
+    const [spare, deeper] = SPARES;
+    const project = WORLD_PROJECT.key;
+    const answers = [];
+    for (const key of keys) {
+      const response = await registerPlan(key);
+      answers.push({
+        status: response.status,
+        ...LegionErrorResponse.parse(await response.json()),
+      });
+    }
+    expect(answers).toEqual([
+      {
+        status: 403,
+        code: "ISSUE_OUTSIDE_TREE",
+        error: `${PLANNED} is outside the architect tree ${ROOT}`,
+      },
+      {
+        status: 403,
+        code: "ISSUE_OUTSIDE_TREE",
+        error: `${spare} is outside the architect tree ${ROOT}: its parent ${OTHER_PROJECT} is of another project, so ${spare} is at the top of a tree of its own, which the daemon of its own project, ${project}, runs once ${spare} has the legion label and is todo`,
+      },
+      {
+        status: 403,
+        code: "ISSUE_OUTSIDE_TREE",
+        error: `${deeper} is outside the architect tree ${ROOT}: it is under ${UNDER_OTHER_PROJECT}, whose parent ${OTHER_PROJECT} is of another project, so ${UNDER_OTHER_PROJECT} is at the top of a tree of its own, which the daemon of its own project, ${project}, runs once ${UNDER_OTHER_PROJECT} has the legion label and is todo`,
+      },
+    ]);
+    expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
+    for (const key of keys)
+      expect({ key, ...(await recorded(key)) }).toEqual({ key, ...UNRECORDED });
+  });
+});
+
+// Catches: a register_plan that takes the plan of an issue the stand-in records nothing of only
+// where its --issues file names it, where the daemon takes the plan of any issue whose Dispatch
+// parent chain reaches the claim's tree (api/plan.go planOwner), through issues the run filed
+// too: an issue the run filed under a spare key, which no list of the case names, refused 403; or
+// a stand-in that records such an issue once its plan is taken, in its state or its record route,
+// where the daemon gives the plan at generation 0 and records nothing. The control for the last:
+// the stand-in's RECORDED keeping an issue in no phase.
+test("register_plan takes the plan of an issue the run filed inside the claim's tree, under a planned key or a spare one, and records it nowhere", async () => {
+  await withFilings(async ({ file, registerPlan, recorded, entryDir }) => {
+    const planned = await file(OWNER);
+    const spare = await file(planned);
+    expect([planned, spare]).toEqual([PLANNED, SPARES[0]]);
+    const seen = path.join(entryDir, "request-seen.json");
+    for (const key of [planned, spare]) {
+      rmSync(seen, { force: true });
+      const response = await registerPlan(key);
+      expect({ key, status: response.status, body: await response.text() }).toEqual({
+        key,
+        status: TAKEN.status,
+        body: TAKEN.body,
+      });
+      expect(existsSync(seen)).toBe(true);
+      expect({ key, ...(await recorded(key)) }).toEqual({ key, ...UNRECORDED });
+    }
+  });
+});
+
+// Catches: a register_plan that takes the plan of an issue the stand-in records nothing of
+// whatever Dispatch's status of it, where the daemon takes it only while Dispatch shows it triage,
+// backlog, icebox or todo, and refuses it otherwise 409 ISSUE_ALREADY_RELEASED in its own words
+// (api/plan.go planOwner): a planned issue the run moved past todo would reach the label's check.
+test("register_plan takes the plan of an issue it records nothing of while Dispatch shows it todo, and refuses it 409 ISSUE_ALREADY_RELEASED once the run moved it past todo", async () => {
+  await withFilings(async ({ file, move, registerPlan, recorded, entryDir }) => {
+    const planned = await file(OWNER);
+    await move(planned, "todo");
+    expect((await registerPlan(planned)).status).toBe(TAKEN.status);
+    await move(planned, "in_progress");
+    const seen = path.join(entryDir, "request-seen.json");
+    rmSync(seen);
+    const refused = await registerPlan(planned);
+    expect({ status: refused.status, ...LegionErrorResponse.parse(await refused.json()) }).toEqual({
+      status: 409,
+      code: "ISSUE_ALREADY_RELEASED",
+      error: `${planned} is in_progress in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo`,
+    });
+    expect(existsSync(seen)).toBe(false);
+    expect(await recorded(planned)).toEqual(UNRECORDED);
+  });
 });
 
 // Catches: a stand-in that cuts blocks out of a version it cannot read (no blocks, another

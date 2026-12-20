@@ -391,9 +391,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return nil
 		}
 
-		// An accept is one implicit operation, so every run its own update inserts is its own and
-		// no tree diff tells them apart: recordInsertedText reads the blocks it inserted into and
-		// this hands them straight back (editBatch.writes, LEGION-269). Each block the splice
+		// An accept or a reject is one implicit operation, so every run its own update inserts is
+		// its own and no tree diff tells them apart: recordInsertedText reads the blocks it
+		// inserted into and this hands them straight back (editBatch.writes). Each block the splice
 		// made of its own - the leading paragraph of a list item a block replacement writes into,
 		// the cell and the paragraph a reject's padding writes - is given an id here, since every
 		// block an edit makes is named at once rather than at the settlement, and a block nobody
@@ -415,7 +415,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 				return err
 			}
 			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
+			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
 					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
@@ -426,8 +426,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 				return updateErr
 			})
 		}
-		// A reject is not checked: it removes the text a browser insert added, which gives back
-		// the document the insert started from.
+		// A reject removes the marked insert and skips the accept-only checks below. Its update
+		// can still reinsert kept text under this write's client ID: a block join keeps one
+		// element and rewrites the other's kept text, and a single text diff can rewrite text
+		// between separate marked runs within one block. A concurrent deletion can take that
+		// reinserted text, so the loss check protects it as it protects an accept's text.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {
