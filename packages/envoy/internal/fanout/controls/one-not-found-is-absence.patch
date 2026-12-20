@@ -8,7 +8,7 @@ It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both 
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -56,6 +56,9 @@
+@@ -39,6 +39,9 @@
  // listed reports whether the index of the bucket's stream counts a message of key, from the
  // stream's STREAM.INFO at its leader with the key's subject as its filter.
  func listed(ctx context.Context, client *bus.Client, bucket, key string) (bool, error) {
@@ -18,14 +18,15 @@ It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both 
  	subject := "$KV." + bucket + "." + key
  	status, err := client.StreamStatus(ctx, "KV_"+bucket, subject)
  	if err != nil {
-@@ -284,7 +287,9 @@
- 		next = msg.Sequence + 1
- 	}
- 	listing.Wait()
--	for i, prefix := range prefixes {
-+	// Control one-not-found-is-absence: the scan takes a key it did not return as absent, with no
-+	// check against the stream's index.
-+	for i, prefix := range prefixes[:0] {
- 		status, err := indexes[i].status, indexes[i].err
- 		if err != nil {
- 			return nil, fmt.Errorf("store: read %s's index of the keys under %s: %w", topology.FanoutStateBucket, prefix, err)
+@@ -315,6 +318,11 @@
+ 	for i, chunk := range chunks {
+ 		wg.Go(func() {
+ 			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
++			// Control one-not-found-is-absence: the scan takes the keys of a chunk answered "not
++			// found" as absent, with no read of them again.
++			if err != nil && strings.Contains(err.Error(), "status 404") {
++				return
++			}
+ 			if err == nil {
+ 				actual := values[checkpoint.Subject]
+ 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
