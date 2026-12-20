@@ -453,14 +453,16 @@ func LockHeld(ctx context.Context) bool {
 // the client's, rather than through a request that watches it: the loss of that connection
 // (connectionLost, unsent when nats.go refused the call before writing anything, and with err as
 // its cause) when err is nats.go's answer for a close (closeAnswer) on a running client, and err
-// as it is otherwise. Three such calls read it: the dial of a closed connection's replacement that
-// found no server (ensureConnWithContext), a core publish whose publish or flush nats.go answered
-// for a close (PublishCoreContext), and a bucket handle's call on the connection it was built on,
-// once the client has replaced that connection (watchedOn). A running client's close is a loss its
-// caller retries once the connection is back (Reconnected), as a request answers it (lostOrClosed).
-// A stopped client's close stays nats.go's error, which its caller reads as lasting, and so does a
-// call made with no connection to lose (a nil conn), and any call on a nil c, a connection no
-// client owns.
+// as it is otherwise. Its callers are calls the bus makes directly on a running client's
+// connection, outside a request that watches it, each giving the connection it was made on: a dial
+// that replaces a closed connection, a publish, a subscribe or the end of a subscription, an answer
+// to a pulled message, a call through a bucket handle. A caller whose retry would be made on the
+// same closed connection, with nothing that moves it to the client's next one, gives it only while
+// that connection is still the client's (SessionPull.lostIfClosed). A running client's close is a
+// loss its caller retries once the connection is back (Reconnected), as a request answers it
+// (lostOrClosed). A stopped client's close stays nats.go's error, which its caller reads as
+// lasting, and so does a call made with no connection to lose (a nil conn), and any call on a nil
+// c, a connection no client owns.
 func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
 	if c == nil || conn == nil || !closeAnswer(err) || c.stopped() {
 		return err

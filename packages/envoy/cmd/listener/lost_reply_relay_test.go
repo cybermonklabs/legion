@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -143,8 +144,13 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 // its budget, sessionConsumerCallTimeout (5 s), fails, and repairs nothing, so the registration
 // answers with the session holding no consumer.
 func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sendRequestBudget's 3.5 s from the registration's arrival must hold nats.go's
+	// one-second reconnect wait and the confirm's pass made again after it.
 	rig, hold, url, _ := heldReplyListener(t)
+	// The routes and the session consumer calls are put back on the real clock, which the rig
+	// holds (holdRouteBounds): a confirm read the drop does not end waits out the registration's
+	// budget, and only the clock ends that budget.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	const sessionID = "ses_lost_confirm"
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {

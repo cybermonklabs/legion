@@ -510,8 +510,11 @@ type requestedRead struct {
 // read (record); then, for a verify request, answered writes the answer, both behind the gate
 // Verify describes. before is the head's classification the caller read before the GitHub read,
 // nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
-func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
+// which carries no time. A Reconciler with no Pool, a test's, writes with no lock. answered writes
+// under the context it is handed, which the lock marks (writeUnderHeadLock), and answers a write
+// that met its connection down (connectionDown), nil for any other end: under the lock, what GitHub
+// answered and the answer are both written again once the connection is back.
+func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(context.Context, headAnswer) error) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -546,17 +549,19 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// on the record's revision before the GitHub read would lose to every write of a waiting head,
 	// its own claim's refresh included, and a busy head could wait for ever.
 	landed := false
-	write := func() {
-		if _, landed = r.record(ctx, writer, pull, answer); landed && answered != nil {
-			answered(answer)
+	write := func(ctx context.Context) error {
+		_, ok, down := r.record(ctx, writer, pull, answer)
+		if landed = ok; !landed || answered == nil {
+			return down
 		}
+		return answered(ctx, answer)
 	}
 	number, err := strconv.Atoi(head.Number)
 	if r.Pool == nil || err != nil {
-		write()
+		_ = write(ctx)
 	} else {
 		var standing headStanding
-		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
+		wrote, err := r.writeUnderHeadLock(ctx, writer, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
 			read, err := r.openHead(ctx, tx, head, created)
 			if err != nil {
 				if before != nil || ctx.Err() != nil {
@@ -688,13 +693,14 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	// is written, so a write that fails keeps them for the next read too.
 	var judged suiteJudgement
 	var unanswered error
-	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
+	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(locked context.Context, answer headAnswer) error {
 		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
-			return
+			return nil
 		}
-		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
+		_, unanswered = writer.MarkVerified(locked, head, request.Revision, request.Stream)
+		return connectionDown(unanswered)
 	})
 	if requested.stopped {
 		return requested.goOn, true
