@@ -332,6 +332,24 @@ test("a head read refused with another query of the same path is UNKNOWN", () =>
   );
 });
 
+// Production may refuse one read on both sides, a reference to a block deleted since, while it
+// answers that route's other reads: a refusal the base run had too says nothing of the change, so
+// a run compared with itself must still pass.
+test("a read refused alike in both runs is not held UNKNOWN", () => {
+  const both = [
+    settingsReading([
+      js("assets/index-AbCdEfGh.js", 100),
+      read("/api/v1/references?to=a", 30),
+      read("/api/v1/references?to=b", 0, 404),
+    ]),
+  ];
+  const { code, lines } = compared([{ js_delta: { max: 0 }, targets: ["settings"] }], both, both);
+  expect(code).toBe(0);
+  expect(lines).toContain(
+    "page-weight target=settings js=100->100 (0) json=30->30 (0) verdict=PASS"
+  );
+});
+
 test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
   const [person] = fillTargets([{ id: "person", path: "/people/{login}", route: "person" }], {});
   expect(person).toMatchObject({ missing: ["login"], path: "/people/{login}" });
