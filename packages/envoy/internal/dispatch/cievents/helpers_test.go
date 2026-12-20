@@ -180,8 +180,6 @@ type storedRun struct {
 	Status, Conclusion                  string
 	StartedAt, CompletedAt              *time.Time
 	HTMLURL, OutputTitle, OutputSummary string
-	OutputDigest                        *string
-	ExternalID                          string
 	Unresolved                          bool
 	UnresolvedAt                        *time.Time
 	BodyOmitted, Gone                   bool
@@ -216,7 +214,7 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	var r storedRun
 	if err := rows.Scan(&r.CheckRunID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug,
 		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
-		&r.OutputSummary, &r.OutputDigest, &r.ExternalID, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
+		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
 		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery,
 		&r.Stub, &r.ListedAttempt); err != nil {

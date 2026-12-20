@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,7 +44,7 @@ func newStatusRig(t *testing.T) *statusRig {
 	t.Cleanup(client.Close)
 	store := openListener(t, client.Conn)
 	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithStatusApp(statusApp))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithStatusApp(statusApp))
 	return &statusRig{client: client, store: store, post: func(t *testing.T, event, delivery, app, body string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))

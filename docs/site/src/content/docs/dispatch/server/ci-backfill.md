@@ -14,7 +14,7 @@ Run it:
 
 - again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
-- with `--statuses-only` after a recorded lane gap, as the gap's alert says: it then reads only the status list of each open pull request's current head whose record holds no row or is not whole.
+- with `--statuses-only` after a recorded lane gap, as the gap's alert says: it then reads only the status list of each open pull request's current head whose record holds a row and is not whole. A head whose record holds no row is left to the full run: a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
@@ -55,5 +55,5 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339>, <n> heads read, <s> heads
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
-Of each context the run publishes the newest status of each creator, as the list names them, a null creator being one, unknown, only where it read the list to its end: where it stopped once it had seen every held context, or at 10 pages, it publishes each context's newest status alone, since another creator's newest may be on a page it did not read.
+Of each context the run publishes its newest status alone, the first status of it the list names, with that status's creator.
 An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

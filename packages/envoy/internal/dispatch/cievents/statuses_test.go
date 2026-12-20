@@ -75,7 +75,7 @@ func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boun
 	return repairOf(t, contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: context, Need: "5", HeadSHA: sha,
 		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt, Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody(listed, true),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody(listed),
 	}, seq)
 }
 
@@ -137,46 +137,6 @@ func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithItsSender(t *testi
 	if head := readHead(t, pool, testRepo, sha); !head.Whole() || !head.Known {
 		t.Errorf("the head = known %t, gaps %s; want known and whole", head.Known, gapText(head))
 	}
-}
-
-// Each known creator's newest status of a context is kept beside the context's newest (plan D17;
-// INFRA-4843's R29): bot A's success of ci/x, then account B's newer failure: the context holds B's
-// failure, and the creators' rows hold A's success and B's failure; an older status of A changes
-// neither; a newer status from ghost replaces the context's row and writes no creator's row; an
-// answer of the status list carrying A's newer success updates A's row and the context's. Mutants:
-// the creators' table keyed by context alone (one row, B's; fails); an unknown creator written as a
-// creator's row (fails).
-func TestEachKnownCreatorsNewestStatusOfAContextIsKept(t *testing.T) {
-	t.Parallel()
-	pool, _ := testPool(t)
-	var seq sequence
-	sha := strings.Repeat("b", 40)
-	a := testStatus{sha, "ci/x", "success", 20, stamp(100), botA}
-	b := testStatus{sha, "ci/x", "failure", 21, stamp(110), accountB}
-	applyEach(t, pool, a.delivery(t, seq.take()), b.delivery(t, seq.take()))
-	check := func(when string, context testStatus, creators ...testStatus) {
-		t.Helper()
-		head := readHead(t, pool, testRepo, sha)
-		if got, want := statusesOf(head, "ci/x"), []cievidence.Status{context.served()}; !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: the context holds %+v, want %+v", when, got, want)
-		}
-		want := make([]cievidence.Status, len(creators))
-		for i, s := range creators {
-			want[i] = s.served()
-		}
-		if !reflect.DeepEqual(head.StatusesByCreator, want) {
-			t.Errorf("%s: the creators' statuses = %+v, want %+v", when, head.StatusesByCreator, want)
-		}
-	}
-	check("A then B", b, a, b)
-	applyEach(t, pool, testStatus{sha, "ci/x", "pending", 19, stamp(90), botA}.delivery(t, seq.take()))
-	check("an older status of A", b, a, b)
-	ghosted := testStatus{sha, "ci/x", "error", 22, stamp(120), ghost}
-	applyEach(t, pool, ghosted.delivery(t, seq.take()))
-	check("a newer status from ghost", ghosted, a, b)
-	newerA := testStatus{sha, "ci/x", "success", 23, stamp(130), botA}
-	applyEach(t, pool, statusAnswer(t, sha, "ci/x", []testStatus{newerA, b}, uint64(seq.next), stamp(140), seq.take()))
-	check("the list's answer", newerA, newerA, b)
 }
 
 // insertPullRequest writes a pull_request_heads row: pull request number of the test's repository at

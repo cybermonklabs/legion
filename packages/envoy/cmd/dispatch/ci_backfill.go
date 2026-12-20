@@ -47,7 +47,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	readings := steadyHours{}
 	flags.Var(readings, "steady-hour", "an installation's busiest steady hour, <owner>=<core_used> (docs/site/src/content/docs/dispatch/server/ci-backfill.md); one for each installation whose heads the run reads")
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
-	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads, after a recorded lane gap")
+	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}

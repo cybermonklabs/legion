@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,7 +77,7 @@ func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	rr := httptest.NewRecorder()
-	webhook.GitHubHandler(secret, "@legion", "", publisher, s, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+	webhook.GitHubHandler(secret, "@legion", "", publisher, s, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
 	return rr.Code
 }
 

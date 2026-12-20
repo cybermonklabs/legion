@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -121,7 +120,7 @@ import (
 //     (ciRepairStep, with its own client), whose row seeds one need of each reader so its pass
 //     reads a check run (CheckRunJSON), a suite (CheckSuiteJSON), a workflow run (WorkflowRunJSON),
 //     an attempt (WorkflowRunAttemptJSON), a page of a suite's runs (SuiteCheckRunsPageJSON) and a
-//     page of a commit's status list (CommitStatusesPageJSON). envoy-dispatch ci-backfill
+//     status context's newest status (StatusContextJSON, a GraphQL query). envoy-dispatch ci-backfill
 //     (ci_backfill_run.go, CommitStatusList and ReadListPages) is a process of its own with a counter
 //     of its own, which no path of the server reaches: TestTheBackfillsCallsCountUnderCIBackfill
 //     holds its calls to ci_backfill.
@@ -232,7 +231,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
 			checkRunListings.Add(1)
 		}
-		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") {
+		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") ||
+			r.URL.Path == "/graphql" && r.Header.Get("User-Agent") == ciRepairUserAgent {
 			repairReads.Store(r.Method+" "+r.URL.Path, r.Header.Get("User-Agent"))
 		}
 	}})
@@ -302,10 +302,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
 	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
 	// GitHub for the commit's pull requests in acme/results, the issue's own repository
-	// (serverRateGitHub.serve answers none). This build reads a check's branches but creates them
-	// only from the next version of its manifest (pmdoc's creatable_since), so the document is
-	// written while the package creates that version's elements, as DISPATCH_TEST_CREATE_STAGED
-	// makes a process create them.
+	// (serverRateGitHub.serve answers none). This build, at block schema 19, creates a check's
+	// branches, so the document is written as any other.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -317,9 +315,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreCreate := pmdoc.CreateStagedForTest()
 	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
-	restoreCreate()
 	var botDocument struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -455,7 +451,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
@@ -619,13 +615,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			step.Run(t.Context(), time.Now().Add(time.Minute))
 			for _, read := range []string{"/check-runs/9101", "/check-suites/9200", "/actions/runs/9450", "/actions/runs/9500/attempts/2",
-				"/check-suites/9300/check-runs", "/commits/" + sha + "/statuses"} {
+				"/check-suites/9300/check-runs"} {
 				agent, sent := repairReads.Load(http.MethodGet + " /repos/" + ciRepairCensusRepo + read)
 				if !sent {
 					t.Errorf("the repair's pass sent no GET %s of %s", read, ciRepairCensusRepo)
 				} else if agent != ciRepairUserAgent {
 					t.Errorf("the repair's GET %s carried User-Agent %q, want %q", read, agent, ciRepairUserAgent)
 				}
+			}
+			// The status context ci/marked is read by one GraphQL query, which the store names by its
+			// User-Agent alone: the query's commit is in its body.
+			if _, sent := repairReads.Load(http.MethodPost + " /graphql"); !sent {
+				t.Errorf("the repair's pass sent no GraphQL query for its status context, of %s at %s", ciRepairCensusRepo, sha)
 			}
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
