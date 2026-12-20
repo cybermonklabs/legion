@@ -666,6 +666,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "moderate",  # each test starts ClickHouse, NATS and the reader; one took 22.9 s and the target hit short's 60 s (run 50564052058)
     of = "dispatch_test",
     args = [
         "-test.run",

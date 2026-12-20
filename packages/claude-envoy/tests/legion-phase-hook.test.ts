@@ -1965,7 +1965,8 @@ test("a resumed session the daemon says owes work is reminded once its claim has
 // that timer's read of what the claim owes names the wait: it sends nothing into the wait. The row
 // above is its control: the same timer with no standing wait reminds.
 test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
-  const { asked, inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { asked, inbox, boot, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: () =>
@@ -1981,14 +1982,18 @@ test("a resumed session whose standing wait only the daemon names is sent nothin
   })
   try {
     boot()
-    await waitFor(async () => asked.length === 1, "the resume timer's read of what the claim owes")
-    // A case asserting that nothing happens has no condition to wait for: one of the file's
-    // fixed waits, twice the resume interval.
-    await Bun.sleep(40)
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the resume timer's read of what the claim owes", () => asked.length === 1)
+    // Twice the resume interval past that read: the timer sends nothing into the wait and asks
+    // no more.
+    jest.advanceTimersByTime(40)
+    await drained()
     expect(inbox).toEqual([])
     expect(asked).toHaveLength(1)
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
