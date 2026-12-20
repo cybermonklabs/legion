@@ -312,7 +312,7 @@ func (s *Service) activationRecorded(ctx context.Context, conn *bus.Client, sid,
 			if h.value == nil || h.value.Lost != "" {
 				continue
 			}
-			landed, err := s.awaitLanding(ctx, conn, h)
+			landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 			if err != nil {
 				return false, err
 			}

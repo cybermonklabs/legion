@@ -36,7 +36,8 @@ import (
 // text, and a native shape (catchupNative) is a piece of native's catch-up codec whole, which that
 // piece's own codec reads and writes. Two values of a context's records are bytes rather than JSON,
 // and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
-// (DecodeCatchupAuthorityParts).
+// (DecodeCatchupAuthorityParts). A message of an authority subject or of the pass subject, a record
+// or a validation record, is read with its sequence and header by DecodeCatchupChained.
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
@@ -55,6 +56,8 @@ const (
 	catchupWord
 	catchupSegment
 	catchupProject
+	catchupRepositoryOwner
+	catchupRepositoryName
 	catchupSubject
 	catchupTopic
 	catchupEnum
@@ -214,6 +217,71 @@ func EncodeCatchup[T CatchupWireType](v T) ([]byte, error) {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// CatchupChainedRecord is a record fan-out's owner of partition 0 chains on its subject, each
+// naming the message stored just before it as its PredecessorSeq: a repository key's authority
+// record and the pass record.
+type CatchupChainedRecord interface {
+	CatchupRepositoryAuthorityRecord | CatchupPassRecord
+}
+
+// CatchupChainLink is a message of an authority subject or of the pass subject as
+// DecodeCatchupChained reads it.
+type CatchupChainLink[T CatchupChainedRecord] struct {
+	// Validation is true for a validation record, which holds no Record.
+	Validation bool
+	Record     T
+	// Names is the sequence of the message the link names: a validation record's header value, or
+	// a record's PredecessorSeq.
+	Names uint64
+}
+
+// DecodeCatchupChained is the message stored at seq in ENVOY_NOTIFICATIONS on a subject whose
+// records are T's, a repository key's authority subject or the pass subject, with the values of its
+// CatchupAuthorityValidationHeader, validation, and its body. A message with a value of that header
+// is a validation record: it holds exactly one value, in native.FormatSequence's form, and a body of
+// no bytes, and names the sequence that value is. A message with none is a record DecodeCatchup
+// reads from body, and names its PredecessorSeq. It refuses anything else, and a message at sequence
+// 0 or naming a sequence not below its own. It reads no other message: a reader or a walk that
+// reaches a validation record reads the message at the sequence it names in its place, none where it
+// names 0. The TypeScript twin is decodeCatchupChained in src/envoy-catchup-codec.ts, and both run
+// testdata/catchup/CatchupAuthorityChain.json.
+func DecodeCatchupChained[T CatchupChainedRecord](seq uint64, validation []string, body []byte) (CatchupChainLink[T], error) {
+	var link CatchupChainLink[T]
+	name := reflect.TypeOf(link.Record).Name()
+	if seq == 0 {
+		return link, catchupFail(name, "0 is no sequence of a stored message")
+	}
+	if len(validation) > 0 {
+		names, ok := native.ParseSequence(validation[0])
+		switch {
+		case len(validation) != 1:
+			return link, catchupFail(name, "a validation record of %d values", len(validation))
+		case len(body) != 0:
+			return link, catchupFail(name, "a validation record with a body")
+		case !ok:
+			return link, catchupFail(name, "a validation value %q not in FormatSequence's form", validation[0])
+		case names >= seq:
+			return link, catchupFail(name, "a validation record at %d naming %d, not below it", seq, names)
+		}
+		return CatchupChainLink[T]{Validation: true, Names: names}, nil
+	}
+	record, err := DecodeCatchup[T](body)
+	if err != nil {
+		return link, err
+	}
+	var names uint64
+	switch r := any(record).(type) {
+	case CatchupRepositoryAuthorityRecord:
+		names = r.PredecessorSeq
+	case CatchupPassRecord:
+		names = r.PredecessorSeq
+	}
+	if names >= seq {
+		return link, catchupFail(name, "a record at %d whose predecessor_seq %d is not below it", seq, names)
+	}
+	return CatchupChainLink[T]{Record: record, Names: names}, nil
 }
 
 // CatchupReplaySubject is the operator's replay under identity, one subject token:
@@ -695,6 +763,10 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 		return "one subject token", native.ValidSubjectToken(text)
 	case catchupProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)
+	case catchupRepositoryOwner:
+		return "a repository owner in lower case", catchupRepositoryOwnerPattern.MatchString(text)
+	case catchupRepositoryName:
+		return "a repository name in lower case", catchupRepositoryNamePattern.MatchString(text) && text != "." && text != ".."
 	case catchupSubject:
 		return "a subject with no wildcard", validCatchupSubject(text)
 	case catchupTopic:
@@ -960,6 +1032,27 @@ func catchupRule(what string, v any) error {
 		)
 	case *CatchupPassProject:
 		return onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false)
+	case *CatchupRepositoryAuthorityRecord:
+		key, projects := "", 0
+		for _, repository := range v.Repositories {
+			subject, err := native.RepositoryAuthoritySubject(repository.Owner, repository.Repo)
+			if err != nil {
+				return catchupFail(what, "%v", err)
+			}
+			if key != "" && subject != key {
+				return catchupFail(what, "repositories of more than one key")
+			}
+			key = subject
+			projects += len(repository.Projects)
+		}
+		if projects > CatchupAuthorityProjectsMax {
+			return catchupFail(what, "more than %d projects in all", CatchupAuthorityProjectsMax)
+		}
+	case *CatchupAuthorityIndexKey:
+		owner, name, cut := strings.Cut(v.Key, ".")
+		if !cut || strings.Contains(name, ".") || !catchupRepositoryOwnerPattern.MatchString(owner) || !catchupRepositoryNamePattern.MatchString(name) {
+			return catchupFail(what, "key is not an owner and a name in lower case, a dot of the name written _")
+		}
 	case *CatchupDeadLetterRecord:
 		if (v.NoticeSubject == "") != (v.NoticeNonce == "") {
 			return catchupFail(what, "notice_subject and notice_nonce come together")

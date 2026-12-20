@@ -188,18 +188,21 @@ func pass(t *testing.T, a *store.AuthorityWriter) {
 	}
 }
 
-// authorityRecord is one record an authority writer stored, read at ENVOY_NOTIFICATIONS' leader:
-// a change record's repository, owner.repo as the record names them, and its set, or a pass
-// record's projects.
+// authorityRecord is one message an authority writer stored on an authority subject, read at
+// ENVOY_NOTIFICATIONS' leader: a validation record; the authority index; a key's record, as the
+// changes it makes; or a pass record. names is the message a validation record, a key's record or
+// a pass record names before it on its subject.
 type authorityRecord struct {
 	msg        *bus.SubjectMessage
-	repository string
-	set        []string
-	pass       bool
-	passed     []listenerwire.CatchupPassProject
+	validation bool
+	index      *listenerwire.CatchupAuthorityIndex
+	key        string
+	changes    []change
+	pass       *listenerwire.CatchupPassRecord
+	names      uint64
 }
 
-// authorityRecords is every authority change and pass record ENVOY_NOTIFICATIONS holds after
+// authorityRecords is every message ENVOY_NOTIFICATIONS holds on an authority subject after
 // sequence after, in stored order, each read at the stream's leader.
 func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 	t.Helper()
@@ -213,27 +216,53 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 			t.Fatalf("read the authority records after %d: %v", next, err)
 		}
 		next = msg.Sequence + 1
-		if msg.Subject == native.AuthorityPassSubject {
-			rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](msg.Data)
-			if err != nil {
-				t.Fatalf("the pass record at %d: %v", msg.Sequence, err)
-			}
-			out = append(out, authorityRecord{msg: &msg, pass: true, passed: rec.Projects})
-			continue
-		}
-		rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](msg.Data)
-		if err != nil {
-			t.Fatalf("the change record at %d on %s: %v", msg.Sequence, msg.Subject, err)
-		}
-		subject, err := native.RepositoryAuthoritySubject(rec.Owner, rec.Repo)
-		if err != nil || msg.Subject != subject {
-			t.Errorf("the change record at %d is on %s, but names %s/%s, whose key's subject is %s (%v)", msg.Sequence, msg.Subject, rec.Owner, rec.Repo, subject, err)
-		}
-		if rec.Owner != strings.ToLower(rec.Owner) || rec.Repo != strings.ToLower(rec.Repo) {
-			t.Errorf("the change record at %d names %s/%s, not in lower case", msg.Sequence, rec.Owner, rec.Repo)
-		}
-		out = append(out, authorityRecord{msg: &msg, repository: rec.Owner + "." + rec.Repo, set: rec.Projects})
+		out = append(out, decodeAuthority(t, msg))
 	}
+}
+
+// decodeAuthority is msg, a message of an authority subject, as an authorityRecord.
+func decodeAuthority(t *testing.T, msg bus.SubjectMessage) authorityRecord {
+	t.Helper()
+	validation := msg.Header[listenerwire.CatchupAuthorityValidationHeader]
+	switch {
+	case msg.Subject == native.AuthorityIndexSubject:
+		index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](msg.Data)
+		if err != nil {
+			t.Fatalf("the authority index at %d: %v", msg.Sequence, err)
+		}
+		return authorityRecord{msg: &msg, index: &index}
+	case msg.Subject == native.AuthorityPassSubject:
+		link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, validation, msg.Data)
+		if err != nil {
+			t.Fatalf("the pass subject's message at %d: %v", msg.Sequence, err)
+		}
+		rec := authorityRecord{msg: &msg, validation: link.Validation, names: link.Names}
+		if !link.Validation {
+			rec.pass = &link.Record
+		}
+		return rec
+	}
+	link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupRepositoryAuthorityRecord](msg.Sequence, validation, msg.Data)
+	if err != nil {
+		t.Fatalf("the authority message at %d on %s: %v", msg.Sequence, msg.Subject, err)
+	}
+	rec := authorityRecord{msg: &msg, validation: link.Validation, names: link.Names, key: strings.TrimPrefix(msg.Subject, native.AuthorityRecordPrefix)}
+	if link.Validation {
+		return rec
+	}
+	for _, repository := range link.Record.Repositories {
+		if subject, err := native.RepositoryAuthoritySubject(repository.Owner, repository.Repo); err != nil || subject != msg.Subject {
+			t.Errorf("the record at %d is on %s, but lists %s/%s, whose key's subject is %s (%v)", msg.Sequence, msg.Subject, repository.Owner, repository.Repo, subject, err)
+		}
+		if repository.Owner != strings.ToLower(repository.Owner) || repository.Repo != strings.ToLower(repository.Repo) {
+			t.Errorf("the record at %d lists %s/%s, not in lower case", msg.Sequence, repository.Owner, repository.Repo)
+		}
+		rec.changes = append(rec.changes, change{repository.Owner + "." + repository.Repo, repository.Projects})
+	}
+	if len(rec.changes) == 0 {
+		rec.changes = []change{{rec.key, []string{}}}
+	}
+	return rec
 }
 
 // lastSeq is ENVOY_NOTIFICATIONS' last sequence, as the operator reads it.
@@ -246,38 +275,77 @@ func (w *world) lastSeq(t *testing.T) uint64 {
 	return s.CachedInfo().State.LastSeq
 }
 
-// change is a change record as a test expects it: its repository, owner.repo, and its set.
+// change is a change a key's record makes as a test expects it: a repository, owner.repo, and its
+// set; a record that lists no repository is its key and no set.
 type change struct {
 	repository string
 	set        []string
 }
 
-// requirePass fails the test unless records are the changes want, in that order, then one pass
-// record whose projects are passed, each change and the pass record carrying no Nats-Msg-Id and
-// fan-out's copy fence at fence as its one condition. It returns the pass record's sequence.
+// requirePass fails the test unless records are the changes want, in that order, each key's record
+// after the validation record of its subject where it has one, then where the pass stores one the
+// index of each key's newest record with a set, then one pass record whose projects are passed and
+// which names that index, last. Each record, the index and the pass record carry no Nats-Msg-Id and
+// fan-out's copy fence at fence as their one condition; each validation record carries no
+// Nats-Msg-Id and its subject's own condition at the sequence it names. Each message of a key's
+// subject or the pass subject names the one stored before it there among records. It returns the
+// pass record's sequence.
 func requirePass(t *testing.T, what string, records []authorityRecord, fence store.Fence, want []change, passed []listenerwire.CatchupPassProject) uint64 {
 	t.Helper()
 	var got []change
-	for _, rec := range records {
-		if !rec.pass {
-			got = append(got, change{rec.repository, rec.set})
-		}
+	var index *authorityRecord
+	before := map[string]uint64{}
+	newest := map[string]authorityRecord{}
+	for i, rec := range records {
 		header := natsgo.Header(rec.msg.Header)
 		if ids := header.Values(jetstream.MsgIDHeader); len(ids) > 0 {
-			t.Errorf("%s: the record on %s carries Nats-Msg-Id %q, want none", what, rec.msg.Subject, ids)
+			t.Errorf("%s: the message on %s carries Nats-Msg-Id %q, want none", what, rec.msg.Subject, ids)
 		}
-		if seq, subject := header.Get(jetstream.ExpectedLastSubjSeqHeader), header.Get(jetstream.ExpectedLastSubjSeqSubjHeader); seq != native.FormatSequence(fence.Seq) || subject != fence.Subject {
-			t.Errorf("%s: the record on %s expects %s at %s, want the copy fence %s at %d", what, rec.msg.Subject, subject, seq, fence.Subject, fence.Seq)
+		seq, subject := header.Get(jetstream.ExpectedLastSubjSeqHeader), header.Get(jetstream.ExpectedLastSubjSeqSubjHeader)
+		switch {
+		case rec.validation:
+			if seq != native.FormatSequence(rec.names) || subject != "" {
+				t.Errorf("%s: the validation record on %s expects %s at %s, want its own subject at %d", what, rec.msg.Subject, subject, seq, rec.names)
+			}
+		case seq != native.FormatSequence(fence.Seq) || subject != fence.Subject:
+			t.Errorf("%s: the message on %s expects %s at %s, want the copy fence %s at %d", what, rec.msg.Subject, subject, seq, fence.Subject, fence.Seq)
+		}
+		if rec.index != nil {
+			index = &records[i]
+			continue
+		}
+		if last, ok := before[rec.msg.Subject]; ok && rec.names != last {
+			t.Errorf("%s: the message at %d on %s names %d, want the one before it there, %d", what, rec.msg.Sequence, rec.msg.Subject, rec.names, last)
+		}
+		before[rec.msg.Subject] = rec.msg.Sequence
+		if rec.key != "" && !rec.validation {
+			got = append(got, rec.changes...)
+			newest[rec.key] = rec
 		}
 	}
-	if len(records) == 0 || !records[len(records)-1].pass || slices.ContainsFunc(records[:len(records)-1], func(r authorityRecord) bool { return r.pass }) {
+	if len(records) == 0 || records[len(records)-1].pass == nil || slices.ContainsFunc(records[:len(records)-1], func(r authorityRecord) bool { return r.pass != nil }) {
 		t.Fatalf("%s: the records are %+v, want the changes and then one pass record last", what, records)
 	}
+	last := records[len(records)-1]
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("%s: the changes are %v, want %v, in that order", what, got, want)
 	}
-	last := records[len(records)-1]
-	if gotPassed, wantPassed := passLines(last.passed), passLines(passed); gotPassed != wantPassed {
+	if index != nil {
+		if last.pass.AuthorityIndexSeq != index.msg.Sequence {
+			t.Errorf("%s: the pass record names the index at %d, want the one the pass stored at %d", what, last.pass.AuthorityIndexSeq, index.msg.Sequence)
+		}
+		listed := map[string]uint64{}
+		for _, key := range index.index.Keys {
+			listed[key.Key] = key.Seq
+		}
+		for key, rec := range newest {
+			seq, ok := listed[key]
+			if noSet := len(rec.changes[0].set) == 0; noSet && ok || !noSet && seq != rec.msg.Sequence {
+				t.Errorf("%s: the index lists %s at %d (%t), want its newest record at %d, none for no set", what, key, seq, ok, rec.msg.Sequence)
+			}
+		}
+	}
+	if gotPassed, wantPassed := passLines(last.pass.Projects), passLines(passed); gotPassed != wantPassed {
 		t.Errorf("%s: the pass record names %s, want %s", what, gotPassed, wantPassed)
 	}
 	return last.msg.Sequence
@@ -350,12 +418,12 @@ func TestAPassWritesChangesThenOnePassRecordUnderTheCopyFence(t *testing.T) {
 		nil, []listenerwire.CatchupPassProject{read("P01"), failedSince("P02", second), read("P03")})
 }
 
-// Each repository's change record names it by its owner and name in lower case, on its key's
+// Each repository is named by its owner and name in lower case in its key's record on the key's
 // subject: P02's answer names Acme/A_B, in GitHub's own case, and its record names acme/a_b. An
-// answer that names a repository no change record can name, acme/a.b, whose name holds a dot that
-// listenerwire's codec refuses in a record's repo, is refused whole and not counted against the
-// bound: the pass names P01 failed and stores none of its repositories, acme/x among them, and once
-// P01's answer no longer names acme/a.b, its next pass stores them.
+// answer that names a repository no project's authority state can hold, acme/a.b, whose name holds
+// a dot that the state's key form refuses, is refused whole and not counted against the bound: the
+// pass names P01 failed and stores none of its repositories, acme/x among them, and once P01's
+// answer no longer names acme/a.b, its next pass stores them.
 func TestEachRepositoryIsRecordedInLowerCaseAndAnAnswerNoRecordCanNameIsRefused(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -394,12 +462,13 @@ func (p publicProjects) Visibility(project string) native.ProjectVisibility {
 
 // (m14) acme/site_io belongs to public project A and is listed; acme/site.io is private and in no
 // project's answer, and both publish their events on notifications.github.acme.site_io. A's answer
-// names site_io in GitHub's own case, and the pass's change record on the key's subject names it in
-// lower case with A's set; no record names site.io. Of four events stored on that subject -
-// site_io's, site.io's, one that names no repository and one whose payload holds repo only under
-// "__proto__" - the protocol core, stepping the stored records and events, copies site_io's alone
-// into the mailbox of the context whose public scope permits A, and withholds the rest,
-// not_in_project or prototype_key, from it and from B's context; neither mailbox holds a marker.
+// names site_io in GitHub's own case, and the key's record on the key's subject names it in lower
+// case with A's set, after the validation record it names; no record names site.io. Of four
+// events stored on that subject - site_io's, site.io's, one that names no repository and one whose
+// payload holds repo only under "__proto__" - the protocol core, stepping the stored records and
+// events, copies site_io's alone into the mailbox of the context whose public scope permits A, and
+// withholds the rest, not_in_project or prototype_key, from it and from B's context; neither
+// mailbox holds a marker.
 func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T) {
 	const projectA, projectB = "OPEN", project
 	w := startWorld(t)
@@ -422,10 +491,13 @@ func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T
 	requirePass(t, "the pass", records, owner.CopyFence(),
 		[]change{{"acme.site_io", []string{projectA}}},
 		[]listenerwire.CatchupPassProject{read(projectB), read(projectA)})
-	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[0].msg.Data)
-	want := listenerwire.CatchupRepositoryAuthorityRecord{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}
-	if err != nil || records[0].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
-		t.Fatalf("the change record is %+v on %s (%v), want %+v on the key's subject", rec, records[0].msg.Subject, err, want)
+	if records[0].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || !records[0].validation {
+		t.Fatalf("the pass's first message is on %s, a validation record: %t; want the validation record on the key's subject", records[0].msg.Subject, records[0].validation)
+	}
+	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[1].msg.Data)
+	want := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: records[0].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}}}
+	if err != nil || records[1].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
+		t.Fatalf("the key's record is %+v on %s (%v), want %+v on the key's subject", rec, records[1].msg.Subject, err, want)
 	}
 	for _, record := range records {
 		stored = append(stored, w.storedSource(t, record.msg.Sequence))
@@ -628,8 +700,8 @@ func TestEverySetIsRewrittenWithin24HoursAndAtTakeover(t *testing.T) {
 	requirePass(t, "the first pass of partition 0's new owner", w.authorityRecords(t, after), b.CopyFence(), sets, []listenerwire.CatchupPassProject{read("P01")})
 }
 
-// A write the stream refuses discards the whole pass: the change record before it stands, and
-// neither the change record after it nor the pass record is stored. The next pass stores what the
+// A write the stream refuses discards the whole pass: the key's record before it stands, and
+// neither the record after it nor the pass record is stored. The next pass stores what the
 // discarded one still owed, and then its pass record.
 func TestARefusedWriteDiscardsTheWholePass(t *testing.T) {
 	w := startWorld(t)
@@ -639,31 +711,34 @@ func TestARefusedWriteDiscardsTheWholePass(t *testing.T) {
 		many[i] = fmt.Sprintf("P%02d", i+1)
 	}
 	cipher := startCipher(t, many...)
-	// acme/b...'s change record is the large one: a long repository name, and ten projects.
-	long := "b" + strings.Repeat("x", 149)
+	// acme/b...'s record is the large one: the longest repository name, and ten projects.
+	long := "b" + strings.Repeat("x", 99)
 	for _, project := range many {
 		cipher.dispatch.answer(project, "acme/"+long)
 	}
 	cipher.dispatch.answer("P01", "acme/a", "acme/"+long, "acme/c")
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, many...)
-	big := mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{Owner: "acme", Repo: long, Projects: many})
-	small := mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{Owner: "acme", Repo: "a", Projects: []string{"P01"}})
-	// The stream takes acme/a's change record and refuses acme/b...'s. A message's size is its body
-	// and its header, the 177 bytes of the copy fence's condition at a sequence of two digits.
+	record := func(repo string, projects ...string) []byte {
+		return mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: 10, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: repo, Projects: projects}}})
+	}
+	big, small := record(long, many...), record("a", "P01")
+	// The stream takes acme/a's record, and each validation record, and refuses acme/b...'s. A
+	// message's size is its body and its header, the 177 bytes of the copy fence's condition at a
+	// sequence of two digits.
 	restore := w.limitMessageSize(t, bus.Stream, int32((len(big)+len(small))/2+177))
 
 	after := w.lastSeq(t)
 	err := a.Pass(testnats.Context(t))
 	var refusal *jetstream.APIError
 	if !errors.As(err, &refusal) {
-		t.Fatalf("a pass with a change record past the stream's message size: %v, want the stream's refusal", err)
+		t.Fatalf("a pass with a key's record past the stream's message size: %v, want the stream's refusal", err)
 	}
 	var got []change
 	for _, rec := range w.authorityRecords(t, after) {
-		if rec.pass {
-			t.Fatalf("the discarded pass stored its pass record at %d", rec.msg.Sequence)
+		if rec.pass != nil || rec.index != nil {
+			t.Fatalf("the discarded pass stored its index or pass record at %d", rec.msg.Sequence)
 		}
-		got = append(got, change{rec.repository, rec.set})
+		got = append(got, rec.changes...)
 	}
 	if want := []change{{"acme.a", []string{"P01"}}}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("the discarded pass stored %v, want %v alone: the record before the refused one", got, want)
@@ -691,12 +766,12 @@ func mustCatchup[T listenerwire.CatchupWireType](t *testing.T, v T) []byte {
 }
 
 // A project whose answer would bring its authority state past
-// listenerwire.FanoutAuthorityStateMaxBytes keeps its last stored authority: the refusal is counted
-// under the project, the pass stores its stored set again and none of the answer's repositories,
-// and names the project failed. So its authority goes stale, and the next GitHub source of its
-// repository, decided by the protocol core from the stored records, is withheld from a context of
-// the project with repository_withheld, whose marker the copy writer stores in the context's
-// mailbox.
+// listenerwire.FanoutAuthorityStateMaxBytes keeps its last authority, as the last record of its key
+// that an earlier activation stored proves it: the refusal is counted under the project, the pass
+// stores that set again and none of the answer's repositories, and names the project failed. So
+// its authority goes stale, and the next GitHub source of its repository, decided by the protocol
+// core from the stored records, is withheld from a context of the project with
+// repository_withheld, whose marker the copy writer stores in the context's mailbox.
 func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -718,6 +793,8 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 	if body, _ := json.Marshal(wire.ProjectRepositoriesResponse{Project: project, Repositories: repositories}); len(body)+1 > 1<<20 {
 		t.Fatalf("UNKNOWN: the answer's body is %d bytes, past the reader's 1 MiB, so it never reaches the bound", len(body)+1)
 	}
+	cipher.dispatch.answer(project, "acme/pub")
+	pass(t, authorityWriter(t, owner, cipher, store.AuthorityConfig{}, project))
 	cipher.dispatch.answer(project, repositories...)
 
 	// The context of the project that follows acme/pub registers before the pass.
@@ -741,7 +818,11 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
-	for _, next := range append([]protocol.Source{registration}, w.storedSource(t, records[0].msg.Sequence), w.storedSource(t, records[1].msg.Sequence)) {
+	next := []protocol.Source{registration}
+	for _, record := range records {
+		next = append(next, w.storedSource(t, record.msg.Sequence))
+	}
+	for _, next := range next {
 		if result, err := core.Step(next); err != nil || result.Pending != nil {
 			t.Fatalf("Step(%d %s): %+v, %v", next.Seq, next.Subject, result, err)
 		}
@@ -761,5 +842,172 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 	})
 	if got := natsgo.Header(marker.Header).Get(jetstream.MsgIDHeader); got != wantID {
 		t.Errorf("the context's mailbox holds %s, want the repository_withheld marker of the source at %d, %s", got, src.Seq, wantID)
+	}
+}
+
+// A validation record precedes a term's first record on each authority subject and on the pass
+// subject, naming the subject's last message, none at first; the term's first record names it, and
+// each later record names the record before it, as its acknowledgement gave it. A new owner's read
+// of a subject's last message that answers an older message, as a deposed leader does, makes its
+// validation record's expectation fail: the owner reads again, and stores the validation record
+// expecting the message stored last there, which its first record then names.
+func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt(t *testing.T) {
+	w := startWorld(t)
+	a, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	writerA := authorityWriter(t, a, cipher, store.AuthorityConfig{}, "P01")
+	after := w.lastSeq(t)
+	pass(t, writerA)
+	first := w.authorityRecords(t, after)
+	requirePass(t, "the term's first pass", first, a.CopyFence(), []change{{"acme.pub", []string{"P01"}}}, []listenerwire.CatchupPassProject{read("P01")})
+	pub := native.AuthorityRecordPrefix + "acme.pub"
+	if len(first) != 5 || !first[0].validation || first[0].msg.Subject != pub || first[0].names != 0 || first[1].names != first[0].msg.Sequence ||
+		!first[3].validation || first[3].msg.Subject != native.AuthorityPassSubject || first[3].names != 0 || first[4].names != first[3].msg.Sequence {
+		t.Fatalf("the term's first pass stored %+v, want acme.pub's validation record naming none, its record naming that, the index, the pass subject's validation record naming none and the pass record naming that", first)
+	}
+
+	cipher.dispatch.answer("P01", "acme/pub", "acme/two")
+	after = w.lastSeq(t)
+	pass(t, writerA)
+	second := w.authorityRecords(t, after)
+	requirePass(t, "the term's second pass", second, a.CopyFence(), []change{{"acme.two", []string{"P01"}}}, []listenerwire.CatchupPassProject{read("P01")})
+	if last := second[len(second)-1]; len(second) != 4 || !second[0].validation || second[1].names != second[0].msg.Sequence || last.names != first[4].msg.Sequence {
+		t.Fatalf("the term's second pass stored %+v, want acme.two's validation record and record, the index, and a pass record naming the pass record at %d", second, first[4].msg.Sequence)
+	}
+
+	b, js, proxy := w.acquire(t, 1, config(0, holderB))
+	get := fanouttest.MessageGet(bus.Stream)
+	recorded := proxy.RecordAnswers(get, fanouttest.LastRead(pub))
+	if _, err := (&bus.Client{Conn: js.Conn()}).LastBySubject(testnats.Context(t), bus.Stream, pub); err != nil {
+		t.Fatalf("read acme.pub's last message: %v", err)
+	}
+	older := recorded.Answers()
+	if len(older) != 1 {
+		t.Fatalf("recorded %d answers to the read of acme.pub's last message, want one", len(older))
+	}
+	newer := w.publishMsg(t, &natsgo.Msg{Subject: pub, Data: mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{
+		PredecessorSeq: first[1].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "pub", Projects: []string{"P01"}}},
+	})})
+	stale := proxy.StaleAnswers(get, fanouttest.LastRead(pub), 1, older[0])
+	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
+	after = w.lastSeq(t)
+	pass(t, writerB)
+	fanouttest.RequireReplaced(t, "the stale answer to the read of acme.pub's last message", stale)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "the new owner's first pass", records, b.CopyFence(),
+		[]change{{"acme.pub", []string{"P01"}}, {"acme.two", []string{"P01"}}}, []listenerwire.CatchupPassProject{read("P01")})
+	var validations []authorityRecord
+	for _, rec := range records {
+		if rec.validation && rec.msg.Subject == pub {
+			validations = append(validations, rec)
+		}
+	}
+	if len(validations) != 1 || validations[0].names != newer {
+		t.Fatalf("acme.pub's validation records of the new term are %+v, want one naming the message stored last there, %d", validations, newer)
+	}
+}
+
+// A takeover of partition 0 proves the last record of each key its recovered standing names and
+// the newest index lists, with one validation record on each key's subject and one on the pass
+// subject: at most K + 1. The former owner stored acme/two's record with no set after the state
+// batch the new owner recovered, which still names acme/two for P01. P01's read fails in the new
+// owner's first pass, so its standing is what the proved records name: the pass stores acme/one's
+// and acme/three's sets again, stores no set of acme/two, and its index lists no acme/two.
+func TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach(t *testing.T) {
+	w := startWorld(t)
+	a, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02")
+	cipher.dispatch.answer("P01", "acme/one", "acme/two")
+	cipher.dispatch.answer("P02", "acme/three")
+	writerA := authorityWriter(t, a, cipher, store.AuthorityConfig{}, "P01", "P02")
+	pass(t, writerA)
+	cipher.dispatch.answer("P01", "acme/one")
+	pass(t, writerA)
+	lastOf := map[string]uint64{}
+	for _, rec := range w.authorityRecords(t, 0) {
+		if rec.key != "" {
+			lastOf[rec.key] = rec.msg.Sequence
+		}
+	}
+
+	b, _, _ := w.acquire(t, 1, config(0, holderB))
+	cipher.dispatch.fail("P01")
+	recovered := map[string]listenerwire.FanoutAuthorityState{
+		"P01": {Project: "P01", Keys: []string{"acme.one", "acme.two"}},
+		"P02": {Project: "P02", Keys: []string{"acme.three"}},
+	}
+	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{Stored: recovered}, "P01", "P02")
+	after := w.lastSeq(t)
+	pass(t, writerB)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "the new owner's first pass", records, b.CopyFence(),
+		[]change{{"acme.one", []string{"P01"}}, {"acme.three", []string{"P02"}}}, []listenerwire.CatchupPassProject{failed("P01"), read("P02")})
+	proved := map[string]uint64{}
+	validations := 0
+	var index *listenerwire.CatchupAuthorityIndex
+	for _, rec := range records {
+		switch {
+		case rec.validation:
+			validations++
+			if rec.key != "" {
+				proved[rec.key] = rec.names
+			}
+		case rec.index != nil:
+			index = rec.index
+		}
+	}
+	if want := len(lastOf) + 1; validations > want {
+		t.Errorf("the takeover stored %d validation records, want at most %d: one for each of the %d keys and one for the pass subject", validations, want, len(lastOf))
+	}
+	if !maps.Equal(proved, lastOf) {
+		t.Errorf("the takeover's validation records name %v, want each key's last message before it, %v", proved, lastOf)
+	}
+	var listed []string
+	for _, key := range index.Keys {
+		listed = append(listed, key.Key)
+	}
+	if want := []string{"acme.one", "acme.three"}; !slices.Equal(listed, want) {
+		t.Errorf("the new owner's index lists %q, want %q: acme/two's last record holds no set", listed, want)
+	}
+}
+
+// The index lists at most listenerwire.CatchupAuthorityIndexKeysMax keys. P01's answer of that many
+// repositories, each a key of its own, is taken whole, and the index lists each. P02's answer then
+// adds one more key: its addition is refused by name and counted under P02, whose read still
+// succeeded, and the pass stores no record of it, no new index, and a pass record that names the
+// index of the bound's keys.
+func TestTheIndexListsAtMostItsBoundOfKeysAndAnAdditionPastItIsRefusedByName(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02")
+	repositories := make([]string, listenerwire.CatchupAuthorityIndexKeysMax)
+	for i := range repositories {
+		repositories[i] = fmt.Sprintf("acme/r%03d", i)
+	}
+	cipher.dispatch.answer("P01", repositories...)
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01", "P02")
+	after := w.lastSeq(t)
+	pass(t, a)
+	var full *authorityRecord
+	for _, rec := range w.authorityRecords(t, after) {
+		if rec.index != nil {
+			full = &rec
+		}
+	}
+	if full == nil || len(full.index.Keys) != listenerwire.CatchupAuthorityIndexKeysMax || len(a.IndexRefusals()) != 0 {
+		t.Fatalf("the pass of %d keys stored the index %+v with refusals %v, want every key listed and none refused", listenerwire.CatchupAuthorityIndexKeysMax, full, a.IndexRefusals())
+	}
+
+	cipher.dispatch.answer("P02", fmt.Sprintf("acme/r%03d", listenerwire.CatchupAuthorityIndexKeysMax))
+	after = w.lastSeq(t)
+	pass(t, a)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "the pass whose addition would pass the bound", records, owner.CopyFence(), nil, []listenerwire.CatchupPassProject{read("P01"), read("P02")})
+	if last := records[len(records)-1]; last.pass.AuthorityIndexSeq != full.msg.Sequence {
+		t.Errorf("the pass record names the index at %d, want the one of the bound's keys at %d", last.pass.AuthorityIndexSeq, full.msg.Sequence)
+	}
+	if got := a.IndexRefusals(); !maps.Equal(got, map[string]uint64{"P02": 1}) {
+		t.Errorf("the index's refusals are %v, want one under P02", got)
 	}
 }

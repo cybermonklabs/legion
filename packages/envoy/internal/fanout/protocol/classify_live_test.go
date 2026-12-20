@@ -71,6 +71,7 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			{native.ContextSyncSubject, protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{mustSubject(native.RepositoryAuthoritySubject("Acme", "a.b")), protocol.Classification{Class: protocol.ClassAuthorityChange, Key: "acme.a_b"}},
 			{native.AuthorityPassSubject, protocol.Classification{Class: protocol.ClassAuthorityPass}},
+			{native.AuthorityIndexSubject, protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{native.AgentInputCutSubject, protocol.Classification{Class: protocol.ClassCutBarrier}},
 			{mustSubject(native.SessionMailboxSubject(sid, ctx)), protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{native.MailboxFenceSubject(3), protocol.Classification{Class: protocol.ClassOwnRecord}},
@@ -154,8 +155,8 @@ func reasonOnly(got, want protocol.Classification) string {
 
 // A context that follows every subject a session may name and every subject at all, of a scope that
 // sees the project, gets no copy of anything fan-out writes itself: its copies and markers, both
-// fences, the keys of its state and liveness buckets, and its wakes and readiness reports. A topic
-// source beside them is copied, so the context would have taken them.
+// fences, the authority index, the keys of its state and liveness buckets, and its wakes and
+// readiness reports. A topic source beside them is copied, so the context would have taken them.
 func TestFanoutsOwnRecordsAreNeverRoutedAsSources(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -165,6 +166,7 @@ func TestFanoutsOwnRecordsAreNeverRoutedAsSources(t *testing.T) {
 			mailbox(t, sid, ctx),
 			native.MailboxFenceSubject(0),
 			native.CopyFenceSubject(0),
+			native.AuthorityIndexSubject,
 			"$KV." + topology.FanoutStateBucket + ".owner.0",
 			"$KV." + topology.FanoutStateBucket + ".checkpoint.0",
 			"$KV." + topology.FanoutStateBucket + ".context." + sid + "." + ctx,

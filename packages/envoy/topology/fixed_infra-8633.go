@@ -131,6 +131,10 @@ const (
 	// stored, counted per mailbox, with no copy subtracted, since a recovery stores each gap in
 	// every registered mailbox whatever sources that context followed.
 	FanoutPerGapMarker FanoutCount = "R_gap: gap markers stored per mailbox over 72 hours"
+	// FanoutPerPartitionZeroTermSubject is K + 1: one validation record on each key subject that
+	// partition 0's owner proves or writes in each owner term, and on the pass subject, and again
+	// after each writer hold that gives ENVOY_NOTIFICATIONS a new identity.
+	FanoutPerPartitionZeroTermSubject FanoutCount = "K + 1: authority subjects proved or written per owner term of partition 0 over 72 hours"
 )
 
 // FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
@@ -164,8 +168,9 @@ type FanoutPersistedKind struct {
 // context's state, each project's authority state on each partition, each nonce key, and the
 // router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's key and the
 // router slot's; both fences of each partition and the router slot's copy fence; mailbox markers
-// in ENVOY_MAILBOXES; and authority changes, pass records and owners' retirement requests in
-// ENVOY_NOTIFICATIONS. Each call returns fresh values, which a caller may change.
+// in ENVOY_MAILBOXES; and authority records and pass records, each beside the validation records of
+// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS. Each
+// call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
 	return []FanoutPersistedKind{
 		{
@@ -237,13 +242,20 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityRecordPrefix + "<owner>.<repo>", Count: FanoutPerWrite,
-			Unresolved: "the encoded maximum of listenerwire.CatchupRepositoryAuthorityRecord, which listenerwire does not state: its list of projects has no bound of its own",
-			Source:     "one record for each change of a repository's set, and one for each repository with a set in force at least once each 24 hours (protocol.AuthorityRewriteInterval), each kept for ENVOY_NOTIFICATIONS' age",
+			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
+			Unresolved: "R_auth (keys' records stored over 72 hours): the rate of change of the keys' sets is unmeasured; K (key subjects proved or written in each owner term of partition 0 over 72 hours, and in each writer hold that gives ENVOY_NOTIFICATIONS a new identity): the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
+			Source:     "listenerwire.CatchupRepositoryAuthorityRecord at CatchupAuthorityRepositoriesMax repositories and CatchupAuthorityProjectsMax projects encodes in 6,194 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each change of a key's sets, and one for each key with a set in force at least once each 24 hours (protocol.AuthorityRewriteInterval); a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one on each key subject partition 0's owner proves or writes in its term; each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityPassSubject, Count: FanoutPerWrite,
-			Unresolved: "the encoded maximum of listenerwire.CatchupPassRecord, which listenerwire does not state: its list of projects has no bound of its own",
-			Source:     "one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery, each kept for ENVOY_NOTIFICATIONS' age",
+			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
+			Unresolved: "the pass subject's validation records over 72 hours, one in each owner term of partition 0 and each writer hold that gives ENVOY_NOTIFICATIONS a new identity: the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
+			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 26,981 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
+		},
+		{
+			Store: fanoutNotificationsStream, Form: native.AuthorityIndexSubject, Count: FanoutPerWrite,
+			Unresolved: "the indexes stored over 72 hours, one in each pass after a key's record changed, each 24-hour rewrite and each owner term of partition 0: the rate of change of the keys' sets and the deciding run's takeovers are unmeasured",
+			Source:     "listenerwire.CatchupAuthorityIndex at CatchupAuthorityIndexKeysMax keys, which partition 0's authority writer never passes (store.AuthorityWriter), encodes in 69,623 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one index for each pass that stored a key's record and each pass that stores every set again, each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: "notifications.envoy.retire.<partition>", Count: FanoutPerWrite, MaxBytes: listenerwire.CatchupOwnerRetirementRequestMaxBytes,

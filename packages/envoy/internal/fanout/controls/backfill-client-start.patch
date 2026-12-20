@@ -3,7 +3,6 @@ sends, the source the moved client's legacy position names, where that is past t
 record's start.
 It must fail TestTheBackfillTakesNoStartFromTheClient:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillTakesNoStartFromTheClient$' ./internal/fanout/store/
-
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go
 @@ -6,7 +6,10 @@
@@ -57,6 +56,6 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
 +	return position.SourceSeq, true
 +}
 +
- // readAuthority is the backfill's read of the authority its repository events need: every
- // authority change and pass record stored at or after pending.Since through the first pass record
- // after pending.Through, read through the one filter of both (protocol.AuthorityRecords), so the
+ // readAuthority is the backfill's read of the authority its repository events need, each message
+ // by sequence at ENVOY_NOTIFICATIONS' leader (chainReader): the first pass record after
+ // pending.Through, the pass chain back from it past the first backfilled repository event,

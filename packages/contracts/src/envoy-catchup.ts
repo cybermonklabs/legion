@@ -166,6 +166,37 @@ export const CATCHUP_PASS_OUTCOMES = ["succeeded", "failed"] as const;
 export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
 
 /**
+ * The bounds of a repository authority record and of the authority index, which fan-out's owner of
+ * partition 0 stores in ENVOY_NOTIFICATIONS. A subject writes a dot in a name as `_`, so the
+ * repositories of one key differ only where one name writes `.` and another `_`: a record lists at
+ * most 16 repositories, every spelling of a name with four such places. Its repositories name at
+ * most 256 projects in all, ten times the 25 projects Dispatch listed on 2026-12-20. The index
+ * lists at most 400 keys, the count fan-out's authority writer is bounded at. The largest legal
+ * record, a predecessor_seq of 16 digits and 16 repositories with owner and name at their longest
+ * and 256 projects of ten characters among them, encodes in 6,194 bytes, and the largest legal
+ * index, 400 keys of 140 bytes with sequences of 16 digits, in 69,623: each below
+ * ENVOY_NOTIFICATIONS' floor of 87,762 bytes (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the
+ * tests of both codecs assert. A pass's fixed framing, predecessor_seq and authority_index_seq at
+ * JSON_SEQUENCE_MAX, is 102 bytes. Its longest project line is 104 bytes: a ten-character key, a
+ * failed outcome, last_succeeded_seq at JSON_SEQUENCE_MAX and private visibility. A pass with N
+ * lines therefore encodes in at most 102 + 104N + max(N - 1, 0) bytes, and a pass lists at most
+ * CATCHUP_AUTHORITY_PROJECTS_MAX projects, the bound of an authority record's projects, so the
+ * largest legal pass, 256 such lines, encodes in 26,981 bytes, below the same floor.
+ */
+export const CATCHUP_AUTHORITY_REPOSITORIES_MAX = 16;
+export const CATCHUP_AUTHORITY_PROJECTS_MAX = 256;
+export const CATCHUP_AUTHORITY_INDEX_KEYS_MAX = 400;
+
+/** A GitHub repository's owner as Dispatch answers it, in lower case: a letter or digit, then up to
+ *  38 letters, digits, `-` and `_` (`github-repository-names.ts`). It holds no dot, so the token a
+ *  subject writes for it is the owner itself. */
+export const CATCHUP_REPOSITORY_OWNER_PATTERN = /^[a-z0-9][a-z0-9_-]{0,38}$/;
+
+/** A GitHub repository's name as Dispatch answers it, in lower case: 1 to 100 letters, digits, `.`,
+ *  `-` and `_`. A name is also neither `.` nor `..`, which the pattern does not refuse. */
+export const CATCHUP_REPOSITORY_NAME_PATTERN = /^[a-z0-9._-]{1,100}$/;
+
+/**
  * A context's registration status, which a head of `envoy_context_records` holds as `status`, the
  * status after its record, and `status_before`, the status just before it: `registered` after a
  * registration, a follow or an unfollow, `retired` after a retirement, and `unknown`, the status of
@@ -454,6 +485,20 @@ export const CATCHUP_SESSION_EXPORTS: readonly CatchupExport[] = [
 /** The header each replay frame carries beside the frame headers: its value is the operator
  *  identity the replay subject names. */
 export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
+
+/**
+ * The header of a validation record: a message with an empty body on a repository key's authority
+ * subject, `notifications.envoy.authority.repository.<owner>.<repo>`, or on the pass subject,
+ * `notifications.envoy.authority.pass`, which fan-out's owner of partition 0 stores in each owner
+ * term before its first record on that subject, expecting the subject's last sequence Q that it
+ * read. The header's one value is Q as `formatSequence` writes it, with no sign and no leading
+ * zero, and 0 where the subject held no message. A validation record holds no set and no
+ * visibility and decides nothing: its store carries the subject's own condition, not the copy
+ * fence. The next record on the subject names it as its `predecessor_seq`, and a reader or a walk
+ * that reaches it reads the message at Q in its place, none where Q is 0 (`decodeCatchupChained`).
+ * At the largest Q, one below the largest sequence, its header line is 50 bytes.
+ */
+export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" as const;
 
 /** The source of a dead letter's notice to its sender, and the prefix of its envelope's dedupe
  *  key. */

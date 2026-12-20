@@ -57,8 +57,9 @@ type writeKindRow struct {
 // read back at its stream's leader, carries that id form and that condition: application copies
 // and markers expect the partition's mailbox fence; a content-free term marker instead expects its
 // own mailbox subject's last sequence and adds a fresh nonce to its id. Fence records carry no
-// Nats-Msg-Id and expect their own subject's last sequence. Authority, pass and retirement records
-// carry no Nats-Msg-Id and expect the partition's copy fence.
+// Nats-Msg-Id and expect their own subject's last sequence, as a validation record of an authority
+// subject does. Authority records, the authority index, pass records and retirement requests carry
+// no Nats-Msg-Id and expect the partition's copy fence.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -103,13 +104,30 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	}
 	cipher := startCipher(t, project)
 	cipher.dispatch.answer(project, "acme/kinds")
-	authority := authorityWriter(t, a, cipher, store.AuthorityConfig{}, project)
-	// authorityWrite makes one authority pass and answers the record of it that pick chooses.
+	// authorityWrite makes the first pass of a new authority writer, which stores a validation
+	// record, a record of each key and the index, and answers the message of it that pick chooses,
+	// with the condition it expects: the copy fence's, or for a validation record its own subject's
+	// at the sequence it names.
 	authorityWrite := func(pick func(records []authorityRecord) authorityRecord) func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 		return func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 			after := w.lastSeq(t)
-			pass(t, authority)
-			return pick(w.authorityRecords(t, after)).msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
+			pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, project))
+			rec := pick(w.authorityRecords(t, after))
+			if rec.validation {
+				return rec.msg, "", "", rec.names
+			}
+			return rec.msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
+		}
+	}
+	first := func(want func(authorityRecord) bool) func(records []authorityRecord) authorityRecord {
+		return func(records []authorityRecord) authorityRecord {
+			for _, rec := range records {
+				if want(rec) {
+					return rec
+				}
+			}
+			t.Fatalf("the pass stored no message of the kind: %+v", records)
+			return authorityRecord{}
 		}
 	}
 	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
@@ -152,11 +170,19 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		"mailbox-fence record": fence(native.MailboxStream, native.MailboxFenceSubject),
 		"authority change": {
 			form: idNone, condition: "the partition's copy fence",
-			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[0] }),
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.key != "" && !rec.validation })),
+		},
+		"validation record": {
+			form: idNone, condition: "its own subject's last sequence",
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.validation })),
+		},
+		"authority index": {
+			form: idNone, condition: "the partition's copy fence",
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.index != nil })),
 		},
 		"pass record": {
 			form: idNone, condition: "the partition's copy fence",
-			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[len(records)-1] }),
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.pass != nil })),
 		},
 		"retirement request": {
 			form: idNone, condition: "the partition's copy fence",

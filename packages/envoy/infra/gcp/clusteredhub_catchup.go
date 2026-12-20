@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -113,7 +114,7 @@ type ClusteredHubCatchupArgs struct {
 	// which the component mounts by reference and never reads.
 	AnswerIdentity ClusteredHubCatchupIdentityArgs `pulumi:"answerIdentity"`
 	StoreIdentity  ClusteredHubCatchupIdentityArgs `pulumi:"storeIdentity"`
-	// The most contexts one session holds at once, ENVOY_CATCHUP_CONTEXT_CAP, at least 2.
+	// The cap must be at least 2 and fit native.SessionContextsMaxIDs in the mailbox header.
 	ContextCap int `pulumi:"contextCap"`
 	// S, D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_CLOCK_SKEW (at least 0s and
 	// below 1h), ENVOY_CATCHUP_READ_BOUND, ENVOY_CATCHUP_MAX_QUEUE_AGE and
@@ -212,8 +213,8 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
 // core.InputError naming the input, an image not pinned by digest, fewer than two replicas, an
 // identity's Secret name that is no DNS subdomain or key that is no Secret's key, a context cap
-// below two, a duration that is not a Go duration at or above its row's minimum and, for
-// clockSkew, below one hour, a page bound, soft limit or writer bytes below one byte, a reading
+// below two or above native.SessionContextsMaxIDs, a duration that is not a Go duration at or above
+// its row's minimum and, for clockSkew, below one hour, a page bound, soft limit or writer bytes below one byte, a reading
 // age that is no Go duration above 0, and the sender limit core.CheckSenderLimit refuses. The rule
 // across rows, Q + 2S + D + 1 minute below R, is the program's to hold when it starts: it reads its
 // defaults for the rows left unset, and R's is the export list's, which this module does not
@@ -250,6 +251,10 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
 			c.ContextCap, clusteredHubCatchupMinContextCap, catchupContextCapSetting)
+	}
+	if c.ContextCap > native.SessionContextsMaxIDs {
+		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at most %d: the shared mailbox context-header bound",
+			c.ContextCap, native.SessionContextsMaxIDs)
 	}
 	env := []string{
 		catchupNATSURLsSetting + "=" + s.serviceURL,

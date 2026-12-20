@@ -329,8 +329,10 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 		"mailbox-fence record":       fence(native.MailboxStream, native.MailboxFenceSubject(p), a.MailboxFence),
 		// P01's answer owes a change record, which comes first; P02's owes none, so its pass
 		// stores its pass record alone.
-		"authority change": authority("P01"),
-		"pass record":      authority("P02"),
+		"authority change":  authority("P01"),
+		"pass record":       authority("P02"),
+		"validation record": authority("P01"),
+		"authority index":   authority("P02"),
 		"retirement request": {
 			class: softlimit.Ordinary,
 			write: func(t *testing.T) error {

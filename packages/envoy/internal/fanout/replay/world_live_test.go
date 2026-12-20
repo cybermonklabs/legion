@@ -460,6 +460,24 @@ func (w *world) awaitStored(what, stream, subject string, after uint64) bus.Subj
 	})
 }
 
+// passAfter is the first pass record ENVOY_NOTIFICATIONS holds past after, read at the leader,
+// past each validation record of the pass subject, which is no pass; false with none.
+func (w *world) passAfter(after uint64) (bus.SubjectMessage, bool) {
+	for _, msg := range w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
+		if msg.Sequence > after && len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0 {
+			return msg, true
+		}
+	}
+	return bus.SubjectMessage{}, false
+}
+
+// awaitPass waits until ENVOY_NOTIFICATIONS holds a pass record past after (passAfter), and returns
+// the first.
+func (w *world) awaitPass(what string, after uint64) bus.SubjectMessage {
+	w.t.Helper()
+	return testwait.Until(w.t, what, func() (bus.SubjectMessage, bool) { return w.passAfter(after) })
+}
+
 // waitPast sleeps on the wall clock until window has passed since at, so a record stored after it
 // is outside the freshness window of every record stored by at.
 func waitPast(at time.Time, window time.Duration) {
