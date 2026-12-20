@@ -623,12 +623,25 @@ export class OmpLiveRuns {
     for (const [main, served] of this.#mains) if (served === session) this.#mains.delete(main);
   }
 
-  /** The sessions and the subagents (`session:id`) the record holds facts of, each sorted. */
-  record(): { readonly sessions: readonly string[]; readonly agents: readonly string[] } {
+  /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it
+   *  keeps a cut or a first take-up of (`kept`), each sorted. */
+  record(): {
+    readonly sessions: readonly string[];
+    readonly agents: readonly string[];
+    readonly kept: readonly string[];
+  } {
     const agents = [...this.#sessions].flatMap(([session, serving]) =>
       [...serving.agents.keys()].map((id) => `${session}:${id}`)
     );
-    return { agents: agents.sort(), sessions: [...this.#sessions.keys()].sort() };
+    const kept = new Set([
+      ...this.#firstTakeUps.keys(),
+      ...[...this.#cuts.values()].map((cut) => cut.session),
+    ]);
+    return {
+      agents: agents.sort(),
+      kept: [...kept].sort(),
+      sessions: [...this.#sessions.keys()].sort(),
+    };
   }
 
   /** The top-level agent `main` begins serving `session` for the binding `owner`: what an

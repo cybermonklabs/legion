@@ -204,6 +204,7 @@ import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
   type DispatchMessageCardDetails,
+  failedReplyEvent,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
 import {
@@ -348,6 +349,7 @@ import {
   nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
+  retriedReplyEvents,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
   type TranscriptBranchPosition,
@@ -535,11 +537,12 @@ export function resetSessionRoleLoggedForTests(): void {
 // session it runs, a subagent's included (`OmpLiveRuns`).
 const liveRuns = new OmpLiveRuns();
 
-/** The sessions and subagents the module-level record of facts holds, for a suite's row on its
- *  bound. Production callers never call this. */
+/** The sessions and subagents the module-level record of facts holds, and the sessions it keeps a
+ *  cut or a first take-up of, for a suite's row on its bound. Production callers never call this. */
 export function ompLiveRecordForTests(): {
   readonly sessions: readonly string[];
   readonly agents: readonly string[];
+  readonly kept: readonly string[];
 } {
   return liveRuns.record();
 }
@@ -4362,6 +4365,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const created: AgentStreamPublisher = new AgentStreamPublisher({
         answerCursor: (answerSession, body) => tools.answer(body, source(answerSession)),
         describeTools: tools.describer,
+        failedReply: failedReplyEvent,
         imageData: (answerSession, locator) => tools.image(locator, source(answerSession)),
         now: () => Date.now(),
         journalOrder: true,
@@ -4517,19 +4521,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
     const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
-    const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
-      const turn = journalUserTurn(entry);
-      if (turn === undefined) return undefined;
-      return legionTurnOrigin(
-        stream,
-        context,
-        session,
-        entry,
-        turn,
-        daemonRpc,
-        dispatchIdOf(turn) !== undefined
-      );
-    });
+    const { hasDispatchFirst, messages } = transcriptMessages(
+      branch,
+      live,
+      (entry) => {
+        const turn = journalUserTurn(entry);
+        if (turn === undefined) return undefined;
+        return legionTurnOrigin(
+          stream,
+          context,
+          session,
+          entry,
+          turn,
+          daemonRpc,
+          dispatchIdOf(turn) !== undefined
+        );
+      },
+      (id) => context.sessionManager.getEntry?.(id)
+    );
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
     else agentStreamDispatchFirst.delete(stream);
     return messages;
@@ -4738,9 +4747,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       } else {
         const tools = agentStreamTools.get(stream);
+        const entryOf = (id: string) => context.sessionManager.getEntry?.(id);
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
           tools?.entry(entry);
+          for (const { event, id } of retriedReplyEvents(entry, entryOf)) {
+            stream.reviseEvent(subject, id, event);
+          }
           const turn = journalUserTurn(entry);
           const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
           const origin =
@@ -4755,7 +4768,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   daemonRpc,
                   dispatch !== undefined
                 );
-          const message = transcriptMessage(entry, origin);
+          const message = transcriptMessage(entry, origin, entryOf);
           if (message === undefined) continue;
           stream.record(
             subject,

@@ -685,16 +685,18 @@ function advance(model: Model, event: Event, at: number): void {
       return;
     case "switch": {
       for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
+      // The cut ends what no record ends at the move's arrival, `session_before_switch`'s hook,
+      // which runs before the abort writes any record (`Trial.drive`).
       for (const job of model.jobs) {
         if (job.owner === "Main" && job.session === model.session && job.end === undefined) {
-          job.end = heard;
+          job.end = at;
           job.state = "incomplete";
           job.recorded = false;
         }
       }
       for (const agent of model.here()) {
         if (agent.depth === 1 && agent.gone === undefined && agent.process === model.process) {
-          cancel(model, agent, heard, { recorded: false });
+          cancel(model, agent, at, { recorded: false });
         }
       }
       model.session = model.session === "a" ? "b" : "a";
@@ -1146,10 +1148,14 @@ class Trial {
                 .filter((each) => each.job === "running" && each.depth === 1)
                 .sort((x, y) => Number(y.foreground) - Number(x.foreground))[0]
             : undefined;
+        // The move arrives with `session_before_switch`, before the abort writes any record of it
+        // (`session/agent-session.ts:17951-17966`, `:20084-20098`), so its hook runs at `at`.
+        clockAt(at);
         await main.hook(
           "session_before_switch",
           reason === "new" ? { reason } : { reason, targetSessionFile }
         );
+        clockAt(hookAt);
         if (progressing !== undefined) await main.progress(progressing.call, [progressing.name]);
         await this.abortForeground(event, at, true);
         advance(model, event, at);

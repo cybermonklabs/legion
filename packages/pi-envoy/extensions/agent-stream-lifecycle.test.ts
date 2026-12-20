@@ -1764,12 +1764,36 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await stop(host);
     }
     expect(seen).toEqual([
-      ["S1", { agents: ["ses_lc_churn_1:A1"], sessions: ["ses_lc_churn_1"] }],
-      ["S2", { agents: ["ses_lc_churn_2:A2"], sessions: ["ses_lc_churn_2"] }],
-      ["S3", { agents: ["ses_lc_churn_3:A3"], sessions: ["ses_lc_churn_3"] }],
-      ["back on S1", { agents: ["ses_lc_churn_1:B1"], sessions: ["ses_lc_churn_1"] }],
+      [
+        "S1",
+        { agents: ["ses_lc_churn_1:A1"], kept: ["ses_lc_churn_1"], sessions: ["ses_lc_churn_1"] },
+      ],
+      [
+        "S2",
+        {
+          agents: ["ses_lc_churn_2:A2"],
+          kept: ["ses_lc_churn_1", "ses_lc_churn_2"],
+          sessions: ["ses_lc_churn_2"],
+        },
+      ],
+      [
+        "S3",
+        {
+          agents: ["ses_lc_churn_3:A3"],
+          kept: ["ses_lc_churn_1", "ses_lc_churn_2", "ses_lc_churn_3"],
+          sessions: ["ses_lc_churn_3"],
+        },
+      ],
+      [
+        "back on S1",
+        {
+          agents: ["ses_lc_churn_1:B1"],
+          kept: ["ses_lc_churn_1", "ses_lc_churn_2", "ses_lc_churn_3"],
+          sessions: ["ses_lc_churn_1"],
+        },
+      ],
       ["past the limit", ["ses_lc_churn_1"], true],
-      ["stopped", { agents: [], sessions: [] }],
+      ["stopped", { agents: [], kept: [], sessions: [] }],
     ]);
   });
 
@@ -2388,8 +2412,8 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await stop(host);
     }
     expect([held, record()]).toEqual([
-      { agents: ["ses_lc_fresh:C"], sessions: ["ses_lc_fresh"] },
-      { agents: [], sessions: [] },
+      { agents: ["ses_lc_fresh:C"], kept: [], sessions: ["ses_lc_fresh"] },
+      { agents: [], kept: [], sessions: [] },
     ]);
   });
 

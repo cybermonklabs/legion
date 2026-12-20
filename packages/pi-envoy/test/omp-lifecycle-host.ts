@@ -460,6 +460,7 @@ type PooledModule = EnvoyModule & {
   readonly ompLiveRecordForTests?: () => {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
+    readonly kept: readonly string[];
   };
 };
 
@@ -468,12 +469,13 @@ const pool: PooledModule[] = [];
 /** The module instance of a run's `slot`th process, each process of a run on its own one, so its
  *  module-level record of facts is that process's alone. A loaded instance stays loaded for the
  *  life of the test process, so the instances are reused from run to run, each run stopping every
- *  binding it bound; an instance that still holds facts at its next run fails it. */
+ *  binding it bound; an instance that still holds facts, a cut or a take-up at its next run fails
+ *  it. */
 async function pooledModule(slot: number): Promise<PooledModule> {
   pool[slot] ??= (await import(`../extensions/envoy.ts?lifecycle-model-${slot}`)) as PooledModule;
   const module = pool[slot];
   const held = module.ompLiveRecordForTests?.();
-  if (held !== undefined && held.sessions.length + held.agents.length > 0) {
+  if (held !== undefined && held.sessions.length + held.agents.length + held.kept.length > 0) {
     throw new Error(`module instance ${slot} still holds facts: ${JSON.stringify(held)}`);
   }
   return module;

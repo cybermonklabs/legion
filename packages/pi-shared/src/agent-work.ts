@@ -563,13 +563,20 @@ export class AgentWork<T> {
       if (work.takenUp !== true || work.state !== "incomplete") continue;
       const at = endedAt(work);
       if (at === undefined || at <= (work.endedAt ?? Number.NEGATIVE_INFINITY)) continue;
-      this.#touch(work.toolCallId);
-      work.endedAt = at;
-      this.#calls.get(work.toolCallId)?.ends.set(work.id, at);
+      this.#moveEnd(work, at);
       changed = true;
     }
-    if (changed) this.#revision += 1;
     return changed;
+  }
+
+  /** Dates the end of `work` `at`, its call's end with it, and lists that call again, whose
+   *  status may stay as it was, so a viewer draws its result with the new end. */
+  #moveEnd(work: Work, at: number | undefined): void {
+    this.#touch(work.toolCallId);
+    work.endedAt = at;
+    this.#calls.get(work.toolCallId)?.ends.set(work.id, at);
+    this.#relisted.add(work.toolCallId);
+    this.#revision += 1;
   }
 
   /**
