@@ -840,7 +840,10 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		return
 	}
 	for _, spoil := range callerSpoils {
-		spoiled := spoil.spoil(mount, built.send.rekeyed())
+		spoiled, applies := spoil.spoil(mount, built.send.rekeyed())
+		if !applies {
+			continue
+		}
 		answer, ran := w.probe(t, mount, kind.present(t, w, spoiled, built.target))
 		if ran > 0 || answer.status != want.status || answer.code != want.code {
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
@@ -853,26 +856,31 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 // callerSpoils are the three ways pass (c) spoils a request: a query that no route reads, a body
 // that is no JSON, and path ids that name nothing. Each is refused 400 or 404 by the first layer
 // that reads it, so a caller the router refused is answered that refusal only where no such layer
-// ran first.
+// ran first. A spoil answers false where the mount leaves it nothing to change: a path with no id
+// spoiledPath may replace.
 var callerSpoils = []struct {
 	name  string
-	spoil func(mount callerMount, send callerSend) callerSend
+	spoil func(mount callerMount, send callerSend) (callerSend, bool)
 }{
-	{name: "a query that does not decode", spoil: func(_ callerMount, send callerSend) callerSend {
+	{name: "a query that does not decode", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
 		path, query, _ := strings.Cut(send.target, "?")
 		send.target = path + "?" + callerMalformedQuery
 		if query != "" {
 			send.target += "&" + query
 		}
-		return send
+		return send, true
 	}},
-	{name: "a body that is no JSON", spoil: func(_ callerMount, send callerSend) callerSend {
+	{name: "a body that is no JSON", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
 		send.body, send.raw, send.contentType = nil, []byte(callerMalformedBody), "application/json"
-		return send
+		return send, true
 	}},
-	{name: "path ids that name nothing", spoil: func(mount callerMount, send callerSend) callerSend {
-		send.target = mount.spoiledPath(send.target)
-		return send
+	{name: "path ids that name nothing", spoil: func(mount callerMount, send callerSend) (callerSend, bool) {
+		spoiled := mount.spoiledPath(send.target)
+		if spoiled == send.target {
+			return send, false
+		}
+		send.target = spoiled
+		return send, true
 	}},
 }
 
@@ -887,13 +895,16 @@ const callerMalformedBody = `{"zz`
 const callerSpoiledID = "zz-spoiled-0"
 
 // spoiledPath is target with the value of each wildcard of the mount's pattern replaced by
-// callerSpoiledID, but {session_id}: the rule of the caller's own session and the follower rule
-// read that one as it was sent, before anything looks it up, so it decides their refusal.
+// callerSpoiledID, but the {session_id} of a rule that reads it as it was sent, before anything
+// looks it up, so that it decides the refusal: the caller's own session, the follower and the
+// subscription's removal (callerKindFacts.ownSession, callerKindFacts.path).
 func (mount callerMount) spoiledPath(target string) string {
+	facts := mount.rule().Kind.facts()
+	decides := facts.ownSession || facts.path == "session_id"
 	path, query, queried := strings.Cut(target, "?")
 	values := strings.Split(path, "/")
 	for at, segment := range strings.Split(mount.pattern, "/") {
-		if at >= len(values) || !strings.HasPrefix(segment, "{") || segment == "{session_id}" {
+		if at >= len(values) || !strings.HasPrefix(segment, "{") || decides && segment == "{session_id}" {
 			continue
 		}
 		if strings.HasSuffix(segment, "...}") {
