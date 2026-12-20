@@ -260,15 +260,21 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, checkout = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. parts and
-    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
-    src, and the variable each part reads its deadline from. A tool's own repository is not
-    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
-    (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package; data, every file it reads; args, its arguments. checkout, parts
+    and deadline_variable are harness_test's: run the checkout's copy of src from the checkout's
+    root (//bazel/sh:checkout.sh, tagged no-sandbox), where bun_checkout publishes the declared Bun
+    install for a harness that runs Bun or a program of the install; the flag that makes src list
+    its parts, each one call of src; and the variable each part reads its deadline from. A tool's
+    own repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
+    names its images (with_tools_test), with tools = [] where it runs no tool."""
+    if checkout and parts:
+        fail("%s: checkout and parts are two runners; a harness takes one" % name)
+    if checkout and "no-sandbox" not in tags:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
@@ -277,7 +283,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
-        test = "//bazel/sh:harness.sh",
+        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],

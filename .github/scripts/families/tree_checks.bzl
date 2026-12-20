@@ -278,28 +278,34 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
-    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
-    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
-    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
-    # packages/claude-envoy and packages/test-fixtures with the root configuration.
-    harness_test(
+    # bun.lock pins, from the declared Bun install, which bun_checkout publishes into the checkout
+    # before the run. It stays in the checkout: Biome ignores the nested biome.json files of a tree
+    # under a directory named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is,
+    # and then checks packages/claude-envoy and packages/test-fixtures with the root configuration.
+    tool_harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
+        tools = ["bun_checkout"],
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
-    # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
-    # install writes into the checkout, and reads every Dockerfile of the tree.
-    harness_test(
+    # Bun build an image stage runs, with the declared bun and the declared Bun install, which
+    # bun_checkout publishes into the checkout before the run, and reads every Dockerfile of the
+    # tree.
+    tool_harness_test(
         name = "check_image_build_inputs",
         timeout = "long",
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
+        tools = [
+            "bun",
+            "bun_checkout",
+        ],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
