@@ -26,8 +26,10 @@ import (
 // sends each delete again, takes the partition over and copies the message within 15 s of the
 // renewal. With a third answer lost, its takeover stops at the third, reporting NATS unavailable
 // (store.ErrUnavailable), before any copy: a takeover that sent the delete a fourth time would
-// install the mailbox fence and copy within the 15 s, and report nothing. With reads every five
-// seconds and two answers lost, the copy lands past the 15 s.
+// install the mailbox fence and copy within the 15 s, and report nothing. The deletes are then
+// answered again, and its next round takes the partition over, installing both fences, and copies
+// the message and one stored after the report, each once. With reads every five seconds and two
+// answers lost, the copy lands past the 15 s.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -84,6 +86,8 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 				fanouttest.RequireLost(t, "the copy fence's delete", lostCopy)
 				fanouttest.RequireLost(t, "the mailbox fence's delete", lostMailbox)
 				t.Logf("replica B's takeover reported %v", reported)
+				next := w.directMail(t, sid)
+				w.awaitCopies(t, "once the deletes are answered again", sid, ctxN(1), src, next)
 			default:
 				w.awaitCopies(t, "after replica B's takeover", sid, ctxN(1), src)
 				fanouttest.RequireLost(t, "the copy fence's delete", lostCopy)
