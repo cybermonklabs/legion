@@ -1,0 +1,39 @@
+// Command ci-webhook-replay drives the CI webhook rig (loadtest/cievents/README.md): replay sends
+// signed GitHub deliveries to a listener at a rates file's per-kind rates, observe records the CI
+// copies the listener stores on ENVOY_NOTIFICATIONS, and verify checks each sent CI delivery
+// against those copies and Dispatch's record.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: ci-webhook-replay replay|observe|verify [flags]")
+	}
+	switch args[0] {
+	case "replay":
+		return replay(ctx, args[1:])
+	case "observe":
+		return observe(ctx, args[1:])
+	case "verify":
+		return verifyCmd(ctx, args[1:])
+	}
+	return fmt.Errorf("unknown command %q: want replay, observe or verify", args[0])
+}

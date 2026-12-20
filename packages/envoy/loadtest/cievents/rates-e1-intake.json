@@ -1,7 +1,8 @@
 {
   "name": "e1-intake",
-  "about": "The four CI kinds at the busiest hour in plan-ci-on-github-lane.md part 2. Rates are deliveries per second; other GitHub deliveries remain at their own rate during the peak.",
+  "about": "W2-E1 Step 3b: every kind dispatch-ci reads at the busiest hour, 2026-12-18T20Z, as plan-ci-on-github-lane.md part 2 counts it (workflow_job 134,395, check_run 121,212, workflow_run 14,877, check_suite 6,042 deliveries an hour), in deliveries a second: 5 minutes at 1x, 30 minutes at 10x, 10 minutes at 1x. Each class sends the recorded bodies of scripts/fixtures/github/recorded. The action weights are those of rates-w1c.json at commit 930a3e5275fe82efecd776c4914811339826c0d9: check_run and check_suite by that hour's deliveries of each action, workflow_job by mix-w1b's; workflow_run has no measured split and sends its two recorded actions in turn. heads_every gives check runs a new head every 112, as rates-w1c.json does. The corpus is that hour's other GitHub deliveries at their own rate (3,110 an hour) throughout, so the stream is shared as in production.",
   "concurrency": 512,
+  "heads_every": 112,
   "corpus": {
     "seed": 1,
     "mix": {
@@ -44,28 +45,37 @@
     {
       "name": "1x", "duration": "5m", "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446 },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67 },
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67,
+          "weights": { "created": 60631, "completed": 60581 } },
         { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332 }
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332,
+          "weights": { "completed": 5048, "requested": 994 } }
       ]
     },
     {
       "name": "10x", "duration": "30m", "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 373.31944444444446 },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 336.7 },
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 373.31944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 336.7,
+          "weights": { "created": 60631, "completed": 60581 } },
         { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 41.325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 16.783333333333335 }
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 16.783333333333335,
+          "weights": { "completed": 5048, "requested": 994 } }
       ]
     },
     {
       "name": "1x-after", "duration": "10m", "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446 },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67 },
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67,
+          "weights": { "created": 60631, "completed": 60581 } },
         { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332 }
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332,
+          "weights": { "completed": 5048, "requested": 994 } }
       ]
     }
   ]
