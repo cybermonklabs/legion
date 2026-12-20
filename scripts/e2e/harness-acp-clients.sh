@@ -620,7 +620,10 @@ jq -s 'add // {}' "${metas[@]}" </dev/null | publish clients.json
 jq --slurpfile meta "$out/clients.json" '
   ($meta[0]) as $m
   | [group_by(.client)[] | .[0].client as $c | select($m[$c].kind == "tui")
-     | map(select(.agent == "omp" or .agent == "claude")) as $rs
+     # The client E6 pins drives the Legion harness, so the harness agents rank when the matrix has
+     # them (coordinator, 2026-12-20), and the omp and claude stand-ins otherwise. No apostrophes.
+     | (if any(.[]; .agent == "legion" or .agent == "legion-split") then ["legion", "legion-split"] else ["omp", "claude"] end) as $ranked
+     | map(select(.agent as $a | $ranked | index($a))) as $rs
      | {client: $c, client_version: $m[$c].version, licence: $m[$c].licence, released: $m[$c].released,
         agents: ($rs | map(.agent) | unique),
         pass: ($rs | map(select(.result == "PASS" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),

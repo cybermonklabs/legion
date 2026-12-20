@@ -7,11 +7,14 @@
 # (packages/daemon/internal/agentsession/e2e/mockmodel). The cluster's binaries come from
 # ACP_KIT_PG_BIN, else the newest /usr/lib/postgresql/*/bin.
 
-# legion_up OUT starts the cluster and the mock model once for the run, and writes the model table
-# and the agent definition the harness reads. It records what legion_down stops in OUT/legion/.
+# legion_up OUT starts the cluster and the mock model once for the invocation, and writes the model
+# table and the agent definition the harness reads, in a directory of its own under OUT/legion/,
+# since invocations that share an output directory each start their own. It sets LEGION_KIT_DIR,
+# where the other functions find them and legion_down finds what to stop.
 legion_up() {
   local out=$1 dir pgbin port url
-  dir=$out/legion
+  dir=$out/legion/run-$(date -u +%Y%m%dT%H%M%SZ)-$$
+  LEGION_KIT_DIR=$dir
   mkdir -p "$dir"/{agents,sock}
   : "${ACP_KIT_HARNESS_LEGION:?legion and legion-split need ACP_KIT_HARNESS_LEGION, a legion with harness run --stdio}"
   : "${ACP_KIT_MOCKMODEL:?legion and legion-split need ACP_KIT_MOCKMODEL, the mockmodel binary}"
@@ -47,8 +50,8 @@ legion_up() {
 
 # legion_down OUT stops the mock model and the cluster by the pids legion_up recorded.
 legion_down() {
-  local dir=$1/legion pid
-  [ -d "$dir" ] || return 0
+  local dir=${LEGION_KIT_DIR:-} pid
+  [ -n "$dir" ] && [ -d "$dir" ] || return 0
   if [ -s "$dir/model.pid" ]; then
     pid=$(cat "$dir/model.pid")
     kill -TERM "$pid" 2>/dev/null || true
@@ -61,7 +64,7 @@ legion_down() {
 # legion_pair_db OUT PAIR creates the pair's own database and brings its log up to date, and prints
 # the DSN file.
 legion_pair_db() {
-  local dir=$1/legion pair=$2 db port dsn
+  local dir=$LEGION_KIT_DIR pair=$2 db port dsn
   port=$(cat "$dir/port")
   db=kit_$(basename "$pair" | tr -c 'a-z0-9\n' '_')
   "$(cat "$dir/pgbin")/createdb" -h "$dir/sock" -p "$port" -U kit "$db" >&2 || return 1
@@ -78,7 +81,7 @@ legion_pair_db() {
 # the client's agent is `legion harness gateway --stdio`.
 legion_agent_lines() {
   local mode=$1 out=$2 pair=$3 dir dsn legion work
-  dir=$out/legion legion=$ACP_KIT_HARNESS_LEGION
+  dir=$LEGION_KIT_DIR legion=$ACP_KIT_HARNESS_LEGION
   work=$(cd "$pair/work" && pwd -P)
   mkdir -p "$pair/agent-home/executor" "$pair/agent-home/home"
   dsn=$(legion_pair_db "$out" "$pair") || return 1
