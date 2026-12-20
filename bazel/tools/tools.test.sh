@@ -19,13 +19,14 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
-# - for git, curl, openssl and flock: each is the pinned Alpine release, run by the repository's
-#   musl loader, and does the work the repository's tests ask of it: git initializes a repository
-#   from its own templates, commits, applies a patch, lists tracked and untracked files, reads a
-#   commit's parent and diffs two commits, starts its own helper programs from its declared exec
-#   path (git-remote-https, which loads libcurl and OpenSSL), and reads no system configuration;
-#   curl reads a file URL and reaches TLS; openssl writes random bytes, a SHA-256 and an RSA key;
-#   flock takes, refuses and releases an exclusive lock;
+# - for git, curl, openssl, flock and ssh_keygen: each is the pinned Alpine release, run by the
+#   repository's musl loader, and does the work the repository's tests ask of it: git initializes
+#   a repository from its own templates, commits, applies a patch, lists tracked and untracked
+#   files, reads a commit's parent and diffs two commits, starts its own helper programs from its
+#   declared exec path (git-remote-https, which loads libcurl and OpenSSL), and reads no system
+#   configuration; curl reads a file URL and reaches TLS; openssl writes random bytes, a SHA-256
+#   and an RSA key; flock takes, refuses and releases an exclusive lock; ssh-keygen writes an
+#   ed25519 key and reads its public half back;
 # - for go_notices: the same workspace modules and the pinned go-licenses module download from the
 #   notices proxy, while a module absent from that proxy fails;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
@@ -342,6 +343,15 @@ case $tool in
     flock -u 9
     flock -n "$TEST_TMPDIR/lock" true || fail "flock could not take a released lock"
     echo "tools.test.sh flock: $found took, refused and released a lock"
+    ;;
+  ssh_keygen)
+    found=$(declared ssh-keygen)
+    # The key release-push.test.sh writes, then its public half read back from the private one.
+    ssh-keygen -q -t ed25519 -N '' -C tools-test -f "$TEST_TMPDIR/deploy" || fail "ssh-keygen could not write an ed25519 key"
+    [[ $(<"$TEST_TMPDIR/deploy.pub") == "ssh-ed25519 "*" tools-test" ]] || fail "ssh-keygen wrote no ed25519 public key: $(<"$TEST_TMPDIR/deploy.pub")"
+    read -r kind key _ <"$TEST_TMPDIR/deploy.pub"
+    [ "$(ssh-keygen -y -f "$TEST_TMPDIR/deploy")" = "$kind $key" ] || fail "ssh-keygen -y did not read back the public key"
+    echo "tools.test.sh ssh_keygen: $found wrote an ed25519 key and read its public half back"
     ;;
   go | go_notices)
     declared go >/dev/null

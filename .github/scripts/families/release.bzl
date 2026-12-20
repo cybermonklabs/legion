@@ -108,8 +108,10 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML workflow_conditions.py reads, in the sandbox: no case reaches
-    # the network, so the result is reused until an input changes.
+    # with, the declared PyYAML workflow_conditions.py reads, and the pinned git, jq and ssh-keygen
+    # (bazel/tools/alpine_tools.bzl, the jq row) the cases' repositories, rewrites and deploy key
+    # run, in the sandbox: no case reaches the network, so the result is reused until an input
+    # changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -131,7 +133,10 @@ def release_targets():
         ],
         tools = [
             "changie",
+            "git",
+            "jq",
             "pyyaml",
+            "ssh_keygen",
         ],
     )
 
@@ -352,6 +357,7 @@ def release_targets():
         # past the declared module tree.
         tags = ["block-network"],
         tools = [
+            "cc",
             "go_notices",
             "jq",
         ],

@@ -8,12 +8,11 @@
 # of each binary record (families/release.bzl): <command>_<os>_<arch> holding the binary's SHA-256.
 # In that mode it writes the notices, and go-licenses' build cache, under TEST_TMPDIR, and refuses a
 # run whose copy lacks a command source the watched list LEGION_NOTICES_MANIFEST names
-# (bazel/tools/notices_commands.bzl). It also sets CC, to a program that fails: go's default
+# (bazel/tools/notices_commands.bzl). Its C compiler is the target's cc tool, the pinned zig cc in
+# CC (bazel/tools/zig-cc.sh), and it unsets the CGO_ENABLED=1 that tool sets: go's default
 # CGO_ENABLED, which the listener's notices are written with, is on for the machine's own GOOS and
-# GOARCH where go finds a C compiler (CC, else gcc on PATH) and off where it finds none. CI's runners
-# hold gcc, so the default there is on, and a CC that is set gives that default whatever the
-# machine holds. No go command here compiles C (go list and go-licenses read the files alone), and
-# one that did would fail by name.
+# GOARCH where go finds a C compiler (CC, else gcc on PATH) and off for another, as on CI's runners,
+# which hold gcc.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
@@ -50,11 +49,8 @@ fail() {
 if [ "${LEGION_NOTICES_BAZEL:-}" = 1 ]; then
   : "${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}" "${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}"
   export XDG_CACHE_HOME="$TEST_TMPDIR/notices-cache"
-  mkdir -p "$TEST_TMPDIR/bin"
-  printf '#!/bin/sh\necho "go-release-notices.sh: a go command ran the C compiler, and the notices compile no C" >&2\nexit 1\n' \
-    > "$TEST_TMPDIR/bin/no-c-compiler"
-  chmod +x "$TEST_TMPDIR/bin/no-c-compiler"
-  export CC="$TEST_TMPDIR/bin/no-c-compiler"
+  [ -n "${CC:-}" ] || fail "CC is unset: the target's cc tool names the pinned zig cc in it"
+  unset CGO_ENABLED
   set -- "$TEST_TMPDIR/notices" "$@"
 fi
 

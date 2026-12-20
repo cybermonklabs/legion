@@ -140,6 +140,8 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Alpine's ssh-keygen (bazel/tools/alpine_tools.bzl), with the musl loader and libcrypto it loads.
+    "ssh_keygen": struct(path = ["//bazel/tools:ssh-keygen"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
     # libraries the repository's host-runtime.json keys.

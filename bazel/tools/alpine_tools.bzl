@@ -1,4 +1,4 @@
-"""alpine_tools: Alpine's git, curl, openssl and flock, each run by the repository's own musl loader.
+"""alpine_tools: Alpine's git, curl, openssl, flock and ssh-keygen, each run by the repository's own musl loader.
 
 The repository holds every package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64 or
 aarch64), each fetched by its SHA-256 and unpacked by Bazel itself (an APK is a tar.gz stream), each
@@ -21,6 +21,7 @@ _PROGRAMS = {
     "flock": "flock/usr/bin/flock",
     "git": "git/usr/bin/git",
     "openssl": "openssl/usr/bin/openssl",
+    "ssh-keygen": "openssh-keygen/usr/bin/ssh-keygen",
 }
 
 _WRAPPER = """#!/bin/sh
@@ -127,5 +128,5 @@ alpine_tools = repository_rule(
         "arch": attr.string(mandatory = True, values = ["x86_64", "aarch64"]),
         "lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
     },
-    doc = "Alpine's git, curl, openssl and flock for one CPU, with the musl loader and libraries they load.",
+    doc = "Alpine's git, curl, openssl, flock and ssh-keygen for one CPU, with the musl loader and libraries they load.",
 )
