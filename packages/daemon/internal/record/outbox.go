@@ -49,7 +49,8 @@ const (
 	OutboxKindCorePoint OutboxKind = "core_point"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
 	// other tasks once the pull request of the task that merges has merged into a branch that is
-	// not another issue's, and that of a task a later version of the plan removed
+	// not another issue's, or a later merge has carried its merge into another issue's branch on
+	// to such a branch, and that of a task a later version of the plan removed
 	// (TaskPullRequestsClose).
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the

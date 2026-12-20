@@ -755,7 +755,9 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // where the project checks production. A path a merge into another issue's join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
-// change went on through, is told now (strandedNotice).
+// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
+// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
+// carrier whose merge no handler applied as a carrier, as one recorded before that close existed.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
@@ -774,6 +776,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
+			if pr.MergedIntoIssueBase {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+					return err
+				}
+			}
 			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}

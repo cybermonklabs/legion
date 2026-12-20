@@ -5,11 +5,13 @@ package record
 // that does not merge open once the work it holds merged in the pull request of the task that
 // merges, and leaves open the pull request of a task a later version of the plan removed. The merge
 // of the pull request of the task that merges, into a branch that is not another issue's
-// (PullRequest.MergedIntoIssueBase), queues one row for the others it finds open, with the
-// comment `Merged in #<n>.`, and a version that removes a task queues one for its pull request,
-// with the comment `Task <id> was removed from the plan.` (workflow's closeOtherTaskPullRequests
-// and closeRemovedPullRequests). A pull request GitHub shows closed already is done, so a row that
-// runs again closes nothing more.
+// (PullRequest.MergedIntoIssueBase), or the later merge that carries its merge into another issue's
+// branch on to such a branch, queues one row for the others it finds open, with the comment
+// `Merged in #<n>.`, and a version that removes a task queues one for its pull request, with the
+// comment `Task <id> was removed from the plan.` (workflow's closeOtherTaskPullRequests,
+// closeOtherTasksOnceCarried and closeRemovedPullRequests). A pull request GitHub shows closed
+// already is done, so a row that runs again, or a second row of the same carried merge, closes
+// nothing more.
 type TaskPullRequestsClose struct {
 	// Generation is the issue generation the pull requests were recorded at. A row of an earlier
 	// generation finishes without acting.
