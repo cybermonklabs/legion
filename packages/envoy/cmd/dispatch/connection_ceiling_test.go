@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,11 +210,6 @@ func readsPoolBudget(t *testing.T, binary string) bool {
 // settings a build lists do not change while its file stands.
 var budgetReaders sync.Map
 
-// tooManyConnections is how a Dispatch process's output carries a connection Postgres refused
-// because the server had no slot left for it: pgx ends the error with its SQLSTATE,
-// too_many_connections.
-const tooManyConnections = "(SQLSTATE 53300)"
-
 // connectionRefusalCause is the reason a Dispatch process that exited before it was healthy gives
 // when refused, a line of its output, says Postgres turned it away for too many clients. It quotes
 // the line and reads, through databaseURL and under ctx, the context of the caller's wait, the
@@ -222,7 +218,7 @@ const tooManyConnections = "(SQLSTATE 53300)"
 // connections once Postgres has ended their backends. budget is the connection budget the start's
 // guard answered for the process (requireConnectionCeiling).
 func connectionRefusalCause(ctx context.Context, refused, databaseURL string, budget int) string {
-	reason := "Postgres refused it a connection for too many clients (SQLSTATE 53300):\n" + refused + "\n"
+	reason := "Postgres refused it a connection for too many clients (SQLSTATE " + pgerrcode.TooManyConnections + "):\n" + refused + "\n"
 	var allowed, open int
 	config, err := store.ConnConfig(databaseURL)
 	var conn *pgx.Conn
