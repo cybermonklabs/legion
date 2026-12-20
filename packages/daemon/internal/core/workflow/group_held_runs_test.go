@@ -115,11 +115,10 @@ func TestEveryMemberRunEndsAtTheSettleOnceItsGroupIsHeld(t *testing.T) {
 }
 
 // A member's report sent again once its group's decision is held, and the settle ended its run,
-// serves no run, and changes no task and spends no key: naming no run, it is refused
-// HANDOFF_NO_RUN; naming, as the route gives it for a claim whose worker took its task
-// (servingOf), the generation of the run the settle ended, this release counts it nowhere and tells
-// its claim once (refuseLateMember off). The control is the same report before the group decides,
-// which the group takes as its member's.
+// serves no run, and changes no task and spends no key: naming no run, or naming, as the route
+// gives it for a claim whose worker took its task (servingOf), the generation of the run the settle
+// ended, it is refused HANDOFF_NO_RUN, in words that tell its agent to end its turn. The control is
+// the same report before the group decides, which the group takes as its member's.
 func TestAResentMemberReportOfAHeldGroupIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	settled, _ := Step(mergingGroupPassed(t), NewSettle(400))
@@ -129,11 +128,11 @@ func TestAResentMemberReportOfAHeldGroupIsRefusedUnspent(t *testing.T) {
 		after, effects := Step(settled, NewReport(500, again))
 		answered := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse && f.Refuse.Code == "HANDOFF_NO_RUN" })
 		if serving != 0 {
-			answered = len(effects) == 1 && effects[0].Kind == EffectTell && effects[0].Tell.Claim == cTester &&
-				effects[0].Tell.Why == lateMemberWords(settled.Issue, "m", Tester)
+			answered = len(effects) == 1 && effects[0].Kind == EffectRefuse && effects[0].Refuse.Status == 409 &&
+				effects[0].Refuse.Code == "HANDOFF_NO_RUN" && effects[0].Refuse.Words == lateMemberRefusedWords(settled.Issue, "m", Tester)
 		}
 		if !answered || !reflect.DeepEqual(after.Tasks, settled.Tasks) || !reflect.DeepEqual(after.Rows, settled.Rows) {
-			t.Fatalf("the tester's report sent again at the held group, serving %d = effects %s, tasks %+v; want it answered without counting and no task or row changed",
+			t.Fatalf("the tester's report sent again at the held group, serving %d = effects %s, tasks %+v; want it refused HANDOFF_NO_RUN and no task or row changed",
 				serving, encoded(effects), after.Tasks)
 		}
 		if slices.ContainsFunc(after.Applied, func(a Applied) bool { return a.Key == "m-pass-again" }) {
