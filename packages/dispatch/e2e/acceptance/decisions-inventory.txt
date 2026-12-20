@@ -84,6 +84,7 @@ docs/kubernetes/the-tools-a-roles-own-work-needs.md	no
 docs/kubernetes/the-ways-back-a-rollback-runs.md	no
 docs/kubernetes/trust-model-the-provisioning-token.md	no
 docs/kubernetes/upgrading-a-deployment-with-running-trees.md	no
+docs/kubernetes/watchman-in-the-pod.md	no
 docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md	no
 docs/kubernetes/who-reads-the-state.md	no
 docs/kubernetes/worker-image.md	no
@@ -2088,6 +2089,7 @@ docs/testing/a-file-a-test-runs.md	no
 docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md	no
 docs/testing/a-go-test-that-opens-a-nats-client.md	no
 docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md	no
+docs/testing/a-go-tests-time-and-cpu-profile.md	no
 docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md	no
 docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md	no
 docs/testing/a-test-databases-teardown-waits-for-its-binary.md	no

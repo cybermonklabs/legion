@@ -1,0 +1,76 @@
+kind: Changed
+body: |-
+  `.omp-pin` moves from `v18.18.6-sami.20261216-034156` to Oh My Pi `v18.18.6-sami.20261218-162745`
+  (`10ddcaea`) of cybermonklabs/oh-my-pi, for worker images. The three releases since the previous
+  pin, each a hotfix on the one before, carry these member changes:
+
+  `20261218-014014` (`eceee3e9`):
+
+  - The SQLite lock shim no longer reads `/proc/locks` when a connection takes its first lock on a
+    file (`13c6f5d6`). When it installs, before the first database opens, it lists the process's
+    descriptors and reads each one's `/proc/self/fdinfo` entry. Each read of `/proc/locks` takes
+    the kernel's file-lock rwsem for writing, and while a read held it, file-lock operations on a
+    Linux host that needed that rwsem waited; with about 70 omp processes on one host, most
+    measured `F_SETLK` calls took 8 to 16 ms and an omp startup stopped for over a minute while it
+    opened its databases. A gVisor pod has no `/proc/locks`, so the old read could not cause that
+    stall there. `00786973` keeps the shim's record of a file on POSIX locks until the file's last
+    close that is under way returns, so another thread's first lock in that time stays on POSIX
+    locks. omp installs the shim before it opens its first database, so its startup holds no SQLite
+    lock taken before the shim. An install scan that cannot list the descriptors, or cannot `fstat`
+    one for a reason other than `EBADF`, leaves every file on POSIX locks; an `fdinfo` read that
+    fails with an error other than `ENOENT` leaves that file on POSIX locks; and a lock request on a
+    file the shim cannot identify or open again goes to the real `fcntl` unchanged.
+  - A background `task` job's live widget no longer keeps the output buffers of child jobs the job
+    manager has dropped, also for a subagent on a worker thread (`102ead05`). A job can offer more
+    than one buffer: a bash job offers its output (its newest 256 Ki characters) and each tapped
+    pipe (its newest 1 MiB). The widget keeps the text it shows, its captures and its counts.
+  - Under `bun test`, the plugin and marketplace path getters move a path under the home config
+    root (`~/.omp`, or `~/$PI_CONFIG_DIR` when `PI_CONFIG_DIR` is not empty) or
+    `$XDG_DATA_HOME/omp`, as read when the module loads, or a path whose parent directory resolves
+    under either, to a temporary directory of the test process (`bfa287e1`). Other paths, and the
+    paths of an omp that Bun's test runner does not run, such as a session's, are unchanged.
+
+  `20261218-062443` (`12664cc5`):
+
+  - The roster rescan is faster (`3cde59e4`). In a session tree of many subagent transcripts, an
+    `agent://` read, a `history://` read or search, a message to a parked or unknown agent and a
+    subagent start still wait when the roster is stale, as after a subagent that is not kept alive
+    ends. The rescan still walks the whole tree, but skips the awaited tombstone probe for each
+    transcript whose ref is already registered, defers the listing of its sidecars until needed,
+    and, between transcripts, yields to the event loop once 16 ms have passed since it last did; an
+    `agent://` lookup or completion lists the agents' output directories in place instead of
+    awaiting each in turn, a lookup stopping at the first directory that has the output. In a busy
+    process with 2,341 transcripts those calls had waited 15 minutes to 2 hours; with 2,400
+    transcripts and the event loop blocked 20 ms a turn, the fork's measurement put a rescan at
+    about 1.2 s instead of 113 s.
+  - Oh My Pi's check of whether a live session holds a transcript (the roster scan, the check before
+    a parked agent is revived, the roster latch; `session-storage.ts`'s `sessionJournalLiveness`)
+    queries the transcript's session lease where it can. There the check neither creates a lock
+    file in the session-owners directory nor takes the lease, so it cannot itself make another
+    process's claim of that session fail; a first scan of 2,400 transcripts took about 2.7 s instead
+    of 90 s. On Windows, or where the query is unavailable, the check tries to take the lease and
+    releases it if it took it, as before.
+
+  `20261218-162745` (`10ddcaea`):
+
+  - When `max_output_tokens` cuts an OpenAI Responses reply inside a function call, a call whose
+    output item is marked `incomplete`, or whose arguments `.done` payload does not parse, keeps the
+    reply at `length` instead of promoting it to `toolUse` (`635516a7`, `2691b8ad`). The agent then
+    runs none of that reply's calls, finished ones included: it answers each with a length result
+    and can sample again within the turn, so the model has to issue a finished call again. Before,
+    the decoder could promote such a reply and let the agent run the cut call, with arguments such
+    as `{__parseError, __rawJson}`. A function call with parseable `.done` arguments in a completed
+    item, `{}` and JSON that is not an object included, can still run when the reply is promoted.
+    Not fixed in this release: omp's own Responses gateway encoder marks a cut item completed; an
+    incomplete custom or computer call can still lead to `toolUse`; without `output_item.done`, an
+    `incomplete` status in the terminal output is ignored, and a blank arguments `.done` alone
+    counts as complete; and the length recovery inside a run has no limit on consecutive cuts.
+
+  The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
+  `docs/session.md` are the same at `…034156` and `…162745`; the one changed file under
+  `src/session/` is `session-storage.ts`, the lease query above), so a deployment already on
+  `18.18.6-sami.20261216-034156` needs no run of the session database's owner login (which makes a
+  new table before agent logins use it) before this one.
+time: 2026-12-18T03:43:11Z
+custom:
+  Issue: pr10290
