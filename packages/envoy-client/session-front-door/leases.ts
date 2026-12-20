@@ -59,8 +59,8 @@ export interface LeaseHost {
 
 /** The front door, as the leases reach it. */
 export interface LeaseCalls {
-  /** One signed operation; a refusal throws {@link FrontDoorError}. */
-  call<T>(op: string, body: object): Promise<T>;
+  /** One signed operation; a refusal throws {@link FrontDoorError}, and `signal` ends the call. */
+  call<T>(op: string, body: object, signal?: AbortSignal): Promise<T>;
   /** The first {@link HEADER_PREFIX_BYTES} of `path` as text, "" when no row is there. */
   head(path: string): Promise<string>;
 }
@@ -263,9 +263,13 @@ export class Leases {
         this.#stopHeartbeatIfIdle();
         const held = await (claim.attempt ?? Promise.resolve(false)).catch(() => false);
         if (!held || claim.state === "lost") return;
-        await withinBound(
-          this.calls.call("release", { sessionId, holder: this.holder }),
-          RELEASE_BOUND_MS
+        // Ended at the bound, request and all, rather than left running: a delete the front door
+        // made after this store claimed the session again would take the new lease, which names the
+        // same holder. The next claim of the session waits for this one (`after`).
+        await this.calls.call(
+          "release",
+          { sessionId, holder: this.holder },
+          AbortSignal.timeout(RELEASE_BOUND_MS)
         );
       })
       // A lease whose release failed expires once its heartbeat stops, as the release's does.
@@ -307,6 +311,11 @@ export class Leases {
       claim.refs = 1;
       this.release(claim, file, undefined, settle);
     }
+    await this.releasesSettled();
+  }
+
+  /** Resolve once every claim release in flight has finished. */
+  async releasesSettled(): Promise<void> {
     while (this.#releases.size > 0) await Promise.allSettled(this.#releases.values());
   }
 
@@ -493,13 +502,22 @@ export class Leases {
     try {
       const answers = await Promise.all(
         live.map((claim) =>
-          this.calls.call("heartbeat", { sessionId: claim.sessionId, holder: this.holder }).then(
-            () => "held" as const,
-            (error: unknown) =>
-              error instanceof FrontDoorError && error.status === 409 && error.code === "LEASE_LOST"
-                ? ("lost" as const)
-                : ("unknown" as const)
-          )
+          // A beat unanswered within its interval fails as any other, so the next one is sent.
+          this.calls
+            .call(
+              "heartbeat",
+              { sessionId: claim.sessionId, holder: this.holder },
+              AbortSignal.timeout(this.timings.heartbeatMs)
+            )
+            .then(
+              () => "held" as const,
+              (error: unknown) =>
+                error instanceof FrontDoorError &&
+                error.status === 409 &&
+                error.code === "LEASE_LOST"
+                  ? ("lost" as const)
+                  : ("unknown" as const)
+            )
         )
       );
       const validUntil = sentAt + this.timings.expiryMs - this.timings.heartbeatMs;

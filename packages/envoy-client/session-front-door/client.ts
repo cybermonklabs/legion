@@ -32,7 +32,8 @@ export class FrontDoorClient {
     this.#credential = brokerCredential(env, session);
   }
 
-  async post<T>(op: string, body: BodyInit, contentType: string): Promise<T> {
+  /** One call; `signal` ends it, request and answer, as a transport failure. */
+  async post<T>(op: string, body: BodyInit, contentType: string, signal?: AbortSignal): Promise<T> {
     const url = `${this.#baseUrl}/v1/${op}`;
     const credentialHeaders = await this.#credential.headers("POST", url);
     let response: Response;
@@ -42,6 +43,7 @@ export class FrontDoorClient {
         headers: { ...credentialHeaders, "Content-Type": contentType },
         body,
         redirect: "error",
+        signal,
       });
     } catch (error) {
       throw new FrontDoorTransportError(error);
@@ -70,7 +72,7 @@ export class FrontDoorClient {
     }
   }
 
-  json<T>(op: string, body: object): Promise<T> {
-    return this.post<T>(op, JSON.stringify(body), "application/json");
+  json<T>(op: string, body: object, signal?: AbortSignal): Promise<T> {
+    return this.post<T>(op, JSON.stringify(body), "application/json", signal);
   }
 }

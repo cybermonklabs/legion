@@ -24,7 +24,7 @@ type Host = LeaseHost & {
   env: BrokerEnvironment;
   IndexedSessionStorage: new (
     backend: FrontDoorBackend
-  ) => ClaimingStorage & { initialize(): Promise<void> };
+  ) => ClaimingStorage & { initialize(): Promise<void>; drain(path?: string): Promise<void> };
   SessionWriteConflictError: new (
     path: string,
     expectedSize: number | null,
@@ -67,7 +67,7 @@ class FrontDoorBackend {
     this.leases = new Leases(
       host,
       {
-        call: (op, body) => this.#client.json(op, body),
+        call: (op, body, signal) => this.#client.json(op, body, signal),
         head: async (path) => {
           const { found, head } = await this.#call<{ found: boolean; head: string }>("slices", {
             path,
@@ -223,6 +223,16 @@ class FrontDoorBackend {
   }
 
   async move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void> {
+    // As the release: a move onto itself only checks that the path is there, under no fence.
+    if (src === dst) {
+      const { found } = await this.#call<{ found: boolean }>(
+        "slices",
+        { path: src, prefixBytes: 0, suffixBytes: 0 },
+        { path: src }
+      );
+      if (!found) throw this.host.enoent(src);
+      return;
+    }
     await this.#write("move", { src, dst, mtimeMs, noReplace }, [src, dst], {
       path: src,
       existingPath: dst,
@@ -260,8 +270,19 @@ class FrontDoorBackend {
  */
 export default async function createStorage(host: Host, options: { lease?: LeaseTimings } = {}) {
   const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS);
-  const storage = new host.IndexedSessionStorage(backend);
-  Object.assign(storage, sessionClaims(storage, backend.leases));
+  const { leases } = backend;
+  class FrontDoorSessionStorage extends host.IndexedSessionStorage {
+    /** The indexed storage's drain, then the claim releases in flight, so a closed session's lease is gone. */
+    override async drain(path?: string): Promise<void> {
+      try {
+        await super.drain(path);
+      } finally {
+        await leases.releasesSettled();
+      }
+    }
+  }
+  const storage = new FrontDoorSessionStorage(backend);
+  Object.assign(storage, sessionClaims(storage, leases));
   await storage.initialize();
   return storage;
 }

@@ -82,9 +82,14 @@ export class FakeIndexedSessionStorage {
     if (this.backend.scopeReads === undefined) await this.backend.loadIndex();
     this.initialized = true;
   }
+  /** While set, each confirmation waits for it, as one waits for writes still queued at its path. */
+  writesQueued: Promise<void> | undefined;
   async confirmWrites(path: string) {
     this.confirmed.push(path);
+    await this.writesQueued;
   }
+  /** Nothing is queued in the fake itself; the provider adds what its storage waits for. */
+  async drain(_path?: string) {}
   _evictReleasedPath(path: string) {
     this.evicted.push(path);
   }

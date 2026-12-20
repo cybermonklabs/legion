@@ -16,6 +16,7 @@ import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -252,14 +253,12 @@ describe("the dispatch CLI the package ships", () => {
       mkdirSync(bin);
       const command = path.join(bin, "omp-session-import");
       symlinkSync(path.relative(bin, path.join(unpacked, importBin)), command);
+      // The client package's own command for these files: its directory, whose bunfig.toml loads the
+      // row-deadline marks, and its test:main guard.
       const suite = Bun.spawn(
-        [
-          process.execPath,
-          "test",
-          path.join(REPO_ROOT, "packages/envoy-client/session-front-door"),
-        ],
+        [process.execPath, "test", "--timeout", "45000", "session-front-door"],
         {
-          cwd: REPO_ROOT,
+          cwd: path.join(REPO_ROOT, "packages/envoy-client"),
           env: {
             ...process.env,
             ...bunCacheOff,
@@ -269,7 +268,7 @@ describe("the dispatch CLI the package ships", () => {
           },
           stdout: "pipe",
           stderr: "pipe",
-          signal: AbortSignal.timeout(100_000),
+          signal: AbortSignal.timeout(timeLeft()),
         }
       );
       const [stdout, stderr, exit] = await Promise.all([
@@ -281,7 +280,7 @@ describe("the dispatch CLI the package ships", () => {
         exit: 0,
         output: "",
       });
-    }, 120_000);
+    });
 
     // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
     // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
