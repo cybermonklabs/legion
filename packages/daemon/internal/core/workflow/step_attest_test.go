@@ -110,20 +110,34 @@ func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	}
 }
 
-// A claim that serves no entry stands for the run it is read against, as rule 8 compares entry 0
-// with nothing (INFRA-9239), even where a run of another step of its claim and role raised no entry
-// either; the control is the same report at entry 1, where that other run stands on entry 1.
-func TestAClaimThatServesNoEntryIsNeverStale(t *testing.T) {
+// Rule 14c compares entries only where both are above 0, as rule 8 does (step.go): a claim that
+// serves no entry, and a run whose start raised none — the boot's open of a run a restore left
+// uncounted — stand for each other's entry, so no completion of theirs is refused at every try.
+// The control is a claim serving the entry of its run of another task, against a run of entry 2.
+func TestEntriesAreComparedOnlyWhereBothAreAboveZero(t *testing.T) {
 	t.Parallel()
-	run := Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true}
+	run := func(entry int64) Run {
+		return Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}
+	}
 	other := func(entry int64) []Run {
-		return []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}, run}
+		return []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}, run(entry)}
 	}
-	if entryStale(other(0), run, cReport(func(r *Report) { r.Entry = 0 })) {
-		t.Error("a claim that serves no entry is read as standing for no entry of its run")
-	}
-	if !entryStale(other(1), run, cReport(func(r *Report) { r.Entry = 1 })) {
-		t.Error("the entry of the claim's run of another task is read as standing for its run's")
+	serving := func(entry int64) Report { return cReport(func(r *Report) { r.Entry = entry }) }
+	for _, tc := range []struct {
+		name  string
+		runs  []Run
+		run   Run
+		r     Report
+		stale bool
+	}{
+		{name: "a claim that serves no entry", runs: other(2), run: run(2), r: serving(0)},
+		{name: "a run whose start raised no entry", runs: other(1), run: run(0), r: serving(1)},
+		{name: "both of them", runs: other(0), run: run(0), r: serving(0)},
+		{name: "the control: the entry of the claim's run of another task", runs: other(1), run: run(2), r: serving(1), stale: true},
+	} {
+		if got := entryStale(tc.runs, tc.run, tc.r); got != tc.stale {
+			t.Errorf("%s: entryStale is %t, want %t", tc.name, got, tc.stale)
+		}
 	}
 }
 
@@ -446,6 +460,28 @@ func attestSequences() []sequence {
 			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
 			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 2}}}}}
 	}
+	// runZero is attesting with c's tester run of entry 0: the boot's open of the run a restore left
+	// uncounted (record.Store.OpenUncountedStep), while the claim serves entry 1, which a run of an
+	// earlier generation raised. The core holds no entry of such a run, as rule 8 holds none.
+	runZero := with(attesting(), func(s *State) { s.Runs[2].Entry = 0 })
+	// takenAtEntry is the pass r taken on start, whose step's run stands on entry.
+	takenAtEntry := func(start State, entry int64, r Report) []step {
+		at := func(a Attestation) Attestation {
+			a.Entry = entry
+			return a
+		}
+		return []step{{NewReport(200, r), with(start, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(r, 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{at(evidenceOfC("a", "a1", VerdictPass)), at(evidenceOfC("b", "b1", VerdictPass))}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: entry}}}}}
+	}
 
 	return []sequence{
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
@@ -565,10 +601,9 @@ func attestSequences() []sequence {
 			cReport(func(r *Report) { r.Read.Entry = 2 })),
 			"a pass of the entry of the claim's run of another task, behind its step's run at the pull request's head, is refused unspent",
 			"a completion's entry behind the step's run is taken whatever step's run raised it"),
-		named(refusedC("ATTESTATION_STALE_READ", "this completion is of entry 1, and step 1 of task c runs at entry 0; nothing was recorded",
-			func(s *State) { s.Runs[2].Entry = 0 }, cReport(func(r *Report) { r.Read.Entry = 0 })),
-			"a pass against a run whose start raised no entry is refused unspent",
-			"a completion is taken as behind a run of entry 0"),
+		named(sequence{start: runZero, steps: takenAtEntry(runZero, 0, cReport(func(r *Report) { r.Read.Entry = 0 }))},
+			"a pass against a run whose start raised no entry, from a claim serving an entry an earlier generation raised, is taken",
+			"a completion is held to a run of entry 0, so the boot's open of an uncounted run refuses it at every try"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",

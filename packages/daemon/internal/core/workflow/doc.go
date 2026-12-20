@@ -554,12 +554,13 @@
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
 //     ATTESTATION_STALE_READ (r.Read is of another task, place or entry than entry's, the entry of
 //     the run r is read against, which the route reads, or of another attempt, head or inputs; or
-//     r.Entry, the entry r's claim serves, stands for no entry of entry: it is above 0 and not
-//     entry's Entry, and it is not one below it that no run of another step raised, where the step
-//     r.Task and r.Place name, or else a run in Runs of r's Claim and Role at that entry, is of
-//     another task or place than entry; a claim that serves no entry is rule 8's alone. Its words
-//     name the first that differs, and the run of another step that holds the entry; the inputs of
-//     a task that implements are its JoinedInputs but the keys of what was read of them,
+//     r.Entry, the entry r's claim serves, stands for no entry of entry: both are above 0, as rule
+//     8 requires, r.Entry is not entry's Entry, and it is not one below it that no run of another
+//     step raised, where the step r.Task and r.Place name, or else a run in Runs of r's Claim and
+//     Role at that entry, is of another task or place than entry. A claim that serves no entry,
+//     and a run whose start raised none, are compared with nothing, as rule 8 leaves them. Its
+//     words name the first that differs, and the run of another step that holds the entry; the
+//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
 //     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
 //     proves it).
