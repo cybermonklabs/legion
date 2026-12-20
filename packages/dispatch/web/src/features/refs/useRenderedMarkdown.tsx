@@ -1083,7 +1083,6 @@ export function useRenderedMarkdown(
       const draft = document.createElement("div");
       const source = document.createElement(element.localName);
       source.setAttribute("data-markdown-source", "");
-      if (inboxOpenTiming !== undefined) source.setAttribute("elementtiming", inboxOpenTiming);
       source.textContent = markdown;
       draft.append(source);
       const shown = {
