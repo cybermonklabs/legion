@@ -61,6 +61,8 @@ const fetchCiTool = join(
 export interface SourceScan {
   /** Every file the scan read: each script it was given and each file a source reached. */
   read: string[];
+  /** Files read by each script's walk, including its own file. */
+  readByScript: { script: string; read: string[] }[];
   /** Every command it refuses, as `<path>:<line>: <command>: <why>`, and every script it cannot
    *  parse, as `<path>: <why>`. */
   refused: string[];
@@ -492,6 +494,8 @@ interface Walk {
   /** The script given to the scan whose walk is running. */
   script: string;
   read: Set<string>;
+  /** Files read in the current script's walk, keyed by that script. */
+  readByScript: Map<string, Set<string>>;
   /** Every command refused, by where it is and what it says, with the first reason: a command the
    *  walk reaches twice, as a loop's body is, names the cause the first time. */
   refused: Map<string, string>;
@@ -500,6 +504,14 @@ interface Walk {
   memo: Map<string, MemoEntry[]>;
   frames: Frame[];
   traps: Map<string, Trap>;
+}
+
+/** Records a file both in the scan and in the running script's source closure. */
+function recordFile(walk: Walk, path: string): void {
+  walk.read.add(path);
+  const files = walk.readByScript.get(walk.script);
+  if (files === undefined) throw new Error(`no source closure for ${walk.script}`);
+  files.add(path);
 }
 
 /** Notes, for every call in progress, that what it did depended on `name`. */
@@ -1542,7 +1554,14 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
   if ("error" in parsedFile) return;
   // A call with the same arguments, directory and $0 as an earlier one, at which every variable
   // and function the earlier one read held what it held then, leaves what that call left.
-  const key = json([func.id, args, shell.cwdChanged, shell.forgotten ?? null, shell.zero]);
+  const key = json([
+    walk.script,
+    func.id,
+    args,
+    shell.cwdChanged,
+    shell.forgotten ?? null,
+    shell.zero,
+  ]);
   const entries = walk.memo.get(key) ?? [];
   for (const entry of entries) {
     const holds =
@@ -1732,7 +1751,7 @@ function runSource(
     return;
   }
   const library = parse(path);
-  walk.read.add(path);
+  recordFile(walk, path);
   if ("error" in library) {
     walk.refused.set(relative(walk.tree, path), library.error);
     forget(
@@ -2058,6 +2077,7 @@ export function scanSources(
     tree,
     script: "",
     read: new Set(),
+    readByScript: new Map(),
     refused: new Map(),
     running: [],
     memo: new Map(),
@@ -2066,8 +2086,9 @@ export function scanSources(
   };
   const walked = new Set<string>();
   const start = (path: string, runs: boolean): void => {
-    walk.read.add(path);
     walk.script = path;
+    walk.readByScript.set(path, new Set());
+    recordFile(walk, path);
     const script = parse(path);
     if ("error" in script) {
       walk.refused.set(relative(tree, path), script.error);
@@ -2115,6 +2136,7 @@ export function scanSources(
   for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
+    readByScript: [...walk.readByScript].map(([script, read]) => ({ script, read: [...read] })),
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),
   };
 }

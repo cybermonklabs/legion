@@ -80,6 +80,58 @@ const bindRoot = 'root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)';
 /** The script's own directory, bound to `dir`. */
 const bindDir = 'dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)';
 
+test("each script records its own sourced files, including a source reached from a shared function", () => {
+  const tree = trees();
+  const files = [
+    ["scripts/e2e/a.sh", `${bindRoot}\n. "$root/scripts/e2e/lib/shared.sh"\nload`, 0o755],
+    ["scripts/e2e/b.sh", `${bindRoot}\n. "$root/scripts/e2e/lib/shared.sh"\nload`, 0o755],
+    ["scripts/e2e/c.sh", ":", 0o755],
+    ["scripts/e2e/lib/shared.sh", 'load() { . "$root/scripts/e2e/lib/nested.sh"; }', 0o644],
+    ["scripts/e2e/lib/nested.sh", ":", 0o644],
+  ] as const;
+  for (const [path, text, mode] of files) {
+    const file = join(tree, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!/usr/bin/env bash\n${text}\n`, { mode });
+  }
+  const result = scanSources(
+    tree,
+    ["a.sh", "b.sh", "c.sh"].map((name) => join(tree, "scripts", "e2e", name))
+  );
+  expect(result.refused).toEqual([]);
+  expect(
+    result.readByScript.map(({ script, read }) => ({
+      script: relative(tree, script),
+      read: read.map((path) => relative(tree, path)).sort(),
+    }))
+  ).toEqual([
+    {
+      script: "scripts/e2e/a.sh",
+      read: ["scripts/e2e/a.sh", "scripts/e2e/lib/nested.sh", "scripts/e2e/lib/shared.sh"],
+    },
+    {
+      script: "scripts/e2e/b.sh",
+      read: ["scripts/e2e/b.sh", "scripts/e2e/lib/nested.sh", "scripts/e2e/lib/shared.sh"],
+    },
+    { script: "scripts/e2e/c.sh", read: ["scripts/e2e/c.sh"] },
+  ]);
+});
+
+test("source provenance does not reuse another library root's memo", () => {
+  const tree = trees();
+  const lib = join(tree, "scripts", "e2e", "lib");
+  mkdirSync(lib, { recursive: true });
+  const shared = join(lib, "shared.sh");
+  const nested = join(lib, "nested.sh");
+  const roots = ["a.sh", "b.sh"].map((name) => join(lib, name));
+  writeFileSync(shared, `load() { . ${JSON.stringify(nested)}; }\n`);
+  writeFileSync(nested, ":\n");
+  for (const root of roots) writeFileSync(root, `. ${JSON.stringify(shared)}\nload\n`);
+  const result = scanSources(tree, roots);
+  expect(result.refused).toEqual([]);
+  expect(result.readByScript.map(({ read }) => read.includes(nested))).toEqual([true, true]);
+});
+
 describe("a source in any command position is read or named", () => {
   // A source is a command wherever one starts: after `;`, `&&` or `||`, in a branch, a loop, a
   // block or a function, and not only at the start of a line.
