@@ -92,6 +92,57 @@ stopped on exit with the listener and the two fake clients. CI runs
 with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
 Bazel reuses its result until a file it declares changes.
 
+## e2e-merge-state.sh
+
+Proves on the real listener and the real `envoy-dispatch` that a session subscribed to a pull
+request's topics gets one conflict event when a push makes the pull request's head conflict with
+its base, none while GitHub reads it mergeable, and none twice for one head
+(`internal/mergestate`). It starts the stack `e2e-local.sh` starts (natsd of this checkout's
+build, fixturebuckets and the listener with the GitHub webhook route), Dispatch with its
+merge-state reader on a database of the run's own, a GitHub stand-in (`e2e-merge-state.ts
+github`) and a session that takes its messages from its own durable consumer
+(`e2e-merge-state.ts session`).
+
+```bash
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
+```
+
+`packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
+`LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
+its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
+generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
+The stand-in verifies each App JWT against the key's public half and each installation token
+against the tokens it minted, serves the installation catalog the reader resolves a subscribed
+topic through, and answers the GraphQL merge-state query with the head, base and `mergeable` the
+run sets.
+The webhooks are signed with the run's secret.
+
+Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends the run:
+
+- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` and the
+  listener's scan owes the pull request its first read.
+- `mergeable-true`: a push to the base answered `MERGEABLE` is read, and no conflict event reaches
+  the session in a whole confirmation window.
+- `base-conflict`: a push to the base answered `CONFLICTING` gives exactly one conflict event of the
+  head, after two `CONFLICTING` reads at least `mergestate.ConfirmWait` (a minute) apart.
+- `same-head`: a second push to the base with the same head is read, and no second event comes in a
+  whole confirmation window.
+- `new-head`: a `pull_request` synchronize to a new head that still conflicts gives exactly one
+  more event, of the new head.
+- `durable-consumer`: the session's consumer is the durable `s-<session id>`, it acked both events,
+  and the stream stores each on the session's own subject.
+- `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
+
+No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
+alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
+`--listener-bin` and `--dispatch-bin` run other builds, for a control against another commit.
+The evidence stays in `--out` (default a new directory under `$TMPDIR`): each process's log, the
+stand-in's requests, the session's frames and offers, each webhook's body and answer,
+`stream.json` and `phases.jsonl`, the seconds and times each step read.
+The binaries, the App key and the NATS store go in a work directory removed at the end.
+
 ## scrub-github-fixture
 
 Scrubs one recorded GitHub webhook body (JSON) for the load corpus
