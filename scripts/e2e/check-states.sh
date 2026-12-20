@@ -41,6 +41,20 @@
 #         head has left its bucket.
 #     In every row the stand-in's log holds no request attributable to state settlement, and the
 #     daemon holds the row's yes in its store, its engine logging that it holds it.
+#   - ci-from-events: a group of six rows, which always runs whole, each on an issue of its own
+#     whose Verification document holds k3, in this order:
+#       failure-from-lane: a terminal failure delivered whole reaches the lane and is published no,
+#         and both results routes read it failed, with no read of the head from GitHub;
+#       late-suite: a run whose suite and workflow run arrive later reads unread until they do, and
+#         their arrival marks the head's states owed, so the pass follows;
+#       no-evidence: a head no CI event reached is published unknown for read_failed, never yes,
+#         and the routes say the record holds no row of the head;
+#       status-from-app-hook: a commit status reaches Dispatch's record only from the merge window
+#         App's webhook, never from a repository's;
+#       repaired-through-lane: a run's end that only the CI repair reads reaches every reader
+#         through the lane;
+#       two-workflows: one check name in two workflow files reads ambiguous, never the newer pass.
+#     check_states_live_ci_from_events_test.go says each row and each assertion.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
