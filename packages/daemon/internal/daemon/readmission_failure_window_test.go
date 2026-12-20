@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -239,7 +239,7 @@ func (r *todoMoveRig) startFirstPhase(key string) {
 	if issue == nil || issue.Phase != phase.Admitted {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(r.ctx, pg.ClassFacts)), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
 			return err
 		}

@@ -64,10 +64,11 @@ func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue strin
 		}
 		answered <- err
 	}()
+	var early error
 	passed := false
 	waited := testwait.Holds(gateProbeBound, time.Millisecond, func() bool {
 		select {
-		case <-answered:
+		case early = <-answered:
 			passed = true
 			return true
 		default:
@@ -75,10 +76,12 @@ func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue strin
 		}
 	})
 	if !waited || passed {
-		return errors.New("a shared request of the pool's fact gate did not wait while the composed carrier ran, want it held back: the apply holds the gate exclusive")
+		return fmt.Errorf("a shared request of the pool's fact gate did not wait while the composed carrier ran (it answered %v), want it held back: the apply holds the gate exclusive", early)
 	}
 	stop()
-	<-answered
+	if err := <-answered; !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("the held-back shared request of the pool's fact gate answered %v once its wait was cancelled, want context.Canceled", err)
+	}
 	c.seen.Add(1)
 	return c.Engine.Enqueue(ctx, tx, issue, payload)
 }
