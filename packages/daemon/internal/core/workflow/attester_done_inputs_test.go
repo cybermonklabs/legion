@@ -216,7 +216,7 @@ func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	if defects := recordedDefects(effects); !reflect.DeepEqual(defects, want) {
 		t.Errorf("the failure recorded the defects %+v, want %+v", defects, want)
 	}
-	if end := effects[3].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
+	if end := effects[slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep })].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
 		t.Errorf("c's run ended %+v, want it failed, returning nowhere", end)
 	}
 	if c := taskIn(t, got, "c"); c.State != TaskPassed || c.Pass != 0 || c.Wait != "" {
