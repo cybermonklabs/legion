@@ -298,9 +298,21 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 	}
 	// The start of a step of a group of joined steps that carries no report, the start again of a
 	// step whose report was of another head (the core's rerunMembers) or of a group whose work came
-	// from no step, follows no row, as the engine's start of a join's steps again did.
-	if o.Report == (workflow.Handoff{}) && on.line.groupPlaces(o.Place) != nil {
-		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
+	// from no step, follows no row, as the engine's start of a join's steps again did. The start a
+	// group's move owes, where no member's row stands for a report of its own (the core's
+	// carriedOf), follows no row either: it comes from the group's phase, and its task names every
+	// member's row (Owe.GroupReports).
+	if o.Report == (workflow.Handoff{}) {
+		if len(o.GroupReports) > 0 {
+			at := o.GroupReports[0].Place
+			if at < 1 || at > int64(len(on.line.phases)) {
+				return record.PhaseRow{}, "", fmt.Errorf("start the step after the group of task %s of %s: its line has no place %d", o.Task, on.issue.Key, at)
+			}
+			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[at-1], nil
+		}
+		if on.line.groupPlaces(o.Place) != nil {
+			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
+		}
 	}
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
