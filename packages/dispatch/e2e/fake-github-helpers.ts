@@ -37,7 +37,7 @@ interface FakeGithubRepo {
   readonly check_runs?: Record<
     string,
     readonly {
-      app_id?: number;
+      app_id?: number | null;
       check_suite_id: number;
       completed_at?: string | null;
       conclusion: string | null;

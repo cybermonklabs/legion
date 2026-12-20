@@ -185,6 +185,7 @@ go_test(
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
+        "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
