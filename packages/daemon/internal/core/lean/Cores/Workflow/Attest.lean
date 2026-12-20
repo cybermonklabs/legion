@@ -46,6 +46,12 @@ def stepsPassed (t : Task) : Bool :=
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
+/-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
+does, nothing re-attests or returns an input; the next change does it (LEGION's rule, INFRA-3570). So the settle rejoins
+no attester (`rejoinAttester`), and its last pass returns and rejoins no task (`returnsLacking`, `rejoinsUnread`). -/
+def aTaskVerifies (tasks : List Task) : Bool :=
+  tasks.any fun t => t.state == TaskVerifying
+
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
 is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer

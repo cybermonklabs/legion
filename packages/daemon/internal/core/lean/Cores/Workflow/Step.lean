@@ -481,14 +481,14 @@ step's start waits for the join of its needs at the next attempt. The rejoin ent
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
-person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). It moves a task and calls into
-`review.go`, so it stands here. -/
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). While a task verifies (`aTaskVerifies`),
+it rejoins nothing (LEGION's rule, INFRA-3570). It moves a task and calls into `review.go`, so it stands here. -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
-  if implements t || !ok then
+  if implements t || !ok || aTaskVerifies st.s.tasks then
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
@@ -1026,27 +1026,28 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
-`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
-gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
-and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
-head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
-implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+no task of `s` verifies (`aTaskVerifies`, LEGION's rule, INFRA-3570), `t`'s own pull request did not merge to main (it
+would stand as on main, `standsOnMain`, or as merged at the merge's gate, `mergeAttested`; a merge into another issue's
+branch is no merge of its work, spec v105), `t` passed, or merges and waits for attestation at the merge's gate, which
+has not merged it, and `t` is in one of the pass's cases: its own head's read stands and lacks an input
+(`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it implements and cannot be read, no run of
+it at its place standing in the current generation (`unreadable`, LEGION's decisions of 2026-12-17 06:33Z for a passed
+task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !aTaskVerifies s.tasks && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
-merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
-passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
-read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
-asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
-which joins again such a task at its gate too). INFRA-3570. -/
+runs again): the plan attests, the tree does not linger, no task of `s` verifies (`aTaskVerifies`), `t`'s own pull
+request did not merge to main (it stands as on main and holds no task, or as merged at the merge's gate), `t` passed,
+or merges and waits for attestation at the merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's
+decisions of 2026-12-17 08:05Z for a passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its
+gate: with no run in the generation no read of its head is ever asked, so its gate stays shut, and the rejoin runs its
+step again, whose run lets the read be asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at
+cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at its gate too). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !aTaskVerifies s.tasks && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
