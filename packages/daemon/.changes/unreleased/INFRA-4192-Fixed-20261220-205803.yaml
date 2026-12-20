@@ -13,7 +13,8 @@ body: |-
   the other App, and whose new App reaches an owner the slot never projected, opens an update
   round, which asks the roles to push and replaces the pod. Each slot's role Secret records the
   App its projection was built with (`legion.dev/github-built-app`). A pod made before this
-  release has no such record, so its slots drain after a role moves, as before.
+  release has no such record, so its slots drain after a role moves, as before, unless the pod was
+  made under the narrowed tokens, whose slots break.
 time: 2026-12-20T20:58:03Z
 custom:
   Issue: INFRA-4192
