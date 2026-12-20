@@ -21,6 +21,7 @@ go_test(
         "LEGION_TEST_OMP",
     ],  # keep
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",

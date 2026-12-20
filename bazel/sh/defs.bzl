@@ -55,7 +55,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "job_service_urls", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_service_inherit", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -257,7 +257,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     given = service_env(target, services, env)
     service_env(target, job_services, env)
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
-    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_urls(job_services))
+    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_inherit(job_services))
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_run",
@@ -297,8 +297,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """External tests alone inherit the job's service URLs."""
-    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
+    """External tests alone inherit the job's service URLs and its PATH (EXTERNAL_INHERIT)."""
+    return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)

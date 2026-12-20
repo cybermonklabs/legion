@@ -247,12 +247,15 @@ go_test(
     # Its tests use a Postgres server of the target's own (services), the `legion` Bazel builds
     # (env), the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model and
     # agent-argv tests run, and the declared uv (LEGION_TEST_UV, the build the worker image ships)
-    # the cache-inode proof runs; none runs a go command. So it runs in the sandbox under
-    # block-network, reaches no server a job runs, and its passes are cached on those binaries'
-    # bytes.
+    # the cache-inode proof runs; none runs a go command. TestMain's fixture guard and the boundary
+    # rows run the declared jj, and the plugin rows' wrapper runs the declared node (`node -e`). So
+    # it runs in the sandbox under block-network, reaches no server a job runs, and its passes are
+    # cached on those binaries' bytes.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
+        "jj",
+        "node",
         "omp",
         "uv",
     ],  # keep

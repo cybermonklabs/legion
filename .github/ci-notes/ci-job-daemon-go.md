@@ -14,7 +14,7 @@ internal/leakguard's recording push tests, `leakguard_prepush_step_test` in the 
 The target names the `prepush_strace` tool (`bazel/tools/defs.bzl`), and with-tools.sh sets `LEGION_PREPUSH_STRACE` to its runfile.
 `//bazel/tools:prepush_strace` builds it as a Bazel action: [the installer](../actions/install-strace/install.sh) with `--archive`, over the verified original strace 6.8 archive that MODULE.bazel's `@prepush_strace_source` fetches by [source.json](../actions/install-strace/source.json)'s SHA-256, with only the upstream `next_event` C correction.
 The remote cache serves the binary to every leg whose recipe and archive match, and the binary is an input of the test, so the test's result is reused only with the recorder it ran.
-No step comes before `setup-bazel` for it, no Actions cache entry holds it, and `LEGION_RUNNER_TOOLS` does not key it.
+No step comes before `setup-bazel` for it, and no Actions cache entry holds it.
 There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
 See [the cache notes](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
 
@@ -124,7 +124,7 @@ binary with its own args, so the six race targets take one compile and link of t
 each built its own before (`daemon_test`'s `shared_inner` keeps the args off that inner).
 
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
-shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
+shards itself: `.github/scripts/ci-targets/packing.py` packs labels onto legs (`partition`, `pack`),
 and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
 `daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
 would run the whole package's race tests on one runner, about 2,000 s.

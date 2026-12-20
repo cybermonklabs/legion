@@ -33,7 +33,9 @@ their build copy.
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
 absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
-the inner. A test with `services` (bazel/go/services.bzl) is built by
+the inner. A test whose copy leaves a path out (a BUN_RUNNER_RUNFILE_ONLY_ file, git_index, an
+overlay) holds the tar tool too, since the runner makes that copy with tar.
+A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
@@ -204,6 +206,11 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # These paths are literal: escape $ against Make-variable expansion too.
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+
+    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
+    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
+    if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+        tools = tools + ["tar"]
     if before:
         # A native test's env takes Make variables, so each $ of the script is written $$ for it; a
         # service_test's env takes only $(location)-style expansion (rules_itest's _compute_env), so
