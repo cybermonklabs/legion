@@ -73,7 +73,8 @@
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
-//     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
+//     "join", "agent" or "attestation"), or, for a passed task, "verifying": the verifying of
+//     another task holds its rejoin; JoinBlocked, its join conflicts or is unmerged;
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
@@ -729,7 +730,9 @@
 // the issue is in the workflow and no task verifies. A task on main is included. Then each task
 // whose attestation is complete is made done, and each task whose join is ready is settled. A step's
 // work stands once its row completed, or on a reviewer's own approval. A non-implementing attester
-// is never rejoined while a task verifies. Otherwise it goes back to its first attesting place,
+// is never rejoined while a task verifies: a passed one is set waiting for that verifying ("verifying"),
+// and a running one keeps its wait. A pass that sets such a wait and does nothing else is not a pass
+// that changes nothing. Otherwise it goes back to its first attesting place,
 // running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
 // asked, whether or not its own work is on main (it implements nothing, so the rejoin sends none of
 // its merged work back). It rejoins a passed task whose join or evidence is stale; a started task
@@ -814,8 +817,10 @@
 //     state that implements nothing, passed or waiting for attestation at the merge's gate, and
 //     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task,
 //     unless a task verifies (rejoinAttester: back at its first attesting place, its owed tasks
-//     withdrawn as entry superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
-//     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
+//     withdrawn as entry superseded, its Pass and JoinAttempt raised, its round cleared but for
+//     Completed and Verdict, its join asked; while a task verifies, a passed one waits for that
+//     verifying, "verifying").
+//     A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
 //     gate lets it through.
 //

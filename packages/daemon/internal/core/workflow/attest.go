@@ -80,11 +80,14 @@ type Told struct {
 // pass.
 const VerdictRead = "read"
 
-// What a running task's step waits for before its start is delivered (record.StepWait).
+// What a running task's step waits for before its start is delivered (record.StepWait), and
+// WaitVerifying, what a passed task waits for while another task verifies: the end of that
+// verifying, a close or a next change, since no rejoin runs until then (rejoinAttester).
 const (
 	WaitJoin        = "join"
 	WaitAgent       = "agent"
 	WaitAttestation = "attestation"
+	WaitVerifying   = "verifying"
 )
 
 // The effects of attestation.
@@ -991,16 +994,17 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // EventSettle), wrote the issue's record: it repeats the done-attester rerun and the whole pass
 // (settlePass) until a pass changes nothing, at most one pass more than the plan has tasks. A task
 // the pass makes finishable, rejoinable or releasable is settled without waiting for another fact. A
-// pass changes nothing where it emits no effect and makes no task done: every other write of a pass
-// comes with an effect. One pass more than the tasks suffices: a pass that moves a task on lowers the
-// count of tasks that run and wait for their attestation, which no pass raises, and the pass after a
-// pass that moves no task changes nothing (the copy's SettleFixpoint.settle_bound).
+// pass changes nothing where it emits no effect, makes no task done and sets no task waiting for a
+// verifying (verifyingWaits): every other write of a pass comes with an effect. One pass more than
+// the tasks suffices: a pass that moves a task on lowers the count of tasks that run and wait for
+// their attestation, which no pass raises, and the pass after a pass that moves no task changes
+// nothing (the copy's SettleFixpoint.settle_bound).
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
-		effects, done := len(st.effects), doneTasks(st.s.Tasks)
+		effects, done, verifying := len(st.effects), doneTasks(st.s.Tasks), verifyingWaits(st.s.Tasks)
 		st.rerunDone()
 		st.settlePass()
-		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done {
+		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done && verifyingWaits(st.s.Tasks) == verifying {
 			return
 		}
 	}
@@ -1154,6 +1158,19 @@ func doneTasks(tasks []Task) int {
 	return n
 }
 
+// verifyingWaits counts the tasks that wait for a verifying (WaitVerifying), which the settle's
+// loop reads beside doneTasks: a pass whose one write sets such a wait is not a pass that changes
+// nothing.
+func verifyingWaits(tasks []Task) int {
+	n := 0
+	for _, t := range tasks {
+		if t.Wait == WaitVerifying {
+			n++
+		}
+	}
+	return n
+}
+
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
 // and no read of its own current head stands for the inputs it needs now (readStands), unless this
 // step asked it already. A head is read once for those inputs: a read that stands answers for them,
@@ -1182,9 +1199,12 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it.
+// join, and a person's approval waits for a report given on it. While a task verifies nothing
+// re-attests: the task stays where it stands, and a passed task records that the verifying holds it
+// (waitVerifying), so its next move, the end of that verifying, is read from the task.
 func (st *stepping) rejoinAttester(ti int) {
 	if slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return t.State == TaskVerifying }) {
+		st.waitVerifying(ti)
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -1200,6 +1220,18 @@ func (st *stepping) rejoinAttester(ti int) {
 	st.clearRejoinedRound(t, place, step)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
 		From: from, Reason: rejoinReason}})
+}
+
+// waitVerifying sets the task at index ti, where it passed, waiting for the verifying that holds its
+// rejoin (WaitVerifying). A running task keeps its wait: the settle reads it to rejoin the task
+// once the verifying ends. The next rejoin, or the finish, ends the wait.
+func (st *stepping) waitVerifying(ti int) {
+	t := st.s.Tasks[ti]
+	if t.State != TaskPassed || t.Wait == WaitVerifying {
+		return
+	}
+	t.Wait = WaitVerifying
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
 func firstAttesting(t Task) int64 {
