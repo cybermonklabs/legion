@@ -327,11 +327,13 @@ func placeOf(s State, task string) int64 {
 // decides it, not at the head of an approval GitHub holds (spec v135, "A review round": "The report of
 // the step's agent moves the commit that the review step read to the head at which the agent
 // reported"): m's reviewer passes at m1 beside an approval of m0, and its run ends at m1 and m's
-// joined head is m1. The control is the round of work not on main, which GitHub still decides: there
-// a report beside an approval of another head is stuck, so the control's approval is of m1, the head
-// its reviewer reports at, and the step ends there, which shows the reading sees the end and the head.
+// joined head is m1. The control is the same approval at another head than the report's on work not
+// on main, which GitHub still decides, so it passes at the approval's head as before: m's join
+// holds m1 at m0, its reviewer reports at m0 beside an approval of m1, and the step ends at m1 and
+// m's joined head is m1.
 //
-// The fault it catches is the approval's head written over the report's for work on main.
+// The faults it catches are the approval's head written over the report's for work on main (the
+// case), and the report's head written over the approval's where GitHub decides (the control).
 func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{msImplStep("i"), msReviewStep}
@@ -351,8 +353,9 @@ func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
 		t.Errorf("with m's work on main its reviewer's pass at m1 beside an approval of m0 ended at %q, joined %q; want both m1", commit, joined)
 	}
 	notOnMain := onMainFact(msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true), false, "m")
-	got, effects = Step(notOnMain, wovReview("m", "m1", ""))
+	notOnMain.Tasks[0].JoinedHead = "m0"
+	got, effects = Step(notOnMain, wovReview("m", "m0", ""))
 	if commit, joined := ended(got, effects); commit != "m1" || joined != "m1" {
-		t.Errorf("the control's report at m1 beside an approval of m1 ended at %q, joined %q; want both m1", commit, joined)
+		t.Errorf("the control's report at m0 beside an approval of m1 ended at %q, joined %q; want both m1, the approval's head", commit, joined)
 	}
 }
