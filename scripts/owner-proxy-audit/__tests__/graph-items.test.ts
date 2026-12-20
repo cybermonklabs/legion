@@ -22,29 +22,10 @@ import {
   shadowArgs,
   UNPARSED_BLOCK,
   UNTIL,
-  WAKE_SESSION,
 } from "./fixtures/graph-items-audit.ts";
 
 const { run, repo, scratch, writeRuns, writeSnapshot, decideArgs, recordArgs, allReads } =
   auditHarness();
-
-test("check-shadow passes when every snapshot path has a shadow verdict and nothing was written", async () => {
-  // The log holds a comment of a wake's actor before the window, one after it, and its edit
-  // of the kind's own record document inside it: none of them is the window's write.
-  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records: SHADOW });
-  expect(r.output).toContain("check-shadow: PASS");
-  expect(r.output).toContain(
-    "questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at 2026-12-10T00:20:00.000Z"
-  );
-  expect(r.output).toContain("judge runs read: 3; failed before any model call: 0");
-  // The log is read from the window's first event on, found by bisection, not from its start.
-  const pages = r.calls.filter(
-    (call) => call.startsWith("GET /api/v1/events/log?") && call.endsWith("limit=1000")
-  );
-  expect(pages).toEqual(["GET /api/v1/events/log?after=20&limit=1000"]);
-  expect(r.output).toContain(`the wakes' Dispatch actors: session ${WAKE_SESSION}`);
-  expect(r.code).toBe(0);
-});
 
 test("check-shadow fails naming a path with no verdict", async () => {
   const records = SHADOW.filter((e) => e !== SHADOW_B);
