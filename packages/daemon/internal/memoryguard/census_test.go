@@ -3,6 +3,7 @@ package memoryguard
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -160,8 +161,9 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 // At every census the implementer has one line: its count is the pod's count then, its largest
 // tree the largest prepare's with that prepare's root, and the highs before it the line before's,
 // so the highs follow the fan-out at both of its rates. The reviewer has its hour's first line
-// alone. Nothing is signalled: the fake kill was asked to open no process and end none, the guard
-// wrote no ended line, and every process of the replay is still in the pod.
+// alone. Nothing is signalled: the fake kill opened no process but the guard's own, which the guard
+// holds once at its start, and was asked to end none, the guard wrote no ended line, and every
+// process of the replay is still in the pod.
 func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	const base = 1 << 22
 	const (
@@ -297,11 +299,18 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		t.Fatalf("the replay ended at %s with %d of the implementer's processes, want 23:18:55Z and 1686", h.clock.Now(), count)
 	}
 
+	// The guard holds its own process once at its start, to learn whether pidfd_open is there
+	// (begin); that is the one process the fake kill may have opened.
+	var opened []int
 	h.signal.mu.Lock()
-	opened := len(h.signal.handles)
+	for _, handle := range h.signal.handles {
+		if handle.pid != os.Getpid() {
+			opened = append(opened, handle.pid)
+		}
+	}
 	h.signal.mu.Unlock()
-	if tried := h.signal.attempts(); opened != 0 || len(tried) != 0 {
-		t.Fatalf("the fake kill opened %d processes and was asked to end %v, want none; the log:\n%s", opened, tried, strings.Join(h.log.all(), "\n"))
+	if tried := h.signal.attempts(); len(opened) != 0 || len(tried) != 0 {
+		t.Fatalf("the fake kill opened %v and was asked to end %v, want neither; the log:\n%s", opened, tried, strings.Join(h.log.all(), "\n"))
 	}
 	if ended := h.log.with("ended "); len(ended) != 0 {
 		t.Fatalf("the guard wrote the ended lines %q, want none", ended)
