@@ -375,9 +375,11 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 	}
 }
 
-// A person's acceptance states no field only the daemon's run of an agent has: its session, agent,
-// model, set model, profile, answers, returned_to or fix_check. Each is refused as another writer's
-// field, naming it, and writes nothing; the control, the acceptance without it, lands.
+// A person's acceptance states only the fields an acceptance has: its identity, its moments, its
+// result, its pull request and its commits. Each other field, every one the daemon's run of an
+// agent has (its session, agent, model, set model, profile, answers, returned_to, fix_check,
+// experiment, type and report), is refused as another writer's field, naming it, and writes
+// nothing; the control, the acceptance without it, lands.
 func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
@@ -390,8 +392,11 @@ func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
 		{"set_model", func(w *StepWrite) { w.SetModel = new("anthropic/claude-opus-5") }},
 		{"profile", func(w *StepWrite) { w.Profile = new("legacy") }},
 		{"answers", func(w *StepWrite) { w.Answers = &[]StepAnswer{} }},
-		{"returned_to", func(w *StepWrite) { w.Result, w.ReturnedTo = new(ResultFailed), new(1) }},
+		{"returned_to", func(w *StepWrite) { w.Result, w.EndedAt, w.ReturnedTo = new(ResultFailed), new(minute(0)), new(1) }},
 		{"fix_check", func(w *StepWrite) { w.FixCheck = new("b-ci-lint") }},
+		{"experiment", func(w *StepWrite) { w.Experiment = &StepExperiment{Experiment: "pace", Variant: "fast"} }},
+		{"type", func(w *StepWrite) { w.Type = new("review") }},
+		{"report", func(w *StepWrite) { w.Report = new(uuid.NewString()) }},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			write := acceptanceOf(uuid.NewString())
