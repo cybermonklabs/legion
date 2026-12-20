@@ -771,12 +771,16 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 
 // applyThrough seeds the decision for the current line, then runs one pass through the daemon's
 // mirror, workflow and admission handlers: the fact's own, or the one it owes
-// (settleOwedPasses). No separate rank-reader pass runs.
+// (settleOwedPasses). A phase worker's completion goes first through the workflow core's runner,
+// which decides what it advances, as the daemon applies one (asTheDaemon). No separate rank-reader
+// pass runs.
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
-		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+	counted := countedFixturePool(pool)
+	applied, through := asTheDaemon(t, context.Background(), counted, id, fact,
+		Handlers(record.NewStore(), acmeProject, admission.engine, admission))
+	result, err := intake.ApplyFact(context.Background(), counted, source, id, applied, through...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}
