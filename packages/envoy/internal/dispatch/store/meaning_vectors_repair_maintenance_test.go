@@ -34,19 +34,21 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	comment, _ := commentWithAWindow(t, db, "1")
 	// repair_gate_wait reads repair_gate_lock, so an index build that evaluates it waits while
 	// another login holds that table. Each row of repair_gate_parallel fills a page of its own, so
-	// a parallel worker of a build of it scans pages the leader has not taken.
+	// a parallel worker of a build of it scans pages the leader has not taken. Autovacuum is off on
+	// the two tables the fixture fills, so no ANALYZE of them holds a snapshot in this database that
+	// would keep the VACUUM case's horizon before its rows (that case's settled).
 	execFixture(t, ctx, db, "make the commands' tables", `
 		create table public.repair_gate_lock (id integer);
 		create function public.repair_gate_wait(id integer) returns integer
 		  language plpgsql immutable parallel safe
 		  as $$ begin perform 1 from public.repair_gate_lock limit 1; return id; end $$;
-		create table public.repair_gate_vacuum (id integer);
+		create table public.repair_gate_vacuum (id integer) with (autovacuum_enabled = false);
 		insert into public.repair_gate_vacuum select generate_series(1, 100);
 		create table public.repair_gate_vacuum_xid as select pg_current_xact_id() as xid;
 		create table public.repair_gate_build (id integer);
 		create table public.repair_gate_reindex (id integer);
 		create index repair_gate_reindex_id on public.repair_gate_reindex (id);
-		create table public.repair_gate_parallel (id integer, pad text) with (fillfactor = 10, parallel_workers = 1);
+		create table public.repair_gate_parallel (id integer, pad text) with (fillfactor = 10, parallel_workers = 1, autovacuum_enabled = false);
 		insert into public.repair_gate_parallel select g, repeat('x', 1000) from generate_series(1, 200) g;
 		create table public.repair_gate_written (id integer);
 		create table public.repair_gate_plain (id integer);
@@ -112,7 +114,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			// passes the page without waiting: one run of ten under load failed so. A probe on PG 18
 			// showed both outcomes: with no other transaction the pin's xmin was past the rows' and the
 			// vacuum waited; with an open transaction of another database begun before the rows, the
-			// pin's xmin was before them and the vacuum ended at once.
+			// pin's xmin was before them and the vacuum ended at once. A backend of this database with
+			// a snapshot and no transaction id, an ANALYZE, would hold the horizon back the same way;
+			// the fixture turns autovacuum off on its filled tables for that.
 			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
 		},
 		{

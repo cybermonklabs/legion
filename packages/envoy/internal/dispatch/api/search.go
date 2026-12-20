@@ -105,8 +105,10 @@ const (
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
 	// is the one document's hundreds and the rest of the page's items beside them. No statement of
-	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
-	// embeddings_cosine, which this release drops (store.RetiredIndexes).
+	// this build runs a document or comment window arm over embeddings (searchMeaningUnindexedKinds):
+	// the vector arms read those kinds from meaning_vectors and take this depth too
+	// (search_meaning_vectors.go), so none reads embeddings_cosine, which this release drops
+	// (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -1557,9 +1559,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
-// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
-// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
+// per leg. The document and comment arms over embeddings are written for embeddings_cosine, which
+// held every kind's vectors; no statement of this build runs them (searchMeaningUnindexedKinds; the
+// vector arms read those kinds from meaning_vectors), and this release drops that graph
+// (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
