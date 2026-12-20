@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from argparse import Namespace
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -346,6 +346,23 @@ class CommandTest(unittest.TestCase):
 
 
 class ManifestTest(CommandTest):
+    def test_run_help_names_dispatch_proxy_for_broker_sessions(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+            copy_run.main(["run", "--help"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn("dispatch proxy", out.getvalue())
+
+    def test_job_runs_with_restricted_pod_security(self):
+        manifest = self.manifest(spec())
+        pod_security = pod(manifest)["securityContext"]
+        self.assertIs(pod_security.get("runAsNonRoot"), True)
+        self.assertEqual((pod_security.get("runAsUser"), pod_security.get("runAsGroup")), (1000, 1000))
+        self.assertEqual(pod_security.get("seccompProfile"), {"type": "RuntimeDefault"})
+        container_security = container(manifest).get("securityContext", {})
+        self.assertIs(container_security.get("allowPrivilegeEscalation"), False)
+        self.assertEqual(container_security["capabilities"], {"drop": ["ALL"]})
+
     def test_the_fixture_and_load_profile_hold_the_schemas_key_set(self):
         schema = json.loads((copy_run.HERE / "copy_run_profile.schema.json").read_text())
 

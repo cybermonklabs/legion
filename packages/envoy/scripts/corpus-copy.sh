@@ -135,7 +135,7 @@ start_postgres() {
   local preload=
   if ! $no_textsearch; then
     [[ -r $("$pg_bin/pg_config" --pkglibdir)/pg_textsearch.so ]] || fail 'missing PostgreSQL library pg_textsearch'
-    preload=' -c shared_preload_libraries=pg_textsearch'
+    preload=' -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off'
   fi
   # Keep the server's own log on disk: even an error during COPY can quote item text.
   pg_options="-h 127.0.0.1 -p $port -c unix_socket_directories= -c dynamic_shared_memory_type=mmap$preload"

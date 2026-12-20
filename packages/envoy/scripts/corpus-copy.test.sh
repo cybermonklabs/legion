@@ -155,6 +155,14 @@ run_copy --source "$work/nights" --no-textsearch
   report_has '.kind == "night" and .night == "2026-01-01" and .status == "selected"' || fail
 pass
 
+case_name='both restore server starts disable textsearch segment compression'
+mkdir -p "$work/lib"
+touch "$work/lib/pg_textsearch.so"
+run_copy --source "$whole"
+[[ $status == 0 && $(grep -c '^pg_ctl .*pg_textsearch.compress_segments=off' "$work/calls") == 2 ]] || fail
+rm -- "$work/lib/pg_textsearch.so"
+pass
+
 case_name='a named partial night is refused naming its table'
 run_copy --source "$work/nights" --night 2026-01-02 --no-textsearch
 [[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'missing: comments' "$work/err" || fail

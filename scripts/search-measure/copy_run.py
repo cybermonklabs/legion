@@ -632,6 +632,7 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         # Kubernetes consumes the first dollar of each pair, leaving shell expansion to bash.
         "command": ["/bin/bash", "-c", entry_script.replace("$", "$$"), CONTAINER],
         "args": [argument], "env": environment, "volumeMounts": mounts,
+        "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
         "resources": {"requests": {"cpu": "8" if export else "4", "memory": request_mem},
                       "limits": {"cpu": "16" if export else "8", "memory": limit_mem}},
     }
@@ -645,7 +646,9 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
             "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
         }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
-            "enableServiceLinks": False, "securityContext": {"fsGroup": 1000},
+            "enableServiceLinks": False,
+            "securityContext": {"fsGroup": 1000, "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000,
+                                "seccompProfile": {"type": "RuntimeDefault"}},
             "activeDeadlineSeconds": deadline, "runtimeClassName": profile["runtime_class"],
             "nodeSelector": {profile["class_selector_key"]: class_name}, "volumes": volumes,
             "containers": [container],
@@ -1231,7 +1234,10 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
 def main(argv=None, **options):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="estimate or start a copy run")
+    run = commands.add_parser(
+        "run", help="estimate or start a copy run",
+        epilog='A broker-token session runs this command under '
+               '`dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`.')
     profile = run.add_mutually_exclusive_group(required=True)
     profile.add_argument("--profile")
     profile.add_argument("--profile-artifact", metavar="ISSUE/SLUG@vNUMBER")

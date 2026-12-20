@@ -300,6 +300,26 @@ class JobFixture(unittest.TestCase):
         self.writer.end()
         return read_frames(self.output.getvalue().splitlines())
 
+class SeedPostgresTest(JobFixture):
+    def test_seed_server_disables_textsearch_segment_compression(self):
+        run = self.job()
+        with patch.object(run, "command", return_value=(0, "")) as command:
+            run.seed(self.tool / "seed", self.tool / "migrate")
+        [start] = [call.args[0] for call in command.call_args_list
+                   if Path(call.args[0][0]).name == "pg_ctl"]
+        self.assertIn("pg_textsearch.compress_segments=off", start[start.index("-o") + 1])
+
+    def test_no_textsearch_control_overrides_the_image_preload(self):
+        self.plan["test"]["no_textsearch"] = True
+        run = self.job()
+        with patch.object(run, "command", return_value=(0, "")) as command:
+            run.seed(self.tool / "seed", self.tool / "migrate")
+        [start] = [call.args[0] for call in command.call_args_list
+                   if Path(call.args[0][0]).name == "pg_ctl"]
+        self.assertNotIn("shared_preload_libraries", start[start.index("-o") + 1])
+        self.assertNotIn("pg_textsearch", start[start.index("-o") + 1])
+
+
 
 class BunTest(JobFixture):
     version = "9.8.7"

@@ -700,7 +700,7 @@ class CopyJob:
         options = (f"-h 127.0.0.1 -p {PG_PORT} -c unix_socket_directories= -c dynamic_shared_memory_type=mmap"
                    " -c fsync=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0")
         if not self.test.get("no_textsearch"):
-            options += " -c shared_preload_libraries=pg_textsearch"
+            options += " -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off"
         with self.stage("seed-postgres"):
             self.command([PG_BIN / "initdb", "-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--no-locale"])
             self.command([PG_BIN / "pg_ctl", "-D", data, "-l", data / "postgres.log", "-o", options, "-w", "start"])
