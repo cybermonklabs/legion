@@ -6,27 +6,99 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// movedDaysAgo moves every time journal row id holds two days back.
+func movedDaysAgo(t *testing.T, db *store.Store, id int64) {
+	t.Helper()
+	seedExec(t, db, "an earlier row", `update merge_bot_merges set intended_at=intended_at - interval '2 days',posted_at=posted_at - interval '2 days',
+		confirmed_at=confirmed_at - interval '2 days',failure_posted_at=failure_posted_at - interval '2 days' where id=$1`, id)
+}
+
+// GET /api/v2/merge-bot/journal lists a row on each UTC day it is open at that day's start, its
+// merge neither confirmed nor its failure posted, though no time of the row names that day: a
+// stack merge GitHub runs on a day after the bot stopped its landing (landing.stop leaves the row
+// for a later sweep) is in that day's answer, with no landing time yet, so a reader of that one day
+// finds the row the merge belongs to. A row settled before the day's start is not in its answer.
+func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	bot := mergebotstore.New(db.Pool)
+	// Two days back the bot posted the failure of #5 of a staging that then ended; then, in the
+	// next staging, it confirmed #5's merge, and posted success on the stack #6 and #7 and asked
+	// GitHub to merge it, and stopped there.
+	failed := landingStaging(t, db)
+	failure, err := bot.IntendMerge(t.Context(), journalRepo, failed, []mergebot.Member{{Number: 5, Head: "head-5"}}, "main-1")
+	if err != nil {
+		t.Fatalf("journal the earlier staging's merge of #5: %v", err)
+	}
+	if err := bot.PostedFailure(t.Context(), failure, []mergebot.MergeLayer{{Number: 5, Head: "head-5"}}); err != nil {
+		t.Fatalf("record the failure of the earlier staging's #5: %v", err)
+	}
+	seedExec(t, db, "the earlier staging's end", `update merge_bot_stagings set ended_at=clock_timestamp() where id=$1`, failed)
+	staging := landingStaging(t, db)
+	now := databaseClock(t, db)
+	confirmed := intendMerge(t, bot, staging, 5)
+	if err := bot.ConfirmMerge(t.Context(), confirmed, []mergebot.MergeLayer{{Number: 5, Head: "head-5", Commit: "squash-5", LandedAt: now.Add(-48 * time.Hour)}}, true); err != nil {
+		t.Fatalf("confirm #5's merge: %v", err)
+	}
+	stack, err := bot.IntendMerge(t.Context(), journalRepo, staging, []mergebot.Member{{Number: 6, Head: "head-6"}, {Number: 7, Head: "head-7"}}, "main-1")
+	if err != nil {
+		t.Fatalf("journal the stack's merge: %v", err)
+	}
+	if err := bot.PostedSuccess(t.Context(), stack); err != nil {
+		t.Fatalf("record the stack's success posted: %v", err)
+	}
+	if err := bot.RecordStackMerge(t.Context(), stack, "request-6"); err != nil {
+		t.Fatalf("record the stack's merge request: %v", err)
+	}
+	for _, id := range []int64{stack, confirmed, failure} {
+		movedDaysAgo(t, db, id)
+	}
+	yesterday, today := now.Add(-24*time.Hour).Format(time.DateOnly), now.Format(time.DateOnly)
+	for _, day := range []string{yesterday, today} {
+		open := dayEntry(t, handler, day, staging, 6)
+		if open == nil {
+			t.Fatalf("the journal of %s, a day the stack's row is open at its start, answers no entry of it", day)
+		}
+		layers, _ := open["layers"].([]any)
+		if open["action"] != mergebot.MergeSuccessPosted || open["confirmed_at"] != nil || len(layers) != 2 {
+			t.Fatalf("the journal of %s answers the stack's row as %v, want it open with two layers", day, open)
+		}
+		for i, layer := range layers {
+			if got := layer.(map[string]any)["landed_at"]; got != nil {
+				t.Errorf("layer %d of the open stack's row answers landed_at %#v on %s, want null: the bot recorded no merge", i, got, day)
+			}
+		}
+	}
+	if entry := dayEntry(t, handler, yesterday, staging, 5); entry != nil {
+		t.Errorf("the journal of %s answers #5's row, confirmed two days back: %v", yesterday, entry)
+	}
+	if entry := dayEntry(t, handler, yesterday, failed, 5); entry != nil {
+		t.Errorf("the journal of %s answers the other staging's #5, failed two days back: %v", yesterday, entry)
+	}
+}
 
 // GET /api/v2/merge-bot/journal answers, for each layer of a row, landed_at, when the bot recorded
 // that layer landed (null for a layer that did not merge), and lists the row on the UTC day each of
-// its layers landed, though no other time of the row names that day: a reader of a day's merges
-// needs no read of the days around it.
+// its layers landed, though no other time of the row names that day and the row was not open at its
+// start, as for a merge the bot found done and journalled after GitHub made it: a reader of a day's
+// merges needs no read of the days around it.
 func TestMergeBotJournalAnswersWhenEachLayerLandedAndListsTheRowThatDay(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// The rows are written two days back and confirmed or failed today, so only the landings
-	// name yesterday: #5 merged alone, and of the stack #6 and #7 only #6 merged.
+	// The rows are written, and confirmed or failed, today, after their layers landed yesterday:
+	// #5 merged alone, and of the stack #6 and #7 only #6 merged.
 	alone := intendMerge(t, bot, staging, 5)
 	stack, err := bot.IntendMerge(t.Context(), journalRepo, staging, []mergebot.Member{{Number: 6, Head: "head-6"}, {Number: 7, Head: "head-7"}}, "main-1")
 	if err != nil {
 		t.Fatalf("journal the stack's merge: %v", err)
 	}
-	writtenDaysAgo(t, db, alone)
-	writtenDaysAgo(t, db, stack)
 	yesterday := databaseClock(t, db).UTC().Add(-24 * time.Hour).Truncate(24 * time.Hour)
 	fiveLanded, sixLanded := yesterday.Add(time.Hour), yesterday.Add(2*time.Hour)
 	if err := bot.ConfirmMerge(t.Context(), alone, []mergebot.MergeLayer{{Number: 5, Head: "head-5", Commit: "squash-5", LandedAt: fiveLanded}}, true); err != nil {

@@ -58,29 +58,39 @@ func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number 
 		days = append(days, last)
 	}
 	for _, day := range days {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("journal of %s = %d %s", day, response.Code, response.Body.String())
-		}
-		var answer struct {
-			Entries []map[string]any `json:"entries"`
-		}
-		decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
-		decoder.UseNumber()
-		if err := decoder.Decode(&answer); err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range answer.Entries {
-			layers, _ := entry["layers"].([]any)
-			if entry["staging"] != staging.String() || len(layers) == 0 {
-				continue
-			}
-			if bottom, _ := layers[0].(map[string]any); bottom["number"] == json.Number(strconv.Itoa(number)) {
-				return entry
-			}
+		if entry := dayEntry(t, handler, day, staging, number); entry != nil {
+			return entry
 		}
 	}
 	t.Fatalf("the journal of %v answers no entry of #%d", days, number)
+	return nil
+}
+
+// dayEntry is the journal route's entry, on UTC day day, of staging's row whose bottom layer is
+// number, or nil where that day's answer holds none.
+func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID, number int) map[string]any {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("journal of %s = %d %s", day, response.Code, response.Body.String())
+	}
+	var answer struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	decoder.UseNumber()
+	if err := decoder.Decode(&answer); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range answer.Entries {
+		layers, _ := entry["layers"].([]any)
+		if entry["staging"] != staging.String() || len(layers) == 0 {
+			continue
+		}
+		if bottom, _ := layers[0].(map[string]any); bottom["number"] == json.Number(strconv.Itoa(number)) {
+			return entry
+		}
+	}
 	return nil
 }
 
@@ -128,8 +138,8 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day its failure goes out; #6's two days before, so only its failure
-	// names the day.
+	// #5's row is written the day its failure goes out; #6's two days before, so no time of its
+	// write names the day: the row is on it as a row open at its start.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)
