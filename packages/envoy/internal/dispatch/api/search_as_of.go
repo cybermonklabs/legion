@@ -339,9 +339,10 @@ func searchAsOfLiteral(versions store.TextVersions) string {
 // its typed block - are null here and read for the page's rows alone (searchAsOfShown).
 //
 // The issue arm's second branch, the issues the query names by key, holds a named issue to the
-// query's conditions as a search of the present does (searchNamedKeyMeets), on the issue's version
-// at the cut, so a key beside an excluded word the issue then held or a phrase it lacked names no
-// hit.
+// query's conditions as a search of the present does (searchNamedKeyMeets), on the vector of the
+// issue's version at the cut, the text_versions row the branch already reads for its rank, as the
+// present tests the issues row it reads: so a key beside an excluded word the issue then held or a
+// phrase it lacked names no hit, and the test reads no other row.
 func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) string {
 	posts := searchAsOfPostArms
 	if ranksFirst {
