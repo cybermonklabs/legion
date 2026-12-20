@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -174,6 +175,54 @@ func TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder(t *testing.T) {
 	if got.Claim != held.Claim || got.Start.Claim != held.Claim || got.Start.Phase != held.Start.Phase {
 		t.Fatalf("w's held start after the move names claim %q (start %q, phase %q), want claim %q and phase %q as the core held it",
 			got.Claim, got.Start.Claim, got.Start.Phase, held.Claim, held.Start.Phase)
+	}
+}
+
+// A load refuses a held start whose episode is above the last effect id the runner minted: w's
+// review waits for k on the core's wait while m runs its review of k, as in
+// TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder. An episode is the id of the await_agent
+// that opened the wait, and the runner mints every effect id above those it minted
+// (core_subjects.minted, corerun's mintedInOrder), so a stored episode is at most minted. The core's
+// queue of held starts reads it (the Lean copy's HeldStartsKept): a new wait's id then rises above
+// every stored one, so the queue never takes a stored wait for the new one and drops it.
+//
+// The planted fault lowers the runner's minted below w's episode, and the load must refuse the
+// state, naming that episode. The control is the same load without the fault, which gives w's held
+// start.
+func TestALoadRefusesAHeldStartAboveTheLastMintedId(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "m", steps: []string{"implementer:m", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "w", steps: []string{"implementer:w", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error { return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42) })
+	seedTaskPRs(t, pool, root.Key, "m", "w")
+	taskMoves(t, pool, engine, root.Key, "w", TriggerImplementationReady, "")
+	waiting := committedCoreState(t, pool, engine, root.Key)
+	i := slices.IndexFunc(waiting.AgentWaiters, func(a coreworkflow.AgentWaiter) bool { return a.Task == "w" && a.Place == 2 })
+	if i < 0 || waiting.AgentWaiters[i].Episode == 0 {
+		t.Fatalf("w after its implementation holds no held start of its review among %+v: the case is not reached", waiting.AgentWaiters)
+	}
+	episode := waiting.AgentWaiters[i].Episode
+	if episode > waiting.LastEffect {
+		t.Fatalf("the control's state holds episode %d above the last minted id %d", episode, waiting.LastEffect)
+	}
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `update core_subjects set minted = $3 where core = $1 and subject = $2`,
+		workflowcore.Name, root.Key, int64(episode)-1); err != nil {
+		t.Fatal(err)
+	}
+	_, err = loadCoreState(t.Context(), tx, engine, root.Key)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("holds episode %d, above the last effect id minted, %d", episode, episode-1)) {
+		t.Fatalf("the load with the runner's minted at %d, below w's episode %d, answered %v; want its refusal naming the episode", episode-1, episode, err)
 	}
 }
 
