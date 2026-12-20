@@ -354,14 +354,15 @@ func requireBothPaths(t *testing.T, what string, run admissionRun) {
 // another principal's admission between heartbeats leaves it, and the heartbeat runs the full path
 // from the decision and is answered 200. In the fourth, on the production budget and a known-session
 // record younger than session.KnownSessionRefreshAge, each last leader read of the record the
-// heartbeat makes while its bound runs is held until that bound ends on the route's fake: the
-// unchanged path's fence and the fallback's answer step, each on its own bound
-// (knownRecordWriteBound), and the one retry of that step's write the record's window still holds
-// (answerRegistration), whose read before its write ends with the write's bound and whose read after
-// the failed write ends with the window. The heartbeat falls back to the whole full path, is
-// answered 503 with Retry-After: 1, counts on each path, and arms no bound past
-// listenerSendRequestBudget and knownRecordWriteBound together, so the route's budget is not taken
-// again for the fallback.
+// heartbeat makes while its bound runs is held until that bound ends on the route's fake, and the
+// fake must stand at that bound once the read has ended: the unchanged path's fence and the
+// fallback's answer step, each on its own bound (knownRecordWriteBound), so one and two of those
+// past the heartbeat's start, and the one retry of that step's write the record's window still
+// holds (answerRegistration), whose read before its write ends with the write's bound,
+// knownRecordLeaderRead before the window's end, and whose read after the failed write ends with
+// the window. The heartbeat falls back to the whole full path, is answered 503 with Retry-After: 1,
+// counts on each path, and arms no bound past listenerSendRequestBudget and knownRecordWriteBound
+// together, so the route's budget is not taken again for the fallback.
 func TestAnUnchangedHeartbeatAfterAnotherAdmissionChangedThePrincipalRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -371,7 +372,7 @@ func TestAnUnchangedHeartbeatAfterAnotherAdmissionChangedThePrincipalRunsTheFull
 		{"AnotherAdmissionBeforeTheEntryWrite", admissionRowBeforeEntryWrite},
 		{"AnotherAdmissionAfterTheEntryWriteAndRenewal", admissionRowAfterRenewal},
 		{"AnAdmissionThatDoesNotHold", admissionRowDoesNotHold},
-		{"BothLastLeaderReadsHeldOnTheProductionBudget", admissionRowLastReadsHeld},
+		{"EachLastLeaderReadHeldToItsBoundOnTheProductionBudget", admissionRowLastReadsHeld},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -477,6 +478,12 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		}
 	}, nil)
 	what := "the heartbeat whose last leader reads of its known-session record are each held past their own bound"
+	// The ends of the held reads' bounds, in the order the reads are made (the test's doc names
+	// them); the record's window ends at the route's budget and the record's bound together.
+	started, recordBound := a.bounds.Now(), knownRecordWriteBound()
+	window := started.Add(listenerSendRequestBudget).Add(recordBound)
+	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), window.Add(-knownRecordLeaderRead), window}
+	ended := 0
 	run := a.heartbeat(t, what, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(call *routeCall) {
 		for {
 			var stall heldRead
@@ -500,6 +507,11 @@ func admissionRowLastReadsHeld(t *testing.T) {
 			}
 			// A retry's reads end on the record's window, not on a bound of the record's span.
 			a.bounds.endBy(t, stall.ctx, fmt.Sprintf("held leader read %d", stall.n))
+			if ended < len(ends) && !a.bounds.Now().Equal(ends[ended]) {
+				t.Errorf("held leader read %d ended with the route's fake %s past the heartbeat's start, want %s, the end of its own bound",
+					stall.n, a.bounds.Now().Sub(started), ends[ended].Sub(started))
+			}
+			ended++
 		}
 	})
 	a.reads.disarm()
