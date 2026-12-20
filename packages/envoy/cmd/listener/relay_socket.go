@@ -233,6 +233,10 @@ type relaySockets struct {
 	// writeWait bounds one data frame's write and one ping's: relaySocketWriteWait, which only a
 	// test raises, so a row that holds its client's reads decides nothing by this deadline.
 	writeWait time.Duration
+	// flushWait bounds the flush that makes the server hold a sub, an unsub or a pub:
+	// relaySocketFlushWait, which only a test raises, so a row whose server answers late fails at
+	// its own give-up rather than at this bound.
+	flushWait time.Duration
 	// maxSockets is how many sockets the replica holds open (relaySocketMaxPerListener),
 	// pendingMsgs and pendingBytes what one socket holds for its client
 	// (relaySocketPendingMsgs, relaySocketPendingBytes), budget what all of them hold together
@@ -288,6 +292,7 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		relaySocketCheckEvery: relaySocketCheckInterval(),
 		closeGrace:            relaySocketCloseGrace,
 		writeWait:             relaySocketWriteWait,
+		flushWait:             relaySocketFlushWait,
 		maxSockets:            relaySocketMaxPerListener,
 		pendingMsgs:           relaySocketPendingMsgs,
 		pendingBytes:          relaySocketPendingBytes,
@@ -640,7 +645,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		socket.endNATS("bound a subscription's pending frames", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		_ = sub.Unsubscribe()
 		socket.endNATS("flush a subscribe", err)
 		return
@@ -670,7 +675,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 		return
 	}
 	_ = sub.Unsubscribe()
-	if err := socket.sockets.client.Connection().FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.sockets.client.Connection().FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush an unsubscribe", err)
 	}
 }
@@ -691,7 +696,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 		socket.endNATS("publish a receipt", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush a receipt", err)
 	}
 }

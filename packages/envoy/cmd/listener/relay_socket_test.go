@@ -171,7 +171,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 // lists.
 func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun))
 	const session, other = "ses_edge_refused", "ses_someone_else"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
@@ -179,13 +179,8 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 
 	refused := func(sid int, subject string) {
 		t.Helper()
-		select {
-		case frame := <-client.frames:
-			if frame.Op != "err" || frame.Code != "subject_not_granted" || frame.sid(t) != int64(sid) {
-				t.Fatalf("a sub to %s was answered %s, want err subject_not_granted for sid %d", subject, frame.raw, sid)
-			}
-		case <-time.After(listenerWaitBound(t)):
-			t.Errorf("a sub to %s was answered nothing in time, want err subject_not_granted for sid %d", subject, sid)
+		if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != "subject_not_granted" || frame.sid(t) != int64(sid) {
+			t.Fatalf("a sub to %s was answered %s, want err subject_not_granted for sid %d", subject, frame.raw, sid)
 		}
 	}
 	client.sub(2, bus.DeliverSubject(other))
@@ -493,12 +488,12 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // nothing go until the client's read has ended and the stop has returned, so a close, a drop or a
 // stop that waits on the held write, the ping behind it or the socket's clock never comes, and the
 // row fails at the give-up of the wait it stops. The setup's waits for the socket's open and its
-// subscription (openSocket and awaitSubscription) keep the package's measured minute
-// (listenerWaitBound). Every other wait ends at its fact, bounded only by the test's give-up.
-// subscribe's NATS flush keeps relaySocketFlushWait (5 s) before the subscription is established.
-// The upgrade's DPoP proof is accepted through ciphertoken.ProofClockSkew plus
-// ciphertoken.ProofLifespan (61 s) after its issue time. These bounds can fail setup but cannot
-// prove the later close, drop or stop.
+// subscription (openSocket and awaitSubscription) end at their facts, bounded only by the test's
+// give-up, and subscribe's NATS flush is raised past the run (withFlushWait), so a server that
+// answers late fails the row at that give-up. The one real bound left on the setup is the
+// upgrade's DPoP proof, which the library accepts through ciphertoken.ProofClockSkew plus
+// ciphertoken.ProofLifespan (61 s) after its issue time on the real clock; it can fail setup but
+// cannot prove the later close, drop or stop.
 // Every other real bound on the row's path is past a prescribed bounded run (the read deadline,
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
 // life; the upgrade's handshake) or at the give-up (each ask of the broker, on a client and
@@ -558,7 +553,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			brokerTransport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 			t.Cleanup(brokerTransport.CloseIdleConnections)
 			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
-				withCheckEvery(testwait.PastTheRun), withWriteWait(testwait.PastTheRun),
+				withCheckEvery(testwait.PastTheRun), withWriteWait(testwait.PastTheRun), withFlushWait(testwait.PastTheRun),
 				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }),
 				withUpgradeWait(testwait.PastTheRun), withBrokerHTTP(&http.Client{Transport: brokerTransport}),
 				// Limits that hold every frame, so no slow consumer closes the socket first.

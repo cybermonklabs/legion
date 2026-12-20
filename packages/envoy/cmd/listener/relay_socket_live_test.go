@@ -549,13 +549,8 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 
 	for sid, subject := range map[int]string{2: bus.DeliverSubject(other), 3: "agentstream." + s.id + ".control"} {
 		client.sub(sid, subject)
-		select {
-		case frame := <-client.frames:
-			if frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {
-				t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", subject, frame.raw, relayErrSubjectNotGranted, sid)
-			}
-		case <-time.After(listenerWaitBound(t)):
-			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
+		if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {
+			t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", subject, frame.raw, relayErrSubjectNotGranted, sid)
 		}
 	}
 	// Unsubscribing sid 1 flushes B's NATS connection before the reader answers the next ping,
