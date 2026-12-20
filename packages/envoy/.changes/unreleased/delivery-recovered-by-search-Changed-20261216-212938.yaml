@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The delivery reconcile logs `dispatch delivery: recovered_by_search` for each fact its merged-PR
+  search or its deploy-run listing stores that no webhook delivery had: a merged pull request with
+  no row, and a deploy run whose row lacked the run, its attempt, its end or its complete jobs.
+  Each line names the delivery to look for and how long after GitHub's event the pass found it.
+  An `edited` pull request envelope at the head and base the intake last read the commits of takes
+  those commit messages and reads none from GitHub.
+time: 2026-12-16T21:29:38Z
+custom:
+  Issue: INFRA-4192

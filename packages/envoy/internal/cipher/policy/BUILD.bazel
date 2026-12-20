@@ -38,6 +38,7 @@ go_test(
     name = "policy_test",
     srcs = [
         "basegrid_test.go",
+        "checkvalue_test.go",
         "containers_test.go",
         "current_test.go",
         "deployment_kinds_test.go",

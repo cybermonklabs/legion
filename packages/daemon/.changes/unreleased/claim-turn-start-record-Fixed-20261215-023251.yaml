@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Corrected the frozen daemon API shape records for a worker claim's `lastTurnStart`. The field
+  has been served since contract 86; this correction changes no wire response or contract arrival.
+time: 2026-12-15T02:32:51Z
+custom:
+  Issue: INFRA-3570
