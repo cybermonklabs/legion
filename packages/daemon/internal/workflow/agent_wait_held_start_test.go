@@ -74,9 +74,12 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
-// a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
-// deploy of this release: it applies what the binary embeds at or above that stamp.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Two
+// later migrations that only add columns with defaults, which this release's plan and phase
+// readers name and its seeds write (columnsTheSeedsWrite), are applied the same way out of stamp
+// order; the deploy's Migrate then skips them as recorded. It answers a pool for the fixtures, with
+// migratedPool's legacy-mode runs, and the store whose Migrate is the deploy of this release: it
+// applies what the binary embeds at or above that stamp.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -92,8 +95,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
-			break
+		if migration.Version >= legacyWaitConversionStamp && !slices.Contains(columnsTheSeedsWrite, migration.Version) {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
@@ -128,6 +131,10 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	return pool, st
 }
+
+// columnsTheSeedsWrite are 20261219223239_passed_head_on_base and 20261219232358_main_failure_defect,
+// which add plan_tasks.passed_head_on_base and the phases columns of a failure's mark.
+var columnsTheSeedsWrite = []int{20261219223239, 20261219232358}
 
 // A running task that waits for its agent has a held start of its own in the state the workflow
 // core's loader gives: a waiter of that task at the issue's generation and at the task's place, of
