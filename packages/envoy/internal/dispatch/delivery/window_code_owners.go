@@ -91,41 +91,47 @@ func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo)
 
 // readPassFiles reads, after every repository's read of a complete pass, the changed files of the
 // pull requests of each of repos, the repositories the pass read completely, in their order
-// (passFileHeads, readHeadsFiles), until the later of passEnd, the pass's deadline, and
-// windowFileReadsLeast from now: outer, the pass's context before its deadline, bounds them, so
-// a repository read that took the whole pass still leaves them time. It chooses each repository's
-// pull requests before it reads any, so cost counts those of a repository the end of the reads
-// left unreached among those not read. Their end is no failure; any other error is the
-// repository's, named for its changed files.
+// (passFileHeads, readHeadsFiles). It first chooses each repository's pull requests, within
+// windowFileChooseTimeout, so cost counts those of a repository the end of the reads left
+// unreached among those not read, and the time the choosing took; then it reads until the later of
+// passEnd, the pass's deadline, and windowFileReadsLeast from the end of the choosing. outer, the
+// pass's context before its deadline, bounds both, so a repository read that took the whole pass
+// still leaves them time, and the choosing takes none of the reads' least time. Their end is no
+// failure, nor is the choosing's; any other error is the repository's, named for its changed files.
 func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []string, cost *windowPassCost) []error {
 	if len(repos) == 0 {
 		return nil
 	}
-	end := passEnd
-	if least := r.clock.Now().Add(windowFileReadsLeast); least.After(end) {
-		end = least
-	}
-	ctx, cancel := r.clock.WithDeadline(outer, end)
-	defer cancel()
 	type chosen struct {
 		repo  windowRepo
 		heads []PullRequestHead
 	}
 	var batches []chosen
 	var errs []error
+	start := r.clock.Now()
+	choose, cancelChoose := r.clock.WithTimeout(outer, windowFileChooseTimeout)
 	for _, full := range repos {
-		repo, heads, err := r.passFileHeads(ctx, full)
+		repo, heads, err := r.passFileHeads(choose, full)
 		if err != nil {
-			if ctx.Err() == nil {
+			if choose.Err() == nil {
 				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
 			}
 			continue
 		}
 		batches = append(batches, chosen{repo, heads})
 	}
+	cancelChoose()
 	if r.filesChosen != nil {
 		r.filesChosen()
 	}
+	now := r.clock.Now()
+	cost.filesChoosing = now.Sub(start)
+	end := passEnd
+	if least := now.Add(windowFileReadsLeast); least.After(end) {
+		end = least
+	}
+	ctx, cancel := r.clock.WithDeadline(outer, end)
+	defer cancel()
 	for i, b := range batches {
 		if ctx.Err() != nil {
 			for _, rest := range batches[i:] {

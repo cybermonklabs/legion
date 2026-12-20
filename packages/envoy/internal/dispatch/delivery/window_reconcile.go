@@ -67,8 +67,8 @@ import (
 )
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
-// unrepaired at most. One pass is bound to windowPassTimeout, and its file reads to at most
-// windowFileReadsLeast past that, both inside it.
+// unrepaired at most. One pass's repository reads are bound to windowPassTimeout, and its file
+// reads to at most windowFileChooseTimeout and windowFileReadsLeast past that, all inside it.
 const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
@@ -118,8 +118,9 @@ type WindowReconcile struct {
 	attributor *Attributor
 	broker     *events.Broker
 	// clock is the time the reconcile reads and waits on: each query's time and the pace's wait
-	// after it (query, githubapp.GraphQLWait), the deadline of a Pass and of a Refresh
-	// (windowPassTimeout), the bound of a second on the write after a failed read
+	// after it (query, githubapp.GraphQLWait), the deadline of a Pass's repository reads and of a
+	// Refresh (windowPassTimeout), the choosing and the end of a Pass's file reads
+	// (windowFileChooseTimeout, windowFileReadsLeast), the bound of a second on the write after a failed read
 	// (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks, readQueue, readPull) and on
 	// a link read's end (answerLinkRead), a pass's time in its log line, Run's due times, its
 	// retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh
@@ -243,8 +244,11 @@ type windowPassCost struct {
 	// limit or the end of the reads stopped them, the one they cut and those of a repository they
 	// never reached among them. None of them is the `unread` of a pull request's facts.
 	filesRead, filesCapped, filesFailed, filesLeft int
-	github, wait                                   time.Duration
-	requests                                       githubapp.RequestCounter
+	// filesChoosing is the time a complete pass took to choose the pull requests whose files it
+	// reads (readPassFiles), on the reconcile's clock.
+	filesChoosing time.Duration
+	github, wait  time.Duration
+	requests      githubapp.RequestCounter
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
@@ -287,17 +291,25 @@ const (
 	// windowReconcileLease is the lease every complete pass and every refresh between them runs
 	// under.
 	windowReconcileLease = "merge-window-reconcile"
-	// windowPassTimeout bounds one complete Pass and one Refresh, on the reconcile's clock.
+	// windowPassTimeout bounds one complete Pass's repository reads and repair, and one Refresh, on
+	// the reconcile's clock. A Pass's file reads end at most windowFileChooseTimeout and
+	// windowFileReadsLeast later.
 	windowPassTimeout = 4 * time.Minute
 	// Leave the rest of the pass or refresh for repository and event reads.
 	windowMergeableTimeout = time.Minute
 	// windowFileReadsLeast is the least time a complete pass's file reads have (readPassFiles):
-	// they run until the later of the pass's deadline and windowFileReadsLeast after they start,
-	// so the repositories' reads, which on 2026-12-20 took every pass's four minutes, cannot leave
-	// them none. It is below WindowReconcileInterval less windowPassTimeout, so a pass still ends
-	// before the next is due; the lease is a session advisory lock with no expiry
-	// (duty.Exclusive), so the longer pass overlaps no other process's.
+	// they run until the later of the pass's deadline and windowFileReadsLeast after their choosing
+	// ends, so neither the repositories' reads, which on 2026-12-20 took every pass's four minutes,
+	// nor the choosing can leave them less. With windowFileChooseTimeout it is below
+	// WindowReconcileInterval less windowPassTimeout, so a pass still ends before the next is due;
+	// the lease is a session advisory lock with no expiry (duty.Exclusive), so the longer pass
+	// overlaps no other process's.
 	windowFileReadsLeast = 45 * time.Second
+	// windowFileChooseTimeout bounds a complete pass's choosing of the pull requests whose files it
+	// reads (passFileHeads): ReadWindow and the failed reads of each repository, about 970 open pull
+	// requests in cybermonklabs/legion on 2026-12-20. A choosing it cuts short reads no file that
+	// pass; the pass's log line names the time the choosing took (files_choosing).
+	windowFileChooseTimeout = 10 * time.Second
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
 	windowWakeGap = 2 * time.Second
@@ -740,6 +752,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
+		"files_choosing", cost.filesChoosing,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
