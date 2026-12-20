@@ -448,12 +448,8 @@ def runAtEntryOf (runs : List Run) (r : Report) : Option Run :=
 theorem runAtEntry_rule (runs : List Run) (r : Report) :
     runAtEntry runs r = ((runAtEntryOf runs r).getD default, (runAtEntryOf runs r).isSome) := by
   unfold runAtEntry runAtEntryOf
-  by_cases h1 : r.claim = ""
-  · simp [h1]
-  · by_cases h2 : r.entry ≤ 0
-    · simp [h1, h2]
-    · simp only [h1, h2, or_self, ↓reduceIte, beq_iff_eq, decide_false, Bool.or_false, Bool.false_eq_true]
-      split <;> simp_all
+  cases hf : runs.find? (fun run => run.claim == r.claim && run.role == r.role && run.entry == r.entry) <;>
+    by_cases h1 : r.claim = "" <;> by_cases h2 : r.entry ≤ 0 <;> simp [hf, h1, h2]
 
 /-- doc.go:442-451, place, where r is judged on T: the place of r's run at its entry where that run is of T at another
 place whose role is r.Role (entries count per issue and role, so the entry a claim serves can be its run of another step
@@ -472,11 +468,11 @@ theorem reportPlace_rule (s : State) (t : Task) (r : Report) : reportPlace s t r
   cases runAtEntryOf s.runs r with
   | none => simp
   | some run =>
-    cases stepOf t run.place with
-    | none => simp
+    cases hs : stepOf t run.place with
+    | none => simp [hs]
     | some step =>
       by_cases h1 : run.task = t.id <;> by_cases h2 : run.place = rolePlaceOf t r.role <;>
-        by_cases h3 : step.role = r.role <;> simp [h1, h2, h3]
+        by_cases h3 : step.role = r.role <;> simp [hs, h1, h2, h3]
 
 /-! ## Runs, rows, tasks and claims (doc.go:92-101, 416-420) -/
 
