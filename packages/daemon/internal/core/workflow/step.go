@@ -269,8 +269,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			// No round can send back work on main (rejectedAttestation): the failure returns the
 			// inputs it names that are not on main, as at a test.
 			st.returnWork(ti, 0, carried, "", ended, worked)
-		case onMain(t):
-			// The report alone decides a step of work on main: its pass moves on whatever GitHub
+		case !githubDecides(st.s, t, attestedInputs(st.s, t, t.At)):
+			// The report alone decides a step of work on main, the task's own or, for an attester,
+			// every input it attests (LEGION 2026-12-20 18:41Z): its pass moves on whatever GitHub
 			// holds, and a request for changes there is told, not applied (spec v135, "A review
 			// round").
 			st.tellRequestOnMain(t, row, at)

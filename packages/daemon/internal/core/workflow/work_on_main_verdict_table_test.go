@@ -202,15 +202,17 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
 				ended: "failed 0", at: 2, state: TaskPassed},
 			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
-		// G6, the integration case: c reviews a alone, and a's work is on main. A request for changes on
-		// c's own pull request makes no fail of c's pass, so it records nothing: c's reviewer is told
-		// once, in words that name the request and leave the verdict to the agent, and the round waits
-		// as a round of work not on main does. The control fails a and returns it, as before.
+		// G6, the integration case: c reviews a alone, and a's work is on main, so GitHub does not
+		// decide c's step and c's report does (LEGION 2026-12-20 18:41Z: for an attester the work is its
+		// inputs). A request for changes on c's own pull request decides nothing: c's reviewer is told
+		// once, in words that name the request and leave the verdict to the agent, and c's pass moves it
+		// past its one step. The control, a not on main, is GitHub's round: the request fails a and
+		// returns it, as before.
 		{name: "an_integration_pass_while_github_requests_changes_of_work_on_main_records_nothing",
 			start: wovIntegration(msDecision(DecisionChangesRequested, "c1")), task: "c", on: []string{"a"},
 			event: wovReview("c", "c1", VerdictPass),
 			want: wovOutcome{told: []string{"L-7:3:c:1:1:task c's pull request:c1"}, tells: []string{"v: " + wovInputRequestTell},
-				waits: true, at: 1, state: TaskRunning},
+				ended: "passed 0", at: 1, state: TaskPassed},
 			control: wovOutcome{ended: "failed 0", at: 1, state: TaskRunning}},
 		// G5 and G6, the integration case: c's reviewer fails a, whose work is on main, while GitHub
 		// holds an approval of c. The fail is taken and records a's defect, c's reviewer is told once,
@@ -643,7 +645,7 @@ func TestTheLinkedTellKeysOnTheDecisionHeadNotTheMovedPullHead(t *testing.T) {
 // tasks contradicts itself, and is refused FAILED_TASKS_NEED_FAILURE, the tester's rule reused. c
 // reviews a (a not on main, no decision); c's reviewer passes naming a. The controls: the tester's
 // same report (t tests a and c, passes naming a) is refused the same code, and a reviewer's
-// completion with no verdict naming a is taken as a fail of a, which returns it.
+// completion with no verdict naming a is taken as a fail of a, kept in c's evidence.
 //
 // The fault it catches is a reviewer's explicit pass taken as a fail because it named a task, which
 // on main would record a defect against the reviewer's pass.
@@ -670,7 +672,7 @@ func TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs(t *testing.T) {
 	if code := refused(effects); code != "" {
 		t.Fatalf("the control, a reviewer naming a with no verdict, was refused %q, want it taken", code)
 	}
-	if a, _ := taskOf(got.Tasks, "a"); a.Pass != 1 {
-		t.Errorf("the control, a reviewer naming a with no verdict, left a at %+v, want it returned (pass 1)", a)
+	if got := wovAttested(got, "c", 1); !slices.Equal(got, []string{"a fail"}) {
+		t.Errorf("the control, a reviewer naming a with no verdict, kept %v, want a's fail", got)
 	}
 }

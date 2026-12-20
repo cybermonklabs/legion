@@ -566,7 +566,7 @@
 //     an input's head, is not T's join holding it, and no read proves it).
 //     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
 //     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
-//     the reviewer, does not fail and T's own work is not on main (its round's approval passes it),
+//     the reviewer, does not fail and GitHub decides the step (githubDecides; its round's approval passes it),
 //     else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.

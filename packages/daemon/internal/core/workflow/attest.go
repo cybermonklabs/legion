@@ -778,7 +778,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	var kept []Attestation
 	for _, id := range inputs {
 		verdict := VerdictPass
-		if r.Role == Reviewer && !fails && !onMain(t) {
+		if r.Role == Reviewer && !fails && githubDecides(s, t, inputs) {
 			verdict = VerdictRead
 		}
 		if slices.Contains(failed, id) {
