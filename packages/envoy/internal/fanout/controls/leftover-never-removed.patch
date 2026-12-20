@@ -1,0 +1,21 @@
+Control leftover-never-removed of fanout-v-engine: an owner never removes its fences' leftovers,
+so a crashed owner's older copy-fence version stays beside the new owner's.
+It must fail the "reads each second, a leftover, one answer lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -513,12 +513,7 @@ func (o *Owner) RemoveLeftovers(ctx cont
+ // state batch or a fence write that fails stops the owner. Beside its intervals, it removes its
+ // fences' leftovers once (RemoveLeftovers), so the takeover that made the owner waited on none.
+ func (o *Owner) Run(ctx context.Context) error {
+-	go func() {
+-		if err := o.RemoveLeftovers(ctx); err != nil && ctx.Err() == nil {
+-			o.log.Warn("a fence version older than the owner's stays until its next refresh deletes it",
+-				"partition", o.cfg.Partition, "term", o.term, "error", err)
+-		}
+-	}()
++	// Control leftover-never-removed: the owner never removes its fences' leftovers.
+ 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
+ 	defer checkpoints.Stop()
+ 	liveness := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)

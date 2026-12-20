@@ -1,0 +1,20 @@
+Control cleanup-deletes-current of fanout-v-engine: an owner's removal of its fences' leftovers
+deletes its current version too.
+It must fail TestATakeoverRemovesALeftoverAfterItInstallsAndARefreshBeforeItStores, and
+TestATakeoverAfterAContenderCrashedMidTakeoverResumesWithin120Seconds in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverRemovesALeftoverAfterItInstallsAndARefreshBeforeItStores$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestATakeoverAfterAContenderCrashedMidTakeoverResumesWithin120Seconds$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -498,7 +498,9 @@ func (o *Owner) RemoveLeftovers(ctx cont
+ 		if f.Subject == "" {
+ 			continue
+ 		}
+-		if err := deleteOlder(ctx, o.h, f, f.Seq, 0, &lost); err != nil {
++		// Control cleanup-deletes-current: the removal of leftovers takes the owner's current
++		// version too.
++		if err := deleteOlder(ctx, o.h, f, f.Seq+1, 0, &lost); err != nil {
+ 			errs = append(errs, fmt.Errorf("store: remove the versions of %s below %d: %w", f.Subject, f.Seq, err))
+ 		}
+ 	}

@@ -14,7 +14,7 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
  )
  
  // fenceVersion is one stored version of a fence: its sequence and body.
-@@ -173,6 +174,16 @@ func deleteOlder(ctx context.Context, h
+@@ -190,6 +191,16 @@ func deleteOlder(ctx context.Context, h
  // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
  // read at the stream's leader shows it still there; a version already gone needs nothing.
  func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64, lost *lostAnswers) error {

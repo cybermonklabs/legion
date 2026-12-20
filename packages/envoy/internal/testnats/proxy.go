@@ -337,19 +337,27 @@ type LostAnswers struct {
 	late time.Duration
 
 	mu sync.Mutex
-	// left is how many more publishes have their answers dropped, and dropped how many answers
-	// are.
-	left, dropped int
+	// left is how many more publishes have their answers dropped, dropped how many answers are,
+	// and requests how many publishes it matched.
+	left, dropped, requests int
 }
 
 // Lost is closed once the LoseAnswers has dropped its nth answer.
 func (l *LostAnswers) Lost() <-chan struct{} { return l.lost }
+
+// Requests is how many publishes the LoseAnswers has matched so far, each answered or not.
+func (l *LostAnswers) Requests() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.requests
+}
 
 // take holds back the server's next message to reply, a matched publish's reply subject: for good
 // while the LoseAnswers has answers left to drop, and for late after.
 func (l *LostAnswers) take(reply string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.requests++
 	late := l.left == 0
 	if late && l.late == 0 {
 		return

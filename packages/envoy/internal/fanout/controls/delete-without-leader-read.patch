@@ -14,5 +14,5 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 +		// owner recorded, by that sequence alone, with no read at the stream's leader first.
 +		_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
  		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
- 		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &lost, o.log)
+ 		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &lost, refreshKeeps, o.log)
  		if err != nil {

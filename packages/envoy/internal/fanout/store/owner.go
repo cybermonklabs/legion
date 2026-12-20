@@ -365,9 +365,9 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,
 // through the protocol that installed them. It confirms first that the owner key is still at the
 // owner's revision, by writing the owner's record again at that revision, which the key's leader
-// alone judges; installs each fence as a contender does (install), a settling write from its
-// stream's reserve, deleting every older version before it stores and the version it replaced
-// after; and records both new sequences in the owner key. The same call repairs a fence whose
+// alone judges; installs each fence (install), a settling write from its stream's reserve,
+// deleting every older version before it stores and the version it replaced after, unlike a
+// takeover; and records both new sequences in the owner key. The same call repairs a fence whose
 // versions are gone, or whose current version is a former owner's late install. A write it cannot
 // make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
 // owner key that moved, stops it superseded.
@@ -390,7 +390,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &lost, o.log)
+		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &lost, refreshKeeps, o.log)
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
@@ -486,13 +486,39 @@ func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before ui
 	return skipped, nil
 }
 
+// RemoveLeftovers deletes from each of the owner's fences every version older than the owner's
+// own: a former owner's leftover, which the takeover left in place rather than delete on its way
+// to the partition (install), or a replaced version whose delete failed. Its deletes share a budget
+// of MaxLostDeleteAnswers lost answers of their own; a version it cannot delete stays until the
+// next refresh deletes it before its store.
+func (o *Owner) RemoveLeftovers(ctx context.Context) error {
+	var lost lostAnswers
+	var errs []error
+	for _, f := range []Fence{o.CopyFence(), o.MailboxFence()} {
+		if f.Subject == "" {
+			continue
+		}
+		if err := deleteOlder(ctx, o.h, f, f.Seq, 0, &lost); err != nil {
+			errs = append(errs, fmt.Errorf("store: remove the versions of %s below %d: %w", f.Subject, f.Seq, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Run keeps the owner's intervals on its clock until ctx ends or the owner stops, and returns why:
 // ctx's error, or the owner's stop. It renews the partition's liveness as it starts and each
 // LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
 // each FenceRefreshEvery. Each next tick is armed once the work of the one before is done
 // (clock.Ticker). A liveness renewal that fails is reported and tried again at the next tick; a
-// state batch or a fence write that fails stops the owner.
+// state batch or a fence write that fails stops the owner. Beside its intervals, it removes its
+// fences' leftovers once (RemoveLeftovers), so the takeover that made the owner waited on none.
 func (o *Owner) Run(ctx context.Context) error {
+	go func() {
+		if err := o.RemoveLeftovers(ctx); err != nil && ctx.Err() == nil {
+			o.log.Warn("a fence version older than the owner's stays until its next refresh deletes it",
+				"partition", o.cfg.Partition, "term", o.term, "error", err)
+		}
+	}()
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
 	liveness := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)

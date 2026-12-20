@@ -6,7 +6,7 @@ It must fail the "reads each second, two answers lost" row in both arms:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -223,7 +223,9 @@ type lostAnswers struct{ n int }
+@@ -240,7 +240,9 @@ type lostAnswers struct{ n int }
  // unavailable once more than MaxLostDeleteAnswers deletes went unanswered.
  func (l *lostAnswers) lose(f Fence, seq uint64, err error) error {
  	l.n++

@@ -5,7 +5,7 @@ It must fail the "reads each second, one answer lost" row in both arms:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -251,7 +251,9 @@ func deleteBySequence(ctx context.Contex
+@@ -268,7 +268,9 @@ func deleteBySequence(ctx context.Contex
  	if err != nil {
  		return err
  	}

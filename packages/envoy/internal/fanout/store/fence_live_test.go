@@ -27,10 +27,12 @@ type fenceKind struct {
 	subject func(partition uint32) string
 	// of is the fence an owner holds of this kind.
 	of func(*store.Owner) store.Fence
-	// install is a contender's step that installs this fence, and before the steps of its
-	// acquisition that come before it, after the owner key.
+	// install is a contender's step that installs this fence; before takes the steps of its
+	// acquisition that come before it, after the owner key, and after those that come after it,
+	// before its activation.
 	install func(*store.Contender, context.Context) error
 	before  func(*testing.T, *store.Contender)
+	after   func(*testing.T, *store.Contender)
 }
 
 // fenceKinds are the copy fence in ENVOY_NOTIFICATIONS and the mailbox fence in ENVOY_MAILBOXES.
@@ -42,6 +44,12 @@ var fenceKinds = []fenceKind{
 		of:      (*store.Owner).CopyFence,
 		install: (*store.Contender).InstallCopyFence,
 		before:  func(*testing.T, *store.Contender) {},
+		after: func(t *testing.T, c *store.Contender) {
+			t.Helper()
+			if err := c.InstallMailboxFence(testnats.Context(t)); err != nil {
+				t.Fatalf("install the mailbox fence: %v", err)
+			}
+		},
 	},
 	{
 		name:    "the mailbox fence",
@@ -55,6 +63,7 @@ var fenceKinds = []fenceKind{
 				t.Fatalf("install the copy fence: %v", err)
 			}
 		},
+		after: func(*testing.T, *store.Contender) {},
 	},
 }
 
@@ -271,80 +280,164 @@ func TestAMissingMailboxFenceRefusesStaleWritesUntilReinstalled(t *testing.T) {
 	w.requireStored(t, native.MailboxStream, "the copy stored under the fence", first.Sequence)
 }
 
-// The schedule of each fence's writes: before an owner stores a new version it deletes every
-// version older than the fence's current one, a former owner's leftover among them; then it
-// stores; then it deletes the version it replaced. A's refresh stores its new version and stops
-// before it deletes the one it replaced, so its leftover stays beside the new version. B takes the
-// partition over: its first write is the delete of A's leftover, which the test holds back, and
-// the fence holds A's two versions then and none of B's, so an install that deletes the leftover
-// only after its store, or never, is seen with three versions stored. B then stops after storing
-// its version, before deleting the one it replaced: it deleted A's leftover first, so the fence
-// holds two versions then, never three. Once B's delete goes on, the fence holds B's version
-// alone. The writer's message stored just below each stored version stays stored.
-func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *testing.T) {
+// A refresh deletes every version older than the fence's current one before it stores, and the
+// version it replaced after; a takeover stores first, so a former owner's leftover costs it no
+// delete, and the owner it makes removes the leftover after (store.Owner.RemoveLeftovers). A's
+// refresh stores its new version and stops before it deletes the one it replaced, which stays
+// beside the new version. B takes the partition over: held at its delete of the version its
+// install replaced, A's newest, the fence holds A's two versions and B's, three; once that delete
+// goes on, A's first and B's. Then either B, active, removes its leftovers, which leaves B's
+// version alone; or B refreshes, which deletes A's first before it stores: held at that delete,
+// the fence holds A's first and B's version, not B's next, and B's next alone once the refresh
+// ends. The writer's message stored just below each stored version stays stored.
+func TestATakeoverRemovesALeftoverAfterItInstallsAndARefreshBeforeItStores(t *testing.T) {
+	w := startWorld(t)
+	for i, fence := range fenceKinds {
+		for j, then := range []string{"B removes its leftovers", "B refreshes"} {
+			t.Run(fence.name+", "+then, func(t *testing.T) {
+				p := uint32(2*i + j)
+				a, _, aProxy := w.acquire(t, 0, config(p, holderA))
+				installed := w.requireVersions(t, fence.stream, fence.subject(p), 1)[0]
+
+				belowA := w.beside(t, fence.stream, p)
+				held := aProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+				ctx, cancel := context.WithCancel(testnats.Context(t))
+				refreshed := make(chan error, 1)
+				go func() { refreshed <- a.RefreshFences(ctx) }()
+				testwait.Receive(t, "A's delete of the version its refresh replaced to leave A", held.Held())
+				leftover := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
+				if leftover[0].seq != installed.seq || leftover[1].seq != belowA+1 {
+					t.Fatalf("A's stopped refresh left %+v, want its first version at %d and its new one at %d", leftover, installed.seq, belowA+1)
+				}
+				cancel()
+				if err := testwait.Receive(t, "A's stopped refresh to end", refreshed); err == nil {
+					t.Fatalf("A's refresh completed with its delete held back")
+				}
+
+				belowB := w.beside(t, fence.stream, p)
+				b, _, bProxy := w.contender(t, 1, config(p, holderB))
+				takeKey(t, b)
+				fence.before(t, b)
+				heldB := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(leftover[1].seq))
+				installedB := make(chan error, 1)
+				go func() { installedB <- fence.install(b, testnats.Context(t)) }()
+				testwait.Receive(t, "B's delete of the version its install replaced", heldB.Held())
+				during := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1, 2)
+				if during[0].seq != installed.seq || during[1].seq != leftover[1].seq || during[2].seq != belowB+1 {
+					t.Fatalf("B's install, held at its delete of the version it replaced, left %+v, want A's first at %d, A's newest at %d and B's at %d", during, installed.seq, leftover[1].seq, belowB+1)
+				}
+				heldB.Release()
+				if err := testwait.Receive(t, "B's install to end", installedB); err != nil {
+					t.Fatalf("B's install of %s: %v", fence.name, err)
+				}
+				if got := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2); got[0].seq != installed.seq || got[1].seq != during[2].seq {
+					t.Fatalf("B's install left %+v, want A's first at %d beside B's at %d", got, installed.seq, during[2].seq)
+				}
+				fence.after(t, b)
+				owner, err := b.Activate(testnats.Context(t))
+				if err != nil {
+					t.Fatalf("activate B: %v", err)
+				}
+
+				switch j {
+				case 0:
+					if err := owner.RemoveLeftovers(testnats.Context(t)); err != nil {
+						t.Fatalf("B's removal of its leftovers: %v", err)
+					}
+					if got := w.requireVersions(t, fence.stream, fence.subject(p), 2); got[0].seq != during[2].seq {
+						t.Fatalf("B's removal of its leftovers left %+v, want B's version at %d alone", got, during[2].seq)
+					}
+				case 1:
+					heldOlder := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+					refreshedB := make(chan error, 1)
+					go func() { refreshedB <- owner.RefreshFences(testnats.Context(t)) }()
+					testwait.Receive(t, "B's refresh's delete of A's first version", heldOlder.Held())
+					if got := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2); got[1].seq != during[2].seq {
+						t.Fatalf("B's refresh, held at its delete of A's first version, left %+v, want A's first and B's version at %d alone", got, during[2].seq)
+					}
+					heldOlder.Release()
+					if err := testwait.Receive(t, "B's refresh to end", refreshedB); err != nil {
+						t.Fatalf("B's refresh: %v", err)
+					}
+					if got := w.requireVersions(t, fence.stream, fence.subject(p), 2); got[0].seq != fence.of(owner).Seq {
+						t.Fatalf("B's refresh left %+v, want its new version at %d alone", got, fence.of(owner).Seq)
+					}
+				}
+				w.requireStored(t, fence.stream, "the writer's message beside the fence", belowA, belowB)
+			})
+		}
+	}
+}
+
+// A takeover that finds three versions of a fence, after a contender crashed mid-takeover, deletes
+// the oldest before it stores, so the fence never holds four. A's refresh stores its new version
+// and stops before it deletes its first; B's takeover stores its version and stops before it
+// deletes A's newest, the version it replaced, which leaves three versions. C's takeover deletes
+// A's first before it stores: held at that delete, the fence holds A's two versions and B's, not
+// C's. Held at its delete of B's version, the one it replaced, the fence holds A's newest, B's and
+// C's, three; once that delete goes on, A's newest and C's.
+func TestATakeoverThatFindsThreeVersionsDeletesTheOldestBeforeItStores(t *testing.T) {
 	w := startWorld(t)
 	for i, fence := range fenceKinds {
 		t.Run(fence.name, func(t *testing.T) {
 			p := uint32(i)
 			a, _, aProxy := w.acquire(t, 0, config(p, holderA))
 			installed := w.requireVersions(t, fence.stream, fence.subject(p), 1)[0]
-
-			belowA := w.beside(t, fence.stream, p)
-			held := aProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
-			ctx, cancel := context.WithCancel(testnats.Context(t))
+			heldA := aProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+			ctxA, cancelA := context.WithCancel(testnats.Context(t))
 			refreshed := make(chan error, 1)
-			go func() { refreshed <- a.RefreshFences(ctx) }()
-			testwait.Receive(t, "A's delete of the version its refresh replaced to leave A", held.Held())
-			leftover := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
-			if leftover[0].seq != installed.seq || leftover[1].seq != belowA+1 {
-				t.Fatalf("A's stopped refresh left %+v, want its first version at %d and its new one at %d", leftover, installed.seq, belowA+1)
-			}
-			cancel()
-			if err := testwait.Receive(t, "A's stopped refresh to end", refreshed); err == nil {
-				t.Fatalf("A's refresh completed with its delete held back")
-			}
+			go func() { refreshed <- a.RefreshFences(ctxA) }()
+			testwait.Receive(t, "A's delete of the version its refresh replaced", heldA.Held())
+			newestA := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)[1]
+			cancelA()
+			testwait.Receive(t, "A's stopped refresh to end", refreshed)
 
-			belowB := w.beside(t, fence.stream, p)
 			b, _, bProxy := w.contender(t, 1, config(p, holderB))
 			takeKey(t, b)
 			fence.before(t, b)
-			heldLeftover := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
-			heldB := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(leftover[1].seq))
-			installedB := make(chan error, 1)
-			go func() { installedB <- fence.install(b, testnats.Context(t)) }()
-			first := testwait.Until(t, "B's first delete, of A's leftover or of the version its install replaced", func() (string, bool) {
-				select {
-				case <-heldLeftover.Held():
-					return "A's leftover", true
-				default:
-				}
-				select {
-				case <-heldB.Held():
-					return "the version it replaced", true
-				default:
-				}
-				return "", false
-			})
-			before := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
-			if first != "A's leftover" || before[0].seq != installed.seq || before[1].seq != leftover[1].seq {
-				t.Fatalf("B's install held at its delete of %s with %+v stored, want it held at its delete of A's leftover at %d, with A's two versions alone stored", first, before, installed.seq)
-			}
-			heldLeftover.Release()
-			testwait.Receive(t, "B's delete of the version its install replaced to leave B", heldB.Held())
-			during := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2)
-			if during[0].seq != leftover[1].seq || during[1].seq != belowB+1 {
-				t.Fatalf("B's stopped install left %+v, want A's newest version at %d and B's at %d", during, leftover[1].seq, belowB+1)
-			}
+			heldB := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(newestA.seq))
+			ctxB, cancelB := context.WithCancel(testnats.Context(t))
+			stoppedB := make(chan error, 1)
+			go func() { stoppedB <- fence.install(b, ctxB) }()
+			testwait.Receive(t, "B's delete of the version its install replaced", heldB.Held())
+			three := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1, 2)
+			cancelB()
+			testwait.Receive(t, "B's stopped install to end", stoppedB)
 
-			heldB.Release()
-			if err := testwait.Receive(t, "B's install to end", installedB); err != nil {
-				t.Fatalf("B's install of %s: %v", fence.name, err)
+			c, _, cProxy := w.contender(t, 2, config(p, "replica-c"))
+			takeKey(t, c)
+			fence.before(t, c)
+			heldOldest := cProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+			heldReplaced := cProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(three[2].seq))
+			done := make(chan error, 1)
+			go func() { done <- fence.install(c, testnats.Context(t)) }()
+			reached := testwait.Until(t, "C's delete of A's first version, or of the version it replaced", func() (string, bool) {
+				select {
+				case <-heldOldest.Held():
+					return "its delete of A's first version", true
+				case <-heldReplaced.Held():
+					return "its delete of B's version, after its store", true
+				default:
+					return "", false
+				}
+			})
+			if reached != "its delete of A's first version" {
+				t.Fatalf("C's takeover reached %s first, with %+v stored: it stored beside three versions", reached, w.versions(t, fence.stream, fence.subject(p)))
 			}
-			after := w.requireVersions(t, fence.stream, fence.subject(p), 2)
-			if after[0].seq != during[1].seq || after[0].fence.FenceSeq != leftover[1].seq {
-				t.Fatalf("B's install left %+v, want its version at %d naming A's at %d", after, during[1].seq, leftover[1].seq)
+			w.requireVersions(t, fence.stream, fence.subject(p), 1, 1, 2)
+			heldOldest.Release()
+			testwait.Receive(t, "C's delete of B's version, the one it replaced", heldReplaced.Held())
+			during := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2, 3)
+			if during[0].seq != newestA.seq || during[1].seq != three[2].seq {
+				t.Fatalf("C's install, held at its delete of the version it replaced, left %+v, want A's newest at %d, B's at %d and C's", during, newestA.seq, three[2].seq)
 			}
-			w.requireStored(t, fence.stream, "the writer's message beside the fence", belowA, belowB)
+			heldReplaced.Release()
+			if err := testwait.Receive(t, "C's install to end", done); err != nil {
+				t.Fatalf("C's install of %s: %v", fence.name, err)
+			}
+			if got := w.requireVersions(t, fence.stream, fence.subject(p), 1, 3); got[0].seq != newestA.seq || got[1].seq != during[2].seq {
+				t.Fatalf("C's install left %+v, want A's newest at %d beside C's at %d", got, newestA.seq, during[2].seq)
+			}
 		})
 	}
 }

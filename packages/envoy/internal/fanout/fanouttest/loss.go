@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -23,6 +24,10 @@ import (
 // ReplicaLossBound is the time within which each partition of a lost replica resumes copying,
 // from the lost owner's last liveness renewal.
 const ReplicaLossBound = 15 * time.Second
+
+// ContenderCrashBound is the time within which a partition resumes copying, from its owner's last
+// liveness renewal, when a contender that took it over crashed too, mid-takeover.
+const ContenderCrashBound = 120 * time.Second
 
 // SurvivorStart is how long after a lost owner's last liveness renewal a replica-loss test starts
 // the surviving replica, so that its read finds the key past the bucket's ten-second age as late as
@@ -59,7 +64,8 @@ func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.T
 // stream that fan-out sends, {"seq":<seq>,"no_erase":true}, and hold the answer to each later one
 // for AnsweredDeleteLate; each delete reaches the stream.
 func LoseDeleteAnswers(proxy *testnats.Proxy, stream string, seq uint64, n int) *testnats.LostAnswers {
-	return proxy.LoseAnswers("$JS.API.STREAM.MSG.DELETE."+stream, fmt.Sprintf(`{"seq":%d,`, seq), n, AnsweredDeleteLate)
+	subject, contains := deleteOf(stream, seq)
+	return proxy.LoseAnswers(subject, contains, n, AnsweredDeleteLate)
 }
 
 // RequireLost fails t unless lost dropped every answer it was to drop, which names.
@@ -118,4 +124,94 @@ func CopiedAt(t testing.TB, leader *bus.Client, subject string, seq uint64) time
 		}
 		next = msg.Sequence + 1
 	}
+}
+
+// StoreLeftover stores, through js, a new version of the fence on subject of stream as the holder
+// of its current version refreshes it, of the same term and holder and naming the current one,
+// and answers both sequences: the current version's, which stays below the new one as a refresh
+// that stopped before deleting the version it replaced leaves it, and the new version's.
+func StoreLeftover(t testing.TB, leader *bus.Client, js jetstream.JetStream, stream, subject string) (leftover, newest uint64) {
+	t.Helper()
+	current := LastOn(t, leader, stream, subject)
+	fence, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](current.Data)
+	if err != nil {
+		t.Fatalf("the message at %d on %s is no fence version: %v", current.Sequence, subject, err)
+	}
+	body, err := listenerwire.EncodeFanout(listenerwire.FanoutFence{Term: fence.Term, Holder: fence.Holder, Phase: listenerwire.FanoutPhaseActive, FenceSeq: current.Sequence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := js.Publish(testnats.Context(t), subject, body, jetstream.WithExpectStream(stream), jetstream.WithExpectLastSequencePerSubject(current.Sequence))
+	if err != nil {
+		t.Fatalf("store a new version of %s above %d: %v", subject, current.Sequence, err)
+	}
+	return current.Sequence, ack.Sequence
+}
+
+// FenceVersions are the sequences of the messages stream holds on subject, oldest first, read at
+// the stream's leader through leader.
+func FenceVersions(t testing.TB, leader *bus.Client, stream, subject string) []uint64 {
+	t.Helper()
+	var out []uint64
+	for next := uint64(0); ; {
+		msg, err := leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("read %s on %s at the leader: %v", stream, subject, err)
+		}
+		out = append(out, msg.Sequence)
+		next = msg.Sequence + 1
+	}
+}
+
+// FenceStreamLossBound is the time within which each affected partition resumes copying once a
+// NATS server that leads a fence stream's group stops.
+const FenceStreamLossBound = 120 * time.Second
+
+// MoveLeader makes member the leader of stream, asking its leader through js, the operator's, to
+// step down with member preferred ($JS.API.STREAM.LEADER.STEPDOWN with a placement), until the
+// stream reports member as its leader with every other copy current.
+func (r *Rig) MoveLeader(t testing.TB, js jetstream.JetStream, stream string, member int) {
+	t.Helper()
+	want := r.Name(member)
+	request := []byte(fmt.Sprintf(`{"placement":{"preferred":%q}}`, want))
+	testwait.Until(t, fmt.Sprintf("%s to be led by %s with every other copy current", stream, want), func() (string, bool) {
+		s, err := js.Stream(testnats.Context(t), stream)
+		if err != nil {
+			return err.Error(), false
+		}
+		info := s.CachedInfo()
+		if info.Cluster == nil {
+			return "no cluster information", false
+		}
+		if info.Cluster.Leader == want {
+			for _, replica := range info.Cluster.Replicas {
+				if !replica.Current || replica.Offline {
+					return fmt.Sprintf("led by %s, %s not current", want, replica.Name), false
+				}
+			}
+			return want, len(info.Cluster.Replicas) == info.Config.Replicas-1
+		}
+		if info.Cluster.Leader != "" {
+			if _, err := js.Conn().Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, time.Second); err != nil {
+				return fmt.Sprintf("led by %s, whose step-down drew %v", info.Cluster.Leader, err), false
+			}
+		}
+		return "led by " + info.Cluster.Leader, false
+	})
+}
+
+// HoldDelete has proxy hold back each delete of the message at seq of stream that fan-out sends
+// until the Withheld's Release (testnats.Proxy.Withhold).
+func HoldDelete(proxy *testnats.Proxy, stream string, seq uint64) *testnats.Withheld {
+	subject, contains := deleteOf(stream, seq)
+	return proxy.Withhold(subject, contains)
+}
+
+// deleteOf is the subject of JetStream's delete of one message of stream, and the start of the
+// request by which fan-out deletes the message at seq, {"seq":<seq>,"no_erase":true}.
+func deleteOf(stream string, seq uint64) (subject, contains string) {
+	return "$JS.API.STREAM.MSG.DELETE." + stream, fmt.Sprintf(`{"seq":%d,`, seq)
 }
