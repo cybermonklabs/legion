@@ -6,6 +6,7 @@ go_library(
         "bodies.go",
         "explain.go",
         "main.go",
+        "progress.go",
         "query.go",
         "recall.go",
         "report.go",
@@ -40,6 +41,7 @@ go_binary(
 go_test(
     name = "ci-repair-sim_test",
     srcs = [
+        "progress_test.go",
         "standin_test.go",
         "world_test.go",
     ],
