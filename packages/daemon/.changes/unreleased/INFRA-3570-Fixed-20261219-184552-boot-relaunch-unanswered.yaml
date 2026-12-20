@@ -12,9 +12,7 @@ body: |-
     a workflow start, a person's or the controller's retry, or the boot's relaunch. Such a request
     was already answered, so where the database did not answer the launch at the window's end, the
     role stayed queued or failed as the request found it; the daemon now settles the role again
-    there and tries the launch again every `probe_interval_seconds`. Retiring an old task while the
-    launch waits keeps its retry, and an admission that landed stays recorded across later reads
-    that fail. A retry keeps its intended budget after admission, and a restart cannot take the
+    there and tries the launch again every `probe_interval_seconds`. A restart cannot take the
     in-memory wait for an unfinished launch of the session the request is leaving. A refusal is
     still not retried, even when a later call of the same launch gets no answer, such as retiring
     the refused start's old task. A relaunch waiting with no process that the tree's lifecycle
@@ -26,8 +24,9 @@ body: |-
     instead, for the task's own agent and with its budgets started afresh; where that admission
     waits for the database or for the role's session to be freed, it is tried again every
     `probe_interval_seconds`, and a cleanup of the tree reserved meanwhile ends the role's session.
-    A role admitted again after the database lost the answer of the write that ended its session
-    now keeps the Envoy message mark its row holds, so its next wake is paced as a message's. New
+    An admission that moves a role into `queued` from another state now also ends, in the daemon's
+    memory, the Envoy message mark that the row's write ends, so the role's next wake is no longer
+    paced as a message's while its row holds no mark. New
     log lines: `supervise: the store did not answer the boot's relaunch of a launch the previous
     daemon left; trying it again at the probe interval`, `supervise: the store did not answer the
     launch made at the window's end; trying it again at the probe interval`, `supervise: the tree's
