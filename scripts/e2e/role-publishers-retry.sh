@@ -46,7 +46,7 @@ else
 fi
 evidence=${ROLE_PUBLISH_EVIDENCE:-$work/evidence}
 timeout_hook=
-db_host='' control_pid='' listener_port='' open_port='' load_sampler_pid=''
+db_host='' control_pid='' listener_pid='' open_listener_pid='' listener_port='' open_port='' load_sampler_pid=''
 mkdir -p "$work/bin" "$work/home" "$evidence/logs"
 # The listener's bearer and the broker account token are random values of this
 # run alone, each in a 0600 file, so no token is written into the repository and
@@ -61,15 +61,15 @@ bearer=$(random_hex)
 )
 export LEGION_E2E_RUN=$work
 note() { printf 'role-publishers: %s\n' "$*"; }
-fail() { note "FAIL: $*" >&2; exit 1; }
+fail() { printf 'role-publishers: FAIL: %s\n' "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-required=(curl jq python3 go bun flock jj)
+role_publish_required_tools=(curl jq python3 go bun flock jj)
 : "${LEGION_TEST_PG_DSN:?set LEGION_TEST_PG_DSN to the Job test PostgreSQL sidecar}"
-for tool in "${required[@]}"; do
+for tool in "${role_publish_required_tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
 # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
@@ -86,12 +86,11 @@ cleanup() {
   # ROLE_PUBLISH_WORK path after collecting ROLE_PUBLISH_EVIDENCE.
 }
 trap cleanup EXIT
-# keep_pid NAME puts the service NAME (<NAME>_pid, start_process) among the pids the cleanup stops,
-# and names it to the load sampler (start_load_sampler), which reads $work/load.pids at each sample.
+# keep_pid NAME PID puts the service NAME, whose pid is PID, among the pids the cleanup stops, and
+# names it to the load sampler (start_load_sampler), which reads $work/load.pids at each sample.
 keep_pid() {
-  local pid_var=${1}_pid
-  pids+=("${!pid_var}")
-  printf '%s %s\n' "$1" "${!pid_var}" >>"$work/load.pids"
+  pids+=("$2")
+  printf '%s %s\n' "$1" "$2" >>"$work/load.pids"
 }
 # load_mark KIND TEXT writes one line, its UTC time first, into the sampler's load.log, so a row's
 # start and end read beside the samples taken while it ran.
@@ -141,16 +140,16 @@ js_meta_formed() {
 # pointed at its member's reported route port, and each member's /jsz is kept
 # under the evidence.
 boot_nats_cluster() {
-  local i name front_name pid_var routes='' front_port route_port client_port http_port
-  local -a route_fronts=()
+  local i name front_name route_front_pid member_pid routes='' front_port route_port client_port http_port
+  local -a route_fronts=() nats_member_pids=()
   nats_http_ports=()
   for i in 1 2 3; do
     front_name=route_front$i
     : >"$work/$front_name.backends"
     start_process "$front_name" "$work/bin/dev-airlock-stands" front --listen 127.0.0.1:0 --backends-file "$work/$front_name.backends"
-    keep_pid "$front_name"
-    pid_var=${front_name}_pid
-    await_start "$front_name" "${!pid_var}" 60 "$front_name to bind its route front" \
+    route_front_pid=$!
+    keep_pid "$front_name" "$route_front_pid"
+    await_start "$front_name" "$route_front_pid" 60 "$front_name to bind its route front" \
       report_port "$evidence/logs/$front_name.log" 'front listening addr=[^ ]*:'
     front_port=$(report_port "$evidence/logs/$front_name.log" 'front listening addr=[^ ]*:') || fail "read $front_name's port"
     route_fronts+=("127.0.0.1:$front_port")
@@ -178,19 +177,20 @@ authorization {
 }
 EOF
     start_process "$name" "$nats_bin" -c "$work/$name.conf"
-    keep_pid "$name"
+    nats_member_pids+=("$!")
+    keep_pid "$name" "${nats_member_pids[$((i - 1))]}"
   done
   for i in 1 2 3; do
     name=nats$i
-    pid_var=${name}_pid
-    await_start "$name" "${!pid_var}" 60 "$name to listen for routes" \
+    member_pid=${nats_member_pids[$((i - 1))]}
+    await_start "$name" "$member_pid" 60 "$name to listen for routes" \
       report_port "$evidence/logs/$name.log" 'Listening for route connections on [^ ]*:'
     route_port=$(report_port "$evidence/logs/$name.log" 'Listening for route connections on [^ ]*:') || fail "read $name's route port"
     printf '127.0.0.1:%s\n' "$route_port" >"$work/route_front$i.backends"
-    await_start "$name" "${!pid_var}" 60 "$name to listen for clients" \
+    await_start "$name" "$member_pid" 60 "$name to listen for clients" \
       report_port "$evidence/logs/$name.log" 'Listening for client connections on [^ ]*:'
     client_port=$(report_port "$evidence/logs/$name.log" 'Listening for client connections on [^ ]*:') || fail "read $name's client port"
-    await_start "$name" "${!pid_var}" 60 "$name to serve its monitoring port" \
+    await_start "$name" "$member_pid" 60 "$name to serve its monitoring port" \
       report_port "$evidence/logs/$name.log" 'Starting http monitor on [^ ]*:'
     http_port=$(report_port "$evidence/logs/$name.log" 'Starting http monitor on [^ ]*:') || fail "read $name's monitoring port"
     nats_http_ports+=("$http_port")
@@ -198,8 +198,8 @@ EOF
   done
   for i in 1 2 3; do
     name=nats$i
-    pid_var=${name}_pid
-    await_start "$name" "${!pid_var}" 120 "$name to read JetStream's meta group of three formed" \
+    member_pid=${nats_member_pids[$((i - 1))]}
+    await_start "$name" "$member_pid" 120 "$name to read JetStream's meta group of three formed" \
       js_meta_formed "${nats_http_ports[$((i - 1))]}" "role-publishers-$i"
     curl -fsS --max-time 5 "http://127.0.0.1:${nats_http_ports[$((i - 1))]}/jsz" >"$evidence/$name-jsz.json" || fail "read $name's /jsz"
     note "$name (role-publishers-$i): $(jq -c '{meta_leader: .meta_cluster.leader, cluster_size: .meta_cluster.cluster_size, peers: [.meta_cluster.replicas[] | {name, current}]}' "$evidence/$name-jsz.json")"
@@ -217,8 +217,7 @@ EOF
 # when the rig's shell is gone or after 4 hours. Nothing reads it for a verdict.
 start_load_sampler() {
   local i
-  local -a servers=()
-  for i in 1 2 3; do servers+=("nats$i=${nats_http_ports[$((i - 1))]}"); done
+  for i in 1 2 3; do printf 'nats%s %s\n' "$i" "${nats_http_ports[$((i - 1))]}"; done >"$work/load.servers"
   cat >"$work/load_sampler.py" <<'PY'
 # The load sampler of role-publishers-retry.sh, which writes this file each run. Every 2 s it
 # appends to OUT one `nats` line per NATS server: jsz's api.total, api.errors, consumers and
@@ -239,7 +238,8 @@ from datetime import datetime, timezone
 
 INTERVAL, LIMIT = 2.0, 4 * 3600
 out_path, names_path, rig = sys.argv[1], sys.argv[2], int(sys.argv[3])
-servers = [arg.split("=", 1) for arg in sys.argv[4:]]
+with open(sys.argv[4]) as servers_file:
+    servers = [line.split() for line in servers_file if line.strip()]
 TICK, PAGE, ME, PARENT = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"), os.getpid(), os.getppid()
 http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -412,7 +412,7 @@ def main():
 
 main()
 PY
-  start_process load_sampler python3 "$work/load_sampler.py" "$evidence/load.log" "$work/load.pids" "$$" "${servers[@]}"
+  start_process load_sampler python3 "$work/load_sampler.py" "$evidence/load.log" "$work/load.pids" "$$" "$work/load.servers"
   note "sampling load every 2 s into $evidence/load.log"
 }
 
@@ -421,17 +421,20 @@ start_load_sampler
 
 export ROLE_PUBLISH_NATS_URL=$nats_url ROLE_PUBLISH_SERVICE_FILE=$work/service.json ROLE_PUBLISH_BEARER_FILE=$work/bearer
 start_process control "$work/bin/publishers.test" -test.v -test.timeout=40m -test.run '^TestRolePublishersLiveControl$'
-keep_pid control
+keep_pid control "$control_pid"
 until_true 120 "the control service to bind its HTTP and NATS proxy sockets" test -s "$ROLE_PUBLISH_SERVICE_FILE"
 control_url=$(jq -er .controlUrl "$ROLE_PUBLISH_SERVICE_FILE") || fail "read control URL"
 proxy_url=$(jq -er .proxyNatsUrl "$ROLE_PUBLISH_SERVICE_FILE") || fail "read NATS proxy URL"
-start_held listener listener_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_FD=3 \
-  ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers \
-  ENVOY_NATS_REPLICAS=3 ENVOY_API_TOKEN="$bearer" \
-  ENVOY_SENDER_MESSAGES_PER_MINUTE=60 ENVOY_SENDER_MESSAGE_BURST=1 \
-  ENVOY_AGENT_SECRETS_URL="$control_url" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/account-token" \
-  ENVOY_PUBLIC_URL="$control_url" LEGION_E2E_RUN="$work" "$work/bin/listener"
-keep_pid listener
+# Each setting is a --setting, so it is the listener's environment and nothing else's: the bearer
+# is in no process's arguments, where every user of the machine would read it.
+role_publish_listener_settings=(PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_HOST=127.0.0.1
+  NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers ENVOY_NATS_REPLICAS=3
+  ENVOY_API_TOKEN="$(cat "$work/bearer")" ENVOY_SENDER_MESSAGES_PER_MINUTE=60 ENVOY_SENDER_MESSAGE_BURST=1
+  ENVOY_AGENT_SECRETS_URL="$control_url" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/account-token"
+  ENVOY_PUBLIC_URL="$control_url" LEGION_E2E_RUN="$work")
+setting_flags "${role_publish_listener_settings[@]}"
+start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/listener"
+keep_pid listener "$listener_pid"
 listener_url=http://127.0.0.1:$listener_port
 listener_ready() {
   local status
@@ -489,7 +492,7 @@ timeout_hook=
 start_held open_listener open_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_FD=3 \
   ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers-open \
   ENVOY_NATS_REPLICAS=3 LEGION_E2E_RUN="$work" "$work/bin/listener"
-keep_pid open_listener
+keep_pid open_listener "$open_listener_pid"
 open_url=http://127.0.0.1:$open_port
 until_true 180 "the open listener to serve its routes" curl --max-time 5 -fsS "$open_url/v1/sessions"
 curl --max-time 10 -fsS -X POST -H 'Content-Type: application/json' \
