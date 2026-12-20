@@ -488,6 +488,7 @@ go_test(
         "seed_at_test.go",
         "session_fault_test.go",
         "settled_heads_test.go",
+        "settlement_unnamed_worker_test.go",
         "several_pull_requests_test.go",
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
