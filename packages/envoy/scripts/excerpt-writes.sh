@@ -363,10 +363,7 @@ root="$(cd ../.. && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
-# The jq definitions of Dispatch's lines (lib.sh's entry_fields), taken alone, from a subshell that
-# sources lib.sh, whose functions are named as this script names its own (fail).
-# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib.sh
-entry_fields="$(. "$root/packages/dispatch/e2e/acceptance/lib.sh" && printf '%s' "$entry_fields")"
+entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
 readonly entry_fields
 
 # list_items is how many items the list that ends the document holds: none by default, and under

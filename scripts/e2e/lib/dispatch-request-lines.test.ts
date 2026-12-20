@@ -5,25 +5,27 @@ import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 // lib/dispatch-request-lines.jq's request_lines, which dispatch-doc-links.sh reads its server's
-// access lines through, after the jq definitions of Dispatch's lines it takes from
-// packages/dispatch/e2e/acceptance/lib.sh (entry_fields), as that script takes them, over lines
+// access lines through, after the jq definitions of Dispatch's lines
+// (packages/dispatch/e2e/acceptance/dispatch-lines.jq), as that script takes them, over lines
 // captured from two local starts of one Dispatch tree: built as it is (the slog text a base
 // commit's server writes) and with logging.NewCloudHandler (the JSON this tree's server writes).
-// A host without bash or jq skips the row by name outside CI and fails it under GITHUB_ACTIONS.
-const host = hostGate({ programs: ["bash", "jq"] });
+// A host without jq skips the row by name outside CI and fails it under GITHUB_ACTIONS.
+const host = hostGate({ programs: ["jq"] });
 
-const lib = join(import.meta.dir, "..", "..", "..", "packages/dispatch/e2e/acceptance/lib.sh");
+const lines = join(
+  import.meta.dir,
+  "..",
+  "..",
+  "..",
+  "packages/dispatch/e2e/acceptance/dispatch-lines.jq"
+);
 const logs = temporaryDirectories("dispatch-request-lines");
 
-/** entry_fields as dispatch-doc-links.sh takes it, then the file's own definition. */
+/** The definitions of Dispatch's lines as dispatch-doc-links.sh takes them, then the file's own. */
 function definitions(): string {
-  const read = Bun.spawnSync(["bash", "-c", '. "$1" && printf %s "$entry_fields"', "lib", lib], {
-    stderr: "pipe",
-    stdout: "pipe",
-  });
-  expect({ code: read.exitCode, stderr: read.stderr.toString() }).toEqual({ code: 0, stderr: "" });
   return (
-    read.stdout.toString() + readFileSync(join(import.meta.dir, "dispatch-request-lines.jq"), "utf8")
+    readFileSync(lines, "utf8") +
+    readFileSync(join(import.meta.dir, "dispatch-request-lines.jq"), "utf8")
   );
 }
 

@@ -314,19 +314,18 @@ start_kept() {
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
 
-# Dispatch's log is read through the jq definitions packages/dispatch/e2e/acceptance/lib.sh holds
-# (entry_fields): line_fields reads a line in either form a build writes, and json_line_fields this
-# tree's JSON object alone. read_entry_fields sets entry_fields once, taken alone from a subshell
-# that sources lib.sh, whose functions are named as a drive names its own (fail, pass, run). Like
-# exec-env.sh it is read at the first read that needs it, not here, so a caller from a tree that
-# holds only scripts/e2e still gets every other helper. A caller whose first read is a poll calls
-# it first: await_start and until_true discard a poll's output, the failure that names lib.sh too.
+# Dispatch's log is read through the jq definitions of
+# packages/dispatch/e2e/acceptance/dispatch-lines.jq (entry_fields). The rig reads that file: a
+# source of the acceptance drivers' lib.sh would put their starts in start-settings.test.ts's scan
+# of every script that sources this rig. Like exec-env.sh it is read at the first read that needs
+# it, not here, so a caller from a tree that holds only scripts/e2e still gets every other helper.
+# A caller whose first read is a poll calls it first: await_start and until_true discard a poll's
+# output, the failure that names dispatch-lines.jq too.
 read_entry_fields() {
   [ -z "${entry_fields:-}" ] || return 0
-  [ -r "$root/packages/dispatch/e2e/acceptance/lib.sh" ] ||
-    fail "a read of Dispatch's log needs $root/packages/dispatch/e2e/acceptance/lib.sh, which this tree does not hold"
-  # shellcheck source-path=SCRIPTDIR source=../../../packages/dispatch/e2e/acceptance/lib.sh
-  entry_fields=$(. "$root/packages/dispatch/e2e/acceptance/lib.sh" && printf '%s' "$entry_fields")
+  [ -r "$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq" ] ||
+    fail "a read of Dispatch's log needs $root/packages/dispatch/e2e/acceptance/dispatch-lines.jq, which this tree does not hold"
+  entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
 }
 
 # dispatch_listening_port LOG prints the port of Dispatch's listening line in LOG, its addr

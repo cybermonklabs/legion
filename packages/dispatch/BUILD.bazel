@@ -1553,7 +1553,7 @@ exports_files(
 # all of the browser harness and web app.
 # keep
 exports_files(
-    ["e2e/acceptance/lib.sh"],
+    ["e2e/acceptance/dispatch-lines.jq"],
     visibility = [
         "//packages/envoy/scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",

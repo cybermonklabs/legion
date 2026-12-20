@@ -45,10 +45,10 @@ Each item below names a function, then what it does.
 
 - `read_entry_fields`
 
-  sets `entry_fields`, the jq definitions of Dispatch's lines that `packages/dispatch/e2e/acceptance/lib.sh` holds, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` this tree's JSON object alone.
-  It takes that one variable from a subshell that sources `lib.sh`, whose functions are named as a drive names its own (`fail`, `pass`, `run`).
+  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` this tree's JSON object alone.
+  It reads that file, and sources nothing of the acceptance drivers.
   The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
-  A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` and pi-legion's `start_dispatch` do: `await_start` and `until_true` discard a poll's output, the failure that names `lib.sh` among it
+  A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` and pi-legion's `start_dispatch` do: `await_start` and `until_true` discard a poll's output, the failure that names `dispatch-lines.jq` among it
 
 - `setting_flags NAME=value…`
 

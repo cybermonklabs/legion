@@ -38,7 +38,7 @@ bun_test(
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
         # rig.sh's readers of Dispatch's log and dispatch-request-lines.test.ts take the jq
         # definitions of Dispatch's lines from it.
-        "//packages/dispatch:e2e/acceptance/lib.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         # live-conversation-sender-check.test.ts checks frames with the web app's frame guard,
         # c-server-production-route-p90.test.ts reads the Cloud Logging entries of the head
         # server's lines, and report-port.test.ts reads the captured listening lines.
