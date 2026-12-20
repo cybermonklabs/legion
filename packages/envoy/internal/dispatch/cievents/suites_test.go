@@ -27,7 +27,7 @@ func TestASuiteKeepsItsWorkflowFileEventRunAndAttemptsWithFirstStarts(t *testing
 	later := first
 	later.started, later.updated, later.status, later.conclusion = stamp(15), stamp(60), "completed", "failure"
 	second := newTestAttempt(9001, 2, 7001, sha, time.Time{})
-	second.status, second.conclusion, second.updated = "queued", nil, stamp(100)
+	second.status, second.conclusion, second.updated, second.path = "queued", nil, stamp(100), long
 	applyEach(t, pool, first.delivery(t, seq.take()), later.delivery(t, seq.take()), second.delivery(t, seq.take()),
 		runDelivery(t, 70011, 7001, sha, "build", stamp(20), stamp(50), seq.take()),
 		newTestSuite(7001, sha, 1, stamp(61)).delivery(t, seq.take()))
