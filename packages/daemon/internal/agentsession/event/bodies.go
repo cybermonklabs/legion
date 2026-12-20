@@ -1,0 +1,225 @@
+package event
+
+import (
+	"encoding/json"
+
+	"github.com/google/uuid"
+)
+
+// Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
+// input of each and answers a repeat with that input's seq.
+type Input struct {
+	DeliveryID string `json:"delivery_id"`
+	Source     Source `json:"source"`
+	Wake       bool   `json:"wake"`
+	Items      []Item `json:"items"`
+}
+
+// Source is where an input came from.
+type Source string
+
+const (
+	SourceACP      Source = "acp"
+	SourceEnvoy    Source = "envoy"
+	SourceDispatch Source = "dispatch"
+	SourceChildEnd Source = "child_end"
+)
+
+// TurnStarted is the body of KindTurnStarted.
+type TurnStarted struct {
+	Turn      int     `json:"turn"`
+	InputSeqs []int64 `json:"input_seqs"`
+}
+
+// ModelReply is the body of KindModelReply: one complete reply. Its raw provider output is the
+// event's Raw, replayed only to the same API kind and model.
+type ModelReply struct {
+	Turn       int    `json:"turn"`
+	Step       int    `json:"step"`
+	Provider   string `json:"provider"`
+	API        string `json:"api"`
+	Model      string `json:"model"`
+	APIVersion string `json:"api_version"`
+	Items      []Item `json:"items"`
+	Usage      Usage  `json:"usage"`
+	Finish     string `json:"finish"`
+	Fault      *Fault `json:"fault,omitempty"`
+}
+
+// Usage is what a model call consumed, with agentloop.Usage's fields.
+type Usage struct {
+	Input      int     `json:"input"`
+	Output     int     `json:"output"`
+	CacheWrite int     `json:"cache_write"`
+	CacheRead  int     `json:"cache_read"`
+	Reasoning  int     `json:"reasoning"`
+	CostUSD    float64 `json:"cost_usd"`
+	Metered    bool    `json:"metered"`
+}
+
+// Fault is a provider's failure of a model call.
+type Fault struct {
+	Detail       string `json:"detail"`
+	Status       int    `json:"status"`
+	RetryAfterMS int64  `json:"retry_after_ms"`
+}
+
+// ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
+// runs.
+type ToolPlanned struct {
+	Turn       int             `json:"turn"`
+	CallID     string          `json:"call_id"`
+	Name       string          `json:"name"`
+	Args       json.RawMessage `json:"args"`
+	Placement  Placement       `json:"placement"`
+	DeadlineMS int64           `json:"deadline_ms"`
+}
+
+// Placement is where a tool runs.
+type Placement string
+
+const (
+	PlacementExecutor Placement = "executor"
+	PlacementDriver   Placement = "driver"
+)
+
+// ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
+// before it starts the process.
+type ToolStarted struct {
+	CallID     string `json:"call_id"`
+	ExecutorID string `json:"executor_id"`
+	PID        int    `json:"pid"`
+	PGID       int    `json:"pgid"`
+}
+
+// ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
+// hold the call's exact output.
+type ToolResult struct {
+	CallID    string         `json:"call_id"`
+	Status    ResultStatus   `json:"status"`
+	Result    CallToolResult `json:"result"`
+	OutputRef *OutputRef     `json:"output_ref,omitempty"`
+	ExitCode  *int           `json:"exit_code,omitempty"`
+}
+
+// ResultStatus is how a call ended. StatusMayHaveRun is the driver's, for a call no executor
+// record accounts for.
+type ResultStatus string
+
+const (
+	StatusOK         ResultStatus = "ok"
+	StatusError      ResultStatus = "error"
+	StatusCancelled  ResultStatus = "cancelled"
+	StatusTimeout    ResultStatus = "timeout"
+	StatusMayHaveRun ResultStatus = "may_have_run"
+)
+
+// OutputRef is a range of output chunk numbers, From included and To excluded.
+type OutputRef struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+}
+
+// OutputChunk is the body of KindOutputChunk: chunk N (from 0) of a call's output, whose exact
+// bytes are the event's Raw.
+type OutputChunk struct {
+	CallID string `json:"call_id"`
+	N      int    `json:"n"`
+}
+
+// CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
+// the turn running when it reads it.
+type CancelRequested struct{}
+
+// CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
+// empty for the agent definition's order. Like an input, it is kept once per delivery id.
+type CompactRequested struct {
+	DeliveryID string `json:"delivery_id"`
+	Method     Method `json:"method"`
+}
+
+// CancelApplied is the body of KindCancelApplied.
+type CancelApplied struct {
+	Turn   int      `json:"turn"`
+	Killed []string `json:"killed"`
+}
+
+// TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
+// turn_started and those that joined it.
+type TurnEnded struct {
+	Turn      int      `json:"turn"`
+	Code      TurnCode `json:"code"`
+	Model     string   `json:"model"`
+	Usage     Usage    `json:"usage"`
+	InputSeqs []int64  `json:"input_seqs"`
+}
+
+// TurnCode is how a turn ended.
+type TurnCode string
+
+const (
+	CodeDone            TurnCode = "done"
+	CodeCancelled       TurnCode = "cancelled"
+	CodeBusy            TurnCode = "busy"
+	CodeCostLimit       TurnCode = "cost_limit"
+	CodeContextOverflow TurnCode = "context_overflow"
+	CodeModelRefused    TurnCode = "model_refused"
+	CodeProviderError   TurnCode = "provider_error"
+	CodeRefusedLoop     TurnCode = "refused_loop"
+)
+
+// Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
+// State at CoversToSeq, and WindowItems are the items that open the next context window.
+type Checkpoint struct {
+	Method          Method `json:"method"`
+	CoversToSeq     int64  `json:"covers_to_seq"`
+	CoreState       []byte `json:"core_state"`
+	WindowItems     []Item `json:"window_items"`
+	ProviderItemSeq int64  `json:"provider_item_seq"`
+}
+
+// Method is the compaction method that wrote a checkpoint.
+type Method string
+
+const (
+	MethodShake       Method = "shake"
+	MethodSoft        Method = "soft"
+	MethodRemote      Method = "remote"
+	MethodSnapcompact Method = "snapcompact"
+	MethodHandoff     Method = "handoff"
+	MethodNewWindow   Method = "new_window"
+)
+
+// DocRevision is the body of KindDocRevision: the whole new text of a session's document.
+type DocRevision struct {
+	Doc  string `json:"doc"`
+	Text string `json:"text"`
+}
+
+// DocNotes is the working-memory document.
+const DocNotes = "notes"
+
+// SessionEnded is the body of KindSessionEnded.
+type SessionEnded struct {
+	Code         TurnCode `json:"code"`
+	FinalMessage []Item   `json:"final_message"`
+	Summary      Summary  `json:"summary"`
+}
+
+// Summary is a session's end as recorded facts.
+type Summary struct {
+	Model        string   `json:"model"`
+	Tokens       int64    `json:"tokens"`
+	DurationMS   int64    `json:"duration_ms"`
+	ChangedFiles []string `json:"changed_files"`
+}
+
+// ChildEndPublished is the body of KindChildEndPublished, in a child's log: its end reached the
+// parent's log as the input DeliveryID.
+type ChildEndPublished struct {
+	Parent     uuid.UUID `json:"parent"`
+	DeliveryID string    `json:"delivery_id"`
+}
+
+// ChildEndDeliveryID is the delivery id of the input that carries child's end to its parent.
+func ChildEndDeliveryID(child uuid.UUID) string { return "child-end:" + child.String() }
