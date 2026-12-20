@@ -91,7 +91,13 @@ type backgroundRig struct {
 	// ended is each claim whose work on the issue is over (endWork): the workflow's answer to
 	// whether a claim still works its issue's current run (supervisor.worksCurrentRun), which the
 	// supervisor asks of another claim whose background work would hold an adoption, is no for it,
-	// and yes for every other claim.
+	// and yes for every other claim. That yes stands for the architect, and for a worker the record
+	// holds at an open step of the issue's current run that is not its retro: the implementer while
+	// its implementing step is open, or the worker of another task of the plan at its own step. It
+	// does not stand for a worker that has handed off: the workflow answers no for it once the issue
+	// moves past its step (TestWorksCurrentRunAnswersFromTheClaimsOpenStep). So the tests below that
+	// leave the implementer working while a tester's task waits for its job test how the hold works,
+	// not a handoff, after which the daemon no longer holds the next task for that job.
 	ended sync.Map
 }
 
@@ -109,7 +115,9 @@ func newBackgroundRig(t *testing.T) *backgroundRig {
 }
 
 // worksCurrentRun answers the supervisor's question of whether c still works its issue's current
-// run as the workflow does (workflowRuntime.worksCurrentRun): yes, unless the test ended its work.
+// run in the workflow's place (workflowRuntime.worksCurrentRun, which
+// TestAMergersTaskWaitsForNoJobOfTheImplementerInItsRetro reads from a real record): yes, unless
+// the test ended its work.
 func (r *backgroundRig) worksCurrentRun(_ context.Context, c supervise.Claim) (bool, error) {
 	_, over := r.ended.Load(c.Token)
 	return !over, nil
