@@ -416,6 +416,9 @@ fixture() {
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
   ln -s "$helper_script" "$root/.github/scripts/ci-tools.sh"
   ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
+  ln -s "$script_dir/ci-log-command.sh" "$root/.github/scripts/ci-log-command.sh"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
   : > "$log"
   printf 'registry: %s\n\ntools:\n' "$REGISTRY" > "$root/.github/ci-tools.yaml"
   for which in "$@"; do

@@ -27,6 +27,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/packages/daemon"
   ln -s "$check_script" "$root/.github/scripts/check-gitleaks-version.sh"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   cat > "$root/packages/daemon/go.mod" <<'MOD'
 module github.com/example/daemon
 

@@ -41,6 +41,8 @@ filegroup(
     srcs = [
         # The claude-envoy tests copy the release's scripts into roots of their own and run them.
         "check-private-names.sh",
+        "ci-log-command",
+        "ci-log-command.sh",
         "ci-log-guard.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
@@ -68,8 +70,11 @@ filegroup(
 filegroup(
     name = "fetch_ci_tool",
     srcs = [
+        "ci-log-command",
+        "ci-log-command.sh",
         "ci-log-guard.sh",
         "ci-tools.sh",
+        "ci_log_command.py",
         "fetch-ci-tool.sh",
         "//:.github/ci-tools.yaml",
     ],
@@ -91,8 +96,13 @@ exports_files(
     [
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-log-command",
+        "ci-log-command.sh",
         "ci-log-guard.sh",
+        "ci-log-parse.py",
+        "ci-log-templates.txt",
         "ci-tools.sh",
+        "ci_log_command.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-built-inputs.sh",

@@ -23,6 +23,10 @@ trap 'rm -rf "$work"' EXIT
 ws="$work/ws"
 export GITHUB_WORKSPACE="$ws"
 mkdir -p "$work/empty"
+mkdir -p "$work/no-bun"
+for command in head cat tr tail od; do
+  ln -s "$(command -v "$command")" "$work/no-bun/$command"
+done
 
 wrap() {
   local temp=$1 package=$2
@@ -769,7 +773,7 @@ check "the wrapper exits 1 and records zero errors" \
   "$(is "$wrapped:$(exit_of "$work/t-stray/bun-test-reports/packages/ok/test.xml")" '1:{"status": 1, "errors": 0}')"
 
 echo "case: clause 3: bun that cannot start (not on PATH)"
-WRAP_PATH="$work/empty" wrap "$work/t-nobun" ok test bun test
+WRAP_PATH="$work/no-bun" wrap "$work/t-nobun" ok test bun test
 check "the wrapper exits 127, naming the error" "$(is "$wrapped:$(contains "$wrap_log" '::error::bun_test_run.py: bun could not start')" 127:true)"
 check "and wrote why beside the marker" "$(contains "$(exit_of "$work/t-nobun/bun-test-reports/packages/ok/test.xml")" '"status": 127, "errors": null, "start": ')"
 store "$work/s-nobun" "$work/t-nobun"

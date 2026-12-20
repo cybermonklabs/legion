@@ -12,6 +12,8 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 # targets release-push.sh prints, and the private-name rules it reads.
 _RELEASE_PUSH = [
     "check-private-names.sh",
+    "ci-log-command",
+    "ci-log-command.sh",
     "ci-log-guard.sh",
     "release-build-legion.sh",
     "release-push.sh",
@@ -87,6 +89,9 @@ def release_targets():
         timeout = "long",
         src = "release-push.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "gh-read.sh",
@@ -129,6 +134,8 @@ def release_targets():
         name = "release_bump_test",
         src = "release-bump.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "release-bump.sh",
             "test-lib.sh",
@@ -142,6 +149,9 @@ def release_targets():
         src = "check-changelog-fragments.test.sh",
         data = [
             "check-changelog-fragments.py",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "edited-migrations-base.sh",
             "test-lib.sh",
         ],
@@ -155,6 +165,8 @@ def release_targets():
         src = "check-release-credentials.test.sh",
         data = [
             "check-release-credentials.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "shell_commands.py",
             "test-lib.sh",
             "workflow_conditions.py",
@@ -162,32 +174,16 @@ def release_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
-    # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
-    harness_test(
-        name = "check_legion_release_paths_test",
-        src = "check-legion-release-paths.test.sh",
-        data = [
-            "check-legion-release-paths.sh",
-            "ci-log-guard.sh",
-            "gh-read.sh",
-            "release-build-legion.sh",
-            "release-bump.sh",
-            "release-push.sh",
-            "test-lib.sh",
-        ],
-        tags = ["no-sandbox"],
-    )
-
-    # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
+    # Job test-arm64: the legion build release.yaml runs (release-build-legion.sh) and its modes.
+    # Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch
+    # module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that
+    # read-only, so no-sandbox.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "release-build-legion.sh",
             "release-push.sh",
@@ -209,6 +205,10 @@ def release_targets():
         ],
         checkout = True,
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "ci_log_command.py",
             "ci-tools.sh",
             "//:.github/changelog-packages",
             "//:.github/ci-tools.yaml",
@@ -316,6 +316,7 @@ def release_targets():
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [
+            "ci_log_command.py",
             "//:.github/workflows/release.yaml",
             "//:go_work",
             "//packages/daemon:legion_go_srcs",

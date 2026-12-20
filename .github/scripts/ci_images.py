@@ -23,6 +23,8 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+from ci_log_command import emit
+
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
 COMPONENT = re.compile(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*")
@@ -270,9 +272,11 @@ def build_outputs(dockerfile: str, context: str) -> None:
 
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
-        raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+        emit("error", f"{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+        raise SystemExit(1)
     if context != Path(dockerfile).parent.as_posix():
-        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+        emit("error", f"{context} must be the directory containing {dockerfile}")
+        raise SystemExit(1)
     images = Path(".github/ci-images.yaml")
     document = yaml.safe_load(images.read_text())
     rows = [
@@ -280,7 +284,8 @@ def build_outputs(dockerfile: str, context: str) -> None:
         if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
     ]
     if len(rows) > 1:
-        raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+        emit("error", f"{len(rows)} rows are built from {dockerfile}. Leave one row.", file=str(images))
+        raise SystemExit(1)
     # The first push publishes without a row. A later push records the digest it printed.
     print(f"registry={document['registry']}")
     print(f"digest={rows[0]['digest'] if rows else ''}")

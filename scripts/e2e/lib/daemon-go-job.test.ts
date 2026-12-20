@@ -69,6 +69,9 @@ function checkout(dir: string): string {
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/ci-log-guard.sh",
+    ".github/scripts/ci-log-command",
+    ".github/scripts/ci-log-command.sh",
+    ".github/scripts/ci_log_command.py",
     ".github/scripts/fetch-ci-tool.sh",
   ]) {
     copyFileSync(join(root, file), join(repo, file));

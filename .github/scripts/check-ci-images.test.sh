@@ -147,6 +147,8 @@ fixture() {
   git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY

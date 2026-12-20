@@ -10,6 +10,8 @@ from pathlib import PurePosixPath
 
 import yaml
 
+from ci_log_command import emit
+
 FRAGMENTS = ":(glob)packages/*/.changes/unreleased/*.yaml"
 PR_NUMBER = r"pr[0-9]+"
 PR_FILENAME = re.compile(rf"{PR_NUMBER}(?:-|\.yaml$)")
@@ -56,7 +58,6 @@ def issue_pattern():
 def report(warnings):
     for index, (path, reason) in enumerate(warnings, 1):
         message = f"{reason} {README_FORM}"
-        # A log line is not a workflow command, even when a filename contains its delimiters.
         log = escape(f"{path}: {message}").replace("::", "%3A%3A").replace("##[", "%23%23%5B")
         print(f"Changelog: {log}")
         if index > ANNOTATION_LIMIT:
@@ -64,9 +65,7 @@ def report(warnings):
         suffix = ""
         if index == ANNOTATION_LIMIT and len(warnings) > ANNOTATION_LIMIT:
             suffix = f" {len(warnings)} findings in total. See this step's log for the full list."
-        file_property = escape(path).replace(":", "%3A").replace(",", "%2C")
-        annotation = f"{escape(reason)[:3000]} {README_FORM}{suffix}"
-        print(f"::warning file={file_property}::{annotation}", file=sys.stderr)
+        emit("warning", f"{message}{suffix}", file=path)
 
 
 def fragment_findings(path, data, issue_key):
@@ -106,7 +105,6 @@ def fragment_findings(path, data, issue_key):
 
 
 def main(base, head):
-    # Match exact renames by blob ID without reading any existing fragment's contents.
     paths = git("diff", "--name-only", "-z", "--diff-filter=A", "--find-renames=100%",
                 base, head, "--", FRAGMENTS)
     issue_key = issue_pattern() if paths else None

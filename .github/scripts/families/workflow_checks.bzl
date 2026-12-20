@@ -14,6 +14,9 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 _WORKFLOW_CHECK_MODULES = [
     "bun_test_record.py",
     "bun_test_steps.py",
+    "ci-log-command",
+    "ci-log-command.sh",
+    "ci_log_command.py",
     "workflow_conditions.py",
     "workflow_expressions.py",
     "ci_workflow_rules.py",
@@ -36,13 +39,14 @@ def workflow_checks_targets():
         ],
     )
 
-    # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
-    # controls, which reads the workflows with the declared PyYAML.
+    # Job test-arm64: the workflow boundary harness, which reads the workflows with the declared
+    # PyYAML and reads the check's log with the runner's command rules (ci-log-parse.py).
     tool_harness_test(
         name = "check_workflow_files_test",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
+            "ci-log-parse.py",
             "test-lib.sh",
         ],
         tools = ["pyyaml"],

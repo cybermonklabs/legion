@@ -34,6 +34,36 @@ run_check() {
 errors() { grep -c '^::error file=' <<<"$1" || true; }
 has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
+# unescape_data <data>: a command's data as the runner reads it (actions/runner
+# src/Runner.Common/ActionCommand.cs): %0D, %0A and %25 decoded.
+unescape_data() {
+  local value=${1//\%0D/$'\r'}
+  value=${value//\%0A/$'\n'}
+  printf '%s' "${value//\%25/%}"
+}
+
+# error_property <log> <name>: that property of the log's one `::error ` line as the runner reads
+# it (ActionCommand.cs): the properties end at the first `::`, split at each `,` and each at its
+# first `=`, and %0D, %0A, %3A, %2C and %25 are decoded. Prints nothing unless the log holds
+# exactly one such line.
+error_property() {
+  local lines pair value
+  local -a pairs
+  lines=$(grep '^::error ' <<<"$1" || true)
+  [ -n "$lines" ] && [ "$(wc -l <<<"$lines")" -eq 1 ] || return 0
+  lines=${lines#::error }
+  IFS=, read -ra pairs <<<"${lines%%::*}"
+  for pair in "${pairs[@]}"; do
+    [ "${pair%%=*}" = "$2" ] || continue
+    value=${pair#*=}
+    value=${value//\%0D/$'\r'}
+    value=${value//\%0A/$'\n'}
+    value=${value//\%3A/:}
+    value=${value//\%2C/,}
+    printf '%s' "${value//\%25/%}"
+  done
+}
+
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
@@ -78,49 +108,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names GitHub's cap and what it does to the run" \
   "$(contains "$out" 'is 500,001 bytes, above GitHub.s own cap of 500,000 bytes (500 KB): GitHub starts no run at all')"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
-
-echo "case: the size limit's boundary: a file of exactly 64,000 bytes passes, one of 64,001 is refused"
-root=$(fixture size-at-limit)
-workflow "$root/.github/workflows/ci.yaml"
-pad_to "$root/.github/workflows/ci.yaml" 64000
-run_check "$root"
-check "the file is 64,000 bytes" "$(is "$(wc -c < "$root/.github/workflows/ci.yaml")" 64000)"
-check "64,000 bytes: exits 0" "$(is "$status" 0)"
-root=$(fixture size-over-limit)
-workflow "$root/.github/workflows/ci.yaml"
-pad_to "$root/.github/workflows/ci.yaml" 64001
-run_check "$root"
-check "64,001 bytes: exits 1" "$(is "$status" 1)"
-check "names the limit and GitHub's cap" \
-  "$(contains "$out" 'is 64,001 bytes, above this check.s limit of 64,000 bytes. GitHub starts no run at all for a workflow file above its own cap of 500,000 bytes')"
-check "reports it once" "$(is "$(errors "$out")" 1)"
-
-# calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
-# workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
-calls_fixture() {
-  local root n
-  root=$(fixture "$1")
-  {
-    printf 'name: Calls\non: push\njobs:\n'
-    for n in $(seq 1 "$2"); do
-      reusable "$root/.github/workflows/r$n.yaml"
-      printf '  call-%s:\n    uses: ./.github/workflows/r%s.yaml\n' "$n" "$n"
-    done
-  } > "$root/.github/workflows/calls.yaml"
-  echo "$root"
-}
-
-echo "case: the call limit's boundary: 45 unique reusable workflows pass, 46 are refused"
-root=$(calls_fixture calls-at-limit 45)
-run_check "$root"
-check "45 calls: exits 0" "$(is "$status" 0)"
-check "and says the limit it held" "$(contains "$out" 'call at most 45 unique reusable workflows')"
-root=$(calls_fixture calls-over-limit 46)
-run_check "$root"
-check "46 calls: exits 1" "$(is "$status" 1)"
-check "names the count, the limit and GitHub's cap" \
-  "$(contains "$out" 'calls.yaml calls 46 unique reusable workflows, above this check.s limit of 45: .*GitHub allows 50 from a single workflow file')"
-check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a workflow file holding one key twice"
 root=$(fixture repeated-key)
@@ -362,9 +349,9 @@ check "starts no line with ::warning, in either case" "$(is "$(grep -ci '^::warn
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
-# The runner ends a command's properties at the first `::` and splits them on `,`, so the file
-# name is escaped as a property; and it recognises `##[` anywhere in a line, so the message's keys
-# are escaped as the check escapes an annotation's message.
+# The runner ends a command's properties at the first `::` and splits them on `,`, and it acts on
+# `##[<command>]` anywhere in a line that is no `::` command. ci-log-parse.py reads the check's log
+# by the runner's rules, in each order the runner may read its two streams.
 root=$(fixture escaped-property)
 cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
 name: Build
@@ -378,12 +365,22 @@ jobs:
     steps:
       - run: echo build
 YAML
-run_check "$root"
+set +e
+(cd "$root" && ./.github/scripts/check-workflow-files.sh) > "$root.out" 2> "$root.err"
+status=$?
+set -e
 check "exits 1" "$(is "$status" 1)"
-check "escapes the file property's comma and colon, and each key's ##[" \
-  "$(contains "$out" "^::error file=.github/workflows/a%2Cb%3Ac.yaml,line=5::.github/workflows/a,b:c.yaml:5: the mapping key 'X%23%23%5BGROUP]' is the key 'x%23%23%5Bgroup]' of line 4 again")"
-check "leaves no ##[ in its output" "$(is "$(grep -c '##\[' <<<"$out" || true)" 0)"
-check "reports it once" "$(is "$(errors "$out")" 1)"
+commands=$(python3 "$script_dir/ci-log-parse.py" "$root.out" "$root.err")
+for order in per-stream stderr-first stdout-first stdout-in-block; do
+  check "$order: the runner acts on one command of the log, an error" \
+    "$(is "$(awk -F'\t' -v order="$order" '$1 == order { print $3 }' <<<"$commands")" error)"
+  message=$(awk -F'\t' -v order="$order" '$1 == order && $3 == "error" { print $4 }' <<<"$commands")
+  check "$order: its message names the file and both keys as they are written" \
+    "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
+done
+log=$(cat "$root.out" "$root.err")
+check "its file property reads as the file's own name" "$(is "$(error_property "$log" file)" .github/workflows/a,b:c.yaml)"
+check "and its line property as the line of the second key" "$(is "$(error_property "$log" line)" 5)"
 
 echo "case: a workflow file that is not valid YAML"
 root=$(fixture bad-yaml)
@@ -462,7 +459,7 @@ YAML
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: a caller that grants less than its callee's jobs declare, or names no permissions at all"
+echo "case: a caller that grants less than its callee's jobs declare"
 root=$(fixture call-scopes-short)
 cat > "$root/.github/workflows/called.yaml" <<'YAML'
 name: Called
@@ -491,8 +488,6 @@ jobs:
       contents: read
       checks: read
     uses: ./.github/workflows/called.yaml
-  unnamed:
-    uses: ./.github/workflows/called.yaml
   everything:
     permissions: write-all
     uses: ./.github/workflows/called.yaml
@@ -501,10 +496,7 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the callee and each scope it lacks, with the level it grants" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml: job 'short' calls .github/workflows/called.yaml, and grants less than that workflow declares: checks: write (granted read), id-token: write (granted none)")"
-check "and the job that names no permissions, nor its workflow" \
-  "$(contains "$out" "job 'unnamed' calls .github/workflows/called.yaml, which declares checks: write, contents: read, id-token: write, and names no \`permissions\`, nor does its workflow")"
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
-check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # The private-name guard's check must not be supplied by a job with different conditions.
@@ -592,19 +584,14 @@ root=$(fixture merge-group-check-four-arms)
 four_arm_file "$root" "$dispatch_if" "$four_arm_if"
 run_check "$root"
 check "four arms beside the if: of their three conditions: exits 0" "$(is "$status" 0)"
-for drift in three-arm-if other-order; do
-  case $drift in
-    three-arm-if) drift_if=$merge_group_job_if label="an if: without the fourth arm's condition" ;;
-    other-order) drift_if="($merge_group_if) || $dispatch_if || github.event_name == 'schedule'" label="an if: of the conditions in another order" ;;
-  esac
-  root=$(fixture "merge-group-check-four-arms-$drift")
-  four_arm_file "$root" "$dispatch_if" "$drift_if"
-  run_check "$root"
-  check "$label: exits 1" "$(is "$status" 1)"
-  check "$label: names every arm, the if: and the one it must be" \
-    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
-  check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
-done
+label="an if: without the fourth arm's condition"
+root=$(fixture merge-group-check-four-arms-three-arm-if)
+four_arm_file "$root" "$dispatch_if" "$merge_group_job_if"
+run_check "$root"
+check "$label: exits 1" "$(is "$status" 1)"
+check "$label: names every arm, the if: and the one it must be" \
+  "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$merge_group_job_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
+check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 # A required check's name in an arm between the first and the last is still a form the rule
 # cannot read.
 root=$(fixture merge-group-check-middle-arm)

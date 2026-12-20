@@ -37,4 +37,5 @@ E2E_READS = {
     ],
     "e2e/verified-identity.ts": ["e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json"],
     "e2e/visual.e2e.ts": ["e2e/visual-time.css"],
+    "scripts/ci-log-command.ts": ["//.github/scripts:ci-log-command"],
 }

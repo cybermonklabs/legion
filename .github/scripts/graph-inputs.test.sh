@@ -67,7 +67,7 @@ make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
-  cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
+  cp "$script_dir"/{graph_inputs.py,ci_log_command.py,ci-log-command} "$tree/.github/scripts/"
   cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
   # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.

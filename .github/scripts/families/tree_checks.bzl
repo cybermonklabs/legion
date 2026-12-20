@@ -73,6 +73,8 @@ def tree_checks_targets():
             "check-pr-text.sh",
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
@@ -92,6 +94,8 @@ def tree_checks_targets():
             "check-pr-text.sh",
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "gh-read.sh",
             "test-lib.sh",
@@ -114,26 +118,6 @@ def tree_checks_targets():
         env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
-    # Job test-arm64: the plugin-name check.
-    harness_test(
-        name = "check_plugin_names_test",
-        src = "check-plugin-names.test.sh",
-        data = [
-            "check-plugin-names.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the kept-for-one-release list check.
-    harness_test(
-        name = "check_kept_for_one_release_test",
-        src = "check-kept-for-one-release.test.sh",
-        data = [
-            "check-kept-for-one-release.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
     # app's own TypeScript.
     harness_test(
@@ -141,6 +125,8 @@ def tree_checks_targets():
         src = "check-fireevent-reasons.test.sh",
         data = [
             "check-fireevent-reasons.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
         ],
@@ -153,38 +139,11 @@ def tree_checks_targets():
         src = "check-readers-place.test.sh",
         data = [
             "check-readers-place.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
-        ],
-    )
-
-    # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
-    # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
-    # install's inputs, and runs its Biome.
-    bun_script_test(
-        name = "check_biome_tree_test",
-        command = [
-            "bash",
-            ".github/scripts/check-biome-tree.test.sh",
-        ],
-        data = [
-            "check-biome-tree.sh",
-            "check-biome-tree.test.sh",
-            "test-lib.sh",
-        ],
-        directory = "",
-    )
-
-    # Job test-arm64: the daemon API contract number check.
-    harness_test(
-        name = "check_daemon_api_contract_test",
-        src = "check-daemon-api-contract.test.sh",
-        data = [
-            "check-daemon-api-contract.sh",
-            "ci-log-guard.sh",
-            "fetch-main-history.sh",
-            "test-lib.sh",
         ],
     )
 
@@ -193,6 +152,8 @@ def tree_checks_targets():
         name = "private_names_sweep_test",
         src = "private-names-sweep.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "private-names-sweep.sh",
             "test-lib.sh",
         ],
@@ -215,6 +176,8 @@ def tree_checks_targets():
         src = "squawk-migrations.test.sh",
         data = [
             "squawk-migrations.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             "test-lib.sh",
         ],
     )
@@ -225,6 +188,8 @@ def tree_checks_targets():
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
@@ -265,6 +230,8 @@ def tree_checks_targets():
         timeout = "short",
         src = "check-azure-cli-lock.sh",
         data = [
+            "ci-log-command",
+            "ci_log_command.py",
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],
@@ -319,6 +286,8 @@ def tree_checks_targets():
         ],
         data = [
             "check-bun-lock.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             "//:bun_install_inputs",
         ],
         directory = "",
@@ -395,6 +364,8 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "dispatch-modules-mode.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,

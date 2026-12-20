@@ -15,6 +15,8 @@ def browser_targets():
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "dispatch-browser-run-reads.sh",
             "gh-read.sh",
@@ -44,6 +46,8 @@ def browser_targets():
         src = "dispatch-e2e-prepare.test.sh",
         data = [
             "ci-file-command.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "dispatch-e2e-prepare.sh",
             "test-lib.sh",
@@ -55,24 +59,11 @@ def browser_targets():
         name = "dispatch_browser_latest_blobs_test",
         src = "dispatch-browser-latest-blobs.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "dispatch-browser-latest-blobs.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's
-    # workflow.
-    harness_test(
-        name = "dispatch_browser_reading_rows_test",
-        src = "dispatch-browser-reading-rows.test.sh",
-        data = [
-            "ci-log-guard.sh",
-            "dispatch-browser-reading-leg-exits.sh",
-            "dispatch-browser-reading-leg-exits.test.sh",
-            "dispatch-browser-reading-rows.sh",
-            "test-lib.sh",
-            "//:.github/workflows/dispatch-browser.yaml",
         ],
     )
 
@@ -81,6 +72,8 @@ def browser_targets():
         name = "dispatch_browser_samples_test",
         src = "dispatch-browser-samples.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "dispatch-browser-samples.sh",
             "test-lib.sh",
         ],
@@ -91,6 +84,8 @@ def browser_targets():
         name = "dispatch_browser_shard_record_test",
         src = "dispatch-browser-shard-record.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "dispatch-browser-run-identity.sh",
             "dispatch-browser-shard-record.sh",
             "dispatch-browser-shard-outputs.sh",

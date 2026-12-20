@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+from ci_log_command import emit  # noqa: E402
+
 HEADER = (
     "# The all_files of every package under this directory, for the tests that read the whole tree:\n"
     "# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages\n"
@@ -185,7 +188,7 @@ def main(argv):
                                      ("go_tree", "GO_TREES", go_trees)):
         for directory in directories:
             if directory not in packages:
-                print(f"::error::{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")
+                emit("error", f"{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")
                 failed = True
                 continue
             path = Path(directory, "BUILD.bazel") if directory else Path("BUILD.bazel")
@@ -221,12 +224,15 @@ def main(argv):
             for each in blocks:
                 difference = differs(set(each.labels), held(text, each.rule, each.name))
                 if difference is not None:
-                    print(f"::error file={path}:://{directory}:{each.name} is not {each.what} ({difference}): run bazel/tree-aggregates.sh")
+                    emit("error", f"//{directory}:{each.name} is not {each.what} ({difference}): run bazel/tree-aggregates.sh",
+                         file=str(path))
                 elif splice(text, each.written, each.rule, each.name) != text:
-                    print(f"::error file={path}:://{directory}:{each.name} holds {each.what}, "
-                          f"but not in the form this script writes (its comment or its attributes): run bazel/tree-aggregates.sh")
+                    emit("error", f"//{directory}:{each.name} holds {each.what}, "
+                         "but not in the form this script writes (its comment or its attributes): run bazel/tree-aggregates.sh",
+                         file=str(path))
             if kind == "go_tree" and with_load(text) != text:
-                print(f"::error file={path}::{path} does not load go_srcs, the rule of //{directory}:go_tree_srcs: run bazel/tree-aggregates.sh")
+                emit("error", f"{path} does not load go_srcs, the rule of //{directory}:go_tree_srcs: run bazel/tree-aggregates.sh",
+                     file=str(path))
             failed = True
     return 1 if failed else 0
 

@@ -55,6 +55,7 @@ sys.path[:0] = ["bazel", ".github/scripts/ci-targets"]
 import targets  # noqa: E402
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
+from ci_log_command import emit  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
@@ -427,7 +428,7 @@ def main(argv):
     try:
         execution = json.loads(Path(args.execution).read_text())
     except (OSError, ValueError) as error:
-        print(f"::error::graph_inputs.py: cannot read the ExecutedByCI JSON {args.execution}: {error}", file=sys.stderr)
+        emit("error", f"graph_inputs.py: cannot read the ExecutedByCI JSON {args.execution}: {error}")
         return 1
     cases = [
         ("every-step-file-declared", lambda: every_step_file_declared(execution)),
@@ -442,7 +443,7 @@ def main(argv):
         problems.clear()
         case()
         for problem in problems:
-            print(f"::error::{problem}")
+            emit("error", problem)
         print(f"{'FAIL' if problems else 'PASS'}: {name}")
         failed = failed or bool(problems)
     return 1 if failed else 0

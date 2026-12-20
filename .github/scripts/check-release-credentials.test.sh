@@ -44,6 +44,8 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   write_green "$root/.github/workflows"
   echo "$root"
 }
@@ -1435,7 +1437,9 @@ root=$(fixture terms-action-log-guard)
 action scan '. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"; ci_log_guard tar -xzf "$RUNNER_TEMP/p.tgz"'
 mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
-check "an action whose step sources the checkout's ci-log-guard.sh and guards tar: exits 0" "$(is "$status" 0)"
+check "an action whose step sources another checkout file beside the private-name secret: exits 1" "$(is "$status" 1)"
+check "names the action's step and the newly sourced file" \
+  "$(contains "$out" "whose step 'Scan' runs '\$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh'")"
 
 root=$(fixture terms-action-log-guard-bare)
 # shellcheck disable=SC2016 # the step's own shell expands $RUNNER_TEMP, not this one

@@ -50,6 +50,9 @@ _CI_IMAGES_REACH = [
 # and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
+    "ci-log-command",
+    "ci-log-command.sh",
+    "ci_log_command.py",
     "//.github/actions:tree",
     "//:.bun-version",
     "//:.github/ci-images.yaml",
@@ -69,6 +72,8 @@ def images_targets():
         data = [
             "check-bun-version.sh",
             "ci_images.py",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
         tools = _PYYAML,
@@ -82,6 +87,8 @@ def images_targets():
         data = [
             "check-playwright-version.sh",
             "ci_images.py",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
             "//:.github/ci-images.yaml",
             "//:.github/docker/browser.Dockerfile",
@@ -96,6 +103,8 @@ def images_targets():
         src = "check-bun-workspace-manifests.test.sh",
         data = [
             "check-bun-workspace-manifests.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
     )
@@ -106,6 +115,8 @@ def images_targets():
         src = "check-zod-version.test.sh",
         data = [
             "check-zod-version.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
     )
@@ -116,6 +127,8 @@ def images_targets():
         src = "check-gh-version.test.sh",
         data = [
             "check-gh-version.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
     )
@@ -126,24 +139,10 @@ def images_targets():
         src = "check-gitleaks-version.test.sh",
         data = [
             "check-gitleaks-version.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
-    )
-
-    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
-    tool_harness_test(
-        name = "check_image_trigger_paths_test",
-        src = "check-image-trigger-paths.test.sh",
-        data = [
-            "check-image-trigger-paths.sh",
-            "test-lib.sh",
-            "workflow_paths.py",
-            "//bazel:bazel_patterns.py",
-            "//bazel:tree-aggregates.sh",
-            "//bazel/go:defs.bzl",
-        ],
-        tools = _PYYAML,
     )
 
     # Job test-arm64: the image build input check. Its cases run each fixture's Bun builds with the
@@ -153,6 +152,8 @@ def images_targets():
         src = "check-image-build-inputs.test.sh",
         data = [
             "check-image-build-inputs.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "image_build_entries.py",
             "test-lib.sh",
             "workflow_paths.py",
@@ -179,18 +180,18 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: every Dockerfile directory and the build workflow, and runs the check's package
-    # mode, which reads the pins of every file of CI's reach.
+    # Job test-arm64: the CI image mirror, over a stand-in crane.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
-            "check-ci-images.sh",
+            "ci-log-command",
             "ci-log-guard.sh",
+            "ci_images.py",
+            "ci_log_command.py",
             "mirror-ci-images.sh",
             "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
+        ],
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
@@ -199,6 +200,9 @@ def images_targets():
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "test-lib.sh",
@@ -213,6 +217,9 @@ def images_targets():
         name = "fetch_ci_tool_test",
         src = "fetch-ci-tool.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "fetch-ci-tool.sh",
@@ -226,6 +233,9 @@ def images_targets():
         name = "mirror_ci_tools_test",
         src = "mirror-ci-tools.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "mirror-ci-tools.sh",
@@ -233,16 +243,17 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
-    # trees.
+    # Job test-arm64: the model tools installer's refusals before it fetches, and its Quint pairing
+    # check through the fetch helper. Cases link the installer into their trees.
     tool_harness_test(
         name = "check_ci_tools_test",
         src = "check-ci-tools.test.sh",
         data = [
-            "check-ci-tools.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
-            "repo-paths.sh",
             "test-lib.sh",
             "//.github/actions/install-model-tools:install.sh",
         ],
@@ -255,6 +266,9 @@ def images_targets():
         src = "ci-tools-proof.test.sh",
         data = [
             "ci-file-command.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-tools.sh",
             "ci-tools-proof.sh",
@@ -269,6 +283,8 @@ def images_targets():
         src = "check-action-pins.test.sh",
         data = [
             "check-action-pins.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
         ],
         tools = _PYYAML,
@@ -283,6 +299,8 @@ def images_targets():
         src = "check-azure-cli-lock.test.sh",
         data = [
             "check-azure-cli-lock.sh",
+            "ci-log-command",
+            "ci_log_command.py",
             "test-lib.sh",
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
@@ -303,6 +321,8 @@ def images_targets():
         name = "worker_image_keep_tag_test",
         src = "worker-image-keep-tag.test.sh",
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "test-lib.sh",
             "worker-image-keep-tag.sh",
@@ -317,6 +337,8 @@ def images_targets():
         name = "dispatch_worker_image_test",
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
+            "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "dispatch-worker-image.sh",
             "gh-read.sh",
@@ -337,26 +359,13 @@ def images_targets():
         name = "testcontainers_links_test",
         src = "testcontainers_links.test.sh",
         data = [
+            "ci-log-command",
+            "ci_log_command.py",
             "go_build_tags.py",
             "test-lib.sh",
             "testcontainers_links.py",
         ],
         tags = ["no-sandbox"],
-    )
-
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own. Each fixture holds the check's two Python readers, as the checkout does.
-    harness_test(
-        name = "check_go_work_sum_test",
-        src = "check-go-work-sum.test.sh",
-        data = [
-            "check-go-work-sum.sh",
-            "shell_commands.py",
-            "test-lib.sh",
-            "workflow_paths.py",
-            "//packages/daemon:go.mod",
-        ],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
@@ -378,6 +387,9 @@ def images_targets():
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
             "shell_commands.py",
             "workflow_paths.py",
             "//:go_work",
@@ -418,6 +430,8 @@ def images_targets():
         src = "testcontainers_links.py",
         checkout = True,
         data = [
+            "ci-log-command",
+            "ci_log_command.py",
             "go_build_tags.py",
             "//:go_work",
             "//packages/daemon:tree",
@@ -441,6 +455,8 @@ def images_targets():
         ],
         data = [
             "ci-fault-proxy.py",
+            "ci-log-command",
+            "ci-log-command.sh",
             "proof-sdk-offline.sh",
             "//:bun_install_inputs",
         ],
