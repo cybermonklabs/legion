@@ -819,7 +819,9 @@ test("a backstop trip makes the editor read-only, says in the status corner that
     expect(screen.getByTestId("declined-edit").textContent).toBe("");
     const readsBefore = getArtifactText.mock.calls.length;
 
-    act(() => callbacks[0]?.onBackstopTripped?.());
+    await act(async () => {
+      callbacks[0]?.onBackstopTripped?.();
+    });
 
     expect(editors[0]?.access).toBe("read");
     expect(screen.getByTestId("declined-edit").textContent).toBe(

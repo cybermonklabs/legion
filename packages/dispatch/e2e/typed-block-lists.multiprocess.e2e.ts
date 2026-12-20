@@ -18,7 +18,6 @@ import {
   servedContentCapability,
   shippedContentShape,
 } from "./block-schema";
-import { chromiumLaunch } from "./chromium-network";
 import {
   answerAndAddReadings,
   corpusMarkdown,
@@ -36,7 +35,6 @@ import {
   placeCaret,
 } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
-import { heapBytes } from "./live-views";
 import { restoreProcesses, startProcess } from "./process-control";
 import { processRequest, readTree, type TreeNode, treeText, yjsStateOn } from "./process-hooks";
 import type { ProxiedSocket } from "./round-robin-proxy";
@@ -582,6 +580,7 @@ test("an Undo of the requirement the page inserted keeps the list another proces
         await page.keyboard.press("Enter");
         await paste(page, { html: "", text: `:::requirement{#r-undo}\n${UNDO_WORDS}\n:::\n` });
       });
+      // The paste's event ran inside the evaluate above, which applied and stamped the block.
       const requirement = await topLevelBlockId(page, "requirement");
       expect(requirement, "the editor holds the requirement the page inserted").toBeDefined();
       if (requirement === undefined) return;
@@ -692,37 +691,45 @@ test("an Undo of the requirement the page inserted keeps the list another proces
   }
 });
 
-test.describe("the heap of a page holding a widened document", () => {
-  // `heapBytes` reads a quantised constant in a Chromium launched without this switch, and a
-  // file's own launch options replace its project's whole (e2e/chromium-network.ts).
-  test.use({ launchOptions: chromiumLaunch({ args: ["--enable-precise-memory-info"] }) });
+/** The bytes the page's JavaScript heap holds, by Chromium's own count. `performance.memory`
+ *  (`heapBytes`, e2e/live-views.ts) reads a quantised constant unless Chromium was launched with
+ *  `--enable-precise-memory-info`, which only a file's own launch options set; CDP's count needs
+ *  no switch. */
+async function heapUsed(page: Page): Promise<number> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { usedSize } = await cdp.send("Runtime.getHeapUsage");
+    return usedSize;
+  } finally {
+    await cdp.detach();
+  }
+}
 
-  // SLOW(>=2s): two processes and a seeded schema change
-  test("a page holding the largest corpus file records its heap", async ({ browser }, testInfo) => {
-    test.setTimeout(240_000);
-    const { markdown, name } = largestCorpusFile();
-    await createProject({ key: PROJECT, name: "Typed block lists" });
-    await makeContentCapabilityCreatable();
-    await servedOnBoth(builtSchemaVersion);
-    const seed = withoutAskReadings(markdown);
-    const issue = await createIssue({
-      project: PROJECT,
-      spec: seed.markdown,
-      title: "The largest corpus file",
-    });
-    await answerAndAddReadings(issue.key, issue.primary_artifact_id, seed.readings);
-    await shipContentCapability();
-    const first = markdown.split("\n").find((line) => line !== "" && !line.startsWith(":::"));
-    const { context, page } = await openOn(browser, "b", issue.key, first ?? "");
-    try {
-      const heap = await heapBytes(page);
-      testInfo.annotations.push({
-        description: JSON.stringify({ file: name, heapBytes: heap }),
-        type: "heap of a page holding the largest corpus file",
-      });
-      expect(heap, "Chromium reports the page's heap").toEqual(expect.any(Number));
-    } finally {
-      await context.close();
-    }
+// SLOW(>=2s): two processes and a seeded schema change
+test("a page holding the largest corpus file records its heap", async ({ browser }, testInfo) => {
+  test.setTimeout(240_000);
+  const { markdown, name } = largestCorpusFile();
+  await createProject({ key: PROJECT, name: "Typed block lists" });
+  await makeContentCapabilityCreatable();
+  await servedOnBoth(builtSchemaVersion);
+  const seed = withoutAskReadings(markdown);
+  const issue = await createIssue({
+    project: PROJECT,
+    spec: seed.markdown,
+    title: "The largest corpus file",
   });
+  await answerAndAddReadings(issue.key, issue.primary_artifact_id, seed.readings);
+  await shipContentCapability();
+  const first = markdown.split("\n").find((line) => line !== "" && !line.startsWith(":::"));
+  const { context, page } = await openOn(browser, "b", issue.key, first ?? "");
+  try {
+    const heap = await heapUsed(page);
+    testInfo.annotations.push({
+      description: JSON.stringify({ file: name, heapBytes: heap }),
+      type: "heap of a page holding the largest corpus file",
+    });
+    expect(heap, "Chromium reports the page's heap").toBeGreaterThan(0);
+  } finally {
+    await context.close();
+  }
 });

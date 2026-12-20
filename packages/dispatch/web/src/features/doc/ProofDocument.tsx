@@ -1295,18 +1295,25 @@ export function ProofDocument({
                 updateRefusals += 1;
               });
             },
-            // Settled as a refused update that changed the store: a fresh read admits a new
-            // connection at once, and its restore judges every edit the trip parked. The notice
-            // follows the teardown, which clears this view's last one.
+            // Settled as a refused update that changed the store: the trip parked the edits that
+            // carry the deletion, so a fresh read admits a new connection with no back-off, and its
+            // restore judges every edit the trip parked. A trip can come while the provider handles
+            // the room's frame, so the teardown waits for that handling to end. The notice follows
+            // the teardown, which clears this view's last one.
             onBackstopTripped: () => {
               if (!mounted || document !== connection) {
                 return;
               }
               construction?.setAccess("read");
-              teardown();
-              noteDeclinedEdit(declineOwner, { kind: "unsent" });
-              setConnection("connecting");
-              admit();
+              void Promise.resolve().then(() => {
+                if (!mounted || document !== connection) {
+                  return;
+                }
+                teardown();
+                noteDeclinedEdit(declineOwner, { kind: "unsent" });
+                setConnection("connecting");
+                admit();
+              });
             },
             onStatus: (status) => {
               if (mounted && currentSync === sync && !failed) {
