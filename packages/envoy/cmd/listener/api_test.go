@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -155,68 +154,6 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 	if got := strings.Join(response.Sender.Roles, ","); got != "maintainer,reviewer" {
 		t.Fatalf("sender roles = %q, want maintainer,reviewer", got)
 	}
-}
-
-// TestDispatchClientSendUsesListenerWireContract keeps Dispatch's client and the
-// listener's real send handler on the same JSON boundary. In particular, payload
-// is an opaque JSON string on this HTTP API, rather than an embedded JSON value.
-// Dispatch sends on its own identity to a listener that names its principal
-// (dispatchsListener), the one caller whose send may carry source dispatch.
-func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"btw"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-
-	var wire string
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatalf("capture Dispatch send: %v", err)
-		}
-		wire = string(body)
-		r.Body = io.NopCloser(strings.NewReader(wire))
-		handler.ServeHTTP(w, r)
-	}))
-	defer listener.Close()
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-	payload := string(payloadBytes)
-
-	result, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession:  "ses_target",
-		Message:        "Can this ship?",
-		Payload:        json.RawMessage(payload),
-		IdempotencyKey: "message-1:1",
-		ExpectsReply:   "required",
-	})
-	if err != nil {
-		t.Fatalf("Dispatch send through listener: %v", err)
-	}
-	if result.Recipient != "ses_target" || result.EnvelopeID == "" {
-		t.Fatalf("send result = %#v, want listener envelope for ses_target", result)
-	}
-	var request struct {
-		Payload      string  `json:"payload"`
-		Urgency      *string `json:"urgency"`
-		ExpectsReply string  `json:"expects_reply"`
-	}
-	if err := json.Unmarshal([]byte(wire), &request); err != nil {
-		t.Fatalf("decode captured Dispatch wire request: %v", err)
-	}
-	if request.Payload != payload || request.Urgency != nil || request.ExpectsReply != "required" {
-		t.Fatalf("captured Dispatch wire request = %s", wire)
-	}
-	t.Logf("targeted Dispatch send wire: %s", wire)
 }
 
 // TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode proves the listener refuses a
@@ -464,44 +401,6 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	}
 	if response.Error != "session ses_target (planner) does not advertise btw" {
 		t.Fatalf("error = %q, want derived-payload capability refusal", response.Error)
-	}
-}
-
-// TestDispatchClientSendFrameModeIsGuardedEndToEnd proves the guard reads the mode from a
-// real Dispatch client Send call, using the same targeted-delivery fixture the existing
-// wire-contract test uses (delivery.mode "btw"), through the real listener handler -- not a
-// synthetic minimal payload -- so the parsing is proven against production shape. Dispatch
-// sends on its own identity to a listener that names its principal (dispatchsListener), so the
-// refusal is the guard's and not the source's.
-func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"aside"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-
-	listener := httptest.NewServer(handler)
-	defer listener.Close()
-	result, sendErr := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession: "ses_target",
-		Message:       "Can this ship?",
-		Payload:       payloadBytes,
-	})
-	if sendErr == nil {
-		t.Fatalf("Dispatch send through listener = %#v, want a refusal: the fixture's mode is btw and ses_target only advertises aside", result)
-	}
-	if sendErr.Error() != "session ses_target (planner) does not advertise btw" {
-		t.Fatalf("send error = %q, want the standard does-not-advertise shape", sendErr.Error())
 	}
 }
 

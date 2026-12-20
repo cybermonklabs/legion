@@ -96,6 +96,7 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "listener_kept_copies_test.go",
         "lookups_test.go",
         "mention_copy_order_test.go",
         "mention_order_model_search_test.go",
@@ -158,6 +159,8 @@ go_test(
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
+    # The listener's fixture the tests of listener_kept_copies_test.go write.
+    data = ["//packages/envoy/cmd/listener:testdata/dispatch-kept-copies.json"],  # keep
     deadline = 3600,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -202,6 +205,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

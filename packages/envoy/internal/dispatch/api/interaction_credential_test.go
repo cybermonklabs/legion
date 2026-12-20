@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // interactionCredential is one credential a run is written or read with: how a failure names it,
@@ -598,7 +599,7 @@ func requireTheRepositoryNamesTheKind(t *testing.T) {
 		t.Errorf("%s declares GraphNode.kind as one of %v, which holds no %s", OpenAPIDocumentPath, kinds, graphstore.KindInteraction)
 	}
 	const labels = "packages/dispatch/web/src/features/refs/ReferencedBy.tsx"
-	_, table, found := strings.Cut(readRepositoryFile(t, repositoryRoot(t), labels), "const NODE_LABELS")
+	_, table, found := strings.Cut(readRepositoryFile(t, testcheckout.RepositoryRoot(t), labels), "const NODE_LABELS")
 	table, _, closed := strings.Cut(table, "\n};")
 	if !found || !closed {
 		t.Fatalf("%s holds no NODE_LABELS table", labels)

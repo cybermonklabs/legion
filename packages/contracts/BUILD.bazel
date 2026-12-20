@@ -131,6 +131,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The envoy.json cases that natstail's reader and Dispatch's config.Load are both held to: each
+# directory of fixtures/envoy-json holds an envoy.json and want.json, the NATS URLs and the refusals
+# that file gives.
+filegroup(
+    name = "envoy_json_fixtures",
+    srcs = glob(["fixtures/envoy-json/*/*.json"]),
+    visibility = ["//packages/envoy/envoyjsontest:__pkg__"],
+)
+
 # The fixtures of this package the Bun targets of other packages read, one filegroup for each
 # package whose targets read them, named in those targets' data.
 filegroup(
@@ -509,6 +518,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )
 

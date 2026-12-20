@@ -2,31 +2,92 @@ package main
 
 import (
 	"encoding/json"
-	"reflect"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const payloadSession = "ses_v"
+
+// dispatchFramesFile holds frames and events as Dispatch's own types write them, the keys two of
+// those types can write, and the requests Dispatch's envoy client makes of the listener: a test of
+// Dispatch's (TestTheListenersDispatchFramesAreWhatDispatchWrites in internal/dispatch/envoy)
+// writes it, and fails once Dispatch writes otherwise, so the tests here judge the frames and
+// answer the requests Dispatch makes now. testdata/README.md says how to write it again.
+const dispatchFramesFile = "testdata/dispatch-frames.json"
+
+// dispatchRequestTarget and dispatchRequestRole are the session and the role each request of
+// dispatchFramesFile names, which a test puts its own in place of (listenerRig.dispatchRequest).
 const (
-	payloadSession  = "ses_v"
-	payloadPrivRole = "legion-priv-priv-1-tester"
-	messageID       = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
-	parentID        = "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b"
-	broadcastID     = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"
-	commentID       = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-	documentID      = "6c1f3a52-0000-4000-8000-000000000001"
+	dispatchRequestTarget = "ses_fixture_target"
+	dispatchRequestRole   = "fixture-role"
 )
 
-var (
-	payloadPerson  = model.Actor{Kind: "user", ID: "alice"}
-	payloadCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
-)
+// dispatchFrames is the whole of dispatchFramesFile.
+type dispatchFrames struct {
+	EventKeys        []string          `json:"event_keys"`
+	MessageEventKeys []string          `json:"message_event_keys"`
+	Frames           map[string]string `json:"frames"`
+	Events           map[string]string `json:"events"`
+	QueuedMessage    struct {
+		TargetSession  string                 `json:"target_session"`
+		IdempotencyKey string                 `json:"idempotency_key"`
+		Source         string                 `json:"source"`
+		Text           string                 `json:"text"`
+		Payload        *string                `json:"payload"`
+		Urgency        string                 `json:"urgency"`
+		ExpectsReply   contracts.ExpectsReply `json:"expects_reply"`
+	} `json:"queued_message"`
+	Requests map[string]struct {
+		Method string `json:"method"`
+		Target string `json:"target"`
+		Body   string `json:"body"`
+	} `json:"requests"`
+}
+
+var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
+	var frames dispatchFrames
+	data, err := os.ReadFile(dispatchFramesFile)
+	if err != nil {
+		return frames, err
+	}
+	return frames, json.Unmarshal(data, &frames)
+})
+
+// loadDispatchFrames is dispatchFramesFile, read once for the package's tests.
+func loadDispatchFrames(t *testing.T) dispatchFrames {
+	t.Helper()
+	frames, err := readDispatchFrames()
+	if err != nil {
+		t.Fatalf("read %s: %v", dispatchFramesFile, err)
+	}
+	return frames
+}
+
+// dispatchFrame is the frame dispatchFramesFile holds under name, as the bytes Dispatch sent.
+func dispatchFrame(t *testing.T, name string) []byte {
+	t.Helper()
+	frame, ok := loadDispatchFrames(t).Frames[name]
+	if !ok {
+		t.Fatalf("%s holds no frame %q", dispatchFramesFile, name)
+	}
+	return []byte(frame)
+}
+
+// dispatchEventJSON is the event dispatchFramesFile holds under name, as Dispatch marshals it.
+func dispatchEventJSON(t *testing.T, name string) string {
+	t.Helper()
+	event, ok := loadDispatchFrames(t).Events[name]
+	if !ok {
+		t.Fatalf("%s holds no event %q", dispatchFramesFile, name)
+	}
+	return event
+}
 
 // payloadJSON is v as Dispatch marshals it.
 func payloadJSON(t *testing.T, v any) string {
@@ -36,88 +97,6 @@ func payloadJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(data)
-}
-
-// issueEvent is an issue's event as the outbox reads it, its project the issue's
-// (readBatchSQL's coalesce of the event's, the issue's and the artifact's project key).
-func issueEvent(project, typ string, payload any) model.Event {
-	key := project + "-1"
-	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: payloadPerson,
-		Notify: true, CreatedAt: payloadCreated, Payload: payload}
-}
-
-// documentEvent is a project document's event, which names its project and no issue.
-func documentEvent(project, typ string, payload any) model.Event {
-	artifact := documentID
-	return model.Event{ID: 42, ArtifactID: &artifact, Project: project, Seq: 3, Type: typ, Actor: payloadPerson,
-		Notify: true, CreatedAt: payloadCreated, Payload: payload}
-}
-
-// apiEvent is the event the API's targeted-message frame carries (messageEvent,
-// api/messages.go): an issue's event under issueOwner, whose project the event leaves empty, or,
-// for a message on no issue, an event with no owner at all.
-func apiEvent(issue, typ string, payload any) model.Event {
-	if issue == "" {
-		return model.Event{Type: typ, Actor: payloadPerson, Payload: payload}
-	}
-	return model.Event{IssueKey: &issue, Type: typ, Actor: payloadPerson, Payload: payload}
-}
-
-// message is a message as the API's delivery frame carries it (messageReplyThread.payload over
-// the stored message, api/messages.go), to target, on issue ("" for none).
-func message(issue, body, target string) model.MessageEventPayload {
-	stored := model.Message{ID: messageID, Author: payloadPerson, Body: body, Target: &target,
-		CreatedAt: payloadCreated, Deliveries: []model.MessageDelivery{}}
-	if issue != "" {
-		stored.IssueKey = &issue
-	}
-	return model.MessageEventPayload{Message: stored}
-}
-
-// comment is a comment as a comment.created event carries it, on issue or on the document.
-func comment(issue, body string) model.CommentEventPayload {
-	stored := model.Comment{ID: commentID, Author: payloadPerson, Body: body, CreatedAt: payloadCreated,
-		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{}}
-	if issue != "" {
-		stored.IssueKey = &issue
-	} else {
-		artifact := documentID
-		stored.ArtifactID = &artifact
-	}
-	return model.CommentEventPayload{Comment: stored, ArtifactName: "spec"}
-}
-
-// routed is the outbox's copy of event to one destination (publisher.go's envelope, then
-// batch.go's routed.Topic = the destination's subject and its dedupe key where it has one).
-func routed(t *testing.T, event model.Event, destination, dedupeKey string) []byte {
-	t.Helper()
-	item := contracts.Envelope{
-		EventID: "dispatch-41", Source: "dispatch", SourceEventID: "41", Topic: destination,
-		DedupeKey: "dispatch-41", IssuedAt: payloadCreated.UnixMilli(), PayloadSummary: event.Type,
-		Payload: payloadJSON(t, struct {
-			model.Event
-			Quiet bool `json:"quiet"`
-		}{Event: event}),
-		TraceID: "dispatch-41",
-	}
-	if dedupeKey != "" {
-		item.DedupeKey = dedupeKey
-	}
-	return []byte(payloadJSON(t, item))
-}
-
-// sent is the API's send of a targeted frame to the session (comment_delivery.go and
-// message_delivery.go, through the listener's send route: contracts.AgentSendEnvelope of the
-// message Dispatch's client builds), with role as its role mark when the send is for a role.
-func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
-	t.Helper()
-	frame := payloadJSON(t, struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{event, delivery})
-	item := contracts.AgentSendEnvelope(payloadSession, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
-	item.Role = role
-	return []byte(payloadJSON(t, item))
 }
 
 // withPayload is frame, an envelope, with its payload replaced by payload.
@@ -131,32 +110,37 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+// payloadOf is frame's payload.
+func payloadOf(t *testing.T, frame []byte) string {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	return item.Payload
+}
+
 // TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
 // project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
 // Dispatch sends an issue's event to a session by the session's name - the owner route, the
 // claimant, a primary document's author, an author route, a follower, the previous claimant, a
 // mention (the API's send, and the outbox's copy to a session whose mention failed), a targeted
 // message and a role forward - on the session's own agent subject or on the role's lane, under a
-// topic that names the session or the lane and no project. Each kind is built here as Dispatch
-// builds it, from Dispatch's own model types (the outbox's envelope with its topic set to the
-// destination, or the API's send through contracts.AgentSendEnvelope, with the event it carries),
-// once with another project's event, which is withheld, and once with the token's project's,
-// which passes. The mention and targeted-message frames carry an issue's event with an empty
-// project, as Dispatch sends them, so their project is the one the issue key names. A payload the
-// plugin does not read as an event, one with no project, one whose project and issue key disagree,
-// and a key of the payload that readers disagree on are withheld; a frame of another source passes
-// by its topic whatever its payload says.
+// topic that names the session or the lane and no project. Each kind is the frame Dispatch builds
+// from its own model types (the outbox's envelope with its topic set to the destination, or the
+// API's send through contracts.AgentSendEnvelope, with the event it carries), as
+// dispatchFramesFile holds it, once with another project's event, which is withheld, and once with
+// the token's project's, which passes. The mention and targeted-message frames carry an issue's
+// event with an empty project, as Dispatch sends them, so their project is the one the issue key
+// names. A payload the plugin does not read as an event, one with no project, one whose project
+// and issue key disagree, and a key of the payload that readers disagree on are withheld; a frame
+// of another source passes by its topic whatever its payload says.
 func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	privLane := contracts.RoleTopicPrefix + payloadPrivRole
 	projects := []string{"PRIV"}
 	notHeld := frameDrops(withheldProjectNotHeld)
 	unread := frameDrops(withheldDispatchProjectUnread)
-	target := "session:" + payloadSession
-	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-	targeted := map[string]any{"attempt": 1, "mode": "steer"}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
 
 	type row struct {
 		name string
@@ -168,60 +152,37 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 		project string
 		want    frameVerdict
 	}{{"PUB", notHeld}, {"PRIV", framePasses()}} {
-		p, issue := c.project, c.project+"-1"
-		rows = append(rows,
-			row{"owner route: " + p + "'s issue event", routed(t, issueEvent(p, "comment.created", comment(issue, p+"'s comment")), own, ""), c.want},
-			row{"claimant: " + p + "'s claimed issue's event", routed(t, issueEvent(p, "issue.updated", map[string]any{"status": "in_progress"}), own, ""), c.want},
-			row{"primary document author: " + p + "'s document's comment", routed(t, documentEvent(p, "comment.created", comment("", "a note")), own, ""), c.want},
-			row{"author route: a reply in " + p + "'s thread", routed(t, issueEvent(p, "comment.created", func() model.CommentEventPayload {
-				reply := comment(issue, "a reply")
-				root := commentID
-				reply.ReplyTo = &root
-				return reply
-			}()), own, ""), c.want},
-			row{"follower: " + p + "'s ask answered", routed(t, issueEvent(p, "ask.answered", map[string]any{"id": "ask-1", "answer": "yes"}), own, ""), c.want},
-			row{"previous claimant: " + p + "'s issue claimed by another", routed(t, issueEvent(p, "issue.claimed",
-				map[string]any{"previous_claim": map[string]any{"kind": "session", "id": payloadSession}}), own, ""), c.want},
-			row{"mention, the outbox's copy: " + p + "'s comment", routed(t, issueEvent(p, "comment.created", comment(issue, p+"'s comment")), own, mentionKey), c.want},
-			row{"role forward: " + p + "'s issue event on the token's role's lane", routed(t, issueEvent(p, "comment.created", comment(issue, p+"'s comment")), privLane,
-				contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: "dispatch-41"}, payloadSession)), c.want},
-			row{"mention, the API's send: " + p + "'s comment", sent(t, apiEvent(issue, "comment.created", comment(issue, p+"'s comment")), mention, mentionKey, ""), c.want},
-			row{"targeted message: " + p + "'s issue's message", sent(t, apiEvent(issue, "message.created", message(issue, p+"'s message", target)), targeted, "m-1:steer", ""), c.want},
-			row{"targeted message for a role, role-marked: " + p + "'s issue's message",
-				sent(t, apiEvent(issue, "message.created", message(issue, p+"'s message", target)), targeted, "m-1:steer", payloadPrivRole), c.want},
-			row{"the session's own topic and the token's role mark: " + p + "'s issue event", func() []byte {
-				var item contracts.Envelope
-				if err := json.Unmarshal(routed(t, issueEvent(p, "comment.created", comment(issue, p+"'s comment")), own, ""), &item); err != nil {
-					t.Fatal(err)
-				}
-				item.Role = payloadPrivRole
-				return []byte(payloadJSON(t, item))
-			}(), c.want},
+		p := c.project
+		for _, name := range []string{
+			"owner route: " + p + "'s issue event",
+			"claimant: " + p + "'s claimed issue's event",
+			"primary document author: " + p + "'s document's comment",
+			"author route: a reply in " + p + "'s thread",
+			"follower: " + p + "'s ask answered",
+			"previous claimant: " + p + "'s issue claimed by another",
+			"mention, the outbox's copy: " + p + "'s comment",
+			"role forward: " + p + "'s issue event on the token's role's lane",
+			"mention, the API's send: " + p + "'s comment",
+			"targeted message: " + p + "'s issue's message",
+			"targeted message for a role, role-marked: " + p + "'s issue's message",
+			"the session's own topic and the token's role mark: " + p + "'s issue event",
 			// A mention in a comment on a project document, as the API sends it, first and again:
 			// the event names the document's project on every send (#4683: the first send's event
 			// is the one appended under the document's owner, and a re-send reads that event back
 			// with its project, loadCommentCreatedEvent), so the document's project decides it.
-			row{"document mention, as the API sends it: " + p + "'s document", sent(t, func() model.Event {
-				event := apiEvent("", "comment.created", comment("", "@ses_v please look"))
-				artifact := documentID
-				event.ArtifactID, event.Project = &artifact, p
-				return event
-			}(), mention, mentionKey, ""), c.want},
-		)
+			"document mention, as the API sends it: " + p + "'s document",
+		} {
+			rows = append(rows, row{name, dispatchFrame(t, name), c.want})
+		}
 	}
 	ownWith := func(payload string) []byte {
 		return []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-44", Source: "dispatch", Topic: own, DedupeKey: "dispatch-44", Payload: payload}))
 	}
-	privMessage := sent(t, apiEvent("PRIV-1", "message.created", message("PRIV-1", "PRIV's message", target)), targeted, "m-1:steer", "")
-	privMessagePayload := func() string {
-		var item contracts.Envelope
-		if err := json.Unmarshal(privMessage, &item); err != nil {
-			t.Fatal(err)
-		}
-		return item.Payload
-	}()
-	privEvent := payloadJSON(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")))
-	pubEvent := payloadJSON(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")))
+	privMessage := dispatchFrame(t, "targeted message: PRIV's issue's message")
+	privMessagePayload := payloadOf(t, privMessage)
+	privMention := dispatchFrame(t, "mention, the API's send: PRIV's comment")
+	privEvent := dispatchEventJSON(t, "edge: PRIV's issue comment event")
+	pubEvent := dispatchEventJSON(t, "edge: PUB's issue comment event")
 	rows = append(rows,
 		row{"a Dispatch payload that names no project and no issue", ownWith(`{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"hi"}}`), unread},
 		row{"a Dispatch frame with no payload", ownWith(""), unread},
@@ -242,23 +203,19 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 		row{"the token's project beside another project's nested event, which the plugin reads as no event",
 			ownWith(`{"event":` + pubEvent + `,"project":"PRIV","issue_key":"PRIV-1"}`), unread},
 		row{"a targeted frame with a misspelt delivery line and the token's project beside it",
-			withPayload(t, privMessage, `{"delivery":{"attempt":1},"event":`+payloadJSON(t, apiEvent("PUB-1", "message.created", message("PUB-1", "PUB's message", target)))+`,"project":"PRIV"}`), unread},
+			withPayload(t, privMessage, `{"delivery":{"attempt":1},"event":`+dispatchEventJSON(t, "edge: PUB's issue message event, as the API's frame carries it")+`,"project":"PRIV"}`), unread},
 		row{"a targeted frame of the token's project with a third key beside event and delivery",
 			withPayload(t, privMessage, strings.Replace(privMessagePayload, `"delivery":`, `"project":"PUB","delivery":`, 1)), unread},
 		row{"an event of the token's project whose payload is no object, which the plugin reads as no event",
 			ownWith(strings.Replace(privEvent, `"payload":{`, `"payload":"PUB","x":{`, 1)), unread},
 		row{"a targeted message of the token's project carrying a comment's delivery line",
-			sent(t, apiEvent("PRIV-1", "message.created", message("PRIV-1", "PRIV's message", target)), mention, "m-1:steer", ""), unread},
+			dispatchFrame(t, "a targeted message of the token's project carrying a comment's delivery line"), unread},
 		row{"a mention of the token's project whose comment lacks its mentions",
-			withPayload(t, sent(t, apiEvent("PRIV-1", "comment.created", comment("PRIV-1", "PRIV's comment")), mention, mentionKey, ""),
-				strings.Replace(payloadJSON(t, struct {
-					Event    model.Event `json:"event"`
-					Delivery any         `json:"delivery"`
-				}{apiEvent("PRIV-1", "comment.created", comment("PRIV-1", "PRIV's comment")), mention}), `"mentions":[],`, ``, 1)), unread},
+			withPayload(t, privMention, strings.Replace(payloadOf(t, privMention), `"mentions":[],`, ``, 1)), unread},
 		row{"control: a session's own message whose payload names another project", []byte(payloadJSON(t, contracts.Envelope{
 			EventID: "e-1", Source: "agent", Topic: own, DedupeKey: "agent.ses_v.k", Payload: `{"project":"PUB","issue_key":"PUB-1"}`})), framePasses()},
 		row{"control: the token's project's document event on the document's topic",
-			routed(t, documentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", ""), framePasses()},
+			dispatchFrame(t, "control: the token's project's document event on the document's topic"), framePasses()},
 		row{"control: the token's project's issue message", privMessage, framePasses()},
 	)
 	for _, tc := range rows {
@@ -284,34 +241,16 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 // re-send built before #4683, when loadCommentCreatedEvent read the events row's own project,
 // which a document's event leaves empty - are withheld, as frames the edge cannot place in a
 // project; the same mention with the document's project on its event, as the API sends it since
-// #4683, is judged by that project. A listener that is no edge one hands every such frame on.
+// #4683, is judged by that project. A listener that is no edge one hands every such frame on. Each
+// frame is the one Dispatch builds, as dispatchFramesFile holds it.
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	privLane := contracts.RoleTopicPrefix + payloadPrivRole
+	privLane := contracts.RoleTopicPrefix + "legion-priv-priv-1-tester"
 	projects := []string{"PRIV"}
 	unread := frameDrops(withheldDispatchProjectUnread)
-	target := "session:" + payloadSession
-	targeted := map[string]any{"attempt": 1, "mode": "steer"}
-	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
-	conversation := func(change func(*model.MessageEventPayload)) []byte {
-		payload := message("", "Look at the build.", target)
-		if change != nil {
-			change(&payload)
-		}
-		return sent(t, apiEvent("", "message.created", payload), targeted, "m-1:steer", "")
-	}
-	reply := func(payload *model.MessageEventPayload) {
-		parent := parentID
-		payload.InReplyTo, payload.ReplyBody, payload.ThreadTarget = &parent, "Can you look?", target
-	}
-	documentMention := func(project string) []byte {
-		event := apiEvent("", "comment.created", comment("", "@ses_v please look"))
-		artifact := documentID
-		event.ArtifactID, event.Project = &artifact, project
-		return sent(t, event, mention, mentionKey, "")
-	}
+	conversation := dispatchFrame(t, "a person's message in the session's own conversation")
+	otherSessions := dispatchFrame(t, "a message on no issue aimed at another session")
 
 	for _, tc := range []struct {
 		name    string
@@ -319,46 +258,28 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		data    []byte
 		want    frameVerdict
 	}{
-		{"a person's message in the session's own conversation", own, conversation(nil), framePasses()},
-		{"a BTW in the session's own conversation", own, sent(t, apiEvent("", "message.created", message("", "fyi", target)),
-			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""), framePasses()},
-		{"a reply in the session's own conversation", own, conversation(reply), framePasses()},
-		{"a broadcast's copy to the session", own, conversation(func(payload *model.MessageEventPayload) {
-			id := broadcastID
-			payload.BroadcastID = &id
-		}), framePasses()},
-		{"a message whose body the event cut short", own, conversation(func(payload *model.MessageEventPayload) {
-			payload.BodyTruncated = true
-		}), framePasses()},
-		{"the same message in the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), conversation(nil), framePasses()},
+		{"a person's message in the session's own conversation", own, conversation, framePasses()},
+		{"a BTW in the session's own conversation", own, dispatchFrame(t, "a BTW in the session's own conversation"), framePasses()},
+		{"a reply in the session's own conversation", own, dispatchFrame(t, "a reply in the session's own conversation"), framePasses()},
+		{"a broadcast's copy to the session", own, dispatchFrame(t, "a broadcast's copy to the session"), framePasses()},
+		{"a message whose body the event cut short", own, dispatchFrame(t, "a message whose body the event cut short"), framePasses()},
+		{"the same message in the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), conversation, framePasses()},
 
-		{"a message on no issue aimed at another session", own, sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")),
-			targeted, "m-1:steer", ""), unread},
-		{"a reply in another session's thread", own, conversation(func(payload *model.MessageEventPayload) {
-			reply(payload)
-			payload.ThreadTarget = "session:ses_w"
-		}), unread},
-		{"a message on no issue with a key no direct message carries", own, conversation(func(payload *model.MessageEventPayload) {
-			payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(model.ReferenceChanges{Targets: []model.ChangedReference{{}}})
-		}), unread},
-		{"a message on no issue with its thread's logins", own, conversation(func(payload *model.MessageEventPayload) {
-			payload.ThreadLogins = []string{"alice"}
-		}), unread},
-		{"a message on no issue on the token's role's lane", privLane, conversation(nil), unread},
-		{"a message on no issue on another session's subject", contracts.LegacyAgentSubject("ses_w"), conversation(nil), unread},
-		{"a message on no issue naming a document", own, func() []byte {
-			event := apiEvent("", "message.created", message("", "hi", target))
-			artifact := documentID
-			event.ArtifactID = &artifact
-			return sent(t, event, targeted, "m-1:steer", "")
-		}(), unread},
-		{"a message on no issue whose delivery line names a mode and more", own, sent(t, apiEvent("", "message.created", message("", "hi", target)),
-			map[string]any{"attempt": 1, "mode": "steer", "target": target}, "m-1:steer", ""), unread},
-		{"a message on no issue delivered as a comment's mention", own, sent(t, apiEvent("", "message.created", message("", "hi", target)),
-			mention, "m-1:steer", ""), unread},
-		{"a comment mention on the token's project's document whose event names no project (the re-send before #4683)", own, documentMention(""), unread},
-		{"control: the same mention with the document's project on its event (as sent since #4683)", own, documentMention("PRIV"), framePasses()},
-		{"control: the same mention on another project's document", own, documentMention("PUB"), frameDrops(withheldProjectNotHeld)},
+		{"a message on no issue aimed at another session", own, otherSessions, unread},
+		{"a reply in another session's thread", own, dispatchFrame(t, "a reply in another session's thread"), unread},
+		{"a message on no issue with a key no direct message carries", own, dispatchFrame(t, "a message on no issue with a key no direct message carries"), unread},
+		{"a message on no issue with its thread's logins", own, dispatchFrame(t, "a message on no issue with its thread's logins"), unread},
+		{"a message on no issue on the token's role's lane", privLane, conversation, unread},
+		{"a message on no issue on another session's subject", contracts.LegacyAgentSubject("ses_w"), conversation, unread},
+		{"a message on no issue naming a document", own, dispatchFrame(t, "a message on no issue naming a document"), unread},
+		{"a message on no issue whose delivery line names a mode and more", own, dispatchFrame(t, "a message on no issue whose delivery line names a mode and more"), unread},
+		{"a message on no issue delivered as a comment's mention", own, dispatchFrame(t, "a message on no issue delivered as a comment's mention"), unread},
+		{"a comment mention on the token's project's document whose event names no project (the re-send before #4683)", own,
+			dispatchFrame(t, "a comment mention on the token's project's document whose event names no project"), unread},
+		{"control: the same mention with the document's project on its event (as sent since #4683)", own,
+			dispatchFrame(t, "a comment mention on the token's project's document whose event names its project"), framePasses()},
+		{"control: the same mention on another project's document", own,
+			dispatchFrame(t, "a comment mention on another project's document"), frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
@@ -371,7 +292,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 
 	// A listener that is no edge one runs no frame rule (sessionRelays.edgeWithholds).
 	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
-		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
+		msg := bus.SessionMessage{Subject: own, Data: otherSessions}
 		if verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
 			t.Fatalf("edgeWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 		}
@@ -379,11 +300,12 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 }
 
 // TestADirectMessagesKeysAreTheOnesDispatchWrites holds directMessageEventKeys and
-// directMessageKeys, the keys dispatchDirectMessage lets a direct message carry, to the types
-// Dispatch writes the frame from (model.Event, model.MessageEventPayload): every JSON key those
-// types can write is on a list, or named here with why a delivery frame never carries it. A field
-// added to either type fails this test until it is listed or named, so the rule cannot start
-// withholding every direct message, or passing a key it never judged, unseen.
+// directMessageKeys, the keys dispatchDirectMessage lets a direct message carry, to the keys the
+// types Dispatch writes the frame from (model.Event, model.MessageEventPayload) can write, as
+// dispatchFramesFile holds them: every such key is on a list, or named here with why a delivery
+// frame never carries it. A field added to either type changes the file (Dispatch's test of it
+// fails until it is written again), and then fails this test until it is listed or named, so the
+// rule cannot start withholding every direct message, or passing a key it never judged, unseen.
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	t.Parallel()
 	excluded := map[string]string{
@@ -393,49 +315,28 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		"references_changed_truncated_kinds": "model.ReferenceChangesPayload: as references_changed",
 		"thread_logins":                      "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
 	}
+	frames := loadDispatchFrames(t)
 	for _, c := range []struct {
 		name    string
-		of      reflect.Type
+		of      string
+		keys    []string
 		allowed []string
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys},
+		{"the event", "model.Event", frames.EventKeys, directMessageEventKeys},
+		{"the message", "model.MessageEventPayload", frames.MessageEventKeys, directMessageKeys},
 	} {
-		keys := jsonKeysOf(c.of)
-		if len(keys) < 8 {
-			t.Fatalf("%s: read %d JSON keys of %s, too few to be the type's", c.name, len(keys), c.of)
+		if len(c.keys) < 8 {
+			t.Fatalf("%s: %s holds %d JSON keys of %s, too few to be the type's", c.name, dispatchFramesFile, len(c.keys), c.of)
 		}
-		for _, key := range keys {
+		for _, key := range c.keys {
 			if _, named := excluded[key]; !named && !slices.Contains(c.allowed, key) {
 				t.Errorf("%s: %s writes the key %q, which dispatchDirectMessage's list leaves out and this test names no reason for", c.name, c.of, key)
 			}
 		}
 		for _, key := range c.allowed {
-			if !slices.Contains(keys, key) {
+			if !slices.Contains(c.keys, key) {
 				t.Errorf("%s: dispatchDirectMessage's list holds %q, which %s does not write", c.name, key, c.of)
 			}
 		}
 	}
-}
-
-// jsonKeysOf is every key encoding/json writes for a value of the struct type of, embedded
-// structs' keys among them.
-func jsonKeysOf(of reflect.Type) []string {
-	var keys []string
-	for index := range of.NumField() {
-		field := of.Field(index)
-		tag := field.Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			keys = append(keys, jsonKeysOf(field.Type)...)
-		case !field.IsExported():
-		case name == "":
-			keys = append(keys, field.Name)
-		default:
-			keys = append(keys, name)
-		}
-	}
-	return keys
 }

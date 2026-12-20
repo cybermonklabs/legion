@@ -96,3 +96,28 @@ func Runfile(path string) string {
 	}
 	return filepath.Join(srcdir, workspace, path)
 }
+
+// RepositoryRoot is the directory the repository's files start at, for a test that reads files
+// outside its own package. Under Bazel it is the root of the test's runfiles tree (Runfile), which
+// holds the files the target declares and no other, so a read of an undeclared file fails; under
+// go test it is the checkout's root, found by climbing out of the package's directory to the
+// directory that holds .git or .jj.
+func RepositoryRoot(t testing.TB) string {
+	t.Helper()
+	if runfiles := Runfile(""); runfiles != "" {
+		return runfiles
+	}
+	here := Dir(t)
+	for directory := here; ; {
+		for _, marker := range []string{".git", ".jj"} {
+			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
+				return directory
+			}
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			t.Fatalf("no repository root above %s", here)
+		}
+		directory = parent
+	}
+}

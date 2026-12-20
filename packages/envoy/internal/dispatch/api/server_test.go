@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 )
 
 // apiTestParallelism is how many of this package's tests run at once when the command line names
@@ -88,14 +89,18 @@ const apiTestParallelism = 8
 // testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
 // harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
 // rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
-// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
-// binary that the walks of the list of terms share (removeCountedWalkBuild).
+// cleanup, so no broker harness wraps the run. All of it runs inside listenerservertest.Run, which
+// removes the listener binaries the tests of listener_dispatch_sends_test.go built. Once the tests
+// end it removes the counted test binary that the walks of the list of terms share
+// (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := listenerservertest.Run(func() int {
+		return storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	})
 	removeCountedWalkBuild()
 	os.Exit(code)
 }

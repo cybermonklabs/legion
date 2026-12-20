@@ -3,6 +3,7 @@ package pglisten
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -14,20 +15,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
+// pglistenTestParallelism is how many of this package's tests run at once when the command line
+// names no -parallel. Each parallel test has a database of its own on the test server, a pool on it
+// and the connections its listener or hub dials, so go test's default of GOMAXPROCS, hundreds on a
+// dev box, would there open more connections than the server allows. Four is CI's runner's count.
+//
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+const pglistenTestParallelism = 4
+
 func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
-	os.Exit(storetest.Main(m))
+	if err := flag.Set("test.parallel", strconv.Itoa(pglistenTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(m.Run())
 }
 
 // testChannels are the channels the listener under test listens on: the delivery hub's three, the
@@ -158,30 +166,46 @@ func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (contex
 	return cancel, done
 }
 
-// emptyStore is a store on an empty database of the test's own (storetest.Empty), opened with
-// store.Open and never migrated: LISTEN, NOTIFY and pg_stat_activity read no table, so a test that
-// uses nothing else neither makes nor clones the package's migrated template. The store is closed
-// before the database is dropped.
-func emptyStore(t *testing.T) *store.Store {
-	t.Helper()
-	database, err := store.Open(context.Background(), storetest.Empty(t))
-	if err != nil {
-		t.Fatalf("open the empty database: %v", err)
-	}
-	// Registered after storetest.Empty's drop, so it runs before it: the drop finds no connection
-	// of the store's pool left.
-	t.Cleanup(database.Pool.Close)
-	return database
+// testDatabase is an empty database of the test's own: Pool runs the test's own statements on it,
+// and Listener dials a connection of its own for a listener or hub under test, as a caller's Dial
+// does.
+type testDatabase struct {
+	Pool *pgxpool.Pool
 }
 
-func notifyChannel(t *testing.T, database *store.Store, channel, payload string) {
+func (d *testDatabase) Listener(ctx context.Context) (*pgx.Conn, error) {
+	return pgx.ConnectConfig(ctx, d.Pool.Config().ConnConfig)
+}
+
+// emptyDatabase is an empty database of the test's own on the Postgres server
+// DISPATCH_TEST_DATABASE_URL names (testdb.DatabaseOn), dropped when the test ends, which the
+// package's postgres service sets (services, BUILD.bazel). LISTEN, NOTIFY and pg_stat_activity
+// read no table, so no test here needs a schema. A test that calls it skips where the variable is
+// unset. The pool is closed before the database is dropped.
+func emptyDatabase(t *testing.T) *testDatabase {
+	t.Helper()
+	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	if server == "" {
+		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
+	}
+	pool, err := testpool.NewPool(context.Background(), testdb.DatabaseOn(t, server, "", "pglisten"))
+	if err != nil {
+		t.Fatalf("open the test database: %v", err)
+	}
+	// Registered after testdb.DatabaseOn's drop, so it runs before it: the drop finds no connection
+	// of the pool left.
+	t.Cleanup(pool.Close)
+	return &testDatabase{Pool: pool}
+}
+
+func notifyChannel(t *testing.T, database *testDatabase, channel, payload string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, channel, payload); err != nil {
 		t.Fatalf("pg_notify(%q, %q): %v", channel, payload, err)
 	}
 }
 
-func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
+func terminateBackend(t *testing.T, database *testDatabase, pid uint32) {
 	t.Helper()
 	var terminated bool
 	if err := database.Pool.QueryRow(context.Background(), `select pg_terminate_backend($1)`, int(pid)).Scan(&terminated); err != nil || !terminated {
@@ -191,7 +215,7 @@ func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
 
 // waitBackendGone waits until Postgres no longer lists the backend pid in the test's database, so
 // a backend of another test's database that took the pid since is not counted.
-func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
+func waitBackendGone(t *testing.T, database *testDatabase, pid uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity after the listener returned", pid), func() (int, bool) {
 		var count int
@@ -204,7 +228,7 @@ func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
 }
 
 // databaseNow is the database's own clock, the one pg_stat_activity dates a statement's start on.
-func databaseNow(t *testing.T, database *store.Store) time.Time {
+func databaseNow(t *testing.T, database *testDatabase) time.Time {
 	t.Helper()
 	var now time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -219,7 +243,7 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 // machine can only make a read miss some, and the wait then longer. A connection the listener
 // replaced is closed, its backend gone from the test's database, so the read fails rather than
 // count the replacement's pings.
-func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Time, n int) {
+func waitForPings(t *testing.T, database *testDatabase, pid uint32, since time.Time, n int) {
 	t.Helper()
 	pings := map[int64]bool{}
 	testwait.Until(t, fmt.Sprintf("%d pings on backend %d begun after %s", n, pid, since.Format(time.RFC3339Nano)), func() (string, bool) {
@@ -245,7 +269,7 @@ func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Ti
 // idle wait ends one DefaultListenIdle on. The fake never reaches a ping's deadline, PingTimeout past
 // the idle deadline: the next move waits until the next idle wait is armed, which the ping's answer
 // comes before.
-func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
+func pingThroughIdlePeriods(t *testing.T, database *testDatabase, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
 	t.Helper()
 	for ping := 1; ping <= n; ping++ {
 		probe.clock.AwaitArmedAt(t, fmt.Sprintf("the idle wait before ping %d", ping), idleDue)
@@ -259,9 +283,9 @@ func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listener
 
 func TestTheListenerReconnectsAfterItsBackendIsKilled(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 	killed := probe.lastConn(t).PgConn().PID()
 
@@ -377,7 +401,7 @@ func (w gatedWriter) Write(b []byte) (int, error) {
 }
 
 // proxiedDial dials the test database through proxy.
-func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
+func proxiedDial(database *testDatabase, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
 	config := database.Pool.Config().ConnConfig
 	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var dialer net.Dialer
@@ -386,7 +410,7 @@ func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Conte
 	return func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
 }
 
-func databaseAddress(database *store.Store) string {
+func databaseAddress(database *testDatabase) string {
 	config := database.Pool.Config().ConnConfig
 	return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
 }
@@ -404,9 +428,9 @@ func databaseAddress(database *store.Store) string {
 // gave up would arm its backoff instead, and only a move of the fake ends that.
 func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 	pid := probe.lastConn(t).PgConn().PID()
 
@@ -445,18 +469,11 @@ func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 // LISTEN runs or while a healthy connection waits, so no deadline ends a healthy connection
 // because a loaded machine was slow, and the row runs beside the others.
 //
-// Its database is an empty one of its own (storetest.Empty), opened with store.Open and never
-// migrated: the row uses LISTEN and NOTIFY alone, which read no table, so it neither makes nor
-// clones the package's migrated template. The store is closed before the database is dropped.
+// Its database is an empty one of its own (emptyDatabase): the row uses LISTEN and NOTIFY alone,
+// which read no table.
 func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	t.Parallel()
-	database, err := store.Open(context.Background(), storetest.Empty(t))
-	if err != nil {
-		t.Fatalf("open the empty database: %v", err)
-	}
-	// Registered after storetest.Empty's drop, so it runs before it: the drop finds no connection
-	// of the store's pool left.
-	t.Cleanup(database.Pool.Close)
+	database := emptyDatabase(t)
 	proxy := newBlindingProxy(t, databaseAddress(database))
 	probe := newListenerProbe()
 	listener := probe.listener(proxiedDial(database, proxy))
@@ -522,7 +539,7 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 // is given up. The first dial holds until its context ends; the second dials the test's database.
 func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
 	hung := make(chan struct{})
 	first := true // Only the listener's goroutine dials.
@@ -533,7 +550,7 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return database.Pool.Listener(ctx)
+		return database.Listener(ctx)
 	})
 	runListener(t, probe, listener)
 	testwait.Receive(t, "the first dial", hung)
@@ -557,9 +574,9 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 // sent, and nothing from a channel the listener does not listen on.
 func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 
 	freshness := `{"last_event_at" : "2026-10-12T15:04:05.123456+00:00", "last_reconcile_at" : null, "last_error" : "GitHub answered 502: \"bad gateway\" (réessayer)"}`
@@ -593,10 +610,10 @@ func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 // with nothing to catch up after a LISTEN leaves it nil (Listener.OnConnected).
 func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
 	listener := &Listener{
-		Dial:     probe.dialing(database.Pool.Listener),
+		Dial:     probe.dialing(database.Listener),
 		Channels: []string{"dispatch_doc_changed"},
 		OnNotify: probe.notify,
 		Clock:    probe.clock,
@@ -640,58 +657,11 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 	}
 }
 
-// The channels Dispatch's own writers notify reach a listener that names them: a settings write
-// notifies delivery_changes and delivery_freshness (migration 0100) and an event insert
-// dispatch_events (migration 0107).
-func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, "first connection")
-	ctx := context.Background()
-
-	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("PutSettings: %v", err)
-	}
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('LIVE', 'Live', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('LIVE-1', 'LIVE', 1, 'x', '{"kind":"user","id":"alice"}', 'U')`,
-		`insert into events (issue_key, seq, type, actor, payload, notify) values ('LIVE-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{}', false)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-
-	heard := map[string]string{}
-	for len(heard) < 3 {
-		note := probe.waitNote(t, "the triggers' notifications")
-		heard[note.channel] = note.payload
-	}
-	if heard["delivery_changes"] != "" || heard["dispatch_events"] != "" {
-		t.Fatalf("delivery_changes and dispatch_events payloads = %q, %q; want both empty", heard["delivery_changes"], heard["dispatch_events"])
-	}
-	var freshness map[string]any
-	if err := json.Unmarshal([]byte(heard["delivery_freshness"]), &freshness); err != nil {
-		t.Fatalf("delivery_freshness payload %q is not JSON: %v", heard["delivery_freshness"], err)
-	}
-	for _, key := range []string{"last_event_at", "last_reconcile_at", "last_error"} {
-		if _, ok := freshness[key]; !ok {
-			t.Fatalf("delivery_freshness payload %q lacks %q", heard["delivery_freshness"], key)
-		}
-	}
-}
-
 func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	cancel, done := runListener(t, probe, probe.listener(database.Pool.Listener))
+	cancel, done := runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 	conn := probe.lastConn(t)
 	pid := conn.PgConn().PID()
@@ -709,9 +679,9 @@ func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.
 
 func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(database.Listener)
 	backingOff := make(chan int, 4)
 	listener.Backoff = func(attempt int) time.Duration {
 		backingOff <- attempt
@@ -774,9 +744,9 @@ func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
 // notification was sent and after the ping before it), and the idle wait after the third.
 func TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(database.Listener)
 	listener.OnNotify = nil
 	runListener(t, probe, listener)
 	probe.waitConnected(t, "first connection")

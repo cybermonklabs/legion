@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A public test package, `listenerservertest`, runs the listener's own binary on a NATS server and an OIDC issuer of its own, for the tests of a listener client outside `cmd/listener`.
+  Each test that spanned the listener and Dispatch is split by side, with the Dispatch half beside the Dispatch package it proves, and a fixture under `cmd/listener/testdata` carries what one side writes and the other reads, so the listener's own tests import no Dispatch package.
+  `cmd/listener`'s `event_store_route_test.go`, which runs the event store's cases, still imports Dispatch's `telemetrytest` until a later change cuts it.
+time: 2026-12-19T23:40:45Z
+custom:
+  Issue: pr10990

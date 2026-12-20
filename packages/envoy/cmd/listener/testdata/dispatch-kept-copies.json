@@ -1,0 +1,87 @@
+{
+  "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey": {
+    "copies": [
+      {
+        "event_id": "dispatch-1",
+        "source": "dispatch",
+        "source_event_id": "1",
+        "topic": "notifications.role.kept-for-the-mentioned-session",
+        "dedupe_key": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer",
+        "issued_at": 0,
+        "mention_dedupe_keys": {
+          "ses_mentioned_by_the_held_comment": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer"
+        },
+        "payload_summary": "T-1 comment created: @ses_mentioned_by_the_held_comment are you there?",
+        "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":null,\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"@ses_mentioned_by_the_held_comment are you there?\",\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":\"T-1\",\"mentions\":[{\"delivery\":\"steer\",\"session_id\":\"ses_mentioned_by_the_held_comment\",\"target\":\"session:ses_mentioned_by_the_held_comment\"}],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":true,\"suppressed_route\":\"role:kept-for-the-mentioned-session\",\"suppressed_route_session_id\":\"ses_mentioned_by_the_held_comment\",\"turn\":null},\"quiet\":false}",
+        "trace_id": "dispatch-1"
+      }
+    ],
+    "keys": {
+      "mention": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer"
+    }
+  },
+  "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey": {
+    "copies": [
+      {
+        "event_id": "dispatch-1",
+        "source": "dispatch",
+        "source_event_id": "1",
+        "topic": "notifications.role.kept-for-two-mentioned-sessions",
+        "dedupe_key": "agent.ses_a_mentioned_first.00000000-0000-4000-8000-000000000001:session:ses_a_mentioned_first:steer",
+        "issued_at": 0,
+        "mention_dedupe_keys": {
+          "ses_a_mentioned_first": "agent.ses_a_mentioned_first.00000000-0000-4000-8000-000000000001:session:ses_a_mentioned_first:steer",
+          "ses_b_mentioned_second": "agent.ses_b_mentioned_second.00000000-0000-4000-8000-000000000001:session:ses_b_mentioned_second:steer"
+        },
+        "payload_summary": "T-1 comment created: @ses_a_mentioned_first @ses_b_mentioned_second are you there?",
+        "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":null,\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"@ses_a_mentioned_first @ses_b_mentioned_second are you there?\",\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":\"T-1\",\"mentions\":[{\"delivery\":\"steer\",\"session_id\":\"ses_a_mentioned_first\",\"target\":\"session:ses_a_mentioned_first\"},{\"delivery\":\"steer\",\"session_id\":\"ses_b_mentioned_second\",\"target\":\"session:ses_b_mentioned_second\"}],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":true,\"suppressed_route\":\"role:kept-for-two-mentioned-sessions\",\"suppressed_route_session_id\":\"ses_a_mentioned_first\",\"turn\":null},\"quiet\":false}",
+        "trace_id": "dispatch-1"
+      }
+    ],
+    "keys": {
+      "first": "agent.ses_a_mentioned_first.00000000-0000-4000-8000-000000000001:session:ses_a_mentioned_first:steer",
+      "second": "agent.ses_b_mentioned_second.00000000-0000-4000-8000-000000000001:session:ses_b_mentioned_second:steer"
+    }
+  },
+  "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder": {
+    "copies": [
+      {
+        "event_id": "dispatch-1",
+        "source": "dispatch",
+        "source_event_id": "1",
+        "topic": "notifications.role.kept-from-the-outbox",
+        "dedupe_key": "dispatch-1",
+        "issued_at": 0,
+        "payload_summary": "T-1 message created: for whoever takes the role",
+        "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"for whoever takes the role\",\"broadcast_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"in_reply_to\":null,\"issue_key\":\"T-1\",\"reply_block\":null,\"target\":null},\"quiet\":false}",
+        "trace_id": "dispatch-1"
+      }
+    ]
+  },
+  "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote": {
+    "copies": [
+      {
+        "event_id": "dispatch-1",
+        "source": "dispatch",
+        "source_event_id": "1",
+        "topic": "notifications.role.kept-past-the-drains-cursor",
+        "dedupe_key": "dispatch-1",
+        "issued_at": 0,
+        "payload_summary": "T-1 message created: for whoever takes the role",
+        "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"for whoever takes the role\",\"broadcast_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"in_reply_to\":null,\"issue_key\":\"T-1\",\"reply_block\":null,\"target\":null},\"quiet\":false}",
+        "trace_id": "dispatch-1"
+      },
+      {
+        "event_id": "dispatch-2",
+        "source": "dispatch",
+        "source_event_id": "2",
+        "topic": "notifications.role.kept-past-the-drains-cursor",
+        "dedupe_key": "dispatch-2",
+        "issued_at": 0,
+        "payload_summary": "T-1 message created: the issue's next event",
+        "payload": "{\"id\":2,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":2,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"the issue's next event\",\"broadcast_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000002\",\"in_reply_to\":null,\"issue_key\":\"T-1\",\"reply_block\":null,\"target\":null},\"quiet\":false}",
+        "trace_id": "dispatch-2"
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "webhooktest",
+    srcs = ["webhooktest.go"],
+    importpath = "github.com/sjawhar/envoy/webhooktest",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/webhook"],
+)

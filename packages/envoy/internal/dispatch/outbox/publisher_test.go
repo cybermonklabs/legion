@@ -2407,13 +2407,14 @@ const outboxTestParallelism = 8
 
 // TestMain sets the package's default -parallel (outboxTestParallelism), and has a past-time
 // answer that names what it may not leave out fail its test (api.PanicOnMisnamedAbsentForTest),
-// as in every test binary that links internal/dispatch/api.
+// as in every test binary that links internal/dispatch/api. Once every test has run, it holds the
+// listener's fixture of kept copies whole to what they kept (holdKeptCopiesFixture).
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(holdKeptCopiesFixture(storetest.Main(m)))
 }
 
 // waitFor waits until condition holds. Its one bound is the test binary's deadline less testwait's

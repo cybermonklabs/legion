@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,12 +30,32 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// sendMaybeStoredAnswers holds the listener's answers to the sends of
+// TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored, by its row's name: the test of that
+// name in internal/dispatch/envoy has Dispatch's client read each, so the client is held to the
+// wire this listener writes. The test compares the whole file with the rows it answered, so a row
+// whose subtest is gone fails it rather than staying for Dispatch's test to read. -update writes
+// it (testdata/README.md).
+const sendMaybeStoredAnswers = "testdata/send-maybe-stored-answers.json"
+
+// sentAnswer is one answer of the send route as sendMaybeStoredAnswers holds it: its status, its
+// Retry-After and its body, whose error is cut to the listener's own prefix, which names what went
+// wrong, before the message bus's error after it, which names how.
+type sentAnswer struct {
+	Status     int            `json:"status"`
+	RetryAfter string         `json:"retry_after"`
+	Body       map[string]any `json:"body"`
+}
+
 // A send whose publish went out and was never acknowledged may be stored: the send route answers
-// 503 with the code that says so (listenerwire.CodeMaybeStored), and Dispatch's client reads it as
-// dispatchenvoy.ErrStoreUnconfirmed, a send that may have landed, and not as one that stored
-// nothing. The relay sees the publish leave the listener's NATS connection but withholds it,
-// so no acknowledgement can arrive. The control disconnects that connection before the send:
-// the client waits to reconnect and never publishes. The send budget ends both waits.
+// 503 with the code that says so (listenerwire.CodeMaybeStored), which Dispatch's client reads as a
+// send that may have landed (ErrStoreUnconfirmed), and not as one that stored nothing: the test of
+// this name in internal/dispatch/envoy has the client read the answers this one holds to
+// sendMaybeStoredAnswers. The relay sees the publish leave the listener's NATS connection but
+// withholds it, so no acknowledgement can arrive. The control disconnects that connection before
+// the send: the listener waits to reconnect and never publishes, and answers 503 with no code. The
+// send budget ends both waits. Each send is the one Dispatch makes on its own identity, to a
+// listener that names Dispatch's principal (dispatchsListener).
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
@@ -44,6 +69,24 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
 		return budgetRouteDeps(t, client, fake), relay, fake
+	}
+	var answersMu sync.Mutex
+	answers := map[string]sentAnswer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		if *update {
+			writeSentAnswers(t, answers)
+			return
+		}
+		requireSentAnswers(t, answers)
+	})
+	// hold records answer as row's, for the cleanup above to hold sendMaybeStoredAnswers to.
+	hold := func(row string, answer sentAnswer) {
+		answersMu.Lock()
+		defer answersMu.Unlock()
+		answers[row] = answer
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
@@ -70,7 +113,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
-		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			if err := testwait.Receive(t, "the target's plug-in to answer the connection probe", probed); err != nil {
 				t.Fatalf("answer %s's connection probe: %v", target, err)
@@ -78,13 +121,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			testwait.Receive(t, "the relay to see and withhold the send's stored publish", relay.swallowed)
 			fake.Set(deadline)
 		})
-		var refusal listenerwire.APIError
-		if status != http.StatusServiceUnavailable || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != listenerwire.CodeMaybeStored {
-			t.Fatalf("the send whose publish was never acknowledged was answered %d %s; want 503 with code %q", status, body, listenerwire.CodeMaybeStored)
+		if answer.Status != http.StatusServiceUnavailable || answer.Body["code"] != listenerwire.CodeMaybeStored {
+			t.Fatalf("the send whose publish was never acknowledged was answered %+v; want 503 with code %q", answer, listenerwire.CodeMaybeStored)
 		}
-		if !errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed) || errors.Is(err, dispatchenvoy.ErrReceiptTimeout) || !errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			t.Fatalf("Dispatch's client read it as %v; want ErrStoreUnconfirmed (and ErrUnavailable), not a receipt timeout", err)
-		}
+		hold("maybe_stored", answer)
 	})
 
 	t.Run("control: a 503 that sent nothing carries no code and is no ErrStoreUnconfirmed", func(t *testing.T) {
@@ -100,7 +140,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return status, status == natsgo.RECONNECTING
 		})
 		started := fake.Now()
-		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
@@ -109,52 +149,111 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			}
 			fake.Set(deadline)
 		})
-		var refusal listenerwire.APIError
-		if status != http.StatusServiceUnavailable || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "" {
-			t.Fatalf("the send that could not reconnect was answered %d %s; want a 503 with no code", status, body)
+		if code, coded := answer.Body["code"]; answer.Status != http.StatusServiceUnavailable || (coded && code != "") {
+			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with no code", answer)
 		}
-		if errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed) || !errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			t.Fatalf("Dispatch's client read it as %v; want ErrUnavailable and not ErrStoreUnconfirmed", err)
-		}
+		hold("sent_nothing", answer)
 	})
 }
 
-// sendThroughDispatch sends one message to target with Dispatch's own client through mux, d's
-// routes, behind the API auth of a listener that names Dispatch's principal, on Dispatch's own
-// identity (dispatchsListener), and returns the route's status and body as the client met them,
-// and the client's error. drive advances the listener while the client's own clock stays still.
-func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
+// sendAsDispatch posts the send Dispatch's client makes of one message to target, its body the
+// wire type that client sends (listenerwire.SendRequest), through mux, d's routes, behind the API
+// auth of a listener that names Dispatch's principal, on Dispatch's own identity
+// (dispatchsListener), and answers the route's answer as sendMaybeStoredAnswers holds it. drive
+// advances the listener while the send waits on it.
+func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) sentAnswer {
 	t.Helper()
-	routes, tokenFile := dispatchsListener(t, d, mux)
-	type answer struct {
-		status int
-		body   string
-	}
-	answered := make(chan answer, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		recorder := httptest.NewRecorder()
-		routes.ServeHTTP(recorder, r)
-		answered <- answer{recorder.Code, recorder.Body.String()}
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	}))
+	routes, token := dispatchsListener(t, d, mux)
+	listener := httptest.NewServer(routes)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the HTTP listener to close after the send request ends", listener.Close)
 	})
-	clientDone := make(chan error, 1)
+	payload := "{}"
+	body, err := json.Marshal(listenerwire.SendRequest{
+		MessageBody: listenerwire.MessageBody{
+			Source: "dispatch", Message: "may be stored", Payload: &payload, IdempotencyKey: "maybe-stored-" + target,
+		},
+		TargetSession: target,
+	})
+	if err != nil {
+		t.Fatalf("encode the send to %s: %v", target, err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+"/v1/messages/send", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("build the send to %s: %v", target, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	type sent struct {
+		answer sentAnswer
+		err    error
+	}
+	done := make(chan sent, 1)
 	go func() {
-		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
-			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
-		})
-		clientDone <- err
+		response, err := (&http.Client{Transport: &http.Transport{}}).Do(request)
+		if err != nil {
+			done <- sent{err: err}
+			return
+		}
+		defer response.Body.Close()
+		answer := sentAnswer{Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
+		data, err := io.ReadAll(response.Body)
+		if err == nil {
+			err = json.Unmarshal(data, &answer.Body)
+		}
+		if reason, ok := answer.Body["error"].(string); ok {
+			answer.Body["error"] = listenerPrefixOf(reason)
+		}
+		done <- sent{answer: answer, err: err}
 	}()
 	drive()
-	err := testwait.Receive(t, "Dispatch's send to "+target+" to return the listener's answer", clientDone)
-	got := testwait.Receive(t, "the HTTP listener to record the send's answer", answered)
-	return got.status, got.body, err
+	got := testwait.Receive(t, "the listener's answer to the send to "+target, done)
+	if got.err != nil {
+		t.Fatalf("the send to %s: %v", target, got.err)
+	}
+	return got.answer
+}
+
+// listenerPrefixOf is reason cut to the listener's own prefix, "envoy: " and the one clause after
+// it (contracts.BusUnansweredPrefix, contracts.MessageNotSentPrefix and the rest), which a send's
+// 503 opens its error with before the message bus's error.
+func listenerPrefixOf(reason string) string {
+	parts := strings.SplitN(reason, ": ", 3)
+	if len(parts) < 3 {
+		return reason
+	}
+	return parts[0] + ": " + parts[1]
+}
+
+// requireSentAnswers fails t unless sendMaybeStoredAnswers holds answers and no other row: each
+// row's answer as the listener answered it, and no row whose subtest is gone.
+func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
+	t.Helper()
+	var held map[string]sentAnswer
+	data, err := os.ReadFile(sendMaybeStoredAnswers)
+	if err == nil {
+		err = json.Unmarshal(data, &held)
+	}
+	if err != nil {
+		t.Errorf("read %s (-update writes it): %v", sendMaybeStoredAnswers, err)
+		return
+	}
+	if !reflect.DeepEqual(held, answers) {
+		t.Errorf("the listener answered %+v, and %s holds %+v: write it again with -update, and run Dispatch's test of this name",
+			answers, sendMaybeStoredAnswers, held)
+	}
+}
+
+// writeSentAnswers writes answers into sendMaybeStoredAnswers.
+func writeSentAnswers(t *testing.T, answers map[string]sentAnswer) {
+	t.Helper()
+	data, err := json.MarshalIndent(answers, "", "  ")
+	if err != nil {
+		t.Fatalf("encode %s: %v", sendMaybeStoredAnswers, err)
+	}
+	if err := os.WriteFile(sendMaybeStoredAnswers, append(data, '\n'), 0o644); err != nil {
+		t.Fatalf("write %s: %v", sendMaybeStoredAnswers, err)
+	}
 }
 
 // A publish whose first send went unanswered and whose resend the full stream refused is both
