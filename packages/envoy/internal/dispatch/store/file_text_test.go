@@ -20,8 +20,8 @@ import (
 // artifact_versions that owes each new file version its text and owes the latest version of each
 // file stored before it.
 const (
-	fileTextTableVersion   = 20261218080734
-	fileTextTriggerVersion = 20261218080735
+	fileTextTableVersion   = 20261220184214
+	fileTextTriggerVersion = 20261220184215
 )
 
 // fileTextRow is a file's row of file_text as a test reads it.

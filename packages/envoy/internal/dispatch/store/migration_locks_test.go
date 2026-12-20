@@ -191,10 +191,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// on. The insert of the rows of the files stored before it checks its foreign key with a
 		// key share of each file's artifacts row, which no write of an artifact's columns waits on;
 		// this database holds no file, so it writes none.
-		"20261218080734_file_text": {
+		"20261220184214_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
-		"20261218080735_artifact_versions_file_text_trigger": {
+		"20261220184215_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
 	}
