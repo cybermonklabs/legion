@@ -19,6 +19,7 @@ import type {
   DisplayTree,
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
+  ProjectCreatedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
@@ -137,7 +138,10 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
-  | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.created";
+      readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
+    })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";

@@ -1,0 +1,51 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
+# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ),
+)
+
+# Job test-arm64: the package's typecheck (`bun run typecheck`).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]),
+)
+
+# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
+# whose exports map names them, and its tsconfig.json.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "checks/**",
+            "src/**",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "checks/fixtures/**",
+        ],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
