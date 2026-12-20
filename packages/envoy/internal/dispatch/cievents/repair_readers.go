@@ -1,11 +1,11 @@
 package cievents
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -20,24 +20,17 @@ const suiteRunsPageSize = 100
 // workflow attempt makes, so a total_count GitHub got wrong costs a bounded read.
 const suiteRunsMaxPages = 30
 
-// statusListPageSize is the statuses GitHub lists to a full page of a commit's status list
-// (githubapp.Client.CommitStatusesPageJSON asks for 100).
-const statusListPageSize = 100
-
-// statusListMaxPages bounds one read of a commit's status list, as the backfill's read is bounded.
-const statusListMaxPages = 10
-
 // Readers are the repair's readers of each object kind it reads (lanerepair.Publisher.Readers):
 // a check run, a check suite, a workflow run at its newest attempt or at one attempt, a short
-// suite's newest-attempt runs (lanerepair.SuiteRuns), and one commit status context, each
-// creator's newest status of it.
+// suite's newest-attempt runs (lanerepair.SuiteRuns), and one commit status context's newest
+// status.
 func Readers() map[string]lanerepair.Reader {
 	return map[string]lanerepair.Reader{
 		contracts.GithubCheckRun:    lanerepair.ReadCheckRun,
 		contracts.GithubCheckSuite:  readCheckSuite,
 		contracts.GithubWorkflowRun: readWorkflowRun,
 		lanerepair.SuiteRuns:        readSuiteRuns,
-		contracts.GithubStatusKind:  readStatusCreators,
+		contracts.GithubStatusKind:  readStatusContext,
 	}
 }
 
@@ -59,61 +52,70 @@ func readWorkflowRun(ctx context.Context, client *githubapp.Client, token string
 	})
 }
 
-// readStatusCreators reads the newest status of context o.Name by each creator at commit
-// o.HeadSHA, from the commit's status list (GET …/commits/{sha}/statuses, newest first): page by
-// page, to the list's end (a page shorter than 100) or statusListMaxPages, since a creator first
-// seen on a later page has its newest status there. It answers one Answer of kind status whose body
-// holds those statuses as GitHub listed them, creators included (a null creator is one creator,
-// unknown), and whether the list was read to its end (contracts.StatusListAnswerBody). A first page
-// GitHub answers with another status than 200, or past the client's limit, is the read's failed
-// Answer; a later one ends the read with the statuses found, not complete.
-func readStatusCreators(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
-	owner, repo, err := o.OwnerRepo()
+// readStatusContext reads the newest status of context o.Name at commit o.HeadSHA in one GraphQL
+// request (Commit.status.context(name:)), and answers it as one status answer
+// (contracts.StatusListAnswerBody): the status as the commit's status list would list it, its
+// creator a Bot's login with "[bot]" and its databaseId as its id (null where GitHub names no
+// creator or no databaseId), complete; none where the commit holds no status of the context. A read
+// GitHub answers with another status than 200 is the read's failed Answer.
+func readStatusContext(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
+	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
+		return client.StatusContextJSON(ctx, token, owner, repo, o.HeadSHA, o.Name)
+	})
+	if err != nil || answers[0].Status != http.StatusOK || answers[0].TooLarge {
+		return answers, err
+	}
+	statuses, err := statusContextAsList(answers[0].Body)
 	if err != nil {
+		return nil, fmt.Errorf("cievents: decode the status %q of %s at %s: %w", o.Name, o.Repo, o.HeadSHA, err)
+	}
+	answers[0].Body = contracts.StatusListAnswerBody(statuses, true)
+	return answers, nil
+}
+
+// statusContextAsList is GitHub's GraphQL answer of one status context as the statuses a status
+// answer holds: the one status in the REST list's names, or none where the answer names no context.
+func statusContextAsList(body []byte) ([]map[string]any, error) {
+	var answer struct {
+		Data *struct {
+			Repository *struct {
+				Object *struct {
+					Status *struct {
+						Context *struct {
+							Context     string  `json:"context"`
+							State       string  `json:"state"`
+							Description *string `json:"description"`
+							TargetURL   *string `json:"targetUrl"`
+							CreatedAt   string  `json:"createdAt"`
+							Creator     *struct {
+								Typename   string `json:"__typename"`
+								Login      string `json:"login"`
+								DatabaseID *int64 `json:"databaseId"`
+							} `json:"creator"`
+						} `json:"context"`
+					} `json:"status"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
 		return nil, err
 	}
-	var found []map[string]any
-	seen := map[string]bool{}
-	complete := false
-	for page := 1; page <= statusListMaxPages; page++ {
-		body, status, err := client.CommitStatusesPageJSON(ctx, token, owner, repo, o.HeadSHA, page)
-		pageAnswer, err := lanerepair.AnswerOf(contracts.GithubStatusKind, 0, body, status, err)
-		if err != nil {
-			return nil, fmt.Errorf("cievents: list the statuses of %s at %s, page %d: %w", o.Repo, o.HeadSHA, page, err)
-		}
-		if pageAnswer.Status != http.StatusOK || pageAnswer.TooLarge {
-			if page == 1 {
-				return []lanerepair.Answer{pageAnswer}, nil
-			}
-			break
-		}
-		var statuses []map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.UseNumber()
-		if err := decoder.Decode(&statuses); err != nil {
-			return nil, fmt.Errorf("cievents: decode the statuses of %s at %s, page %d: %w", o.Repo, o.HeadSHA, page, err)
-		}
-		for _, listed := range statuses {
-			if listed["context"] != o.Name {
-				continue
-			}
-			creator := ""
-			if by, ok := listed["creator"].(map[string]any); ok {
-				creator = fmt.Sprint(by["id"])
-			}
-			if seen[creator] {
-				continue
-			}
-			seen[creator] = true
-			found = append(found, listed)
-		}
-		if len(statuses) < statusListPageSize {
-			complete = true
-			break
-		}
+	if answer.Data == nil || answer.Data.Repository == nil || answer.Data.Repository.Object == nil ||
+		answer.Data.Repository.Object.Status == nil || answer.Data.Repository.Object.Status.Context == nil {
+		return nil, nil
 	}
-	return []lanerepair.Answer{{Kind: contracts.GithubStatusKind, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody(found, complete)}}, nil
+	context := answer.Data.Repository.Object.Status.Context
+	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
+		"description": context.Description, "target_url": context.TargetURL, "creator": nil}
+	if creator := context.Creator; creator != nil && creator.DatabaseID != nil && creator.Login != "" {
+		login := creator.Login
+		if creator.Typename == "Bot" && !strings.HasSuffix(login, "[bot]") {
+			login += "[bot]"
+		}
+		status["creator"] = map[string]any{"login": login, "id": *creator.DatabaseID}
+	}
+	return []map[string]any{status}, nil
 }
 
 // readOne is the read of o that GitHub answers in one request, read, as one Answer of kind under
