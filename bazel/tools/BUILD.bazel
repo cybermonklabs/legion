@@ -219,6 +219,12 @@ linux_tool(
     target = "jq",
 )
 
+linux_tool(
+    name = "yq",
+    repository = "yq",
+    target = "yq",
+)
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
@@ -268,6 +274,7 @@ linux_tool(
         "squawk": ["squawk"],
         "tmux": [],
         "uv": ["uv"],
+        "yq": ["yq"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
         "omp",

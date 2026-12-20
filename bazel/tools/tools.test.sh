@@ -177,6 +177,7 @@ case $tool in
     names LEGION_TEST_UV uv
     prints "$release" uv --version
     ;;
+  yq) declared yq >/dev/null && prints "$release" yq --version ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}

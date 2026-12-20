@@ -291,6 +291,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "yq_linux_amd64",
+    build_file_content = 'exports_files(["yq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "yq",
+    row = "yq",
+)
+
+ci_tools_archive(
+    name = "yq_linux_arm64",
+    build_file_content = 'exports_files(["yq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "yq",
+    row = "yq-aarch64",
+)
+
+ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',
     ci_tools = "//:.github/ci-tools.yaml",
