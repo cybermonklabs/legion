@@ -207,7 +207,7 @@ The one exception is the account that holds the pane's own issue repository: tha
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
-The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
+The account's name is among the owners that each later launch of that App's roles is told in the paragraph after its `Legion addressing` line, where the role holds the account's directory.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
 Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
