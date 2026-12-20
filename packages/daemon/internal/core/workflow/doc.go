@@ -561,10 +561,10 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
-//     Then (16a) r is current, T stands at its merge, r.Role is the merger and PullRequest has no
-//     State (the record holds no pull request of T): refuse 409 MERGE_NO_PULL_REQUEST. Unspent: no
-//     merged event can move T, so T stays owed to its merger, who can open or name the pull request
-//     and complete again.
+//     Then (16a) r is current, T stands at its merge, r.Role is the merger and T's PullState is empty
+//     (the record holds no pull request of T's own, whatever PullRequest, which can be another
+//     task's): refuse 409 MERGE_NO_PULL_REQUEST. Unspent: no merged event can move T, so T stays owed
+//     to its merger, who can open or name the pull request and complete again.
 //  17. Taken: before row is written, found is the review round of T as r found it, and row's
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
