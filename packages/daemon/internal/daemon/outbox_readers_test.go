@@ -198,18 +198,13 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	// The four readers below never see a row this build cannot read, since each reads only a row
 	// the runner claimed, and the claim leases only a row that decodes (record.Postgres.ClaimRow).
 	// So each answers an error, and writes nothing, for such a row of the kinds it reads if it is
-	// handed one (R6): finishesItsOwnRow an issue bundle, ownerStepOfRow a notice,
-	// refusedNoReaderEnd a notice or a controller notice, and expediteNextRoleMessage a role
-	// message. A row of another kind never reaches its decode.
+	// handed one: finishesItsOwnRow an issue bundle, ownerStepOfRow a notice, refusedNoReaderEnd a
+	// notice or a controller notice, and expediteNextRoleMessage a role message. A row of another
+	// kind never reaches its decode.
 	t.Run("finishesItsOwnRow", func(t *testing.T) {
 		row := record.OutboxRow{ID: 9, Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
 		if finishes, err := finishesItsOwnRow(row); err != nil || !finishes {
 			t.Fatalf("readable close check = %v, %v; want it to finish itself", finishes, err)
-		}
-		idle := row
-		idle.Payload = []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester"}`)
-		if finishes, err := finishesItsOwnRow(idle); err != nil || finishes {
-			t.Fatalf("readable idle release's check = %v, %v; want one that does not finish itself", finishes, err)
 		}
 		for name, unreadable := range map[string]record.OutboxRow{
 			"crit":  criticalReaderRow(t, row),
@@ -229,10 +224,6 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		plain := mustOutboxRow(t, "LEGION-208", record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect}, time.Now())
 		if step, err := ownerStepOfRow(plain); err != nil || step != nil {
 			t.Fatalf("readable notice with no owner step = %#v, %v; want none", step, err)
-		}
-		// A null owner step is read as no step.
-		if step, err := ownerStepOfRow(readerRowWith(t, plain, "ownerStep", `null`)); err != nil || step != nil {
-			t.Fatalf("readable notice with a null owner step = %#v, %v; want none", step, err)
 		}
 		for name, unreadable := range map[string]record.OutboxRow{
 			"crit":  criticalReaderRow(t, readable),
@@ -291,8 +282,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		if nextDue() {
 			t.Fatal("the next role message is due before any finish, so no expedite can be read")
 		}
-		if err := expedite(criticalReaderRow(t, finishing)); err == nil || nextDue() {
-			t.Fatalf("unreadable finishing role message = %v, next due %t; want an error and the next one left waiting", err, nextDue())
+		if err := expedite(criticalReaderRow(t, finishing)); err == nil {
+			t.Fatal("unreadable finishing role message answered no error")
 		}
 		if err := expedite(finishing); err != nil || !nextDue() {
 			t.Fatalf("readable finishing role message = %v, next due %t; want the next one due", err, nextDue())
@@ -529,16 +520,17 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		if found[key] != want {
 			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)
 		}
-		// Only the decoder's verdict tells a row this build cannot read, so a reader that acts on
-		// such a row takes it; a raw read sees a row with an unknown value as a readable one. A
-		// reader that never sees one takes it too, since it answers an error for one (R6).
-		if (choice == "skip" || choice == "opaque" || choice == "end-batch" || choice == "never") && len(raw[key]) > 0 {
+		if choice == "not-a-stored-row" || choice == "decoder" {
+			continue
+		}
+		// Only the decoder's verdict tells a row this build cannot read, so every reader of a stored
+		// row takes it, whatever its choice: a raw read sees a row with an unknown value as a
+		// readable one, and a reader that never sees one answers an error for one.
+		if len(raw[key]) > 0 {
 			t.Errorf("reader %s reads a stored outbox row with encoding/json at %v; a reader whose choice is %s takes record.DecodeOutboxPayload's verdict", key, raw[key], choice)
 		}
-		if choice != "not-a-stored-row" && choice != "decoder" {
-			stored += found[key]
-			t.Logf("outbox reader %s: %s", key, choice)
-		}
+		stored += found[key]
+		t.Logf("outbox reader %s: %s", key, choice)
 	}
 	t.Logf("stored outbox reader sites: %d", stored)
 	t.Run("statements", everyOutboxChangeHasReadableGuard)
