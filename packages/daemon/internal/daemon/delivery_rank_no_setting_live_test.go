@@ -700,6 +700,30 @@ func (b *rankBoardRig) holdWindowLease() func() {
 	return release
 }
 
+// windowLeaseFree waits until the proof can take the merge window's lease on a connection of its
+// own, which it can only while no process holds it, and gives it back at once.
+func (b *rankBoardRig) windowLeaseFree(what string) {
+	b.t.Helper()
+	conn, err := pgx.Connect(b.t.Context(), b.server.database)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	testwait.WithinPolling(b.t, testwait.Bounded(b.t, 30*time.Second, 5*time.Second), 100*time.Millisecond, what, func() bool {
+		var took bool
+		if err := conn.QueryRow(b.t.Context(), `select pg_try_advisory_lock($1, hashtext('merge-window'))`, rankLeaseNamespace).Scan(&took); err != nil {
+			b.t.Fatal(err)
+		}
+		if took {
+			if _, err := conn.Exec(b.t.Context(), `select pg_advisory_unlock($1, hashtext('merge-window'))`, rankLeaseNamespace); err != nil {
+				b.t.Fatal(err)
+			}
+		}
+		return took
+	})
+	b.note("%s: the proof took the merge-window lease and gave it back", what)
+}
+
 // rankStandDown is the line the earlier release's evaluator logs when a pass stands down on a
 // setting it cannot read (mergewindow's settingsReadable).
 const rankStandDown = "the pass stands down"
@@ -709,10 +733,9 @@ const rankStandDown = "the pass stands down"
 // (P3, place 40) conflict. The earlier process's pass posts no verdict and gives the lease back.
 // The branch process's pass then holds W5, names W6, and posts no success for W5 at any point
 // after the cutover. The proof holds the lease until the cutover, so the earlier process's first
-// pass is after it. Once that pass has stood down the roll ends: the earlier process stops, and
-// the branch process's window turns on in the next reconcile period. While the earlier process
-// runs it can serve every period with its complete read, which records no review rules of the
-// base, and the branch's window judges no pull request before its own complete read records them.
+// pass is after it. Once that pass has stood down and the lease is free, the roll ends: the
+// earlier process stops, and the branch process's window turns on and judges once its own
+// complete read has recorded the review rules of the base (turnOnRead).
 func (p *deliveryRankProof) noSettingWindowStandDown() {
 	binary, env := p.earlierServer()
 	board, win := p.windowBoardOf(binary, env)
@@ -736,16 +759,12 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 		p.t.Fatalf("the earlier process's window pass after the cutover posted %d runs: %+v", len(posted), posted)
 	}
 	board.note("the earlier process's window pass after the cutover stood down and posted nothing")
-	board.server.stop()
-	// A restart in the same five-minute duty period can skip the full GitHub reconcile.
-	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
-	board.note("the earlier process stopped; turn the branch process's window on after %s", nextPeriod)
-	select {
-	case <-time.After(time.Until(nextPeriod)):
-	case <-p.t.Context().Done():
-		p.t.Fatal("the proof ended before the next real GitHub reconcile period")
+	board.windowLeaseFree("the earlier process gave the merge-window lease back after its pass stood down")
+	if !board.server.stop() {
+		p.t.Fatal("the earlier process did not stop cleanly")
 	}
-	win.turnOn(branch)
+	board.note("the earlier process stopped")
+	win.turnOnRead(branch)
 	win.verdicts("W5 held by W6, and W6 not held by W5", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr5, pr6)
 	for _, run := range win.github.created(pr5.Head) {
 		if run.Conclusion == "success" {
@@ -765,9 +784,10 @@ type rankPrepared struct {
 // it posts. That pass has prepared runs for two heads, X (P1, place 40) and Y (P3, place 30) of A,
 // at each of which the earlier rule (priority first) and R1 (board order) differ. The cutover
 // commits while the pass is held, and then the hook lets it go: it posts no more runs than it
-// prepared, and its next pass, which the cutover's project.updated of A wakes, posts nothing. The
-// branch process's first pass after the cutover judges both heads again and posts the verdict of
-// R1 over each.
+// prepared, and its next pass, which the cutover's project.updated of A wakes, posts nothing. Then
+// the roll ends: the earlier process stops, and the branch process's window turns on. Its first
+// pass after its own complete read has recorded the review rules of the base (turnOnRead) judges
+// both heads again and posts the verdict of R1 over each; no pass of it posts X's head a success.
 func (p *deliveryRankProof) noSettingWindowInFlight() {
 	hold := p.t.TempDir()
 	board, win := p.windowBoardOf(p.earlierHeld(), []string{rankSigningKey})
@@ -813,8 +833,19 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 		}
 	}
 	board.note("the held pass posted %d runs, each one it prepared, and its next pass stood down posting nothing", len(posted))
-	win.turnOn(branch)
+	if !board.server.stop() {
+		p.t.Fatal("the earlier process did not stop cleanly")
+	}
+	board.note("the earlier process stopped")
+	mark = win.github.count()
+	win.turnOnRead(branch)
 	win.verdicts("Y not held, and X held by Y", func(v map[int]rankVerdict) bool { return v[2].free() && v[1].held(2) }, prX, prY)
+	for _, run := range win.github.since(mark) {
+		if run.Head == prX.Head && run.Conclusion == "success" {
+			p.t.Fatalf("the branch's window posted X's head a success: %+v", run)
+		}
+	}
+	board.note("no run the branch's window posted at X's head is a success")
 }
 
 // projectsSchema is the catalog of projects: its columns with their types, nullability and
