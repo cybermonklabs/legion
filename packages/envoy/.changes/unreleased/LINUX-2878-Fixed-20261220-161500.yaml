@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Each batch of Dispatch's meaning vector owner repair reads at most its batch, whatever the owner's
+  size or the rest of its kind: it seeks from its cursor on an index in the owner's id order, a
+  partition's `<partition>_owner_seek` in the delete phase and `embeddings_window_owner_seek` in the
+  insert phase. The delete phase walked every copy of the owner's kind before the owner in its first
+  batch and every one after it in its last, 38,491 and 67,468 pages for a document of 814 windows on
+  the recipe's fixture, 27 s and 46 s cold at production's 0.687 ms a page; the insert phase read
+  every window of the owner on each batch. The attach creates a new partition's seek index, the
+  meaning vector index pass builds it on an older partition before its graph and whatever the
+  fill's state, and the search index pass builds the default partition's and the window seek index
+  after boot; until a batch's index is valid it refuses with 55P03 and leaves the owner queued.
+  DISPATCH_MEANING_REPAIR_BATCH refuses a value above 1 at startup: each copy a batch writes is a
+  graph insert of up to 1.9 s cold, in one transaction that must end within 5 s.
+time: 2026-12-20T16:15:00Z
+custom:
+  Issue: LINUX-2878

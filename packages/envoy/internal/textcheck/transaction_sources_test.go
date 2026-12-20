@@ -346,7 +346,7 @@ var concurrentIndexSenders = map[string]concurrentIndexSender{
 		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
 	},
 	"internal/dispatch/store.(*Store).createMeaningVectorIndex": {
-		what:     "the meaning-vector index build's graph on each project's partition and its INVALID leftover",
+		what:     "the meaning-vector index build's owner seek index and graph on each project's partition and their INVALID leftovers",
 		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
 	},
 	"internal/dispatch/store.(*Store).rebuildSearchIndex": {

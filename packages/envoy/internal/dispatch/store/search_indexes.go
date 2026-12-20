@@ -48,7 +48,7 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the fourteen indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the sixteen indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
@@ -126,7 +126,7 @@ type SearchIndex struct {
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
 // reads until the kind's depth is met and stops there.
 //
-// The last three are the btrees the capped read of a search at a past time walks from the cut back,
+// The three after those are the btrees the capped read of a search at a past time walks from the cut back,
 // newest first (api's searchAsOfCappedQuery): search_text_versions_kind_started, each kind's
 // versions of the keyword table by the time each started, for a search of every project;
 // search_text_versions_project_kind_started, the same within each project, for a search of one
@@ -135,6 +135,15 @@ type SearchIndex struct {
 // search reads around, and they come after every index of search_items. Each is seconds to build.
 // While one of them is not valid, the capped read reads each arm's first matches in the order of
 // the GIN indexes the exact statement reads instead (api's searchAsOfCapped).
+//
+// The last two are the seek indexes of an owner repair's batches (meaning_vectors_repair_owner_batch,
+// migration 20261220161500), which read an owner's next copies or windows after the batch's cursor
+// in id order: meaning_vectors_default_owner_seek, the default partition's, which the delete phase
+// of an owner that is gone reads (each project's partition gets its own from the attach or the
+// meaning vector index pass, BuildMeaningVectorIndexes), and embeddings_window_owner_seek, which the
+// insert phase reads. No search reads them. Until one is valid, a batch that would read it refuses
+// with 55P03 and the repair leaves its owner queued. The default partition's is seconds to build;
+// the embeddings one reads the whole embeddings heap, so it comes last.
 //
 // What a build costs. Each is CREATE INDEX CONCURRENTLY: two passes over the table's heap under
 // SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and a wait for every older
@@ -188,15 +197,23 @@ var searchIndexes = []SearchIndex{
     on search_text_versions (project_key, kind, started_at);`},
 	{SearchDocumentsNewestIndex, "document_search", `create index concurrently if not exists document_search_created_at
     on document_search (created_at);`},
+	{MeaningVectorsDefaultOwnerSeekIndex, "meaning_vectors_default", `create index concurrently if not exists meaning_vectors_default_owner_seek
+    on meaning_vectors_default (kind, owner_id, id);`},
+	{EmbeddingsWindowOwnerSeekIndex, "embeddings", `create index concurrently if not exists embeddings_window_owner_seek
+    on embeddings (kind, split_part(id, '#', 1), id)
+    where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');`},
 }
 
 // The three indexes the capped read of a search at a past time reads, newest first (api's
 // searchAsOfCappedQuery): each kind's versions of every project by the time each started, each
-// kind's versions of one project so, and every document by the time its newest version was made.
+// kind's versions of one project so, and every document by the time its newest version was made;
+// then the two seek indexes of an owner repair's batches.
 const (
 	SearchTextVersionsNewestIndex        = "search_text_versions_kind_started"
 	SearchTextVersionsProjectNewestIndex = "search_text_versions_project_kind_started"
 	SearchDocumentsNewestIndex           = "document_search_created_at"
+	MeaningVectorsDefaultOwnerSeekIndex  = "meaning_vectors_default_owner_seek"
+	EmbeddingsWindowOwnerSeekIndex       = "embeddings_window_owner_seek"
 )
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test

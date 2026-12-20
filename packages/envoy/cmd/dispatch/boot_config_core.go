@@ -487,5 +487,9 @@ func meaningVectorOwnerRepairCopies(env settingValues) (int, error) {
 	if err != nil || copies <= 0 {
 		return 0, fmt.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q (expected a positive whole number of copies, such as 1)", raw)
 	}
+	if copies > store.MaxMeaningVectorOwnerRepairCopies {
+		return 0, fmt.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q (at most %d: each copy a batch writes is a graph insert, up to 1.9 s cold, and a batch is one transaction, which must end within the 5 s every transaction of the server keeps)",
+			raw, store.MaxMeaningVectorOwnerRepairCopies)
+	}
 	return copies, nil
 }
