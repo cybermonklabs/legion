@@ -1515,9 +1515,8 @@ func (r *liveRig) checkReAdopt() error {
 		if !ok || !sameLocator(alive.Locator, loc) {
 			return fmt.Errorf("%s never reached alive at its recorded %s within %s", c.name, loc.Incarnation, liveGoneLimit)
 		}
-		// A role launcher that has not yet redialed the fresh listener — every real launcher
-		// retries every second (internal/launcher/launcher.go's reconnectDelay), and a fresh
-		// sweep can run before that — is legitimately Uncertain for a probe interval or two first
+		// A role launcher that has not yet redialed the fresh listener retries with backoff, and a
+		// fresh sweep can run before its next hello. It is legitimately Uncertain until it connects
 		// (observe.go's "disconnected" branch); the supervisor's judge() only counts the streak
 		// and re-arms the same probe, never a deadline (TestADisconnectedLauncherAtReadoptionIs-
 		// UncertainThenAliveNeverRelaunched). Anything else before alive — a different locator (something
