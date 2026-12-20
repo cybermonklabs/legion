@@ -122,6 +122,47 @@ func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission 
 	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
+	return s.readAfterFailedWrite(ctx, record, err)
+}
+
+// RecordRegistrationAgainWithin is a registration's write sent again after an attempt that no
+// answer settled (cmd/listener's answerRegistration): one that ran out of time or lost its
+// connection, and so may have landed with its answer lost. It is RecordRegistrationWithin's
+// compare-and-swap at the admission's revision, made within writeCtx, so a record written since
+// is never written over. readCtx bounds the read of the bucket's leader that follows a failed
+// write; it outlasts writeCtx, so that read has time of its own whatever the write spent.
+//
+// A compare-and-swap the record moved under is read against the leader: the earlier attempt of
+// this registration may be the write that moved it. Where the leader holds the session's record
+// naming this registration's principal, recorded, it is ErrRecordStands beside
+// ErrRecordWrittenSince, and nothing is written over that record: the session is recorded as the
+// principal it registers as. Any other answer of the leader, or a read that failed, leaves the
+// compare-and-swap's ErrPrincipalUnrecorded and ErrRecordWrittenSince as RecordRegistrationWithin
+// answers it. Every other failed write is read against the leader as RecordRegistrationWithin
+// reads it.
+func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.Context, admission Admission, record KnownSession) error {
+	if admission.notOpen {
+		return ErrKnownSessionsUnavailable
+	}
+	record.PrincipalRecorded = true
+	err := s.writeWithin(writeCtx, record, true, &admission)
+	switch {
+	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
+		return err
+	case errors.Is(err, ErrRecordWrittenSince):
+		if held, readErr := s.leaderRecordOf(readCtx, record.SessionID, record.Principal); readErr == nil && held == leaderNamesPrincipal {
+			return fmt.Errorf("%w: %w (session %s, revision %d), and the record written since names this registration's principal", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		}
+		return err
+	case errors.Is(err, ErrPrincipalUnrecorded):
+		return err
+	}
+	return s.readAfterFailedWrite(readCtx, record, err)
+}
+
+// readAfterFailedWrite is a registration's failed write err read against the record the bucket's
+// leader holds after it, within ctx, as RecordRegistrationWithin says.
+func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSession, err error) error {
 	held, readErr := s.leaderRecordOf(ctx, record.SessionID, record.Principal)
 	switch {
 	case readErr != nil:

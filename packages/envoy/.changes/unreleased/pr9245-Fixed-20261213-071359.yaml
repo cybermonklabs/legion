@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Keep deeply nested Dispatch lists, quotes and typed blocks inside their document column while retaining room for twenty characters in each text block's font.
+  Preserve indentation where it fits, keep the review-margin ask card inside the window, and avoid document-wide font reads for ordinary heading edits without ignoring contextual font changes.
+time: 2026-12-13T07:13:59Z
+custom:
+    Issue: pr9245
