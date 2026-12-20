@@ -9,10 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // Two envoy-dispatch processes run the settlement resumption, each through
-// RunSettlementResumption itself and each on a pool of its own (storetest.SecondProcess), and
+// RunSettlementResumption itself and each on a pool of its own (pooltest.SecondProcess), and
 // both tick at once with a settlement owed past settlementResumeAge: one runs the pass and arms
 // it, the other skips, so the owed settlement is resumed once in the period rather than once per
 // process (plan D9, audit finding 9).
@@ -20,7 +21,7 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	firstLeases, secondLeases := excerptLeases(t, database), excerptLeases(t, second)
 	artifactID := createDocument(t, database, "# Owed")
 	if _, err := database.Pool.Exec(ctx, `

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -282,7 +282,7 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 	if len(defaults) == 0 {
 		t.Fatal("the settings list is empty")
 	}
-	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	database = pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		for i, setting := range searchBM25PlanSettings {
 			config.ConnConfig.RuntimeParams[setting.name] = defaults[i]
 		}

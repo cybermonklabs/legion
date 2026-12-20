@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -186,7 +187,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	database := storetest.Open(t)
 	knownSessionsFixture(t, database)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
 
 	ids := make([]string, 0, contracts.KnownSessionsMax)

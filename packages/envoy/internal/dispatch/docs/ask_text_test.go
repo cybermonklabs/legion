@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // asAgentReadsIt is document as an agent reads it through the text routes (TextWithAsks): its
@@ -155,7 +156,7 @@ func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServe
 // its latest version when the read weighs that version's stored text, which holds an ask block's
 // opener (storedText), and behind the head once the read takes the room (heldDocument): another
 // process stored an update between the two, which the commit armed on the read of the stored
-// text lands as (storetest.CommitBetweenReads), on a pool the service does not trace. The read
+// text lands as (pooltest.CommitBetweenReads), on a pool the service does not trace. The read
 // then takes the stored document (storedWithUpdates), whose history that update leaves undecodable
 // (ErrDocumentUnloadable), and answers the version's stored text read back instead of the error
 // (storedAskedText). The batch reads on past it to the second document, a cold read, rather than
@@ -164,8 +165,8 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	between := storetest.NewCommitBetweenReads("v.head_version, v.doc_update_row")
-	service := newTestServiceOn(t, storetest.TracedStore(t, database, between))
+	between := pooltest.NewCommitBetweenReads("v.head_version, v.doc_update_row")
+	service := newTestServiceOn(t, pooltest.TracedStore(t, database, between))
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	asked := createDocument(t, database, "# First")

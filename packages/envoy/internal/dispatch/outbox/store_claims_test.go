@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -314,7 +315,7 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	)
 	ctx := context.Background()
 	database := storetest.Open(t)
-	single := storetest.SingleConnection(t, database)
+	single := pooltest.SingleConnection(t, database)
 	at := fixtureTime
 	node := graphstore.SessionNode(reached, graphWriter, at, created)
 	tuple := deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, reached, at, created)

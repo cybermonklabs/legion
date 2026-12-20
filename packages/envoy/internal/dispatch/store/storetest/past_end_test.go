@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ const pastEndChildTimeout = 60 * time.Second
 // under load, its template still being made 5 s past its connect end. A deadline on the statement
 // itself, rather than on its wait for one of the admin pool's connections, fails each of them on
 // an expired context, at once. The clone's pool, which its cleanup closes once the child's test
-// ends, past the connect end, closes there under the hang guard (closeThroughTheSharedWait), which
+// ends, past the connect end, closes there under the hang guard (CloseThroughTheSharedWait), which
 // fails the child by name if a connection is never given back.
 //
 // The row says nothing on a machine too slow for its windows, and skips there, by name: where a
@@ -168,7 +169,7 @@ func pastEndWait(end time.Time, failure string) (why string, skip bool) {
 			return fmt.Sprintf("its wait for an admin connection failed after %s of its %s bound, so it did not wait for one: the wait's deadline had passed before it began", waited, bound), false
 		}
 		if !untilHangGuard(end, func() bool { return shared.admin.Stat().AcquiredConns() == 0 }) {
-			return fmt.Sprintf("%d of the admin pool's connections were still held at the hang guard, %s past the connect end: a connection was never let go", shared.admin.Stat().AcquiredConns(), testwait.Margin-hangGuardMargin), false
+			return fmt.Sprintf("%d of the admin pool's connections were still held at the hang guard, %s past the connect end: a connection was never let go", shared.admin.Stat().AcquiredConns(), testwait.Margin-poolfixture.HangGuardMargin), false
 		}
 		return fmt.Sprintf("its wait for an admin connection ran its %s bound, and every connection came back", bound), true
 	}

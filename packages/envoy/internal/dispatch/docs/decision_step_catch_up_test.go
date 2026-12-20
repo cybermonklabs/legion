@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -229,7 +231,7 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	database := storetest.Open(t)
 	ask, issue := seedCatchUpAsk(t, database, "CATCH")
 	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := pooltest.SingleConnection(t, database)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 
@@ -271,13 +273,13 @@ func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	ctx := context.Background()
 	ask, issue := seedCatchUpAsk(t, database, "GAP")
 	answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := pooltest.SingleConnection(t, database)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 
 	change := beginAsThePreviousBuild(t, database, issue)
 	done := startCatchUp(step)
-	if failed, answered := storetest.WaitForQueuedBehind(t, change, pid, done); answered {
+	if failed, answered := locktest.WaitForQueuedBehind(t, change, pid, done); answered {
 		t.Fatalf("the pass answered (%v) without waiting on the issue the previous build's change holds", failed)
 	}
 	changed := commitAsThePreviousBuild(t, change, issue, previousBuildAnswer(ask, "Hold"))
@@ -378,7 +380,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	if _, err := graphcensus.BackfillAsks(ctx, database); err != nil {
 		t.Fatalf("state the previous build's follower row: %v", err)
 	}
-	runner := storetest.SingleConnection(t, database)
+	runner := pooltest.SingleConnection(t, database)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 
@@ -408,7 +410,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 		default:
 		}
 		for name, hold := range holds {
-			queued, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
+			queued, err := locktest.QueuedBehind(ctx, hold.Tx, pid)
 			if err != nil {
 				t.Fatalf("read what the second pass waits on: %v", err)
 			}

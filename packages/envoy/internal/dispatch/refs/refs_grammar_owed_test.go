@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -231,7 +232,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	// the edit holds: a drain that reads the text before it locks the source answers before any
 	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
 	drained := scopeDrainInBackground(ctx, database, quiet)
-	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
+	answer, early, _ := locktest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
 	if !early {
 		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock, want it passed over without waiting: it locks a source before it reads it")
 	}
@@ -278,7 +279,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	}
 
 	drained := scopeDrainInBackground(ctx, database, comment)
-	if answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain", drained); early {
+	if answer, early, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the scope drain", drained); early {
 		t.Fatalf("the scope drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds",
 			answer.indexed, answer.err)
 	} else if holdingXid != 0 {

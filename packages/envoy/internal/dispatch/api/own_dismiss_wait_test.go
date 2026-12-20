@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
@@ -36,7 +36,7 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 			callHandler.ServeHTTP(response, request.WithContext(ctx))
 			answered <- response
 		}()
-		if response, early := storetest.WaitForQueuedBehind(t, hold.tx, callPID, answered); early {
+		if response, early := locktest.WaitForQueuedBehind(t, hold.tx, callPID, answered); early {
 			t.Fatalf("the own write answered before it waited on the owner lock: status=%d body=%s",
 				response.Code, response.Body.String())
 		}
@@ -120,7 +120,7 @@ func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 		callHandler.ServeHTTP(response, request.WithContext(ctx))
 		declined <- response
 	}()
-	if response, early := storetest.WaitForQueuedBehind(t, hold.tx, callPID, declined); early {
+	if response, early := locktest.WaitForQueuedBehind(t, hold.tx, callPID, declined); early {
 		t.Fatalf("the decline answered before it waited on the owner lock: status=%d body=%s",
 			response.Code, response.Body.String())
 	}

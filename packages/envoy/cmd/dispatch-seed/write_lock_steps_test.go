@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // seedLockWait bounds how long a step of the lock order test waits for the seed's backend to
@@ -229,7 +231,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	return &seedLockFixture{
 		database: database,
 		run: &seedRun{
-			database: storetest.SingleConnection(t, database),
+			database: pooltest.SingleConnection(t, database),
 			out:      io.Discard,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
@@ -295,7 +297,7 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 			if holder == nil {
 				continue
 			}
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			queued, err := locktest.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatalf("inspect the locks %s waits on: %v", what, err)
 			}
@@ -326,7 +328,7 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 			return
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		queued, err := locktest.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			t.Fatalf("inspect the locks the batch waits on: %v", err)
 		}

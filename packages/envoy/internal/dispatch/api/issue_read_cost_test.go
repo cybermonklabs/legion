@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 )
 
 // issueReadCostShape describes one seeded issue for TestIssueReadCostDoesNotGrowWithTheIssue.
@@ -256,15 +258,15 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	}
 }
 
-func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int) []storetest.SentStatement {
+func sentStatementsSince(t *testing.T, sent *wiretest.SentStatements, mark int) []wiretest.SentStatement {
 	t.Helper()
 	if blind := sent.Blind(); len(blind) > 0 {
 		t.Fatalf("SentStore was blind to %d event(s): %v", len(blind), blind)
 	}
 	all := sent.Statements()
-	out := make([]storetest.SentStatement, 0, len(all)-mark)
+	out := make([]wiretest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
-		if strings.TrimSpace(stmt.SQL) == storetest.PoolPing {
+		if strings.TrimSpace(stmt.SQL) == wiretest.PoolPing {
 			continue
 		}
 		out = append(out, stmt)
@@ -272,7 +274,7 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	return out
 }
 
-func containsArtifactVersionsStatement(stmts []storetest.SentStatement) bool {
+func containsArtifactVersionsStatement(stmts []wiretest.SentStatement) bool {
 	target := strings.TrimSpace(artifactVersionsStatement)
 	for _, stmt := range stmts {
 		if strings.TrimSpace(stmt.SQL) == target {
@@ -293,7 +295,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	database := storetest.Open(t)
 	// SingleConnection runs the seeding and all pg_stat_user_* counter reads on one backend so
 	// no other connection can flush statistics into artifact_versions between readings.
-	single := storetest.SingleConnection(t, database)
+	single := pooltest.SingleConnection(t, database)
 	ctx := context.Background()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
@@ -718,11 +720,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 	}
 
-	// Phase 2: measure sent statements on a fresh server backed by storetest.SentStore.
+	// Phase 2: measure sent statements on a fresh server backed by wiretest.SentStore.
 	// Run one warm-up read first so pgx's one-time type-OID lookups on a fresh pool do not inflate
 	// the first measured row's statement count.
-	sent := &storetest.SentStatements{}
-	sentStore := storetest.SentStore(t, database, sent)
+	sent := &wiretest.SentStatements{}
+	sentStore := wiretest.SentStore(t, database, sent)
 	sentHandler, _, _ := newTestServer(t, testServerOptions{
 		store:         sentStore,
 		documentClock: clocktest.Held(),

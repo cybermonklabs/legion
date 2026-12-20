@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -711,7 +712,7 @@ type versionWriter func(ctx context.Context, tx pgx.Tx, document string) (int, e
 // index writes it (createOwedDocument): it holds no block row, and its revision row is owed
 // (null). The version the write numbers itself, the next one, is 2. The holder, standing for a
 // newer pass (race), takes the owner and the document_block_versions row. The write is read
-// waiting at the owner before it has planned anything: storetest.WaitForQueuedBehind sees its
+// waiting at the owner before it has planned anything: locktest.WaitForQueuedBehind sees its
 // connection queue behind the holder, and the line after it,
 // `requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, pid))`, fails unless the
 // statement the connection waits at is the owner's lock, or beside the release before the owner's
@@ -773,7 +774,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 			return written{version, err}
 		}()
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("%s answered version %d, %v, without ever waiting on the owner", writer, answer.version, answer.err)
 	}
 	requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, pid))
@@ -916,7 +917,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 		}
 		ticked <- tick
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	// The tick runs on the pool, so its backend is the one the holder blocks.
 	var tickPID uint32
 	if err := database.Pool.QueryRow(ctx, `
@@ -1000,7 +1001,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	}
 
 	// One connection, so every statement of the run is that backend's and the test can watch it.
-	backfiller := storetest.SingleConnection(t, database)
+	backfiller := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := backfiller.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backfill's backend: %v", err)
@@ -1014,7 +1015,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		report, err := graphcensus.Backfill(ctx, backfiller, io.Discard)
 		answered <- backfillAnswer{report, err}
 	}()
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+	if early, done := locktest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("%s answered (report %#v, err %v) without waiting on the owed row", writer, early.report, early.err)
 	}
 	requireWaitingAtTheOwedRow(t, writer, statementOf(t, database, pid))

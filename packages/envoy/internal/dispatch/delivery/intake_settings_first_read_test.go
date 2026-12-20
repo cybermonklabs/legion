@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,7 +105,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	})
 	// The cache's first read queues behind the transaction that holds the lock, counted through that
 	// transaction's own connection (pg_blocking_pids), so no other database's waiter counts.
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	running := testwait.Receive(t, "the intake's Run to begin its wait for the settings cache's first read", awaiting)
 	testwait.Until(t, "the intake's Run to be parked in its select on the settings cache's first read, which waits on the lock (Intake.Run)", func() (string, bool) {
 		trace := goroutineTrace(running)

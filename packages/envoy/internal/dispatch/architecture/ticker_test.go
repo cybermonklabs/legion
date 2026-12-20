@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // One import pass imports every enabled source, two of one project included, and a source whose
@@ -111,8 +111,8 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 		t.Fatalf("read last_sync_at: %v", err)
 	}
 
-	recorder := &storetest.StatementRecorder{}
-	syncAll(ctx, NewImporter(&store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}, importer.github, events.NewBroker()))
+	recorder := &pooltest.StatementRecorder{}
+	syncAll(ctx, NewImporter(&store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}, importer.github, events.NewBroker()))
 
 	if gotTrees, gotBlobs := fake.reads(); gotTrees != trees || gotBlobs != blobs {
 		t.Fatalf("the pass over unchanged heads read %d trees and %d blobs; want none", gotTrees-trees, gotBlobs-blobs)

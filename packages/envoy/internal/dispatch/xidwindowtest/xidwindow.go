@@ -224,7 +224,7 @@ func (c xidThreadClock) stamp() time.Time {
 }
 
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
-// backend runs while Measure or Record runs. Install it on a pool with storetest.Traced. Whether
+// backend runs while Measure or Record runs. Install it on a pool with pooltest.Traced. Whether
 // either runs or not, it opens each transaction's xid window on that transaction's context at the
 // first statement whose own result says it wrote (poolguard.OpenXidWindow), which a rig's
 // decorator of a collaborator reads (poolguard.InXidWindow).

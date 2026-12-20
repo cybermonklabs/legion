@@ -75,7 +75,7 @@ const largeArgumentsKey = "dispatch.store.largeArguments"
 // from a copy of that configuration has it too: the rooms, room-appends, health, lease, outbox,
 // compaction, display-tree-fill and event-horizon pools (Pool.separate) and the process
 // registry's pool (processes.Register). The listener pool's connections are hijacked and never
-// released, so no overwrite runs on them. A test pool that storetest.Traced opens replaces the
+// released, so no overwrite runs on them. A test pool that pooltest.Traced opens replaces the
 // tracer, so it has no overwrite.
 //
 // Only arguments whose size the tracer reads cheaply count: strings, byte slices and raw JSON,

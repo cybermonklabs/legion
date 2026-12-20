@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -789,8 +790,8 @@ func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T)
 func TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	commits := storetest.NewCommitBetweenReads("legion_current")
-	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	commits := pooltest.NewCommitBetweenReads("legion_current")
+	handler, _, _ := newTestServer(t, testServerOptions{store: pooltest.TracedStore(t, database, commits)})
 	seedLegionProjects(t, handler, "INFRA")
 	daemon := newFakeLegionDaemon(t, handler, "INFRA")
 	seedLegionIssue(t, database, "INFRA", 1, "The root", "a", nil, "")
@@ -835,8 +836,8 @@ func TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot(t *testing.T) {
 func TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	commits := storetest.NewCommitBetweenReads("legion_reads", "legion_current")
-	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	commits := pooltest.NewCommitBetweenReads("legion_reads", "legion_current")
+	handler, _, _ := newTestServer(t, testServerOptions{store: pooltest.TracedStore(t, database, commits)})
 	seedLegionProjects(t, handler, "INFRA")
 	daemon := newFakeLegionDaemon(t, handler, "INFRA")
 	seedLegionIssue(t, database, "INFRA", 1, "The issue", "a", nil, "")

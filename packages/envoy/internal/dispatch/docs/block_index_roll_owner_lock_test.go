@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 // TestATickLocksNoOwnerOfACommentThatNamesANode holds the block-index tick's read of the events
@@ -83,7 +83,7 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 			return
 		default:
 		}
-		if waiting, _ := storetest.OwnerLockWaiters(t, database); waiting > 0 {
+		if waiting, _ := locktest.OwnerLockWaiters(t, database); waiting > 0 {
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release issue CORE-1's owner lock: %v", err)
 			}

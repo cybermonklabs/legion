@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,7 +57,7 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	waitOutTheSweepHour(t, database)
 	logs, logger := testLogger(slog.LevelInfo)
 	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})

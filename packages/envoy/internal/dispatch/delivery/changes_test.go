@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func laggingDatabaseClock(t *testing.T, ctx context.Context, pool *store.Pool, l
 			t.Errorf("drop the lagging clock's schema %s: %v", schema, err)
 		}
 	})
-	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
 	}).Pool
 }
@@ -481,7 +482,7 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 // the change log's lock in its trigger until the first writer commits, so it cannot take a seq a
 // reader could pass before the first writer's lands: a reader's cursor never skips a change row.
 // B runs on a connection of its own, and the row commits A only once that backend has queued
-// behind A (storetest.WaitForQueuedBehind) and is then the one waiter on the change log's advisory
+// behind A (locktest.WaitForQueuedBehind) and is then the one waiter on the change log's advisory
 // lock (classid 6900, objid 0, objsubid 2) in the test's database, read from pg_locks: no other
 // backend queued behind A ends the wait, and B queued on any other lock of A's fails it.
 func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
@@ -520,7 +521,7 @@ func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		bErr <- b.Commit(ctx)
 	}()
 
-	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
+	if err, early := locktest.WaitForQueuedBehind(t, a, bPID, bErr); early {
 		t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
 	}
 	// An advisory lock's pg_locks row is the whole server's, so the count is of the test's own

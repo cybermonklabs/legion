@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -321,7 +322,7 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	publisher := &recordingPublisher{held: make(chan struct{}), entered: entered}
 	announcers := []*Announcer{
 		New(serving(database.Pool, publisher, c1)),
-		New(serving(storetest.SecondProcess(t, database).Pool, publisher, c1)),
+		New(serving(pooltest.SecondProcess(t, database).Pool, publisher, c1)),
 	}
 	// Ends a pass only if a regression keeps it from ever returning. It ends at GiveUpAt, the
 	// moment at which every Receive and Returns below gives up too, so no wait is sure to fail

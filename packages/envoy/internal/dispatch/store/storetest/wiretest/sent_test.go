@@ -1,4 +1,4 @@
-package storetest
+package wiretest
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -166,7 +167,7 @@ func counted(sent *SentStatements, before int, query string) (ran, refused int) 
 // run by name, a batch - and so does the pool's ping, with nothing the recorder could not read.
 func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, database, sent)
 	conn, err := recorded.Pool.Acquire(ctx)
@@ -293,7 +294,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 // its 1,000 bytes.
 func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, database, sent)
 	rowBytes := len(encoded[pgproto3.BackendMessage](t, &pgproto3.DataRow{Values: [][]byte{[]byte(strings.Repeat("x", 1000))}}))
@@ -352,7 +353,7 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 // refused Bind, and records each refused Execute as failed, with nothing it could not read.
 func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	const read = "select $1::bigint"
 	for _, scenario := range []struct {
 		name         string
@@ -429,7 +430,7 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 // read.
 func TestSentStatementsKeepThePortalARefusedBindNames(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	const first, second = "select 'first' from generate_series(1, 3)", "select $1::text"
 	for _, scenario := range []struct {
 		name   string
@@ -524,7 +525,7 @@ func TestSentStatementsKeepThePortalARefusedBindNames(t *testing.T) {
 // CopyInResponse and before it, in the same write as the Execute.
 func TestSentStatementsIgnoreTheSyncsCopyInIgnores(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	const copying, after = "copy copy_sync from stdin", "select 99"
 	for _, scenario := range []struct {
 		name         string
@@ -602,7 +603,7 @@ func TestSentStatementsIgnoreTheSyncsCopyInIgnores(t *testing.T) {
 // same write by a one-write COPY the server runs, leave that COPY its end.
 func TestSentStatementsForgetACopyTheServerRefuses(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	const after = "select 1"
 	// thenACopyRuns sends first and, in the same write, an extended COPY into a table of its own
 	// with its data, CopyDone and a second Sync, which the server runs; first must be refused.
@@ -832,7 +833,7 @@ func TestSentStatementsLeaveNoCopyEndAfterTheRefusal(t *testing.T) {
 // nothing the recorder could not read.
 func TestSentStatementsCountOnceACopyAnotherMessageEnds(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	const copying, ending = "copy copy_ended from stdin", "select 'ends the copy'"
 	for _, scenario := range []struct {
 		name  string
@@ -929,7 +930,7 @@ func TestSentStatementsCountOnceACopyAnotherMessageEnds(t *testing.T) {
 // the Parse, Bind or Describe instead, and the recorder rightly records nothing then.
 func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	for _, scenario := range []struct {
 		name  string
 		query string

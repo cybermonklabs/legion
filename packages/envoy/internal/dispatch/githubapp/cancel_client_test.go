@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -549,7 +550,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new primary client: %v", err)
 	}
-	cancel := fake.cancelClient(t, WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool)))
+	cancel := fake.cancelClient(t, WithLimits(ratelimit.New(pooltest.SecondProcess(t, database).Pool)))
 	ledger := ratelimit.New(database.Pool)
 	ctx := context.Background()
 	signed := func(issuer string) int {

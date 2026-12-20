@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,7 +41,7 @@ type takeOverAttempt struct {
 // stream it is on first, through a client that owns it (intakeTestClient).
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
-	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
+	second := pooltest.SecondProcess(t, &store.Store{Pool: pool})
 	leases := deliveryTestLeases(t, second.Pool)
 	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
 	if err != nil {

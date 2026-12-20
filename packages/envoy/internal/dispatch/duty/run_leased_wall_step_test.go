@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -51,7 +52,7 @@ func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wal
 	ticks := []wallStepTick{fire(0)}
 	fake.StepWall(step)
 	fake.Advance(wallStepInterval / 2)
-	second = startLoggedLeasedLoop(t, fake, leasesOf(t, storetest.SecondProcess(t, database)), name, wallStepInterval, pass)
+	second = startLoggedLeasedLoop(t, fake, leasesOf(t, pooltest.SecondProcess(t, database)), name, wallStepInterval, pass)
 	for range firesAfterStep {
 		ticks = append(ticks, fire(step))
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -39,7 +40,7 @@ import (
 // legion_board_payload_test.go builds (boardAtInfraSize): one project of the rig's 252 issues, the
 // facts consumer run over it once and then stopped.
 
-// statementLog records every statement run on the pool it traces (storetest.Traced), with the
+// statementLog records every statement run on the pool it traces (pooltest.Traced), with the
 // arguments it was given, which is what lets a plan be taken of the statement the request itself
 // made rather than of a copy of it.
 type statementLog struct {
@@ -123,7 +124,7 @@ func boardFactsReads(ran []sentStatement) []sentStatement {
 func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
 	t.Parallel()
 	log := &statementLog{}
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
+	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: pooltest.TracedStore(t, storetest.Open(t), log)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	analyzeFacts := func() {
 		if _, err := database.Pool.Exec(t.Context(), `analyze issue_facts`); err != nil {
@@ -296,7 +297,7 @@ func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
 	// Not parallel: the medians it records compare the wall-clock cost of the two plan modes, which
 	// the package's parallel tests would share the machine with.
 	log := &statementLog{}
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
+	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: pooltest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `analyze issue_facts`); err != nil {
 		t.Fatalf("analyze issue_facts: %v", err)
@@ -386,7 +387,7 @@ var (
 func TestTheBoardsFactsReadStandsApartFromItsCardReads(t *testing.T) {
 	t.Parallel()
 	log := &statementLog{}
-	handler, _, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
+	handler, _, fixture := boardAtInfraSize(t, testServerOptions{store: pooltest.TracedStore(t, storetest.Open(t), log)})
 
 	log.reset()
 	if response := dispatchRequest(t, handler, http.MethodGet,
@@ -552,7 +553,7 @@ const boardWarmReads = 10
 // A process that held the facts between calls would read them on its first read and not on the
 // reads after it, because the first would fill what the rest read, so a warm read would run fewer
 // statements of them than a fresh one. The second process here is the deployment's second
-// envoy-dispatch task: the same database, a pool of its own (storetest.TracedStore) and every
+// envoy-dispatch task: the same database, a pool of its own (pooltest.TracedStore) and every
 // cache of its own empty. Each read's time is recorded beside its statements and held to no
 // bound: one sample of each after a loaded machine's other work says nothing of the order of
 // either, and k14 measures the read's time at root R14's size.
@@ -560,7 +561,7 @@ func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
 	// Not parallel: it records the wall-clock time of a warm read and of a fresh process's first
 	// read, which the package's parallel tests would share the machine with.
 	warmLog, freshLog := &statementLog{}, &statementLog{}
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), warmLog)})
+	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: pooltest.TracedStore(t, storetest.Open(t), warmLog)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	read := func(served http.Handler, log *statementLog) ([]string, time.Duration) {
 		t.Helper()
@@ -589,7 +590,7 @@ func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
 
 	// The fresh process: a second server on the same database, its own pool and its own caches,
 	// on the first read it ever serves.
-	other, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, freshLog)})
+	other, _, _ := newTestServer(t, testServerOptions{store: pooltest.TracedStore(t, database, freshLog)})
 	fresh, freshTook := read(other, freshLog)
 
 	if len(warm) == 0 {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -101,10 +102,10 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`, doc, v1Text)
 
 	cache := NewQuestionBlocksCache()
-	sent := &storetest.SentStatements{}
-	watched := storetest.SentStore(t, database, sent)
+	sent := &wiretest.SentStatements{}
+	watched := wiretest.SentStore(t, database, sent)
 
-	readMap := func(c *QuestionBlocksCache, q store.Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
+	readMap := func(c *QuestionBlocksCache, q store.Queryer, docID string) (QuestionMapMeta, int64, int64, []wiretest.SentStatement) {
 		t.Helper()
 		beforeMD := c.MarkdownReads()
 		beforeParse := c.BlockParses()
@@ -116,9 +117,9 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		if blind := sent.Blind(); len(blind) != 0 {
 			t.Fatalf("SentStatements blind: %v", blind)
 		}
-		var stmts []storetest.SentStatement
+		var stmts []wiretest.SentStatement
 		for _, s := range sent.Statements()[beforeStmt:] {
-			if s.SQL != storetest.PoolPing {
+			if s.SQL != wiretest.PoolPing {
 				stmts = append(stmts, s)
 			}
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
@@ -71,7 +72,7 @@ type tracedStatement struct {
 	args []any
 }
 
-// metricsStatementTracer records every SQL statement and its arguments on a storetest.Traced pool.
+// metricsStatementTracer records every SQL statement and its arguments on a pooltest.Traced pool.
 type metricsStatementTracer struct {
 	mu         sync.Mutex
 	statements []tracedStatement
@@ -504,7 +505,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 
 	// Capture real callers' statements and arguments on traced pools.
 	narrowTracer := &metricsStatementTracer{}
-	narrowPool := storetest.Traced(t, database.Pool, narrowTracer, nil)
+	narrowPool := pooltest.Traced(t, database.Pool, narrowTracer, nil)
 	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now, nil); err != nil {
 		t.Fatalf("ReadIssues: %v", err)
 	}
@@ -514,7 +515,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	narrowStatusMarks := narrowTracer.find(t, "ReadIssues", headReadStatusMarksSQL)
 
 	projectTracer := &metricsStatementTracer{}
-	projectPool := storetest.Traced(t, database.Pool, projectTracer, nil)
+	projectPool := pooltest.Traced(t, database.Pool, projectTracer, nil)
 	if _, err := ReadProject(ctx, projectPool, fixture.Project, now); err != nil {
 		t.Fatalf("ReadProject: %v", err)
 	}
@@ -523,7 +524,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	projectStatusMarks := projectTracer.find(t, "ReadProject", headReadStatusMarksSQL)
 
 	boardTracer := &metricsStatementTracer{}
-	boardPool := storetest.Traced(t, database.Pool, boardTracer, nil)
+	boardPool := pooltest.Traced(t, database.Pool, boardTracer, nil)
 	if _, err := legion.PhaseWorkOf(ctx, boardPool, unobserved); err != nil {
 		t.Fatalf("PhaseWorkOf(board): %v", err)
 	}

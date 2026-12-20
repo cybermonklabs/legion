@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -302,7 +302,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	})
 	// Hub B is a second Dispatch process on the same database: a pool, a server and a hub of its
 	// own, which hears what hub A's process writes only through Postgres.
-	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, rig.database)})
+	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: pooltest.SecondProcess(t, rig.database)})
 	rigB := hubOn(t, handlerB, databaseB, depsB, legionLiveHubClock(lane), nil)
 	// notesAt answers how many notes each hub, A then B, has made, which passQuietWindow reads the
 	// notes after.

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +65,7 @@ func waitLost(t *testing.T, hold *duty.Hold) {
 func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
 	first := uuid.New()
 	mustTakeHold(t, database.Pool, first, opts)
@@ -147,7 +149,7 @@ func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
 func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	dying := storetest.SecondProcess(t, database)
+	dying := pooltest.SecondProcess(t, database)
 	ctx := testwait.Context(t)
 
 	// Open the standby's first transaction before the first holder takes the hold so its now() is
@@ -254,7 +256,7 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 func TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	ctx := testwait.Context(t)
 	holder := uuid.New()
 	var sent time.Time
@@ -287,7 +289,7 @@ func TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail(t *testing.T) {
 		t.Fatalf("lock the hold's row: %v", err)
 	}
 	fake.Advance(opts.Renew)
-	storetest.WaitForStatementBehind(t, database, locker, duty.RenewHold)
+	locktest.WaitForStatementBehind(t, database, locker, duty.RenewHold)
 	select {
 	case <-hold.Lost():
 		t.Fatal("Lost closed before the loss deadline while the renewal was blocked")
@@ -326,7 +328,7 @@ func TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail(t *testing.T) {
 func TestHoldReleaseFreesAtOnceAndNotifiesTheName(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
 	ctx := context.Background()
 
@@ -370,7 +372,7 @@ func TestHoldReleaseFreesAtOnceAndNotifiesTheName(t *testing.T) {
 func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: "deliver.pending"}
 	ctx := context.Background()
 
@@ -413,7 +415,7 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	var logs logtest.Buffer
 	fake := clocktest.New(tickDue)
 	opts := duty.HoldOptions{TTL: 10 * time.Second, Renew: 200 * time.Millisecond, Margin: time.Second,

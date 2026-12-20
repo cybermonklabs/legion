@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 )
 
 // One process serves each period. Two Reconcilers stand for the two processes a deployment runs,
@@ -22,7 +22,7 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	other := h.replica()
-	leases := storetest.Leases(t, h.pool)
+	leases := leasetest.Leases(t, h.pool)
 
 	// Two ticks one Interval apart, the second process first in the second period, so neither
 	// test passes by being the one that always runs.

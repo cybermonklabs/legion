@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,13 +41,13 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 		{name: "on a closed issue", closed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logs := &storetest.LockedLog{}
+			logs := &logtest.Buffer{}
 			logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			documentService, handler, database, _ := browserDocumentServerLoggingTo(t, logger)
 			runDocumentRoomSync(t, database, documentService)
 			// The other envoy-dispatch task: its own pool, its own room sync, so it is a
 			// room-sync member of this database and every flush is asked of it.
-			second := storetest.SecondProcess(t, database)
+			second := pooltest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour, Logger: logger})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 			runDocumentRoomSync(t, second, other)

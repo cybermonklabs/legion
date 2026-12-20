@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1140,7 +1141,7 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
-	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
+	if early, answered, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
 		t.Fatalf("the completion answered (%v, %v) while this test held the issue's owner lock", early.event, early.err)
 	} else if holdingXid != 0 {
 		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
@@ -1195,7 +1196,7 @@ func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	go func() {
 		answered <- dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 	}()
-	if early, answeredEarly, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the unsubscribe", answered); answeredEarly {
+	if early, answeredEarly, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the unsubscribe", answered); answeredEarly {
 		t.Fatalf("the unsubscribe answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())
 	} else if holdingXid != 0 {
 		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -92,7 +92,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 		deps.Publisher = row.keeps
 	}, row.probes.setOutboxWithHoldClock, bus.WithWindowClock(row.probes))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
-	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
+	row.working = startProcess(t, "working", pooltest.SecondProcess(t, rig.database), url, counter)
 
 	row.gate.arm(0)
 	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{Kind: "user", ID: "alice"}, kept)

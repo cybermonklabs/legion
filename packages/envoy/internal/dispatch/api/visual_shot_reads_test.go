@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -517,7 +518,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	statements := &shotStatements{}
-	traced := storetest.TracedStore(t, database, statements)
+	traced := pooltest.TracedStore(t, database, statements)
 	// The listener answers the subscriber reads too: no session holds an interest.
 	listener, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/interests/" {

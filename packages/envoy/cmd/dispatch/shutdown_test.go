@@ -54,6 +54,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -235,7 +237,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
 	// no timer settlement will queue. The row fails at once on that, naming it.
 	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := locktest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +270,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// it: the row fails at once on that line.
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := locktest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -328,7 +330,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
@@ -710,7 +712,7 @@ func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	observer := storetest.SecondProcess(t, database)
+	observer := pooltest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: database, Events: broker})
 	lifetime, stop := context.WithCancel(context.Background())
@@ -1104,7 +1106,7 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // same owner-lock statement cannot satisfy this wait. The shared wait sets no bound of its own.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+	return locktest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch
@@ -1229,7 +1231,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 
 	relay.freeze()
 	signalled := process.Terminate(t)

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -231,7 +232,7 @@ const dedicatedApplication = "storetest dedicated"
 // cancelStatementBehindALock is the Fill of the row whose statement is cancelled: in a transaction
 // of database it takes the advisory lock cancelledLock, asks for the same lock on another
 // connection of database, on a context it cancels once that statement has queued behind the lock
-// (LockWaiters, read through the holder's own connection), receives the statement's error, which
+// (locktest.LockWaiters, read through the holder's own connection), receives the statement's error, which
 // must be its cancellation, rolls the holder back and returns, keeping nothing. Its waits are
 // testwait's, in their form for a helper that has no t (InHelper, ReceiveInHelper): the Fill runs
 // on fatalOf's goroutine, where a wait that failed the row would not end it, so each answers an
@@ -265,7 +266,7 @@ func cancelStatementBehindALock(ctx context.Context, database *store.Store) (fun
 		default:
 		}
 		var queued int
-		queued, readErr = LockWaiters(ctx, holder)
+		queued, readErr = locktest.LockWaiters(ctx, holder)
 		return readErr != nil || queued > 0
 	}); err != nil {
 		return nil, err

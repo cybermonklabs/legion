@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -246,7 +246,7 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
-	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	database = pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "on"
 	})
 	deps.Store = database
@@ -738,14 +738,14 @@ func searchTransactionEnds(sql string) bool {
 }
 
 // backendStatement is one statement a traced pool started and the backend process it ran on
-// (conn.PgConn().PID()). storetest.StatementRecorder records the text alone, and which
+// (conn.PgConn().PID()). pooltest.StatementRecorder records the text alone, and which
 // transaction a statement ran in is a fact of the backend it ran on.
 type backendStatement struct {
 	pid uint32
 	sql string
 }
 
-// backendStatements records every statement started on the pool it traces (storetest.Traced),
+// backendStatements records every statement started on the pool it traces (pooltest.Traced),
 // in the order they started, each with its backend: a batch's one by one, in the order pgx reads
 // their results, which is the order it sent them.
 type backendStatements struct {

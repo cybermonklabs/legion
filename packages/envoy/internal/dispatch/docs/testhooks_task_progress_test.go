@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -189,9 +191,9 @@ func TestATaskProgressPauseIsAskedOnceAndEndsWithItsCaller(t *testing.T) {
 // hookedTaskProgressService is a document service with the test hooks and the worker options deps
 // names, on a pool of database of its own, each connection of which names itself
 // workerApplication, shut down when the test ends.
-func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *storetest.LockedLog) {
+func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *logtest.Buffer) {
 	t.Helper()
-	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	worker := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["application_name"] = workerApplication
 	})
 	logs, logger := testLogger(slog.LevelInfo)

@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -198,8 +199,8 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	if documents <= int64(store.DocumentSearchFillBatch) {
 		t.Fatalf("%d documents to fill, want more than one batch of %d", documents, store.DocumentSearchFillBatch)
 	}
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+	recorder := &pooltest.StatementRecorder{}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}
 	written, err := traced.FillDocumentSearch(ctx)
 	if err != nil {
 		t.Fatalf("fill document_search over %d documents: %v", documents, err)
@@ -317,7 +318,7 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 func awaitFillQueued(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the fill's batch to queue behind the open version write (the sessions its statement has waiting on a lock)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%document_search_backfill for update%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%document_search_backfill for update%")
 		if err != nil {
 			t.Fatalf("read the sessions waiting on a lock: %v", err)
 		}
@@ -338,8 +339,8 @@ func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
 	}
 	rows := countRows(t, database, "select count(*) from document_search")
 
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+	recorder := &pooltest.StatementRecorder{}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}
 	written, err := traced.FillDocumentSearch(ctx)
 	if err != nil {
 		t.Fatalf("fill document_search a second time: %v", err)

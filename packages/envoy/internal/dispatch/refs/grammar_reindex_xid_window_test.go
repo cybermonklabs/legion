@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
@@ -32,7 +33,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	// process to itself: Measure sets the whole process's GOMAXPROCS and collector for the
 	// operation, and reads a sleep that another test's work beside it causes as the code's.
 	tracer := xidwindowtest.NewXidTracer()
-	database := &store.Store{Pool: storetest.Traced(t, storetest.Open(t).Pool, tracer, nil)}
+	database := &store.Store{Pool: pooltest.Traced(t, storetest.Open(t).Pool, tracer, nil)}
 	ctx := context.Background()
 	commentAt := time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC)
 	// A comment a build older than the block grammar wrote and indexed: its blocks were never

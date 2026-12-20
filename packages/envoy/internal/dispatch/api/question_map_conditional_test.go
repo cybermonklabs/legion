@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 )
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
@@ -32,7 +34,7 @@ type conditionalQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
-	sent     *storetest.SentStatements
+	sent     *wiretest.SentStatements
 	counter  *roundTrips
 	seal     questionMapETagSeal
 }
@@ -43,10 +45,10 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	sent := &storetest.SentStatements{}
+	sent := &wiretest.SentStatements{}
 	counter := &roundTrips{}
-	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, counter, nil)}
+	recorded := wiretest.SentStore(t, database, sent)
+	traced := &store.Store{Pool: pooltest.Traced(t, recorded.Pool, counter, nil)}
 	opts.store = traced
 	if opts.identity == nil {
 		opts.identity = headerIdentity(database)
@@ -62,12 +64,12 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 	}
 }
 
-func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
+func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []wiretest.SentStatement) {
 	t.Helper()
 	return s.pollPath(t, login, "/api/v1/references/questions?kind="+url.QueryEscape(kind)+"&id="+url.QueryEscape(id), ifNoneMatch...)
 }
 
-func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
+func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []wiretest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
 	s.counter.take()
@@ -87,7 +89,7 @@ func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target strin
 	}
 	recorded := s.sent.Statements()[before:]
 	matched := make([]bool, len(recorded))
-	var statements []storetest.SentStatement
+	var statements []wiretest.SentStatement
 	for _, sql := range traced {
 		if transactionControl(sql) {
 			continue
@@ -124,9 +126,9 @@ var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9
 // map makes now, the caller's own projects (access.VisibleProjectsSQL), which decides whether the
 // caller may see the document the tag seals (checkQuestionMapNotModified): a tag of a document
 // whose project the caller no longer reads answers as a missing document, not 304.
-func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
+func requireOnlyRevisionTablesSQL(t *testing.T, stmts []wiretest.SentStatement, what string) {
 	t.Helper()
-	var revisions []storetest.SentStatement
+	var revisions []wiretest.SentStatement
 	for _, st := range stmts {
 		if !strings.Contains(st.SQL, "visible_projects") && !strings.Contains(st.SQL, "from public.projects") {
 			revisions = append(revisions, st)

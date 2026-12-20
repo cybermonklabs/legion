@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +28,7 @@ import (
 // posted with the sum the heading's section reads at, queues behind that lock, and the
 // transaction then commits.
 //
-// The Keep runs on its own backend (oneConnectionHandler), and storetest.WaitForQueuedBehind
+// The Keep runs on its own backend (oneConnectionHandler), and locktest.WaitForQueuedBehind
 // follows that backend's lock wait from the transaction. A settlement also takes the issue's
 // owner lock, but it runs on another backend, so a settlement queued on that lock cannot stand in
 // for the Keep's wait, and a Keep that answers before queuing fails even if it answers 404.
@@ -64,7 +64,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 		kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
 			map[string]any{"text_sha256": section.TextSHA256}, "alice")
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 		t.Fatalf("the Keep answered %d before it queued behind the retirement: %s", answer.Code, answer.Body.String())
 	}
 	if err := holder.Commit(ctx); err != nil {
@@ -158,7 +158,7 @@ const holdVersionEvents = `
 //
 // Only the step's version waits on the holder's key itself (holdVersionEvents); the Keep waits
 // behind the step, so it queues behind the holder indirectly. The Keep runs on its own backend
-// (oneConnectionHandler), and storetest.WaitForQueuedBehind follows that backend's lock wait from
+// (oneConnectionHandler), and locktest.WaitForQueuedBehind follows that backend's lock wait from
 // the holder, through the step. A settlement also takes the issue's owner lock, but it runs on
 // another backend, so a settlement queued on that lock cannot stand in for the Keep's wait, and a
 // Keep that answers before queuing fails even if it answers 404.
@@ -210,7 +210,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 		kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
 			map[string]any{"text_sha256": section.TextSHA256}, "alice")
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 		t.Fatalf("the Keep answered %d before it queued behind the step's conversion: %s", answer.Code, answer.Body.String())
 	}
 	if err := holder.Commit(ctx); err != nil {

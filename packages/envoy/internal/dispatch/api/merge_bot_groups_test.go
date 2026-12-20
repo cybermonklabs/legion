@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 // GET /api/v2/merge-bot/groups answers the groups the merge bot recorded for a repository on one
@@ -42,7 +42,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
 	group := func(repo string, passAt time.Time) mergebot.Group {
 		return mergebot.Group{
-			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, Judgement: storetest.Judgement(t, database.Pool, passAt),
+			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, Judgement: mergebottest.Judgement(t, database.Pool, passAt),
 			BaseSHA: passAt.Format(time.RFC3339Nano),
 			Members: []mergebot.Member{{Number: 7, Head: "head-7", Rank: private}},
 			Size:    4, Mode: mergebot.ModePrint,

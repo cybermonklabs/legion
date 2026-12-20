@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +37,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 		t.Run(test.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			testwait.Returns(t, "every connection of the test database's first pool to come back, so the pool closes", database.Pool.Close)
-			database = storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 8 })
+			database = pooltest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 8 })
 			artifactID := createDocument(t, database, "")
 			service := lockOrderServiceFor(t, database)
 			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nkeep")
@@ -120,7 +122,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			// The edit reads the table's anchors through its own transaction (queryFrom returns the
 			// joined transaction, and checkTableAnchorRows takes it), so the wait is for that
 			// backend to queue behind the asks gate: another session queued on asks cannot end it.
-			if err, early := storetest.WaitForQueuedBehind(t, gate, editBackend, result); early {
+			if err, early := locktest.WaitForQueuedBehind(t, gate, editBackend, result); early {
 				t.Fatalf("the edit returned (%v) before it reached the table-anchor query lock behind the asks gate", err)
 			}
 			browserMutated := make(chan struct{})

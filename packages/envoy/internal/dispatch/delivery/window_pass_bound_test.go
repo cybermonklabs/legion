@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -516,7 +516,7 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	fake.mu.Unlock()
 	replica := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, nil)
 	replica.clock = r.clock
-	leasesA, leasesB := storetest.Leases(t, r.pool), storetest.Leases(t, r.pool)
+	leasesA, leasesB := leasetest.Leases(t, r.pool), leasetest.Leases(t, r.pool)
 	for i, instance := range []*WindowReconcile{r, replica} {
 		leases := leasesA
 		if i == 1 {

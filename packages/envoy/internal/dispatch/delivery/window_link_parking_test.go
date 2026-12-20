@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -106,7 +106,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				defer release()
-				writer := storetest.Traced(t, pool, pause, nil)
+				writer := pooltest.Traced(t, pool, pause, nil)
 				written := make(chan error, 1)
 				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
 				testwait.Receive(t, "the first head write to reach its unpark statement", pause.paused)
@@ -114,7 +114,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 				}
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				r.pool = storetest.Traced(t, pool, backend, nil)
+				r.pool = pooltest.Traced(t, pool, backend, nil)
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
 				early := awaitParkingRace(t, pool, backend.pids, parked)
@@ -130,13 +130,13 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 			} else {
 				pause := &pauseAfterQuery{sql: refs.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
-				r.pool = storetest.Traced(t, pool, pause, nil)
+				r.pool = pooltest.Traced(t, pool, pause, nil)
 				defer release()
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
 				testwait.Receive(t, "the park's advisory lock", pause.paused)
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				writer := storetest.Traced(t, pool, backend, nil)
+				writer := pooltest.Traced(t, pool, backend, nil)
 				written := make(chan error, 1)
 				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
 				if awaitParkingRace(t, pool, backend.pids, written) {

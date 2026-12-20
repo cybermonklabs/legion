@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // The harness the two readings of the priorities read share (dispatch://INFRA-5791, R1 and R3):
@@ -93,7 +93,7 @@ type prioritiesReadServer struct {
 // reads the fill done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
-	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	held := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		// One connection for the whole reading: a pool that closed it for its age or its idling
 		// would open another with an empty plan cache, under which requirePlansRun would fail.

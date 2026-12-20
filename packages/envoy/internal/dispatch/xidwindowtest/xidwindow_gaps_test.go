@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -80,7 +81,7 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 				// operation, which would begin on that pool, never runs.
 				traced := &store.Store{}
 				if test.measure {
-					traced.Pool = storetest.Traced(t, openEmpty(t).Pool, tracer, nil)
+					traced.Pool = pooltest.Traced(t, openEmpty(t).Pool, tracer, nil)
 				}
 				stopping := &stoppingTB{TB: t}
 				measured := make(chan *XidReport, 1)

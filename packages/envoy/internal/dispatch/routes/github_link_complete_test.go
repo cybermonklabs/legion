@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // linkServedOrigin is the second address the completion rows' server answers at, beside
@@ -113,7 +114,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	database := storetest.Open(t)
 	served := database
 	if wire != nil {
-		served = storetest.Reopened(t, database, wire)
+		served = pooltest.Reopened(t, database, wire)
 	}
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{

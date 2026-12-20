@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -385,7 +386,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	rig.sends = sends
 	tracer := expertPressTracer{}
 	// Trace the cookie's lookup pool as well as the server's traced pool.
-	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	sessions := peoplestore.NewPgSessionStore(pooltest.Traced(t, database.Pool, tracer, nil))
 	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
 	if err != nil {
 		t.Fatalf("establish cookie session: %v", err)

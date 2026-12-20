@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -643,7 +643,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				"holders": []issueRoleHolder{{Role: "architect", Session: "ses-b"}}, "actor": daemonSessionOf(legionProjectOf(key)),
 			})
 		}()
-		if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answers); early {
+		if response, early := locktest.WaitForQueuedBehind(t, holder, callPID, answers); early {
 			t.Fatalf("the write answered %d before it queued behind %s's owner lock: %s", response.Code, key, response.Body.String())
 		}
 		var released time.Time

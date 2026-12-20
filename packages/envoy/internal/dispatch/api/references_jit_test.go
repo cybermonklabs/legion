@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -96,7 +96,7 @@ func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, *store.Store, *jitStatements) {
 	t.Helper()
 	sent := &jitStatements{}
-	jitOn := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	jitOn := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
 		config.MinIdleConns = 0

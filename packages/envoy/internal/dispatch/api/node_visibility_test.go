@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // The phrase the private block carries, rare enough that a search for it names what holds it and
@@ -889,7 +890,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{privateNodePhrase: queryVector()}}
 	recorder := &statementRecorder{}
-	database := storetest.TracedStore(t, storetest.Open(t), recorder)
+	database := pooltest.TracedStore(t, storetest.Open(t), recorder)
 	// The broker-token rig's server is the package's one test server with the broker check
 	// wired to a stub broker, so a read can present a session the broker verified.
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, embedder: embedder})

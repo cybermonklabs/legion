@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -238,7 +238,7 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 // moment before and a delivery intake holds its durable: Pushed marks the source, as it does for
 // a push that finds Close already begun. The importer reads through a pool of its own whose tracer
 // runs Close as the first statement naming architecture_sources ends, Pushed's read of the sources
-// (storetest.CommitBetweenReads), so recordPush finds the count closed, starts no worker and
+// (pooltest.CommitBetweenReads), so recordPush finds the count closed, starts no worker and
 // imports nothing. A second process's pass then reads the source. It fails where Pushed leaves the
 // source covered after a push it refused.
 func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
@@ -248,8 +248,8 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 	next, database := newImporterFixture(t, fake)
 	holdPushIntake(t, database, false)
 	syncAll(ctx, next)
-	closing := storetest.NewCommitBetweenReads("architecture_sources")
-	importer := NewImporter(storetest.TracedStore(t, database, closing), next.github, events.NewBroker())
+	closing := pooltest.NewCommitBetweenReads("architecture_sources")
+	importer := NewImporter(pooltest.TracedStore(t, database, closing), next.github, events.NewBroker())
 	t.Cleanup(importer.Close)
 	installations, heads := fake.lookups()
 

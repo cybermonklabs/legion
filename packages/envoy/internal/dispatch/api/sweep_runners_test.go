@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,11 +35,11 @@ const (
 // sweepLeases is the pool a leased loop takes its lease on, the one cmd/dispatch gives it.
 func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
-	return storetest.Leases(t, database.Pool)
+	return leasetest.Leases(t, database.Pool)
 }
 
 // countLeaseLines counts the lease lines carrying message for lease.
-func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
+func countLeaseLines(logs *logtest.Buffer, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logs.String()) {
 		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, "lease="+lease) {
@@ -58,10 +62,10 @@ func countStatements(recorded []string, needle string) int {
 
 // recordedPool is a process's pool with every statement the code under test makes recorded, which
 // is how a sweep's passes are counted now that they take no lease to log.
-func recordedPool(t *testing.T, database *store.Store) (*store.Pool, *storetest.StatementRecorder) {
+func recordedPool(t *testing.T, database *store.Store) (*store.Pool, *pooltest.StatementRecorder) {
 	t.Helper()
-	recorder := &storetest.StatementRecorder{}
-	return storetest.Traced(t, database.Pool, recorder, nil), recorder
+	recorder := &pooltest.StatementRecorder{}
+	return pooltest.Traced(t, database.Pool, recorder, nil), recorder
 }
 
 // sweepHorizon is one runner's events.Horizon, one per process as a server keeps one
@@ -88,7 +92,7 @@ func runSweep(t *testing.T, run func(ctx context.Context)) {
 }
 
 // Two envoy-dispatch processes sweep one database, each through the sweep's woken loop and each
-// on a pool of its own (storetest.SecondProcess, as a second process has). The loop takes no
+// on a pool of its own (pooltest.SecondProcess, as a second process has). The loop takes no
 // lease: what keeps the two from judging one page twice is the suggestion_outcome_cursor row each
 // page holds `for update` (judgeSuggestionPage). So both boot passes reach that row - a lease
 // would have left one of them waiting outside it - and this test holds the row with a lock of its
@@ -100,7 +104,7 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	firstPool, firstStatements := recordedPool(t, database)
 	secondPool, secondStatements := recordedPool(t, second)
 	recorded := func() []string {
@@ -122,7 +126,7 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	runSweep(t, func(ctx context.Context) {
 		runSuggestionOutcomeSweep(ctx, secondPool, sweepHorizon(secondPool), nil, sweepRunnerSchedule)
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	locktest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor: %v", err)
 	}
@@ -142,7 +146,7 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	}
 	// Each runner held the cursor row for a pass of its own, and only one of the two judged: the
 	// rules ran once over the page, not once per process.
-	for runner, statements := range map[string]*storetest.StatementRecorder{"the first": firstStatements, "the second": secondStatements} {
+	for runner, statements := range map[string]*pooltest.StatementRecorder{"the first": firstStatements, "the second": secondStatements} {
 		if held := countStatements(statements.Statements(), cursorHeld); held == 0 {
 			t.Errorf("%s runner never held the cursor row: it made no pass of its own", runner)
 		}

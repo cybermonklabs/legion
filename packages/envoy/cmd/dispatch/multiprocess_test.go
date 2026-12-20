@@ -80,6 +80,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -4366,7 +4367,7 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 
 // waitForPassBehind waits up to within for a session of this test's database whose current
 // statement carries fragment to queue behind a lock holder's transaction owns
-// (storetest.QueuedBehind), and answers whether one did. The passes it watches run in the two
+// (locktest.QueuedBehind), and answers whether one did. The passes it watches run in the two
 // processes under test, whose connections no pool of this test's can give, so the statement is
 // what names the pass: a count of the backends behind the gate would also take the
 // term-statistics refresh, which writes search_term_totals, and the block-index pass, which reads
@@ -4392,7 +4393,7 @@ func waitForPassBehind(
 			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
 		}
 		for _, pid := range pids {
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			queued, err := locktest.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4612,7 +4613,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	locktest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor the passes are waiting on: %v", err)
 	}
@@ -7146,7 +7147,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 				t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 			}
 		})
-		storetest.WaitForLockWaiters(t, gate, 2)
+		locktest.WaitForLockWaiters(t, gate, 2)
 		if err := gate.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue's row: %v", err)
 		}
@@ -9533,7 +9534,7 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 			return cursor
 		}
 		testwait.Until(t, "a batch of the keyword fill to wait on its cursor", func() (int, bool) {
-			waiting, err := storetest.LockWaiters(ctx, s.held)
+			waiting, err := locktest.LockWaiters(ctx, s.held)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -9563,7 +9564,7 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 			locked <- err
 		}()
 		testwait.Until(t, "the next lock of the keyword fill's cursor to queue behind the batch", func() (bool, bool) {
-			queued, err := storetest.QueuedBehind(ctx, s.held, pid)
+			queued, err := locktest.QueuedBehind(ctx, s.held, pid)
 			if err != nil {
 				t.Fatalf("read the lock queue of the keyword fill's cursor: %v", err)
 			}

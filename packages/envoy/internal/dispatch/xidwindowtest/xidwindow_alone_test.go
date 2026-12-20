@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // A Measure needs its test to run alone in the process (requireMeasuredAlone). One in a parallel
@@ -22,7 +23,7 @@ import (
 func TestAMeasureInAParallelTestStopsBeforeItMeasures(t *testing.T) {
 	database := storetest.Open(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	measure := func(t testing.TB) (stopped string, ran bool) {
 		stopping := &stoppingTB{TB: t}
 		measured := make(chan struct{})

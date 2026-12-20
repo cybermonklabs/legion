@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wiretest",
+    srcs = ["sent.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest/pooltest",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "wiretest_test",
+    srcs = [
+        "main_test.go",
+        "sent_test.go",
+    ],
+    deadline = 1800,  # keep
+    embed = [":wiretest"],
+    race = "on",  # keep
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgproto3",
+    ],
+)

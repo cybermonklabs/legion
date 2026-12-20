@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,7 +48,7 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 				callHandler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+			if response, early := locktest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("the PATCH answered %d before its backend queued behind the issue's owner lock: %s", response.Code, response.Body.String())
 			}
 			var name string

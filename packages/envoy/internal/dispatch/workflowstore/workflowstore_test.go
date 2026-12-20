@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -568,7 +569,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 	if pid == 0 {
 		t.Fatalf("begin the second end: %v", <-answered)
 	}
-	if err, early := storetest.WaitForQueuedBehind(t, first, pid, answered); early {
+	if err, early := locktest.WaitForQueuedBehind(t, first, pid, answered); early {
 		t.Fatalf("the second end answered %v before it waited for the first", err)
 	}
 	if err := first.Commit(ctx); err != nil {

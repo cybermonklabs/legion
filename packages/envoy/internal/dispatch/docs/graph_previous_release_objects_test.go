@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // rollSession is the agent session whose conversation the stand-in for the release before this
@@ -411,7 +411,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	}
 	registerProcess(t, database, previousReleaseCommit)
 
-	ticker := storetest.SingleConnection(t, database)
+	ticker := pooltest.SingleConnection(t, database)
 	service := blockIndexProcess(t, ticker, "")
 	var pid uint32
 	if err := ticker.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {

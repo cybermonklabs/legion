@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -183,7 +184,7 @@ func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 			{name: "missing", missing: true, status: http.StatusNotFound},
 		} {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
-				database := storetest.SingleConnection(t, storetest.Open(t))
+				database := pooltest.SingleConnection(t, storetest.Open(t))
 				f := newIssueMapFixtureWithOptions(t, testServerOptions{
 					store: database, tracer: mapReadTransactionTracer{}, issueMapWalkLimit: test.walkLimit,
 				})

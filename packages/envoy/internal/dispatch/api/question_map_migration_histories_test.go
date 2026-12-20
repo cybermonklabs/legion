@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -42,8 +42,8 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 		open      func(testing.TB) *store.Store
 		firstText bool
 	}{
-		{"where the migration is pending", storetest.OpenAtQuestionMapRevisionsPending, false},
-		{"where the database ran the first text", storetest.OpenAtQuestionMapRevisionsFirstText, true},
+		{"where the migration is pending", migrationtest.OpenAtQuestionMapRevisionsPending, false},
+		{"where the database ran the first text", migrationtest.OpenAtQuestionMapRevisionsFirstText, true},
 	} {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()

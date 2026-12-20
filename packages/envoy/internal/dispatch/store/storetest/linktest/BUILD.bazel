@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "linktest",
+    srcs = [
+        "linked.go",
+        "rollback.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/pooltest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,7 +110,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	response := httptest.NewRecorder()
 	finished := make(chan keyedBookkeepingEnd, 1)
 	go func() { finished <- operation.call(served, response, request) }()
-	if end, early := storetest.WaitForQueuedBehind(t, holder, pid, finished); early {
+	if end, early := locktest.WaitForQueuedBehind(t, holder, pid, finished); early {
 		t.Fatalf("%s returned before its backend queued behind the held key: answered=%t attempt=%d status=%d",
 			name, end.answered, end.claim.attempt, response.Code)
 	}
@@ -138,7 +139,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	}
 	requireRequestKeyRow(t, database, before, name+" ended at its deadline with its key still held")
 	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", pid, name), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		queued, err := locktest.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

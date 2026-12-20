@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,7 +52,7 @@ func TestExclusiveBoundsAPeriodReadThatWaitsOnALock(t *testing.T) {
 		answered <- duty.ExclusiveOn(ctx, fake, logger, gateLeases, name, tickDue, time.Hour, func(context.Context) { passRan = true })
 	}()
 	gatePID := testwait.Receive(t, "the period read's backend PID", gateLeases.pids)
-	if ran, early := storetest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
+	if ran, early := locktest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
 		t.Fatalf("the gate answered %t before its period read queued behind duty_passes", ran)
 	}
 	advanceLeaseBound(t, fake, "the period read", answered, false)
@@ -92,7 +93,7 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	if err := testwait.Receive(t, "the pass to lock duty_passes from another session", locked); err != nil {
 		t.Fatalf("hold duty_passes during the pass: %v", err)
 	}
-	if ran, early := storetest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
+	if ran, early := locktest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
 		t.Fatalf("the gate answered %t before its record queued behind duty_passes", ran)
 	}
 	advanceLeaseBound(t, fake, "the record", answered, true)
@@ -100,7 +101,7 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	// pgx returns the deadline error before its asynchronous cancel reaches Postgres. Keep the
 	// table locked until the server has stopped waiting, or the upsert could still commit.
 	testwait.Until(t, "the canceled record to leave the duty_passes lock queue", func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, gatePID)
+		queued, err := locktest.QueuedBehind(ctx, holder, gatePID)
 		if err != nil {
 			t.Fatalf("inspect the record's lock wait: %v", err)
 		}

@@ -105,7 +105,7 @@ type dismissedScaleSent struct {
 // send it by - a statement on its own, a transaction's begin and commit, each statement of a batch
 // (pgx.BatchTracer) and a copy (pgx.CopyFromTracer) - so a statement no test names is still
 // counted. It is installed on every connection of the shape's server (testServerOptions.tracer,
-// storetest.Traced).
+// pooltest.Traced).
 type dismissedScaleTrace struct {
 	mu   sync.Mutex
 	sent []*dismissedScaleSent

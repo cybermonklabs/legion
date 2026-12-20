@@ -23,7 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -182,7 +183,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 
 	// The browser's room is on another process, which hears the close from its commit.
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
@@ -232,7 +233,7 @@ func waitPastOnTheDatabasesClock(t *testing.T, database *store.Store, span time.
 func waitForDocumentLockWaiter(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "an append to wait on the document's lock (the sessions waiting)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%pg_advisory%lock(hashtext($1))%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%pg_advisory%lock(hashtext($1))%")
 		if err != nil {
 			t.Fatal(err)
 		}

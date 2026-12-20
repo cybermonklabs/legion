@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -102,7 +103,7 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 // document storage as stored once it has returned and its document service has shut down: each
 // doc_updates row with its version, its bytes, its content_changed and the transaction that wrote
 // it, each doc_compaction_owed entry, each version and each pending settlement
-// (storetest.DocumentStorage). DRY-1's spec and decisions document each hold more than one row,
+// (documenttest.DocumentStorage). DRY-1's spec and decisions document each hold more than one row,
 // an hour old on the database's clock, and each dry run moves the decisions document's open ask
 // block into the spec, so it loads and writes both documents and rolls its writes back. A dry run
 // through a document service whose compaction queue runs is refused
@@ -124,7 +125,7 @@ func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 			t.Fatalf("document %s holds %d rows (%v), want more than one", document, rows, err)
 		}
 	}
-	before := storetest.DocumentStorage(t, database)
+	before := documenttest.DocumentStorage(t, database)
 	run := decisionsStepCommand(t, database)
 	for _, command := range []string{"restore-answered-asks", "convert-decisions"} {
 		code, stdout, stderr := run(command, "--project", "DRY", "--dry-run")
@@ -134,7 +135,7 @@ func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 				command, code, stdout, stderr, touched)
 		}
 		t.Logf("%s --project DRY --dry-run exited 0 and printed %s", command, stdout)
-		storetest.RequireDocumentStorageAsStored(t, database, before, command+" --project DRY --dry-run")
+		documenttest.RequireDocumentStorageAsStored(t, database, before, command+" --project DRY --dry-run")
 	}
 }
 

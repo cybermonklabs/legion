@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -313,7 +313,7 @@ func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, 
 		handler.ServeHTTP(response, sending)
 		answered <- response
 	}()
-	response, early := storetest.WaitForQueuedBehind(t, holding, pid, answered)
+	response, early := locktest.WaitForQueuedBehind(t, holding, pid, answered)
 	if !early {
 		t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", name)
 	}

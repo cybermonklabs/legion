@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
@@ -279,7 +280,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	// tries for it at the lapse: each of its takings queues behind the row lock held here. The wait
 	// ends on that fact, one backend for each hold, and its one bound is the test binary's deadline
 	// (less testwait's margin), which fails the test naming the count it last read.
-	storetest.WaitForLockWaiters(t, locker, len(holds))
+	locktest.WaitForLockWaiters(t, locker, len(holds))
 	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("let the standby's takings of the holds go: %v", err)

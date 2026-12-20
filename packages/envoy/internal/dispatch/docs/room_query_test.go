@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -481,7 +482,7 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, lostEditDocument)
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)

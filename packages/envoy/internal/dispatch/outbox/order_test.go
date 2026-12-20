@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -895,7 +896,7 @@ func storeWithClock(t *testing.T, database *store.Store, setup string, initializ
 	if initialize != nil {
 		initialize()
 	}
-	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "testclock, pg_catalog, public"
 	})
 }

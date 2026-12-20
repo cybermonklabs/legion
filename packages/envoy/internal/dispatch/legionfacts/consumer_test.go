@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -948,7 +948,7 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 	logtest.SetDefault(t, recorder)
 	wake := make(chan struct{}, 1)
 	deps := c.deps
-	deps.Leases = storetest.Leases(t, c.database.Pool)
+	deps.Leases = leasetest.Leases(t, c.database.Pool)
 	deps.Events = wake
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

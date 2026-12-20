@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,7 +119,7 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 		})
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the create to wait on a lock the publish's transaction holds (the sessions waiting on a lock)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%")
 		if err != nil {
 			t.Fatal(err)
 		}

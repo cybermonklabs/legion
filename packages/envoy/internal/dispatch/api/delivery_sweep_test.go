@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1019,7 +1019,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 		ok, err := served.settleUndeliverableMention(ctx, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
-	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {
+	if early, answered, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {
 		t.Fatalf("the settle answered (%v, %v) while this test held the comment's owner lock", early.settled, early.err)
 	} else if holdingXid != 0 {
 		t.Fatalf("the settle waits for the comment's owner lock with a transaction id already open: it failed the " +

@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -416,7 +417,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
-	r.pool = storetest.Traced(t, pool, tracer, nil)
+	r.pool = pooltest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() { done <- r.Refresh(ctx) }()
 	testwait.Receive(t, "the window read's attribution of #20", tracer.paused)
@@ -527,7 +528,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
-			traced := storetest.Traced(t, pool, tracer, nil)
+			traced := pooltest.Traced(t, pool, tracer, nil)
 			intake := newIntake(tuningFor(t), nil, traced, nil, r.github, row.broker, nil, r.attributor)
 			done := make(chan error, 1)
 			go func() {
@@ -653,7 +654,7 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 		}, 20)
 		done <- err
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	link, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -739,7 +740,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
-	traced := storetest.Traced(t, pool, tracer, nil)
+	traced := pooltest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
 		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
@@ -910,7 +911,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
-			r.pool = storetest.Traced(t, pool, tracer, nil)
+			r.pool = pooltest.Traced(t, pool, tracer, nil)
 			done := make(chan error, 1)
 			go func() { done <- r.Refresh(ctx) }()
 			testwait.Receive(t, "the window read's attribution of #20", tracer.paused)

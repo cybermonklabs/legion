@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // writePathCount is what one write sent on its request: its round trips, where a query, a copy
@@ -289,7 +290,7 @@ func newWritePathRig(t *testing.T) *writePathRig {
 	rig := &writePathRig{database: database}
 	listener, _ := newBroadcastListener(t, agentSessions)
 	tracer := writePathTracer{}
-	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	sessions := peoplestore.NewPgSessionStore(pooltest.Traced(t, database.Pool, tracer, nil))
 	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
 	if err != nil {
 		t.Fatalf("establish the cookie's session: %v", err)

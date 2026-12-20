@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // A comment's write records its blocks and writes no embedding window: the windows of those
@@ -115,7 +116,7 @@ func TestACommentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sent := &sentStatements{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, sent, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, so what is recorded is the

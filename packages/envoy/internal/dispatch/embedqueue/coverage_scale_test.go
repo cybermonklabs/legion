@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -491,7 +492,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 
 	point := coverageScalePoint{scale: scale, builds: rebuildWindowIndexes(t, database, "scale "+scale.text)}
 	timer := &statementTimer{}
-	timed := &store.Store{Pool: storetest.Traced(t, database.Pool, timer, nil)}
+	timed := &store.Store{Pool: pooltest.Traced(t, database.Pool, timer, nil)}
 	counts := CountsDeps{Store: timed, fillBound: scaleMeasurementBound, recountBound: scaleMeasurementBound}
 	point.fill = timeCountsRun(t, timer, "scale "+scale.text+": the fill", func() error { return counts.fill(ctx) })
 	t.Logf("scale %s: the fill took %s", scale.text, point.fill)
@@ -795,7 +796,7 @@ func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScal
 		scale.text, issues, outsideASCII, versions, strings.Join(windows, ", "), specs-wrong)
 }
 
-// statementTimer times every statement started on the pool it traces (storetest.Traced): the SQL
+// statementTimer times every statement started on the pool it traces (pooltest.Traced): the SQL
 // each sent and how long it took from its start to its end, in the order they ended.
 type statementTimer struct {
 	mu    sync.Mutex

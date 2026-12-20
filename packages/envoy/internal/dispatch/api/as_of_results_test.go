@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,7 +104,7 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		_, _ = w.Write(body)
 	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:         storetest.TracedStore(t, storetest.Open(t), statements),
+		store:         pooltest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
 	})

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -219,7 +220,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		bot.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt, InputFingerprint: inputFingerprint,
+			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: mergebottest.Judgement(t, database.Pool, passAt), PassAt: passAt, InputFingerprint: inputFingerprint,
 			Admissions: []mergewindow.Admission{{Number: 1, Head: head, Kind: mergewindow.Free}}})
 		bot.OnPass(t.Context(), repo)
 		bot.Step(t.Context())

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // asOfProbeRaise is the start of the message of the error that each view of the schema
@@ -367,7 +368,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	database := storetest.Open(t)
 	createAsOfProbe(t, database)
 	probe := newRelationProbe()
-	rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	rig := newAsOfRigOn(t, pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
 	}))

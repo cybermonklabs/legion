@@ -10,7 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -229,9 +230,9 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 // before that one. pass names run in the failures, and waiter the read of it that waits ("the
 // backfill" and "the backfill's batch").
 //
-// run gets a store of one connection on database (storetest.SingleConnection), so every
+// run gets a store of one connection on database (pooltest.SingleConnection), so every
 // statement it makes runs on that one backend, and the test watches that backend queue behind
-// the transaction (storetest.WaitForQueuedBehind) at the owner lock's statement (statementOf),
+// the transaction (locktest.WaitForQueuedBehind) at the owner lock's statement (statementOf),
 // rather than count the sessions queued behind the lock, which background work could satisfy.
 // A run that answers before its backend queues never waited on the lock, and fails the test.
 //
@@ -242,7 +243,7 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context, *store.Store) (R, error)) (R, error) {
 	t.Helper()
 	ctx := t.Context()
-	call := storetest.SingleConnection(t, database)
+	call := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := call.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend %s runs on: %v", pass, err)
@@ -271,7 +272,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 		answer, err = run(ctx, call)
 		returned <- err
 	}()
-	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, returned); answered {
+	if early, answered := locktest.WaitForQueuedBehind(t, holder, pid, returned); answered {
 		t.Fatalf("%s returned (%v) before %s, on backend %d, queued behind the owner lock of %s", pass, early, waiter, pid, document)
 	}
 	if running := statementOf(t, database, pid); !strings.Contains(running, "as owner_lock") {

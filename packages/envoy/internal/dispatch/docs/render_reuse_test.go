@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1319,7 +1320,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	holdRoomsResident(t, taskA)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	sh := watchRenders(t, taskA, artifactID)
 	seedServiceText(t, taskA, artifactID, renderReuseDocument())
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {

@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -304,7 +304,7 @@ func TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict(t 
 	answers := make(chan *httptest.ResponseRecorder, 2)
 	go func() { answers <- retractAsSession(t, handler, result.ID, "ses-recorder", "The suite was stale.") }()
 	go func() { answers <- retractAsPerson(t, handler, result.ID, "The commit was wrong.") }()
-	storetest.WaitForLockWaiters(t, holder, 2)
+	locktest.WaitForLockWaiters(t, holder, 2)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the check issue's owner lock: %v", err)
 	}

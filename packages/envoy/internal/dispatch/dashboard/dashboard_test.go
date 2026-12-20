@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -622,8 +624,8 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 // imports routes, which imports api): it is held here, on a pool that reads every statement's
 // arguments.
 func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
-	reader := storetest.NewLargeArguments()
-	pool := storetest.Traced(t, storetest.Open(t).Pool, reader, nil)
+	reader := argumenttest.NewLargeArguments()
+	pool := pooltest.Traced(t, storetest.Open(t).Pool, reader, nil)
 	dist := writeDist(t, map[string][]byte{
 		"index.html":         page("/assets/index-a1.js", "a"),
 		"assets/index-a1.js": bytes.Repeat([]byte("export const x = 1;\n"), 5_000),

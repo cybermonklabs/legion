@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -430,7 +431,7 @@ func printStep(t *testing.T, r *stagingRig) {
 		t.Fatal(err)
 	}
 	evaluation := r.readiness.Evaluation
-	evaluation.Judgement, evaluation.PassAt = storetest.Judgement(t, r.p, now), now
+	evaluation.Judgement, evaluation.PassAt = mergebottest.Judgement(t, r.p, now), now
 	// The rig's staging step took the repository's staging claim (its half cursor) moments ago. With
 	// a staging interval of a microsecond the claim is free at this step, as it is one interval later
 	// in a deployment, so a write print made behind the claim would run.

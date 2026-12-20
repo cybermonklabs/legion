@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,7 +89,7 @@ func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, second)
 	if taskA.processID == "" || taskA.processID == taskB.processID {
@@ -137,7 +138,7 @@ func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	heard := make(chan string, 4)
 	listenerB := newRoomSync(taskB)
 	listenerB.awareness = func(_ context.Context, payload string) { heard <- payload }

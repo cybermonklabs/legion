@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // recordMainPass is the variable that, set to 1, makes both tests write their part of mainPassFile
@@ -443,7 +444,7 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
-// (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
+// (pooltest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
 // and the reads this head adds (addedReads), each as often as its row says, and no other. Each
 // statement is normalized (normalizedSQL). Each rewritten read must be sent in
@@ -467,8 +468,8 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+	recorder := &pooltest.StatementRecorder{}
+	run.deps.Pool = pooltest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
 	normalized := make([]string, len(sent))

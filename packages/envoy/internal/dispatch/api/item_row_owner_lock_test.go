@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,7 +43,7 @@ import (
 // added or renamed on one side alone reds there rather than leaving this table quietly stale.
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
-// watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
+// watches (locktest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
 // a mention sender on the shared pool queues behind the same owner lock, and counting the
 // backends behind it would pass a writer that never waited.
 //
@@ -229,7 +229,7 @@ var itemRowLockTable = []itemRowLockCase{
 // that owner's lock (events.Broker.Append), so a route whose own read went to the pool still
 // stops at the lock - after its insert or update has run, with a transaction id already open.
 // A writer takes its owner's lock in its read phase, before its first write
-// (storetest.OwnerLockWaiters), so a waiter holding a transaction id wrote the row it writes
+// (locktest.OwnerLockWaiters), so a waiter holding a transaction id wrote the row it writes
 // before it locked it, which is the writer the advisory lock does not exclude.
 //
 // A row with a meanwhile gets a third question. The holder, which is the other writer of this
@@ -267,7 +267,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 
 	answered := make(chan string, 1)
 	go func() { answered <- write.call() }()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, write.pid, answered); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, holder, write.pid, answered); early {
 		t.Fatalf("%s answered %s while this test held %s, the owner lock of %s: it writes that "+
 			"row under no owner lock, so a writer holding the owner does not exclude it, and "+
 			"main's row lock did. Take the owner's lock (store.LockOwner, refs.LockItemOwner) "+

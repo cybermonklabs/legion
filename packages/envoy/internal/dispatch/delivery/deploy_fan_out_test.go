@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // deployEventsOf counts the deploy.recorded events of each issue.
@@ -100,7 +100,7 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	}
 
 	log := &statementLog{}
-	traced := storetest.Traced(t, pool, log, nil)
+	traced := pooltest.Traced(t, pool, log, nil)
 	appended, err := FanOutDeploys(ctx, traced, events.NewBroker())
 	if err != nil || appended != len(want) {
 		t.Fatalf("the fan-out appended %d events, %v: want %d", appended, err, len(want))
@@ -175,7 +175,7 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := &statementLog{}
-	traced := storetest.Traced(t, pool, log, nil)
+	traced := pooltest.Traced(t, pool, log, nil)
 	if appended, err := FanOutDeploys(ctx, traced, events.NewBroker()); err != nil || appended != issues {
 		t.Fatalf("the fan-out appended %d events, %v: want %d", appended, err, issues)
 	}

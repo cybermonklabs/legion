@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusFramePage, *statusFramePage, guardedHistory, *storetest.LockedLog) {
+func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusFramePage, *statusFramePage, guardedHistory, *logtest.Buffer) {
 	t.Helper()
 	f := makeGuardedHistory(t, invalid)
 	logs, logger := testLogger(slog.LevelWarn)
@@ -52,7 +54,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
 	f := makeGuardedHistory(t, true)
-	lockStore := storetest.SingleConnection(t, database)
+	lockStore := pooltest.SingleConnection(t, database)
 	versioned := NewPgVersioned(lockStore)
 	logs, logger := testLogger(slog.LevelWarn)
 	versioned.logger = logger
@@ -158,7 +160,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	restarted := newTestServiceOn(t, storetest.SecondProcess(t, database))
+	restarted := newTestServiceOn(t, pooltest.SecondProcess(t, database))
 	restarted.settle = time.Hour
 	if err := restarted.warmLiveDocument(ctx, room); err != nil {
 		t.Fatal(err)
@@ -213,7 +215,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 					t.Fatal("predecessor page refused")
 				}
 			case "catch-up":
-				appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, s.store)), room, f.predecessor)
+				appendUpdates(t, NewPgVersioned(pooltest.SecondProcess(t, s.store)), room, f.predecessor)
 				if _, e := s.catchUpRoom(context.Background(), s.store.Pool, room, s.srv.GetDoc(room)); e != nil {
 					t.Fatal(e)
 				}
@@ -222,7 +224,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 					t.Fatal(e)
 				}
 				appendUpdates(t, NewPgVersioned(s.store), room, f.predecessor)
-				s = newTestServiceOn(t, storetest.SecondProcess(t, s.store))
+				s = newTestServiceOn(t, pooltest.SecondProcess(t, s.store))
 				s.settle = time.Hour
 				if e := s.warmLiveDocument(context.Background(), room); e != nil {
 					t.Fatal(e)
@@ -270,7 +272,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 					t.Fatal(e)
 				}
 				logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-				s = newTestServiceOnTo(t, storetest.SecondProcess(t, s.store), logger)
+				s = newTestServiceOnTo(t, pooltest.SecondProcess(t, s.store), logger)
 				s.settle = time.Hour
 				server := newTestServer(t, s)
 				b = dialWritableStatusFramePage(t, server.URL, room)
@@ -303,7 +305,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			if got, e := renderDocument(restarted); e != nil || !strings.Contains(got, "independent valid part") {
 				t.Fatalf("mixed restart = %q %v", got, e)
 			}
-			other := newTestServiceOn(t, storetest.SecondProcess(t, s.store))
+			other := newTestServiceOn(t, pooltest.SecondProcess(t, s.store))
 			other.settle = time.Hour
 			if e := other.warmLiveDocument(context.Background(), room); e != nil {
 				t.Fatal(e)
@@ -420,7 +422,7 @@ func checkLegacyPageRepair(t *testing.T, mode string) {
 	if lines := logs.Lines("dispatch: refuse"); lines != "" {
 		t.Fatal(lines)
 	}
-	other := newTestServiceOn(t, storetest.SecondProcess(t, s.store))
+	other := newTestServiceOn(t, pooltest.SecondProcess(t, s.store))
 	other.settle = time.Hour
 	if e := other.warmLiveDocument(context.Background(), room); e != nil {
 		t.Fatal(e)

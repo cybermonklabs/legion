@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -96,7 +97,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_PARENT_STATUS_RULE=on: ParentStatusRule false, want the rule on")
 		}
 		database := storetest.Open(t)
-		rule, err := api.RunParentStatusFixAtBoot(t.Context(), api.Deps{Store: database}, storetest.Leases(t, database.Pool), boot.ParentStatusRule)
+		rule, err := api.RunParentStatusFixAtBoot(t.Context(), api.Deps{Store: database}, leasetest.Leases(t, database.Pool), boot.ParentStatusRule)
 		if err != nil || !rule.On() {
 			t.Errorf("DISPATCH_PARENT_STATUS_RULE=on: the boot's fix answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 		}

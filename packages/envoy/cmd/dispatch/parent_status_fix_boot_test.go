@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -316,7 +317,7 @@ func waitForLockWaiter(t *testing.T, process *dispatchProcess, holder pgx.Tx, wh
 // before its pass runs fails the test; entry waits through testwait's shared bound.
 func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
+	leases := leasetest.Leases(t, database.Pool)
 	entered, done, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var passed bool
 	go func() {

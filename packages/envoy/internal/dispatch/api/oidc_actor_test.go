@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -254,7 +253,7 @@ func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	claims := issuer.Claims(serviceTokenSubject, serviceTokenAudience)
 	claims["iss"] = chosen
 
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil,

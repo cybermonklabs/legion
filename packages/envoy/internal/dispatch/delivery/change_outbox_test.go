@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,7 +59,7 @@ func recordPending(t *testing.T, ctx context.Context, pool *store.Pool, project 
 // several writers at once holds, beside the shared one's few.
 func wideTestPool(t *testing.T, pool *store.Pool) *store.Pool {
 	t.Helper()
-	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) { config.MaxConns = 16 }).Pool
+	return pooltest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) { config.MaxConns = 16 }).Pool
 }
 
 // takeChangeLock begins a transaction holding the change log's lock, which the test commits to let
@@ -162,7 +163,7 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 		}
 	})
 	// Two drains must reach the database before either can move a row.
-	storetest.WaitForLockWaiters(t, gate, 2)
+	locktest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +362,7 @@ func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 	// At most batchRows rows a transaction: 6 transactions for 1,400 and 40 for 10,000.
 	for _, burst := range []struct{ rows, transactions int }{{1400, 6}, {10000, 40}} {
 		recordPending(t, ctx, pool, fmt.Sprintf("BATCHED%d", burst.rows), burst.rows)
-		stop := storetest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
+		stop := locktest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
 		moved, err := DrainPending(ctx, pool)
 		holds := stop()
 		if err != nil || moved != int64(burst.rows) {
@@ -484,7 +485,7 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 			}
 			return nil
 		})
-		storetest.WaitForLockWaiters(t, gate, 1)
+		locktest.WaitForLockWaiters(t, gate, 1)
 		var earlier Change
 		// A direct writer can stamp a change after the drain's transaction has already started.
 		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
@@ -548,7 +549,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	gate := takeChangeLock(t, ctx, pool)
 	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, true) })
 	// The jobs write waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	locktest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {
 		t.Error("the jobs write waits for the change log's lock holding no lock of its run's row: it takes the change log's lock before its rows")
 	}
@@ -624,13 +625,13 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		return err
 	})
 	// The deployed write waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	locktest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 21`) {
 		t.Error("the deployed write waits for the change log's lock holding no lock of its pull request's row: it takes the change log's lock before its rows")
 	}
 	retitle := goTimed(func() error { return UpsertPullRequest(ctx, pool, retitled) })
 	// The pull request's write waits, behind the change log's lock or the deployed write.
-	storetest.WaitForLockWaiters(t, gate, 2)
+	locktest.WaitForLockWaiters(t, gate, 2)
 	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
@@ -693,7 +694,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 		})
 	})
 	// The group's create reads the pull requests' sessions.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	locktest.WaitForLockWaiters(t, gate, 1)
 	probe, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the probe: %v", err)
@@ -711,7 +712,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	if groupsFree {
 		t.Error("the group's create reads the pull requests' sessions without the session groups' lock, which two writes' title checks need")
 	}
-	stop := storetest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
+	stop := locktest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
 	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the reads on: %v", err)
@@ -759,7 +760,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		})
 	})
 	// The group's update waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	locktest.WaitForLockWaiters(t, gate, 1)
 	var groupsFree bool
 	if err := pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('delivery-session-groups'))`).Scan(&groupsFree); err != nil {
 		t.Fatal(err)
@@ -782,7 +783,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		})
 	})
 	// The run write and the second create both wait, behind the change log's lock or the update.
-	storetest.WaitForLockWaiters(t, gate, 3)
+	locktest.WaitForLockWaiters(t, gate, 3)
 	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)

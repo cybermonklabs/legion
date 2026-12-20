@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest"
 )
 
 // The live Delivery hub hashes each run and pull request it sends, so a read that answers rows
@@ -17,12 +17,12 @@ import (
 // writes tied rows out of the order the read promises, reads under both plans, writes one row
 // again as it was, and reads again: every read must answer the one order.
 
-// plannedPools is a pool on pool's database for each storetest plan, in storetest.Plans' order.
+// plannedPools is a pool on pool's database for each storetest plan, in plantest.Plans' order.
 func plannedPools(t *testing.T, pool *store.Pool) []*store.Pool {
 	t.Helper()
-	pools := make([]*store.Pool, len(storetest.Plans))
-	for i, plan := range storetest.Plans {
-		pools[i] = storetest.Planned(t, pool, plan)
+	pools := make([]*store.Pool, len(plantest.Plans))
+	for i, plan := range plantest.Plans {
+		pools[i] = plantest.Planned(t, pool, plan)
 	}
 	return pools
 }
@@ -81,7 +81,7 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for i, planned := range pools {
-			plan := storetest.Plans[i]
+			plan := plantest.Plans[i]
 			for _, id := range runs {
 				jobs, err := ListRunJobs(ctx, planned, "acme/widgets", id)
 				if err != nil {
@@ -158,7 +158,7 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for i, planned := range pools {
-			plan := storetest.Plans[i]
+			plan := plantest.Plans[i]
 			window, err := ListPullRequestsInWindow(ctx, planned, earlier, at)
 			if err != nil {
 				t.Fatalf("ListPullRequestsInWindow: %v", err)
@@ -218,7 +218,7 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 				got[j] = run.RunID
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("%s, listRunsStartedIn under a %s = %v, want %v", when, storetest.Plans[i], got, want)
+				t.Errorf("%s, listRunsStartedIn under a %s = %v, want %v", when, plantest.Plans[i], got, want)
 			}
 		}
 	}

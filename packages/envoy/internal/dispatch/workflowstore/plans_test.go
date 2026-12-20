@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // The plan of an issue's run, a node of kind plan part of its issue, and the read of a project's
@@ -575,8 +576,8 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEGX-1", 1), minute(90))
 	stepRun(t, pool, "LEGX-1", StepKindStep, "reviewer", 4, 1, new(minute(90)), new(minute(95)), ResultFailed)
 
-	counter := &storetest.StatementCounter{}
-	read, err := ProjectPlans(context.Background(), storetest.Traced(t, pool, counter, nil), "LEG", Window{}, PlansFilter{})
+	counter := &pooltest.StatementCounter{}
+	read, err := ProjectPlans(context.Background(), pooltest.Traced(t, pool, counter, nil), "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
@@ -1075,8 +1076,8 @@ func TestProjectPlansKeepsTheNewestPlannedOrRatedUpToTheLimitInTheStatement(t *t
 	pool := storetest.Open(t).Pool
 	kept := seedLearnedFrom(t, pool)
 
-	counter := &storetest.StatementCounter{}
-	rows := &rowCounter{Queryer: storetest.Traced(t, pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	rows := &rowCounter{Queryer: pooltest.Traced(t, pool, counter, nil)}
 	read, err := ProjectPlans(context.Background(), rows, "LEG", Window{}, PlansFilter{PlannedOrRated: true, Limit: 3})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)

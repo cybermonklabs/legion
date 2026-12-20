@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -214,7 +214,7 @@ func TestStatementTimings(t *testing.T) {
 
 	// 3. The after side.
 	tracer := &metricsStatementTracer{}
-	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
+	tracedPool := pooltest.Traced(t, database.Pool, tracer, nil)
 	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC(), nil); err != nil {
 		t.Fatalf("ReadIssues over the tree of %s, every key of it as the keys and as the scope: %v", root, err)
 	}

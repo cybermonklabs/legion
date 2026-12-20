@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -220,8 +221,8 @@ func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedGoingItemText(t, database)
-	recorder := &storetest.StatementRecorder{}
-	pool := storetest.Traced(t, database.Pool, recorder, nil)
+	recorder := &pooltest.StatementRecorder{}
+	pool := pooltest.Traced(t, database.Pool, recorder, nil)
 	if _, err := goingItemText(context.Background(), pool, seeded.hits, 100); err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}

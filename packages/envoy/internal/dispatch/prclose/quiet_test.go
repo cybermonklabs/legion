@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 func TestAClosePassWithNothingToCloseCostsTheSameStatementsWhateverIsStored(t *testing.T) {
@@ -36,8 +36,8 @@ func quietClosePass(t *testing.T, pulls int) []string {
 		}
 		r.pull(n, key, old, old, testRepo)
 	}
-	recorder := &storetest.StatementRecorder{}
-	r.pool = storetest.Traced(t, r.pool, recorder, nil)
+	recorder := &pooltest.StatementRecorder{}
+	r.pool = pooltest.Traced(t, r.pool, recorder, nil)
 	r.pass()
 	if got := r.github.requests(); len(got) != 0 {
 		t.Errorf("quiet close pass over %d stored pull requests made GitHub requests: %+v", pulls, got)

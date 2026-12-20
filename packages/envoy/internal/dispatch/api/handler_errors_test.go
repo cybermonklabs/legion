@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -127,7 +127,7 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		handler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
 	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%embeddings%")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +257,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		handler.ServeHTTP(response, keyedCreate(ctx))
 	}()
 	testwait.Until(t, "the keyed write's insert to wait on the lock", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%insert into projects%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%insert into projects%")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest"
 )
 
 type causeReads struct {
@@ -33,7 +34,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 	t.Parallel()
 	t.Run("named members obey the verdict constraint", func(t *testing.T) {
 		t.Parallel()
-		rows := []storetest.CheckRow{
+		rows := []constrainttest.CheckRow{
 			{Name: "lands without named members", Values: map[string]any{"verdict": "lands", "named": []int{}}, Go: true},
 			{Name: "lands with named members", Values: map[string]any{"verdict": "lands", "named": []int{1}}, Go: false},
 			{Name: "leaves without named members", Values: map[string]any{"verdict": "leaves", "named": []int{}}, Go: true},
@@ -46,7 +47,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			{Name: "unknown with named members", Values: map[string]any{"verdict": "unknown", "named": []int{1}}, Go: false},
 		}
 		database := storetest.Open(t)
-		storetest.HoldCheckRows(t, database, "merge_bot_run_causes_check", rows)
+		constrainttest.HoldCheckRows(t, database, "merge_bot_run_causes_check", rows)
 	})
 	for _, row := range []struct {
 		name, path, verdict                       string

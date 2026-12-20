@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // openAsksQueryText is the statement the dropped-ask refusals read the open asks with
@@ -137,7 +138,7 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 func TestOnlyABatchDroppingAnAskBlockReadsTheOpenAsks(t *testing.T) {
 	t.Parallel()
 	counter := &statementCounter{}
-	counted := storetest.TracedStore(t, storetest.Open(t), counter)
+	counted := pooltest.TracedStore(t, storetest.Open(t), counter)
 	handler, _, _ := newTestServer(t, testServerOptions{store: counted})
 	issue := createInteractionIssue(t, handler, "TEST", "Open ask reads", "Context\n\nPlaceholder.\n")
 	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{

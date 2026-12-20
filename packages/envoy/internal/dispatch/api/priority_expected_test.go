@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -364,7 +364,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 		// Each write is waiting when the backend running it waits on a lock with a statement
 		// of the priority's row in hand, whichever of the row's statements that is.
 		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
-			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
+			waiting, err := locktest.CountLockWaits(ctx, database, "%priority_nodes%")
 			if err != nil {
 				t.Fatalf("read the writes waiting on the row: %v", err)
 			}

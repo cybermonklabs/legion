@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -609,7 +609,7 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 			return 0, true
 		default:
 		}
-		waiting, _ := storetest.OwnerLockWaiters(t, database)
+		waiting, _ := locktest.OwnerLockWaiters(t, database)
 		return waiting, waiting >= 2
 	})
 	if reparented == nil {

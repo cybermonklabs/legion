@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -218,7 +219,7 @@ func waitForSecondReplacementOrCommentLock(t *testing.T, database *store.Store, 
 			return "reached the document service", true
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%")
 		if err != nil {
 			t.Fatal(err)
 		}

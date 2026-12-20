@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 )
 
 func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
@@ -150,7 +150,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 	registerReplica("reconciler A", startedA)
 	reconcileA := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 		WithMergeableReadSince(startedA, processes.LiveWindow)
-	leases := storetest.Leases(t, w.h.Store.Pool)
+	leases := leasetest.Leases(t, w.h.Store.Pool)
 	// A keeps the actual reconcile lease while B later evaluates under the independent window
 	// lease. A's successful read between their starts must be refreshed for B, not just for A.
 	ran := duty.Exclusive(t.Context(), slog.Default(), leases, "merge-window-reconcile", time.Time{}, 0, func(ctx context.Context) {

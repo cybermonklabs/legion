@@ -14,7 +14,7 @@ import (
 
 // recordedMachineLoginRevocation records, in a transaction of its own, that Dispatch owes the
 // broker the revocation of email's machine logins, as a removal does in its own. It is
-// storetest.RecordMachineLoginRevocation for this package's own tests, which cannot import
+// credentialtest.RecordMachineLoginRevocation for this package's own tests, which cannot import
 // storetest (it imports this package).
 func recordedMachineLoginRevocation(t *testing.T, database *Store, email string) {
 	t.Helper()

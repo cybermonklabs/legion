@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // The fixture every test of two envoy-dispatch processes on one database runs on: the rooms
@@ -20,7 +21,7 @@ import (
 // conditional edit queue (conditional_edit_queue_test.go).
 
 // processPair is one document served by two processes: taskA, whose rooms the tests leave behind
-// the head, and taskB, the other process, on a pool of its own (storetest.SecondProcess) as a
+// the head, and taskB, the other process, on a pool of its own (pooltest.SecondProcess) as a
 // second envoy-dispatch task has. serverA and serverB are their document websockets, which the
 // catch-up tests (room_catch_up_test.go) and the awareness tests (awareness_relay_test.go)
 // connect browsers to. Task B's room appends pass gateB, which is open until a test holds it
@@ -107,7 +108,7 @@ func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, servi
 	if residentA {
 		holdRoomsResident(t, taskA)
 	}
-	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, pooltest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/documenttest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -164,7 +165,7 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 }
 
 // The decisions step's dry runs, restore-answered-asks' and convert-decisions' (RunByHand with
-// dryRun), leave every row of the documents' storage as stored (storetest.DocumentStorage),
+// dryRun), leave every row of the documents' storage as stored (documenttest.DocumentStorage),
 // through the moment the compaction of what they read comes due and through their document
 // service's Shutdown. Each dry run loads DOC-1's spec (newConversionIssue), whose rows are an hour
 // old on the database's clock, and a load notes its document to its service's compaction queue
@@ -234,7 +235,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			if len(specRows) < 2 {
 				t.Fatalf("the spec holds %d rows, want more than one: a load notes only a document with rows to fold", len(specRows))
 			}
-			before := storetest.DocumentStorage(t, issue.database)
+			before := documenttest.DocumentStorage(t, issue.database)
 
 			start := time.Now()
 			fake := clocktest.New(start)
@@ -265,7 +266,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 				t.Fatalf("shut the row's document service down: %v", err)
 			}
 			if !test.compacts {
-				storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
+				documenttest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
 				return
 			}
 			head := specRows[len(specRows)-1].version

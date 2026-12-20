@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -279,7 +280,7 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
-	leases := storetest.Leases(t, r.database.Pool)
+	leases := leasetest.Leases(t, r.database.Pool)
 	sweeping, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

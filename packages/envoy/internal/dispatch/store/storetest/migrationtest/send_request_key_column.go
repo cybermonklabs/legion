@@ -1,4 +1,4 @@
-package storetest
+package migrationtest
 
 import (
 	"fmt"
@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // sendRequestKeyColumnKey is the key of the template OpenAtSendRequestKeyColumn clones.
@@ -44,16 +45,16 @@ const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_car
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
 // migrates over every embedded migration but the one file of 20261206082611 (its .up.sql), with
 // the text of 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it
-// then runs each of templateSteps, as on Open's (migrateWith). It skips t when
+// then runs each of templateSteps, as on Open's (storetest.MigrateWith). It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
-	return OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
+	return storetest.OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
 		set, err := sendRequestKeyColumnSet()
 		if err != nil {
 			return err
 		}
-		return migrateWith(databaseURL, set)
+		return storetest.MigrateWith(databaseURL, set)
 	})
 }
 

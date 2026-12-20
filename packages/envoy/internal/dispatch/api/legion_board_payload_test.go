@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,7 +56,7 @@ const boardFactsBuild = "legion-envoy-v0.0.0-board-test-build"
 // measurement after it reads rows that loop wrote and that no loop is rewriting.
 func runLegionFactsConsumer(t *testing.T, database *store.Store, project string, want int) {
 	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
+	leases := leasetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

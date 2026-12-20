@@ -158,7 +158,7 @@ func SameIssueSessionsForTest(got, want map[IssueSessionKey]time.Time) (bool, st
 	return sameIssueSessions(got, want)
 }
 
-// waitingBehindHolderQuery matches storetest.WaitForLockWaiters's recursive CTE (storetest cannot
+// waitingBehindHolderQuery matches locktest.WaitForLockWaiters's recursive CTE (storetest cannot
 // be imported from package store without cycling).
 const waitingBehindHolderQuery = `
 	with recursive waiting(pid) as (

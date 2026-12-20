@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest"
 )
 
 // eventIDStatements records, with its arguments, every statement the pool it traces sends that
@@ -131,7 +132,7 @@ func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eve
 //
 // The rows here are too few for Postgres to choose an index scan as it would for a production
 // table, so each recorded statement is planned on a connection that scans a table sequentially
-// only where no index can serve (storetest.IndexScan): there, a statement whose comparison an
+// only where no index can serve (plantest.IndexScan): there, a statement whose comparison an
 // index can take is an index scan, and one whose comparison none can take is still a sequential
 // scan.
 func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *testing.T) {
@@ -139,7 +140,7 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	recorder := &eventIDStatements{}
 	database := storetest.Open(t)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, tracer: recorder})
-	planned := storetest.Planned(t, database.Pool, storetest.IndexScan)
+	planned := plantest.Planned(t, database.Pool, plantest.IndexScan)
 
 	issue := createInteractionIssue(t, handler, "EVID", "Approve both by the key", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")

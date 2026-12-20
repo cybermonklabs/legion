@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -197,7 +199,7 @@ func TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThe
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, serverB := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, serverB := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	runRoomSync(t, newRoomSync(taskA))
@@ -257,7 +259,7 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	artifactID := createDocument(t, database, "before")
 	taskA, appends := newGatedServiceInstance(t, database)
 	serverA := newTestServer(t, taskA)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	runRoomSync(t, newRoomSync(taskA))
@@ -318,7 +320,7 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	runRoomSync(t, newRoomSync(taskA))
@@ -339,9 +341,9 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	typeOver(t, alice, "before", "typed before the close")
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	writeIssueClosed(t, taskB.store, "DOC-1", true)
-	storetest.WaitForLockWaiters(t, holder, 2)
+	locktest.WaitForLockWaiters(t, holder, 2)
 
 	foldHistoryPastRoom(t, holder, artifactID, head)
 	alicesRoom := taskA.srv.GetDoc(artifactID)

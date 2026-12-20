@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 func TestMain(m *testing.M) {
@@ -347,8 +348,8 @@ func TestReadTakesTheTimelinesAndTheTreesFromOneSnapshot(t *testing.T) {
 	if err := treeAt("INFRA-1", after(1)); err != nil {
 		t.Fatalf("record INFRA-2's tree: %v", err)
 	}
-	commits := storetest.NewCommitBetweenReads("legion_observations", "legion_current")
-	traced := storetest.Traced(t, database.Pool, commits, nil)
+	commits := pooltest.NewCommitBetweenReads("legion_observations", "legion_current")
+	traced := pooltest.Traced(t, database.Pool, commits, nil)
 	newest := func(population *Population) (observed, tree string) {
 		issue := population.Issues["INFRA-2"]
 		marks := issue.Observed[legion.FieldTree]

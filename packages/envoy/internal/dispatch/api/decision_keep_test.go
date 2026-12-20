@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -283,7 +283,7 @@ const holdAgentVersionEvents = `
 //
 // A settlement also takes the issue's owner lock, so a count across the database can mistake it
 // for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
-// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
+// (oneConnectionHandler and locktest.WaitForQueuedBehind), failing if it answers before queuing.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
@@ -365,7 +365,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",
 				map[string]any{"text_sha256": before.TextSHA256}, "alice")
 		}()
-		if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+		if answer, early := locktest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 			t.Fatalf("the Keep answered %d before it queued behind %s: %s", answer.Code, race.what, answer.Body.String())
 		}
 		if err := holder.Commit(ctx); err != nil {

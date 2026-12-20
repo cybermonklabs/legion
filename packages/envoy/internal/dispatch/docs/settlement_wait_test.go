@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -76,7 +77,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	versioned, _, _ := latestDocumentVersion(t, database, artifactID)
-	observer := storetest.SecondProcess(t, database)
+	observer := pooltest.SecondProcess(t, database)
 
 	counting.Store(true)
 	appends.armed.Store(true)
@@ -150,8 +151,8 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	tracer := &statementTracer{}
-	traced := storetest.TracedStore(t, database, tracer)
-	observer := storetest.SecondProcess(t, database)
+	traced := pooltest.TracedStore(t, database, tracer)
+	observer := pooltest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "before")
 	service := newShutdownTestServiceOn(t, traced, nil, clocktest.Held(), nil)
 	seedServiceText(t, service, artifactID, "before")

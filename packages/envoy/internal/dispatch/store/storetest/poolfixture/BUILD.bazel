@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "poolfixture",
+    srcs = [
+        "close.go",
+        "deadline.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+    ],
+)

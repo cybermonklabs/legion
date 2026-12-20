@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1165,12 +1165,12 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			}
 			logged := captureLog(t)
 			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(ask.ID), "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
+			if response, early := locktest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
 				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
 			}
 			answer := serveRequest(t, answerHandler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
 				map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}, "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
+			if response, early := locktest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
 				t.Fatalf("the answer answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
 			requireWaitsOnBackend(t, hold, answerPID, restorePID, "advisory", "the answer")
@@ -1247,12 +1247,12 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 				"select 1 from messages where id = $1 for update", sessionReply.ID)
 			logged := captureLog(t)
 			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
+			if response, early := locktest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
 				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := serveRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, dismissPID, dismiss); early {
+			if response, early := locktest.WaitForQueuedBehind(t, hold.tx, dismissPID, dismiss); early {
 				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
 			}
 			requireWaitsOnBackend(t, hold, dismissPID, agentPID, "transactionid", "the Dismiss")
@@ -1297,7 +1297,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	logged := captureLog(t)
 	firstAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
 	// When the first Dismiss queues on the Reply thread's row, it already holds the Agent root.
-	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+	locktest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
 	secondAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
 	awaitWaitersBehind(t, held.tx, 2, "both Dismisses", "the Reply thread's row", func() {
 		select {
@@ -1356,8 +1356,8 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 // requireWaitsOnBackend fails t unless backend pid, the one connection of the request what names,
 // waits for a lock of locktype that the backend holder holds (pg_blocking_pids): the lock at which
 // that request waits for holder's transaction to end. It reads pg_locks through hold's own
-// connection, as storetest.QueuedBehind does, and where pid waits elsewhere it names what pid
-// waits for (storetest.LockWaitsOf).
+// connection, as locktest.QueuedBehind does, and where pid waits elsewhere it names what pid
+// waits for (locktest.LockWaitsOf).
 func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, locktype, what string) {
 	t.Helper()
 	var waits bool
@@ -1369,7 +1369,7 @@ func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, lock
 		t.Fatalf("read the lock %s's backend %d waits for: %v", what, pid, err)
 	}
 	if !waits {
-		waiting, err := storetest.LockWaitsOf(t.Context(), hold.tx, pid)
+		waiting, err := locktest.LockWaitsOf(t.Context(), hold.tx, pid)
 		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock backend %d holds",
 			what, pid, waiting, err, locktype, holder)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -396,7 +397,7 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 		pid := settle.pid.Load()
 		return pid, pid != 0
 	})
-	storetest.WaitForQueuedBehind[scanEnd](t, claim, settlePID, nil)
+	locktest.WaitForQueuedBehind[scanEnd](t, claim, settlePID, nil)
 
 	// Another owner's event, which a second batch of the same scan reads while the settle waits.
 	otherComment := seedComment(t, database, "T-2", alice, "a comment of another owner", nil)

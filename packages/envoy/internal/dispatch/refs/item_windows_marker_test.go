@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -186,7 +187,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 			return tx.Commit(ctx)
 		}()
 	}()
-	if err, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the window arm", windowed); early {
+	if err, early, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the window arm", windowed); early {
 		t.Fatalf("the window arm answered (%v) while this test held the comment's owner lock: it wrote the windows "+
 			"under no owner lock", err)
 	} else if holdingXid != 0 {

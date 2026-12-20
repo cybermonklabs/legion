@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -579,7 +579,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+		if response, early := locktest.WaitForQueuedBehind(t, hold, pid, answered); early {
 			t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
 		}
 		if err := hold.Commit(ctx); err != nil {

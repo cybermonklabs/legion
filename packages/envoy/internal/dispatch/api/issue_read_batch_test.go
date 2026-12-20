@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // fullIssueRead is an issue holding one of everything GET /api/v1/issues/{key} answers, so a
@@ -506,7 +507,7 @@ func tracedIssueReadOptions(t *testing.T, counter *roundTrips) (testServerOption
 	t.Helper()
 	database := storetest.Open(t)
 	return testServerOptions{
-		store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		store: &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)},
 		// The caller's identity is resolved on the untraced pool, so the count is the read's
 		// own statements and not the sign-in lookup every request makes, which runs on the
 		// request's own context and would otherwise be one of the statements it marks.
@@ -772,7 +773,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
-	deps.Store = storetest.SingleConnection(t, database)
+	deps.Store = pooltest.SingleConnection(t, database)
 	served := directServer(deps)
 	ctx := context.Background()
 

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1295,7 +1295,7 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 		mu.Unlock()
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
+			waiting, err := locktest.CountLockWaits(context.Background(), service.store, copyLockWait)
 			if err != nil {
 				t.Errorf("count the settlements waiting on the copy lock: %v", err)
 				return
@@ -1571,7 +1571,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	go func() { committed <- ledger.Commit(ctx) }()
 	reached := func() error {
 		for {
-			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
+			waiting, err := locktest.CountLockWaits(ctx, service.store, "%close_source_gate%")
 			if err != nil {
 				return err
 			}

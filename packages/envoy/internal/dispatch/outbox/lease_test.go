@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -399,7 +400,7 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	other := storetest.SecondProcess(t, database)
+	other := pooltest.SecondProcess(t, database)
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
@@ -586,7 +587,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
 	first, _ := start("first", database, firstSQL)
 	waitFor(t, "the first process holding the publisher hold", first.outbox.Publishing)
-	second, standbyRest := start("second", storetest.SecondProcess(t, database), secondSQL)
+	second, standbyRest := start("second", pooltest.SecondProcess(t, database), secondSQL)
 	hold := first.outbox.hold.Load()
 	waitFor(t, "the standby's initial refused take and drained LISTEN wake", func() bool {
 		return standbyRest() > 0 || second.outbox.Publishing()
@@ -649,7 +650,7 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	waitFor(t, "the first outbox taking the publisher hold", first.outbox.Publishing)
 	timers := clocktest.New(time.Time{})
 	var waits func() int64
-	standby := startProcessWith(t, "second", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
+	standby := startProcessWith(t, "second", pooltest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = timers
 		waits = standbyWaits(o)
 	})
@@ -861,7 +862,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	waitFor(t, "the first process taking the publisher hold", cut.outbox.Publishing)
 	stagePublisherHold(t, database, cut.outbox.instance)
 	var waits func() int64
-	working := startProcessWith(t, "working", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
+	working := startProcessWith(t, "working", pooltest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = clocktest.New(time.Time{})
 		waits = standbyWaits(o)
 	})
@@ -905,7 +906,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
 		bus.WithWindowClock(probes), bus.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
-	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
+	working := startProcess(t, "working", pooltest.SecondProcess(t, database), url, counter)
 
 	proxy.Freeze()
 	t.Cleanup(proxy.Restore)
@@ -1002,7 +1003,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Cleanup(func() { bustest.Close(t, client) })
 	tracer := &statementTracer{}
 	standby := New(Deps{
-		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
+		Store:     tracedStore(t, pooltest.SecondProcess(t, database), tracer),
 		Publisher: client,
 		Broker:    events.NewBroker(),
 		Listen:    database.Pool.Listener,

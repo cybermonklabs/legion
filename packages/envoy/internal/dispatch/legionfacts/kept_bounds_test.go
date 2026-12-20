@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // TestAFilingChainsPhaseWorkIsChargedToTheBudget (constraint 3, memory bounded): every issue the
@@ -118,7 +118,7 @@ func TestAnIssuesHistoryAgesFromItsFirstWholeRead(t *testing.T) {
 		t.Fatalf("the computation of %s did not place %s under %s, so it read no phase work of the chain", filer, filed, parent)
 	}
 	tracer := &timedTracer{}
-	pool := storetest.Traced(t, run.database.Pool, tracer, nil)
+	pool := pooltest.Traced(t, run.database.Pool, tracer, nil)
 	wholeReads := func(after time.Duration) int {
 		t.Helper()
 		before := len(tracer.Statements())

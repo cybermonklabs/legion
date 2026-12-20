@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -977,7 +978,7 @@ func writeOtherIssues(t *testing.T, run *consumer, project string, first, count 
 func tracePage(t *testing.T, run *consumer, name string) tracedPage {
 	t.Helper()
 	tracer := &timedTracer{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, tracer, nil)
+	run.deps.Pool = pooltest.Traced(t, run.database.Pool, tracer, nil)
 	run.pass(t)
 	run.deps.Pool = run.database.Pool
 	page := tracedPage{name: name, statements: tracer.Statements()}

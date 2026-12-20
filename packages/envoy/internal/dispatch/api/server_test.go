@@ -55,6 +55,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -162,7 +164,7 @@ type testServerOptions struct {
 	servedOrigins []string
 	formerOrigins []string
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
-	// test that counts a read's round trips passes a traced store (storetest.Traced).
+	// test that counts a read's round trips passes a traced store (pooltest.Traced).
 	store *store.Store
 	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
 	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
@@ -297,7 +299,7 @@ type testServerOptions struct {
 	takeoverWindow time.Duration
 	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
 	defineBound time.Duration
-	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
+	// tracer is installed on every connection of the server's pool (pooltest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass an xidwindowtest.XidTracer.
 	tracer pgx.QueryTracer
@@ -590,7 +592,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = storetest.Open(t)
 	}
 	if options.tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
+		database = &store.Store{Pool: pooltest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
@@ -854,11 +856,11 @@ func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, ses
 }
 
 // waitForDatabaseLocks waits until want backends queue behind a lock that holder's transaction
-// owns (storetest.WaitForLockWaiters), and fails the test when they have not by the test binary's
+// owns (locktest.WaitForLockWaiters), and fails the test when they have not by the test binary's
 // deadline less testwait's margin, the wait's one bound.
 func waitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {
 	t.Helper()
-	storetest.WaitForLockWaiters(t, holder, want)
+	locktest.WaitForLockWaiters(t, holder, want)
 }
 
 // awaitResponse is the next answer on responses, from a request the test started on a goroutine of

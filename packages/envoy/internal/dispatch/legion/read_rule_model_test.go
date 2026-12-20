@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -380,7 +380,7 @@ func newReadRuleModelOn(t *testing.T, row readRuleRow, rig *intakeRig) *readRule
 	})
 	m.rig = rig
 	m.trace = newHoldDecisionTrace()
-	m.tracePool = storetest.Traced(t, rig.database.Pool, m.trace, nil)
+	m.tracePool = pooltest.Traced(t, rig.database.Pool, m.trace, nil)
 	m.holdDecisionTrigger()
 	m.rig.windowed(readRuleWindow)
 	m.readStartsTrigger()
@@ -1963,7 +1963,7 @@ func TestHoldDecisionTraceRefusesAnAmbiguousCommit(t *testing.T) {
 	m.checkHandBacks(0)
 
 	injection := &ambiguousCommitTrace{trace: m.trace}
-	pool := storetest.Traced(t, m.rig.database.Pool, injection, nil)
+	pool := pooltest.Traced(t, m.rig.database.Pool, injection, nil)
 	conn, err := pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)

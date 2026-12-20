@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -226,7 +226,7 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 // background work and its document service's shutdown through the shared wait too.
 func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -431,7 +431,7 @@ func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	go func() {
 		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
 	if err != nil {
 		t.Fatal(err)

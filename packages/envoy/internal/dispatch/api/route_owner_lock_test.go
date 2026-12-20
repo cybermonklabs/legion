@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -803,7 +803,7 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 	}
 	released = true
 	close(release)
-	if early, answeredEarly, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the send's settle", answered); answeredEarly {
+	if early, answeredEarly, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the send's settle", answered); answeredEarly {
 		t.Fatalf("the message answered %d %s while this test held the issue's owner lock: its settle took no lock",
 			early.Code, early.Body.String())
 	} else if holdingXid != 0 {

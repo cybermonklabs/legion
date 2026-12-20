@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // TestANodeWritesProjectCheckReadsItsBatchOnce holds the node write's project check (queueNodes)
@@ -49,7 +50,7 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 		t.Fatalf("analyze graph_nodes while no node of it names a project: %v", err)
 	}
 	check := &projectCheckStatement{}
-	traced := storetest.TracedStore(t, database, check)
+	traced := pooltest.TracedStore(t, database, check)
 	const batch = 2000
 	nodes := make([]Node, batch)
 	for index := range nodes {

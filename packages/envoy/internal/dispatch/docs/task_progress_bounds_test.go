@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -419,7 +420,7 @@ type lifetimeRig struct {
 	facts   postgresFacts
 	service *Service
 	test    *taskProgressTest
-	logs    *storetest.LockedLog
+	logs    *logtest.Buffer
 
 	mu      sync.Mutex
 	records []*taskProgressTransaction

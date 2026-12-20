@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // How the corpus of production's counts the priorities read is measured and compared over is
@@ -234,11 +235,11 @@ func newestEventPairsOwed(t *testing.T, database *store.Store) int {
 // withJITOff is a store on database's database whose every connection runs with JIT off, as
 // production's Cloud SQL runs: under the default jit = on a reading times compilation production
 // never pays (benchtime.Open). Every pool the readings open is opened from this one's
-// configuration (storetest.Reopened, storetest.Traced), so every connection they read on runs
+// configuration (pooltest.Reopened, pooltest.Traced), so every connection they read on runs
 // with it too, which requireReadCorpusJITOff reads back before anything is read.
 func withJITOff(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
-	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
 }

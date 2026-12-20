@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -192,7 +193,7 @@ func newFixRig(t *testing.T) fixRig {
 // answers the rule on.
 func (rig fixRig) fix(t *testing.T) {
 	t.Helper()
-	rig.fixThrough(t, storetest.Leases(t, rig.database.Pool))
+	rig.fixThrough(t, leasetest.Leases(t, rig.database.Pool))
 }
 
 // fixThrough is fix with the lease pool leases.
@@ -210,8 +211,8 @@ func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
 // that takes no lease sends none.
 func (rig fixRig) leaseStatementsOfAFix(t *testing.T) int64 {
 	t.Helper()
-	counter := &storetest.StatementCounter{}
-	leases := storetest.Leases(t, storetest.TracedStore(t, rig.database, counter).Pool)
+	counter := &pooltest.StatementCounter{}
+	leases := leasetest.Leases(t, pooltest.TracedStore(t, rig.database, counter).Pool)
 	sent := counter.Count()
 	rig.fixThrough(t, leases)
 	return counter.Count() - sent
@@ -457,10 +458,10 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 
 	t.Run("off", func(t *testing.T) {
 		before := databaseFingerprint(t, rig.database)
-		counter := &storetest.StatementCounter{}
+		counter := &pooltest.StatementCounter{}
 		deps := rig.deps
-		deps.Store = storetest.TracedStore(t, rig.database, counter)
-		leases := storetest.Leases(t, deps.Store.Pool)
+		deps.Store = pooltest.TracedStore(t, rig.database, counter)
+		leases := leasetest.Leases(t, deps.Store.Pool)
 		sent := counter.Count()
 		rule, err := RunParentStatusFixAtBoot(t.Context(), deps, leases, false)
 		if err != nil || rule.On() {
@@ -474,12 +475,12 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 
 	t.Run("on", func(t *testing.T) {
-		rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), true)
+		rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, leasetest.Leases(t, rig.database.Pool), true)
 		if err != nil || !rule.On() {
 			t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 		}
 		// Another session reads what the fix committed before it answered.
-		other := fixRig{ruleRig: ruleRig{database: storetest.SecondProcess(t, rig.database)}, loaded: rig.loaded, keys: rig.keys}
+		other := fixRig{ruleRig: ruleRig{database: pooltest.SecondProcess(t, rig.database)}, loaded: rig.loaded, keys: rig.keys}
 		other.requireIssues(t, rig.fixed())
 		other.requireRecord(t, len(fixUnlinks), len(fixMoves))
 		requireComments(t, other.database, rig.keys, fixComments()...)
@@ -540,7 +541,7 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	second := rig.deps
-	second.Store = storetest.SecondProcess(t, rig.database)
+	second.Store = pooltest.SecondProcess(t, rig.database)
 
 	type boot struct {
 		name     string
@@ -553,7 +554,7 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	start := make(chan struct{})
 	var booted sync.WaitGroup
 	for _, process := range boots {
-		pool := storetest.Leases(t, process.deps.Store.Pool)
+		pool := leasetest.Leases(t, process.deps.Store.Pool)
 		booted.Go(func() {
 			<-start
 			rule, err := RunParentStatusFixAtBoot(t.Context(), process.deps, pool, true)
@@ -596,11 +597,11 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 	t.Parallel()
 	rig := newFixRig(t)
 	second := rig.deps
-	second.Store = storetest.SecondProcess(t, rig.database)
+	second.Store = pooltest.SecondProcess(t, rig.database)
 	// The fix writes with the rule on, as RunParentStatusFixAtBoot's own pass does.
 	second.ParentStatusRule = parentStatusRuleOn()
 	pass := &parentStatusFixPass{server: &server{deps: second}}
-	secondLeases := storetest.Leases(t, second.Store.Pool)
+	secondLeases := leasetest.Leases(t, second.Store.Pool)
 	holding, release := make(chan struct{}), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	passed := make(chan struct{})
@@ -628,7 +629,7 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 	boot := func(ctx context.Context, polls *clocktest.Fake) <-chan answer {
 		deps := rig.deps
 		deps.PollClock = polls
-		leases := storetest.Leases(t, rig.database.Pool)
+		leases := leasetest.Leases(t, rig.database.Pool)
 		answered := make(chan answer, 1)
 		go func() {
 			rule, err := RunParentStatusFixAtBoot(ctx, deps, leases, true)

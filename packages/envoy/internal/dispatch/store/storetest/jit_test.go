@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // Every database this package hands a test runs with JIT off, as production's does, and the
@@ -44,7 +45,7 @@ func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	from pg_settings s where s.name = 'jit'`
 	database := Open(t)
 	requireNoJIT("Open's clone", database.Pool.QueryRow(ctx, read))
-	requireNoJIT("a second pool on Open's clone", SecondProcess(t, database).Pool.QueryRow(ctx, read))
+	requireNoJIT("a second pool on Open's clone", pooltest.SecondProcess(t, database).Pool.QueryRow(ctx, read))
 	requireTemplateNoJIT := func(what, key string) {
 		t.Helper()
 		templates.Lock()

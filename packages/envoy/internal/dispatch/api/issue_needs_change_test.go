@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 // A needs_add adds each key the issue does not hold and keeps every link it holds. The answer
@@ -323,7 +323,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 			writeHandler.ServeHTTP(response, request)
 			answered <- response
 		}()
-		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
+		if response, early := locktest.WaitForQueuedBehind(t, gate, pid, answered); early {
 			t.Fatalf("the write %v answered %d %s before it queued behind CORE's dependency lock", body, response.Code, response.Body.String())
 		}
 		answers[index] = answered
@@ -405,7 +405,7 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 			writeHandler.ServeHTTP(response, request)
 			answered <- response
 		}()
-		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
+		if response, early := locktest.WaitForQueuedBehind(t, gate, pid, answered); early {
 			t.Fatalf("the add of %s answered %d %s before it queued behind CORE's dependency lock", add, response.Code, response.Body.String())
 		}
 		answers[index] = answered

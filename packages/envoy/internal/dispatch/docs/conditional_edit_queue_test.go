@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -159,7 +161,7 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	// The service's pool is its own, so its acquired connections are the admissions' alone.
-	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	service, _ := newTestServiceInstance(t, pooltest.SecondProcess(t, database))
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the queue lock's holder: %v", err)
@@ -229,13 +231,13 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 			results <- acquired{release: release, err: err}
 		}()
 	}
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	// A reading, not a wait for a fact: the admissions get pileUpWindow to pile onto the lock, and
 	// a correct run never queues a second, so a loaded machine only shortens what the window sees
 	// and cannot fail it.
 	waiting := 0
 	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+		count, err := locktest.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}

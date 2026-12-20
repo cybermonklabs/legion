@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -635,13 +635,13 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 }
 
 // secondRouteStatusServer is a second server process beside served: the same database, the same
-// listener and the same clock, but a pool of its own (storetest.SecondProcess), a roster cache of
+// listener and the same clock, but a pool of its own (pooltest.SecondProcess), a roster cache of
 // its own with served's TTLs and fetch bound, and its own single-flight fetch, so the two share
 // only what Postgres holds, as two envoy-dispatch processes do.
 func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *server) {
 	t.Helper()
 	deps := served.deps
-	deps.Store = storetest.SecondProcess(t, served.deps.Store)
+	deps.Store = pooltest.SecondProcess(t, served.deps.Store)
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, other) })

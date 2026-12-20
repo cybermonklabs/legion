@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -443,7 +446,7 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	setInterval(t, &PruneInterval, 200*time.Millisecond)
 	database := storetest.Open(t)
-	leases := storetest.Leases(t, database.Pool)
+	leases := leasetest.Leases(t, database.Pool)
 	old := mustRegister(t, database, "c1", "K0")
 	recent := mustRegister(t, database, "c1", "K0")
 	live := mustRegister(t, database, "c1", "K0")
@@ -578,7 +581,7 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	for _, setting := range []string{"K0", "K1"} {
 		startRegister(t, database, fake, "c1", setting, pending)
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	locktest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the registry: %v", err)
 	}
@@ -754,7 +757,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 
 // holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
 // database's own connection, which no link carries. It takes no *testing.T, since it runs on the
-// goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
+// goroutine of a rollback a pooltest.StatementGate holds. A lock on one bigint key shows its high
 // half as classid and its low half as objid, with objsubid 1.
 func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 	var locked bool
@@ -773,18 +776,18 @@ func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 // failed.
 type registryRollback struct {
 	conn    *pgx.Conn
-	backend storetest.Backend
+	backend linktest.Backend
 	locked  bool
 	lockErr error
 }
 
-// readRegistryRollback reads conn's backend (storetest.ReadBackend) and whether it holds the
+// readRegistryRollback reads conn's backend (linktest.ReadBackend) and whether it holds the
 // registry's lock (holdsRegistryLock), on database's own connection, which no link carries. It
-// takes no *testing.T, since it runs on the goroutine of a rollback a storetest.StatementGate
+// takes no *testing.T, since it runs on the goroutine of a rollback a pooltest.StatementGate
 // holds.
 func readRegistryRollback(database *store.Store, conn *pgx.Conn) registryRollback {
 	pid := conn.PgConn().PID()
-	read := registryRollback{conn: conn, backend: storetest.ReadBackend(database, pid)}
+	read := registryRollback{conn: conn, backend: linktest.ReadBackend(database, pid)}
 	read.locked, read.lockErr = holdsRegistryLock(database, pid)
 	return read
 }

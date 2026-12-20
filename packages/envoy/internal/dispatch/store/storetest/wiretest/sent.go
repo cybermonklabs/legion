@@ -1,4 +1,4 @@
-package storetest
+package wiretest
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // PoolPing is the statement pgxpool sends to check a connection that sat idle before it hands the
@@ -139,10 +140,10 @@ func (r *SentStatements) blindTo(what string) {
 // configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
 // sent could not read one: a server that requires encryption refuses the connection, and the test
 // fails rather than reading nothing. The store ends the settings restore and the lock-holder
-// diagnosis of its migrations at t's give-up (withTestDeadline).
+// diagnosis of its migrations at t's give-up (storetest.WithTestDeadline).
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
 	t.Helper()
-	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.TLSConfig = nil
 		for _, fallback := range config.ConnConfig.Fallbacks {
 			fallback.TLSConfig = nil
@@ -158,8 +159,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store
 			}
 			return newSendingConn(conn, sent), nil
 		}
-	})}
-	return withTestDeadline(t, sending)
+	})
 }
 
 // The codes of the packets a client may send before its startup packet, in place of the protocol

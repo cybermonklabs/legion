@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -531,7 +532,7 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 const inboxReadRaceThreads = 24
 
 // markAllOnPlan mounts a second server on deps's database whose connections scan user_threads
-// with plan alone (storetest.Planned), so two presses of Mark all read reach the caller's rows
+// with plan alone (plantest.Planned), so two presses of Mark all read reach the caller's rows
 // in two orders: a press on the index pool through the primary key, in thread_id order, and one
 // on the sequential pool in heap order. That is the pair production takes - a large press's
 // custom plan is a bitmap heap scan, a small one's and the generic plan an index scan on the
@@ -543,9 +544,9 @@ const inboxReadRaceThreads = 24
 // queues, while the test waits for the second request to queue beside it, so on the real bound a
 // loaded machine that took ten seconds before the second one queued answered a correct round 500.
 // No verdict of these tests is that bound's.
-func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
+func markAllOnPlan(t *testing.T, deps Deps, plan plantest.Plan) http.Handler {
 	t.Helper()
-	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
+	deps.Store = &store.Store{Pool: plantest.Planned(t, deps.Store.Pool, plan)}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
@@ -752,7 +753,7 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 // each is, for the failures.
 //
 // The wait runs on the test's goroutine (testwait.Until) and reads the backends queued behind the
-// hold through the hold's own transaction (storetest.LockWaiters, as storetest.WaitForLockWaiters
+// hold through the hold's own transaction (locktest.LockWaiters, as locktest.WaitForLockWaiters
 // reads them). It ends once two have queued, or once either request has answered: a request that
 // answers while the gate is held never queued behind it, so the round cannot cross, and the test
 // fails at once with what that request answered rather than waiting out the binary's deadline for
@@ -781,7 +782,7 @@ func raceBehindGate(
 				return gateQueue{early: which}, true
 			}
 		}
-		waiting, err := storetest.LockWaiters(context.Background(), held.tx)
+		waiting, err := locktest.LockWaiters(context.Background(), held.tx)
 		return gateQueue{waiting: waiting, err: err, early: -1}, err != nil || waiting >= 2
 	})
 	held.release()
@@ -826,8 +827,8 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	for index := range inboxReadRaceThreads {
 		threads = append(threads, seedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
 	}
-	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
-	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
+	byThreadID := markAllOnPlan(t, deps, plantest.IndexScan)
+	byHeap := markAllOnPlan(t, deps, plantest.SequentialScan)
 	for round := range raceRounds {
 		unreadAgain(t, database, threads)
 		gate, marks := raceGate(t, database, threads)
@@ -934,7 +935,7 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	go func() {
 		answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
 	}()
-	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
+	if early, answeredEarly, _ := locktest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
 		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), sorted)
 	}
 	if err := store.LockOwner(ctx, holder, store.ProjectOwner(named)); err != nil {

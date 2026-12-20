@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,7 +129,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 		written, err := writeObjectBatch(ctx, database, kind, nodes)
 		answered <- answer{written, err}
 	}()
-	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {
+	if queued := locktest.WaitForLockWaiters(t, removal, 1); queued < 1 {
 		t.Fatal("the batch never queued behind the removal, so this test proves nothing")
 	}
 	if err := removal.Commit(ctx); err != nil {

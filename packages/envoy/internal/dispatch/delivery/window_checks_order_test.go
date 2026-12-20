@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -178,7 +178,7 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 // read by that pid is theirs and no other session's.
 func windowChecksConnection(t *testing.T, pool *store.Pool, tracer pgx.QueryTracer) (*store.Pool, uint32) {
 	t.Helper()
-	one := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+	one := pooltest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		if tracer != nil {
 			config.ConnConfig.Tracer = tracer
@@ -223,7 +223,7 @@ func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWri
 		resume := make(chan struct{})
 		s.resumeWrite = sync.OnceFunc(func() { close(resume) })
 		// BEGIN can precede capture without holding a row lock if the first INSERT is not sent.
-		gate := storetest.NewStatementGate()
+		gate := pooltest.NewStatementGate()
 		gate.Arm(func(data pgx.TraceQueryStartData) bool {
 			return strings.Contains(data.SQL, "insert into pull_request_window_checks")
 		}, func(ctx context.Context, _ *pgx.Conn) {

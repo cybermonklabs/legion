@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
 )
 
 // TestTheSeedsDocumentWriteTakesTheStoreLockOrder holds the seed's write of one document
@@ -123,7 +123,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 			release()
 			requireSeedLockCommitted(t, done)
 			f.requireDocumentWritten(t, index)
-			storetest.RequireNoMarkedCause(t, f.database, "the seed's document write held at "+step.name)
+			graphcheck.RequireNoMarkedCause(t, f.database, "the seed's document write held at "+step.name)
 		})
 	}
 }

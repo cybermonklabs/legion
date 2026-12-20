@@ -32,7 +32,7 @@ import (
 //
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
 // a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that
-// storetest.Traced opens replaces the tracer, so its requests' lines count nothing.
+// pooltest.Traced opens replaces the tracer, so its requests' lines count nothing.
 type requestTimer struct{}
 
 // withRequestTime returns tracer with requestTimer ahead of it, so a request's statement is timed

@@ -4,7 +4,7 @@ Each of these is one body per Go module, and a test that needs what it does call
 Each bullet says what the helper does not do, so a site that must keep its own body is not folded into it.
 
 - A test that captures a log takes its buffer from the module's own: `packages/daemon/internal/testlog`'s `Buffer`, and `packages/envoy/internal/logtest`'s, which lives beside that package's default-logger swap and carries `Lines`, the logged lines holding a substring.
-  `packages/envoy/internal/cmdtest`'s `LockedBuffer` and `storetest`'s `LockedLog` are both aliases of it, so either name reaches the same body.
+  `packages/envoy/internal/cmdtest`'s `LockedBuffer` aliases the Envoy buffer.
   It is a mutex around a byte sink and nothing else: a type that needs a reader of its own embeds it and keeps that reader, and a writer that is no log sink — an `http.ResponseWriter`, a TCP relay, a writer that gates what it passes on — keeps its own body.
 
 - A bounded wait is the module's `internal/testwait`.

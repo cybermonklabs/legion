@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // TestTheSeedsFollowerWriteTakesTheStoreLockOrder holds writeFollowerNodes, the write of the
@@ -38,7 +39,7 @@ func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 		holds = append(holds, hold)
 	}
-	single := storetest.SingleConnection(t, database)
+	single := pooltest.SingleConnection(t, database)
 	var pid int64
 	if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend the seed runs on: %v", err)

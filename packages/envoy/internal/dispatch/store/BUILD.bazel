@@ -328,7 +328,7 @@ go_test(
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/api:testdata/asof_corpus_derive.test.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/coverage_corpus.sql",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest/migrationtest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
@@ -378,6 +378,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/constrainttest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",

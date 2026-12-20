@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1496,7 +1497,7 @@ func liveCommitRows() []liveCommitRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
-			other := newTestServiceOn(t, storetest.SecondProcess(t, database))
+			other := newTestServiceOn(t, pooltest.SecondProcess(t, database))
 			other.settle = time.Hour
 			room := newClassifiedRoomOn(t, newTestServiceOn(t, database), database, artifactID, identifiedFixture(t, classifiedProse))
 			room.load(t)

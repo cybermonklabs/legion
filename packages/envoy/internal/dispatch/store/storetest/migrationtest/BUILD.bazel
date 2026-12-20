@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "migrationtest",
+    srcs = [
+        "question_map_revisions.go",
+        "send_request_key_column.go",
+    ],
+    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
+# The store's migration test reads the same historical text as the helper.
+# keep
+exports_files(
+    ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)

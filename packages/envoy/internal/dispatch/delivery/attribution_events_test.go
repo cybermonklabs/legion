@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -337,7 +337,7 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 // whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
 // it left first, as its appends reach it, it would hold that lock while waiting for the one the
 // test holds, and Postgres would break the cycle as a deadlock. The move runs on a connection of
-// its own and the wait watches that backend (storetest.WaitForQueuedBehind), so no other backend
+// its own and the wait watches that backend (locktest.WaitForQueuedBehind), so no other backend
 // queued on the lock lets the test take the second lock before the move waits.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
@@ -380,7 +380,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 			return tx.Commit(ctx)
 		}()
 	}()
-	if early, answered := storetest.WaitForQueuedBehind(t, holder, movePID, moved); answered {
+	if early, answered := locktest.WaitForQueuedBehind(t, holder, movePID, moved); answered {
 		t.Fatalf("the move answered (%v) while this test held %s's owner lock", early, low)
 	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(high)); err != nil {

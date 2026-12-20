@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -116,11 +117,11 @@ func endHold(t *testing.T, hold pgx.Tx) {
 }
 
 // requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
+// (what names it). Its one bound is the test binary's deadline (locktest.WaitForLockWaiters).
 func requireHeld(t *testing.T, hold pgx.Tx, what string) {
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	locktest.WaitForLockWaiters(t, hold, 1)
 }
 
 // coverageServer is a process a coverage test started, with the Host its requests name: empty for

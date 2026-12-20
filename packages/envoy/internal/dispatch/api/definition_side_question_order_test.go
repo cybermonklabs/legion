@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -229,7 +229,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 // refused 403 REPLY_FORBIDDEN, as one to a definition that keeps no side question, with nothing
 // of it written: the definition keeps no answer, no writer and no question, and reads none. The
 // test holds the clear's row lock uncommitted until the answer's own backend
-// (oneConnectionHandler) queues behind it (storetest.WaitForQueuedBehind); the answer's read takes
+// (oneConnectionHandler) queues behind it (locktest.WaitForQueuedBehind); the answer's read takes
 // no row lock, so what queues is its update.
 func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testing.T) {
 	t.Parallel()
@@ -257,7 +257,7 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 		callHandler.ServeHTTP(response, request)
 		replied <- response
 	}()
-	if response, early := storetest.WaitForQueuedBehind(t, clearing, callPID, replied); early {
+	if response, early := locktest.WaitForQueuedBehind(t, clearing, callPID, replied); early {
 		t.Fatalf("the writer's answer answered %d %s before its write queued behind the clear", response.Code, response.Body.String())
 	}
 	if err := clearing.Commit(ctx); err != nil {
@@ -280,7 +280,7 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 // once the send commits (settleSideQuestion). The listener took the side question: the clear
 // leaves its writer and question, with the owed mark settled, and the definition reads unanswered
 // after its wait. The test holds the send's own update (settleSideQuestionSQL) until the clear's
-// backend (oneConnectionStore) queues behind it (storetest.WaitForQueuedBehind).
+// backend (oneConnectionStore) queues behind it (locktest.WaitForQueuedBehind).
 func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -307,7 +307,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	go func() {
 		cleared <- callServer.settleLapsedSideQuestions(ctx)
 	}()
-	if err, early := storetest.WaitForQueuedBehind(t, settling, pid, cleared); early {
+	if err, early := locktest.WaitForQueuedBehind(t, settling, pid, cleared); early {
 		t.Fatalf("the clear answered %v before its write queued behind the send's settle", err)
 	}
 	if err := settling.Commit(ctx); err != nil {

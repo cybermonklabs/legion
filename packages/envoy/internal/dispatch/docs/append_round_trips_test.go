@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,7 +53,7 @@ func (t roundTrip) names(room string) bool {
 }
 
 // roundTripRecorder records every round trip the code under test makes, in order, with the
-// connection it went on (storetest.Traced). pgx reports a batch once, at its start, and its
+// connection it went on (pooltest.Traced). pgx reports a batch once, at its start, and its
 // queued statements are not trips of their own: the whole batch goes out and comes back in one
 // exchange.
 type roundTripRecorder struct {
@@ -191,7 +193,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 
 // connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
 // it went on: the one the call that made it runs on, whose backend a lock wait watches
-// (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
+// (locktest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
 // so the connection is named while the call still waits on its lock. The caller resets the
 // recorder first, so the trip found is the call's own. A result on answered, the call's, before
 // that trip is found fails the wait at once: a call that answered makes no more trips.
@@ -311,7 +313,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	recorder := &roundTripRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}
 	deps := testServiceDeps(traced)
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
@@ -399,7 +401,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	// (roomAppendLinger), so it reaches the lock a linger after the room applied it; testwait's
 	// one bound, which the wait below runs on, covers that, as it covers the room's other work.
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	written := make(chan error, 1)
 	// The write's trips from here on are its own, so the first of them that takes the room's
 	// transaction-level lock names the connection it runs on (connOf).
@@ -416,7 +418,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	// queued, and the trips it has made say where it queued: its transaction, the document's
 	// owner row and the room's lock, with none of its append's.
 	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", written)
-	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
+	if err, early := locktest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
 		t.Fatalf("the live write answered %v before it queued behind the room's lock: it waited on no lock of the room", err)
 	}
 	for _, appended := range []string{"the append gate read", "the append's insert"} {

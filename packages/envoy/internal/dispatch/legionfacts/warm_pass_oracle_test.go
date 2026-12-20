@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // This file holds R2 for a process that keeps its issues' inputs between its passes
@@ -253,8 +253,8 @@ func TestAProcessThatDidNotRunTheLastPassReadsCold(t *testing.T) {
 			move.write(t, run, issue)
 			run.at = run.at.Add(time.Minute)
 			run.observe(t, issue, legion.ClaimFieldPrefix+"implementer", "working", run.at.Add(-30*time.Second))
-			recorder := &storetest.StatementRecorder{}
-			run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+			recorder := &pooltest.StatementRecorder{}
+			run.deps.Pool = pooltest.Traced(t, run.database.Pool, recorder, nil)
 			run.pass(t)
 			run.deps.Pool = run.database.Pool
 			cold := slices.ContainsFunc(recorder.Statements(), func(statement string) bool {

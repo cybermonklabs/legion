@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -54,7 +55,7 @@ type checkClass struct {
 	allowsNull       bool
 	reserved         []string
 	reservedReason   string
-	rows             func() []storetest.CheckRow
+	rows             func() []constrainttest.CheckRow
 	internalTest     string
 	unmirroredClause string
 	clauseReason     string
@@ -439,11 +440,11 @@ func mergeBotRunCauseVerdicts() []string {
 	return []string{string(mergebot.CauseLands), string(mergebot.CauseLeaves), string(mergebot.CauseSplits), string(mergebot.CauseRunsAgain), "unknown"}
 }
 
-func ciRunNumberRows(column string) func() []storetest.CheckRow {
-	return func() []storetest.CheckRow {
+func ciRunNumberRows(column string) func() []constrainttest.CheckRow {
+	return func() []constrainttest.CheckRow {
 		const repo = "example-org/example-repo"
 		const sha = "0123456789abcdef0123456789abcdef01234567"
-		var rows []storetest.CheckRow
+		var rows []constrainttest.CheckRow
 		for _, value := range []int64{-1, 0, 1, 2} {
 			run := oauthwire.CIRun{
 				Repository: repo, WorkflowRef: repo + "/.github/workflows/check.yml@refs/heads/main",
@@ -460,13 +461,13 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 				run.RunID = number
 			}
 			_, err := oauthwire.ParseCIRun(run)
-			rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
+			rows = append(rows, constrainttest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
 		}
 		return rows
 	}
 }
 
-func testedBy(goCode string, rows func() []storetest.CheckRow) checkClass {
+func testedBy(goCode string, rows func() []constrainttest.CheckRow) checkClass {
 	return checkClass{kind: predicate, reason: goCode, rows: rows}
 }
 
@@ -478,19 +479,19 @@ func words(goCode string, values func() []string, allowsNull bool) checkClass {
 	return checkClass{kind: enumeration, reason: goCode, values: values, allowsNull: allowsNull}
 }
 
-func issueRoleRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
+func issueRoleRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
 		"translator", "qa2", "qa-2", "controller", "Architect", "-x", "a", strings.Repeat("a", 32), strings.Repeat("a", 33), "1a", "qa_2", "a\n")
 }
 
-func resultRoleRows() []storetest.CheckRow {
+func resultRoleRows() []constrainttest.CheckRow {
 	accepted := true
-	return append(issueRoleRows(), storetest.CheckRow{
+	return append(issueRoleRows(), constrainttest.CheckRow{
 		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
 	})
 }
 
-func commandOutcomeRows() []storetest.CheckRow {
+func commandOutcomeRows() []constrainttest.CheckRow {
 	outcomes := []model.SessionAnswerCommandOutcome{
 		model.SessionAnswerCommandRan, model.SessionAnswerCommandRefused, model.SessionAnswerCommandNotSent,
 		model.SessionAnswerCommandNotKnown, "", "unknown",
@@ -498,17 +499,17 @@ func commandOutcomeRows() []storetest.CheckRow {
 		model.SessionAnswerCommandOutcome(string(model.SessionAnswerCommandRan) + "\n"),
 	}
 	at := time.Unix(0, 0).UTC()
-	rows := make([]storetest.CheckRow, 0, 4*(len(outcomes)+1))
+	rows := make([]constrainttest.CheckRow, 0, 4*(len(outcomes)+1))
 	for _, outcomeAt := range []any{nil, at} {
 		for _, acceptedAt := range []any{nil, at} {
 			acceptsNull := outcomeAt == nil
-			rows = append(rows, storetest.CheckRow{
+			rows = append(rows, constrainttest.CheckRow{
 				Name:   fmt.Sprintf("null outcome_at=%t accepted_at=%t", outcomeAt != nil, acceptedAt != nil),
 				Values: map[string]any{"command_outcome": nil, "command_outcome_at": outcomeAt, "accepted_at": acceptedAt},
 				Go:     true, Clause: &acceptsNull,
 			})
 			for _, outcome := range outcomes {
-				row := storetest.CheckRow{
+				row := constrainttest.CheckRow{
 					Name:   fmt.Sprintf("%q outcome_at=%t accepted_at=%t", outcome, outcomeAt != nil, acceptedAt != nil),
 					Values: map[string]any{"command_outcome": string(outcome), "command_outcome_at": outcomeAt, "accepted_at": acceptedAt},
 					Go:     outcome.Terminal(),
@@ -524,39 +525,39 @@ func commandOutcomeRows() []storetest.CheckRow {
 	return rows
 }
 
-func groupNameRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
+func groupNameRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
 }
 
-func projectKeyRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
+func projectKeyRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
-func handoffPhaseRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
+func handoffPhaseRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
 		"", "a", "a2-b", strings.Repeat("a", 32), strings.Repeat("a", 33), "-a", "1a", "A", "a_b", "a\n")
 }
 
-func principalIssuerRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("issuer", func(issuer string) bool {
+func principalIssuerRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("issuer", func(issuer string) bool {
 		return auth.Principal{Issuer: issuer, Subject: "subject"}.Valid()
 	}, "", " ", "https://issuer.example")
 }
 
-func principalSubjectRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("subject", func(subject string) bool {
+func principalSubjectRows() []constrainttest.CheckRow {
+	return constrainttest.StringCheckRows("subject", func(subject string) bool {
 		return auth.Principal{Issuer: "https://issuer.example", Subject: subject}.Valid()
 	}, "", " ", "subject")
 }
 
-func principalRows() []storetest.CheckRow {
+func principalRows() []constrainttest.CheckRow {
 	principals := []auth.Principal{
 		{}, {Issuer: "https://issuer.example"}, {Subject: "subject"}, {Issuer: "https://issuer.example", Subject: "subject"}, {Issuer: " ", Subject: " "},
 	}
-	rows := make([]storetest.CheckRow, 0, len(principals))
+	rows := make([]constrainttest.CheckRow, 0, len(principals))
 	for _, principal := range principals {
-		rows = append(rows, storetest.CheckRow{
+		rows = append(rows, constrainttest.CheckRow{
 			Name:   fmt.Sprintf("issuer=%q subject=%q", principal.Issuer, principal.Subject),
 			Values: map[string]any{"issuer": principal.Issuer, "subject": principal.Subject}, Go: principal.Valid(),
 		})
@@ -564,19 +565,19 @@ func principalRows() []storetest.CheckRow {
 	return rows
 }
 
-func sealedTokenRows(column string) func() []storetest.CheckRow {
-	return func() []storetest.CheckRow {
+func sealedTokenRows(column string) func() []constrainttest.CheckRow {
+	return func() []constrainttest.CheckRow {
 		// A NULL token is a connection with no such token.
-		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
-			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
+		return append([]constrainttest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
+			constrainttest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
 }
 
-func causeLengthRows() []storetest.CheckRow {
+func causeLengthRows() []constrainttest.CheckRow {
 	values := []string{"", strings.Repeat("a", 1024), strings.Repeat("a", 1025), strings.Repeat("é", 512), strings.Repeat("é", 513)}
-	rows := make([]storetest.CheckRow, 0, len(values))
+	rows := make([]constrainttest.CheckRow, 0, len(values))
 	for _, value := range values {
-		rows = append(rows, storetest.CheckRow{
+		rows = append(rows, constrainttest.CheckRow{
 			Name:   fmt.Sprintf("%d bytes, %d runes", len(value), len([]rune(value))),
 			Values: map[string]any{"cause": value}, Go: githubreads.Cause(value) == value,
 		})
@@ -781,7 +782,7 @@ func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
 				t.Fatal("predicate has no rows")
 			}
 			_, name, _ := strings.Cut(id, ".")
-			storetest.HoldCheckRows(t, db, name, rows)
+			constrainttest.HoldCheckRows(t, db, name, rows)
 		})
 	}
 }

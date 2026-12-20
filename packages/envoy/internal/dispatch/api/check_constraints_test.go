@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/constrainttest"
 )
 
 func TestTheCheckRowsAgreeWithResultCommitSHA(t *testing.T) {
@@ -31,11 +32,11 @@ func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
 func TestTheCheckRowsAgreeWithDeployInput(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	generations := []storetest.CheckRow{{Name: "null", Values: map[string]any{"generation": nil}, Go: true}}
+	generations := []constrainttest.CheckRow{{Name: "null", Values: map[string]any{"generation": nil}, Go: true}}
 	for _, generation := range []int64{math.MinInt64, -1, 0, 1, 2, math.MaxInt64} {
-		generations = append(generations, storetest.CheckRow{Name: strconv.FormatInt(generation, 10), Values: map[string]any{"generation": generation}, Go: validDeployGeneration(generation)})
+		generations = append(generations, constrainttest.CheckRow{Name: strconv.FormatInt(generation, 10), Values: map[string]any{"generation": generation}, Go: validDeployGeneration(generation)})
 	}
-	storetest.HoldCheckRows(t, db, "deploys_generation_check", generations)
+	constrainttest.HoldCheckRows(t, db, "deploys_generation_check", generations)
 	digest := strings.Repeat("a", 64)
 	holdStringCheckRows(t, db, "deploys_image_digest_check", "image_digest", deployImageDigest.MatchString,
 		"sha256:"+digest, "sha256:"+digest[1:], "sha256:"+digest+"a", "sha256:"+strings.ToUpper(digest), "sha512:"+digest, digest, "", "sha256:"+digest+"\n")
@@ -60,15 +61,15 @@ func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 
 func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {
 	t.Parallel()
-	rows := make([]storetest.CheckRow, 0, 7)
+	rows := make([]constrainttest.CheckRow, 0, 7)
 	for _, value := range []int{-1, 0, 1, 2, 3, 4} {
 		raw := strconv.Itoa(value)
 		_, _, err := parseIssuePriority(json.RawMessage(raw))
-		rows = append(rows, storetest.CheckRow{Name: raw, Values: map[string]any{"priority": value}, Go: err == nil})
+		rows = append(rows, constrainttest.CheckRow{Name: raw, Values: map[string]any{"priority": value}, Go: err == nil})
 	}
 	_, _, err := parseIssuePriority(json.RawMessage("null"))
-	rows = append(rows, storetest.CheckRow{Name: "null", Values: map[string]any{"priority": nil}, Go: err == nil})
-	storetest.HoldCheckRows(t, storetest.Open(t), "issues_priority_check", rows)
+	rows = append(rows, constrainttest.CheckRow{Name: "null", Values: map[string]any{"priority": nil}, Go: err == nil})
+	constrainttest.HoldCheckRows(t, storetest.Open(t), "issues_priority_check", rows)
 }
 
 func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
@@ -81,7 +82,7 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 		return input.refusal() == nil
 	}, "pass", "fail", "", "Pass", "could_not_run")
 	for _, column := range []string{"failed", "skipped", "excluded"} {
-		var rows []storetest.CheckRow
+		var rows []constrainttest.CheckRow
 		for _, value := range []int{-1, 0, 1, 2147483647} {
 			input := valid
 			switch column {
@@ -92,23 +93,23 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 			case "excluded":
 				input.Excluded = value
 			}
-			rows = append(rows, storetest.CheckRow{Name: strconv.Itoa(value), Values: map[string]any{column: value}, Go: input.refusal() == nil})
+			rows = append(rows, constrainttest.CheckRow{Name: strconv.Itoa(value), Values: map[string]any{column: value}, Go: input.refusal() == nil})
 		}
-		storetest.HoldCheckRows(t, db, "check_results_"+column+"_check", rows)
+		constrainttest.HoldCheckRows(t, db, "check_results_"+column+"_check", rows)
 	}
-	var rows []storetest.CheckRow
+	var rows []constrainttest.CheckRow
 	for _, verdict := range []string{"pass", "fail"} {
 		for _, counts := range [][3]int{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {
 			input := valid
 			input.Verdict, input.Failed, input.Skipped, input.Excluded = verdict, counts[0], counts[1], counts[2]
-			rows = append(rows, storetest.CheckRow{
+			rows = append(rows, constrainttest.CheckRow{
 				Name:   fmt.Sprintf("%s failed=%d skipped=%d excluded=%d", verdict, counts[0], counts[1], counts[2]),
 				Values: map[string]any{"verdict": verdict, "failed": counts[0], "skipped": counts[1], "excluded": counts[2]},
 				Go:     input.refusal() == nil,
 			})
 		}
 	}
-	storetest.HoldCheckRows(t, db, "check_results_check", rows)
+	constrainttest.HoldCheckRows(t, db, "check_results_check", rows)
 }
 
 func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
@@ -121,5 +122,5 @@ func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
 
 func holdStringCheckRows(t *testing.T, db *store.Store, check, column string, accepts func(string) bool, values ...string) {
 	t.Helper()
-	storetest.HoldCheckRows(t, db, check, storetest.StringCheckRows(column, accepts, values...))
+	constrainttest.HoldCheckRows(t, db, check, constrainttest.StringCheckRows(column, accepts, values...))
 }

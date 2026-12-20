@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest"
 )
 
 // A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
 // given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
 // history through the shadowed messages joined to that table. That holds on a new database, and on
 // one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
+// (migrationtest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
 // messages is kept: the next release's migrations carry it into the table (20261206082611), and
 // leave the row it was stored on as it was.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
@@ -33,7 +34,7 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 	t.Run("on a database that ran the column", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		database := storetest.OpenAtSendRequestKeyColumn(t)
+		database := migrationtest.OpenAtSendRequestKeyColumn(t)
 		const stored = "press-before"
 		before := sendStoredInTheColumn(t, database, stored)
 		rowBefore := messageRowAsStored(t, database, before)
@@ -56,7 +57,7 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 
 // sendStoredInTheColumn writes alice's direct Send to s1 under key as a release that ran the first
 // text of 20261204090404 stored it: the messages row through the insert of that release's
-// createStoredMessage (storetest.SendRequestKeyColumnInsert), with no issue and the key in
+// createStoredMessage (migrationtest.SendRequestKeyColumnInsert), with no issue and the key in
 // send_request_key. It answers the message's id.
 func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
@@ -65,7 +66,7 @@ func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) stri
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
-	if _, err := database.Pool.Exec(context.Background(), storetest.SendRequestKeyColumnInsert,
+	if _, err := database.Pool.Exec(context.Background(), migrationtest.SendRequestKeyColumnInsert,
 		id, nil, author, "Sent before the upgrade.", "session:s1", nil, nil, nil, nil, databaseClock(t, database), key); err != nil {
 		t.Fatalf("store the send as the release holding the column did: %v", err)
 	}

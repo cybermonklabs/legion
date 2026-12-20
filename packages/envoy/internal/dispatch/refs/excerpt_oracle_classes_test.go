@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -228,7 +229,7 @@ func (v *openVersion) record() {
 
 // recordAcross runs the version's record while held, a transaction of holder's on the version's
 // database, has written rows of refs and not committed: it fails the test unless the record queues
-// behind held (storetest.WaitForQueuedBehind), then commits held and waits for the record to end.
+// behind held (locktest.WaitForQueuedBehind), then commits held and waits for the record to end.
 func (v *openVersion) recordAcross(held pgx.Tx, holder string) {
 	t := v.o.t
 	t.Helper()
@@ -240,7 +241,7 @@ func (v *openVersion) recordAcross(held pgx.Tx, holder string) {
 			return nil
 		})
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, held, v.pid, ended); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, held, v.pid, ended); early {
 		t.Fatalf("%s's record ended (%v) while %s was still open: it waited for no row that %s wrote", v.step(), answer, holder, holder)
 	}
 	if err := held.Commit(ctx); err != nil {

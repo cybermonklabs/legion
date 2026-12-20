@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -965,7 +966,7 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 
 // lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
 // judges a delivery claim on lapse, the lease it answers, rather than on model.DeliveryClaimLapse:
-// its pool (storetest.Reopened, closed after the row ends) opens each connection with
+// its pool (pooltest.Reopened, closed after the row ends) opens each connection with
 // dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
 // reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
 // copy that pool's configuration, so their connections carry it too. The row hands the store to its
@@ -989,7 +990,7 @@ func lapsedStore(t *testing.T) (*store.Store, time.Duration) {
 	lapse := claimLapseSpans * claimRunSpan(t)
 	seconds := int64(lapse / time.Second)
 	want := fmt.Sprintf("%d seconds", seconds)
-	lapsed := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+	lapsed := pooltest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = want
 	})
 	var setting string

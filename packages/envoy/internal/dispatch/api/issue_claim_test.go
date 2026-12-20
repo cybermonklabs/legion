@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1223,7 +1223,7 @@ func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 // the backends behind the lock would also take the issue's document settlement, which takes the
 // same owner lock, for the request, and the test would go on before the request had queued. Each
 // of its waits ends on its fact, bounded only by the test binary's deadline
-// (storetest.WaitForQueuedBehind, testwait.Receive).
+// (locktest.WaitForQueuedBehind, testwait.Receive).
 func whileTheRowIsHeld(
 	t *testing.T, database *store.Store, deps Deps, key string, holder string,
 	request func(http.Handler) *httptest.ResponseRecorder,
@@ -1241,7 +1241,7 @@ func whileTheRowIsHeld(
 	callHandler, callPID := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- request(callHandler) }()
-	if response, early := storetest.WaitForQueuedBehind(t, tx, callPID, answered); early {
+	if response, early := locktest.WaitForQueuedBehind(t, tx, callPID, answered); early {
 		t.Fatalf("the request answered %d before it queued behind the issue's owner lock: %s", response.Code, response.Body.String())
 	}
 	holderActor := model.Actor{
@@ -1302,7 +1302,7 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 			go func() {
 				answered <- dispatchRequest(t, callHandler, write.method, "/api/v1/issues/"+key+"/claim", write.body, "alice")
 			}()
-			if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
+			if response, early := locktest.WaitForQueuedBehind(t, holder, callPID, answered); early {
 				t.Fatalf("%s answered %d before it queued behind the issue row: %s", write.name, response.Code, response.Body.String())
 			}
 			var stamped time.Time

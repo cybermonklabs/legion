@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -107,10 +107,10 @@ func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *f
 	m := &farmMeasurement{
 		run: startConsumer(history{database: database, fixture: legiontest.Fixture{Project: project}, now: now},
 			"legionfacts-farm-measurement", now),
-		plans: plans, snapshots: storetest.SingleConnection(t, database), baseline: os.Getenv(farmBaselineEnv) == "1",
+		plans: plans, snapshots: pooltest.SingleConnection(t, database), baseline: os.Getenv(farmBaselineEnv) == "1",
 		tracer: &timedTracer{},
 	}
-	m.run.deps.Pool = storetest.Traced(t, database.Pool, m.tracer, nil)
+	m.run.deps.Pool = pooltest.Traced(t, database.Pool, m.tracer, nil)
 	tables := []string{"issue_facts", "issue_filings", "issue_facts_computed", "issue_facts_cursor", "legion_current"}
 	m.snapshot(t, "original", tables)
 	t.Cleanup(func() {

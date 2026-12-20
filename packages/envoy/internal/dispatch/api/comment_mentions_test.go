@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -774,7 +774,7 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 //
 // Each move is a route change as a PATCH makes one: the issue's owner lock and the route written,
 // in a transaction of the test's own on the test's context, committed only once the comment's
-// write waits behind that lock (storetest.WaitForQueuedBehind, on the one connection the comment
+// write waits behind that lock (locktest.WaitForQueuedBehind, on the one connection the comment
 // runs on). So the comment resolved the route before the move and reads it after the move however
 // slow the machine is. The listener only answers. A move it made itself, inside the lookup, would
 // run on that lookup's request context, which in production ends when Dispatch stops waiting for
@@ -847,10 +847,10 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	}
 	// queuedBehind returns once the comment's backend waits behind the route change, and fails the
 	// row when the comment answers first: it never read the route under its lock after the move.
-	// Its one bound is the test binary's deadline (storetest.WaitForQueuedBehind).
+	// Its one bound is the test binary's deadline (locktest.WaitForQueuedBehind).
 	queuedBehind := func(change pgx.Tx, callPID uint32, answered <-chan *httptest.ResponseRecorder, what string) {
 		t.Helper()
-		if response, early := storetest.WaitForQueuedBehind(t, change, callPID, answered); early {
+		if response, early := locktest.WaitForQueuedBehind(t, change, callPID, answered); early {
 			t.Fatalf("%s answered %d before its write waited behind the route change: %s", what, response.Code, response.Body.String())
 		}
 	}
@@ -920,7 +920,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		secondMoved <- err
 	}()
 	testwait.Until(t, "the second route change to queue behind the comment's first write", func() (string, bool) {
-		queued, err := storetest.QueuedBehind(ctx, first, secondPID)
+		queued, err := locktest.QueuedBehind(ctx, first, secondPID)
 		if err != nil {
 			return err.Error(), false
 		}

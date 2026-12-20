@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -134,7 +136,7 @@ const branchCommitsMigration = 20261107234701
 // from another.
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
-	return storetest.RawLeases(t, pool)
+	return leasetest.RawLeases(t, pool)
 }
 
 // deliveryTestIntakeLeases is the reservation StartIntakes takes in the server, made here on the
@@ -152,13 +154,13 @@ func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	return leases
 }
 
-// oneConnectionPool is a pool of one connection on pool's database (storetest.SingleConnection),
+// oneConnectionPool is a pool of one connection on pool's database (pooltest.SingleConnection),
 // and the backend that connection holds, for a row that runs the call under test on it: the row
-// then watches that one backend (storetest.WaitForQueuedBehind, holdsTransactionID), so a session
+// then watches that one backend (locktest.WaitForQueuedBehind, holdsTransactionID), so a session
 // of any other pool queued behind the same lock is never taken for the call.
 func oneConnectionPool(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
 	t.Helper()
-	one := storetest.SingleConnection(t, &store.Store{Pool: pool}).Pool
+	one := pooltest.SingleConnection(t, &store.Store{Pool: pool}).Pool
 	var pid uint32
 	if err := one.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend of the pool of one connection: %v", err)

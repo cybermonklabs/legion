@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -116,7 +117,7 @@ func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constr
 		_, err := waiter.Exec(ctx, `set constraints `+constraint+` immediate`)
 		fired <- err
 	}()
-	answer, early := storetest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), fired)
+	answer, early := locktest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), fired)
 	if early {
 		t.Logf("%s ran without waiting for the other transaction", constraint)
 		return func() error { return answer }

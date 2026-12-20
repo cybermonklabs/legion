@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // What a document write's transaction touches, from the issue's owner lock to its commit: no
@@ -45,7 +46,7 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sent := &sentStatements{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, sent, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, and a settlement no test run

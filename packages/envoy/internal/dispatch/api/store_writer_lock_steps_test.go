@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -92,7 +94,7 @@ const storeStepWait = 20 * time.Second
 // that takes the step, the table locks its transaction holds (pg_locks), which have to include
 // every earlier step's, and the rows it has locked, none of which may be a later step's
 // (requireEachStepIsWaitedAtInTurn). Every run is then held to leaving no node or tuple row with a
-// negative cause (storetest.RequireNoMarkedCause).
+// negative cause (graphcheck.RequireNoMarkedCause).
 //
 // Every event these paths append is an issue's or a project document's, so its owner's row is the
 // one its owner lock stands for (events.Broker's lockEventOwner), and its project_key is null.
@@ -1647,7 +1649,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		case <-time.After(storeStepWait):
 			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
 		}
-		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+		graphcheck.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
 }
 
@@ -1747,7 +1749,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	rig.callStore = pooltest.SingleConnection(t, database)
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()
@@ -1812,7 +1814,7 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 }
 
 // waitQueued waits for the write's backend to queue behind holder, polling through holder's own
-// connection (storetest.QueuedBehind). A write that answers first never waited at the step, and
+// connection (locktest.QueuedBehind). A write that answers first never waited at the step, and
 // one that never queues is waiting somewhere the step is not; each fails naming the step.
 func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
@@ -1823,7 +1825,7 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 			t.Fatalf("%s finished without waiting there: %v", what, err)
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, holder, backend)
+		queued, err := locktest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}

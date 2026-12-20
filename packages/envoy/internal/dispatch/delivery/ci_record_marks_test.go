@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -639,7 +639,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		t.Fatal("the watch-only process holds no CI record watch's hold")
 	}
 
-	keyed := storetest.SecondProcess(t, &store.Store{Pool: r.pool})
+	keyed := pooltest.SecondProcess(t, &store.Store{Pool: r.pool})
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {

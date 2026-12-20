@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -89,8 +90,8 @@ type pageUpdateCheckPage struct{ name string }
 // applies without it, so a run cannot measure a check that is not there.
 func BenchmarkPageUpdateCheck(b *testing.B) {
 	database := storetest.Open(b)
-	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(b, database.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	traced := &store.Store{Pool: pooltest.Traced(b, database.Pool, counter, nil)}
 	service := &Service{store: traced, logger: slog.New(slog.DiscardHandler)}
 	for _, blocks := range []int{50, costBenchBlocks} {
 		seed := costBenchSeedOf(b, blocks)
@@ -108,7 +109,7 @@ func BenchmarkPageUpdateCheck(b *testing.B) {
 	}
 }
 
-func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, counter *storetest.StatementCounter, seed []byte, blocks int, check bool) {
+func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, counter *pooltest.StatementCounter, seed []byte, blocks int, check bool) {
 	room := fmt.Sprintf("page-update-check-%d", blocks)
 	doc := newDocumentCopy()
 	testcleanup.Add(b, doc.Destroy)

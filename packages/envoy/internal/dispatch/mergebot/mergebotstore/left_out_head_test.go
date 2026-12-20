@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 func TestRecordGroupKeepsEachLeftOutHead(t *testing.T) {
@@ -21,7 +21,7 @@ func TestRecordGroupKeepsEachLeftOutHead(t *testing.T) {
 	}
 	next := first
 	next.ID = newID(t)
-	next.Judgement = storetest.Judgement(t, pool, day.Add(2*time.Hour))
+	next.Judgement = mergebottest.Judgement(t, pool, day.Add(2*time.Hour))
 	next.PassAt = day.Add(2 * time.Hour)
 	next.LeftOut = append(next.LeftOut[:0:0], next.LeftOut...)
 	next.LeftOut[0].Head = "different-head"

@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // timelineWrite is a statement that writes one of the timeline's tables directly. The bounded
@@ -91,8 +91,8 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 
 	before := timelineRows(t, ctx, pool)
 	changesBefore := latestChange(t, ctx, pool)
-	recorder := &storetest.StatementRecorder{}
-	NewReconcile(storetest.Traced(t, pool, recorder, nil), github, events.NewBroker(), NewAttributor()).runOnce(ctx)
+	recorder := &pooltest.StatementRecorder{}
+	NewReconcile(pooltest.Traced(t, pool, recorder, nil), github, events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	settings, err := GetSettings(ctx, pool)
 	if err != nil {

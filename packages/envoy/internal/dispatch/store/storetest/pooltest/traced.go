@@ -1,4 +1,4 @@
-package storetest
+package pooltest
 
 import (
 	"context"
@@ -14,12 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // reopenedPool opens a second pool on pool's database, from the configuration pool was opened
 // with and whatever change configure makes to a copy of it, and closes it after t ends
-// (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
+// (poolfixture.CloseThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
 // may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
 // SingleConnection and SecondProcess.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
@@ -31,16 +32,16 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 		t.Fatalf("open a second pool on the same database: %v", err)
 	}
 	reopened := store.NewPool(opened)
-	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
+	poolfixture.CloseThroughTheSharedWait(t, "a second pool on the test's database", reopened)
 	return reopened
 }
 
 // Reopened is a store on database's own database whose pool reopenedPool opens with configure's
 // change to its configuration. The store ends the settings restore and the lock-holder diagnosis
-// of its migrations at t's give-up (withTestDeadline).
+// of its migrations at t's give-up (poolfixture.WithTestDeadline).
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
+	return poolfixture.WithTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
 // SingleConnection is a Reopened store of one connection, which every read on it takes, so a test

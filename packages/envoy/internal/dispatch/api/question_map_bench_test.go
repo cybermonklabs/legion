@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,16 +43,16 @@ var productionQuestionBlocks = []struct{ id, text string }{
 // (DISPATCH_TEST_DATABASE_URL): the map of the spec with no question block, the map of the spec
 // with three settled question blocks, and the map of a comment on that spec, read in turn for each
 // of the 152 comments, as a page reads one for each text it draws. Beside ns/op it reports
-// statements/op, result_bytes/op (from storetest.SentStatements) and parses/op (from refs' parse
+// statements/op, result_bytes/op (from wiretest.SentStatements) and parses/op (from refs' parse
 // counter), counted on a traced pool over SentStore with the caller's identity resolved on an
 // untraced one. The access log writes to io.Discard, so its line is not the time measured.
 func BenchmarkQuestionMapRead(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	database := storetest.Open(b)
-	sent := &storetest.SentStatements{}
-	recorded := storetest.SentStore(b, database, sent)
+	sent := &wiretest.SentStatements{}
+	recorded := wiretest.SentStore(b, database, sent)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(b, recorded.Pool, counter, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(b, recorded.Pool, counter, nil)}
 	handler, _, _ := newTestServer(b, testServerOptions{store: traced, identity: headerIdentity(database)})
 	if response := dispatchRequest(b, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "SHAPE", "name": "The production shape",

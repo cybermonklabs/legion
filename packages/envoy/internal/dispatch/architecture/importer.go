@@ -171,7 +171,7 @@ type Importer struct {
 	// transaction, which then holds the row lock of every source of the project. Nil, which every
 	// deployment leaves it, observes nothing. The package's test of two processes syncing one
 	// source holds the first process here, with that lock held, and reads through the transaction
-	// whether the second process queues behind it (storetest.LockWaiters), so the two projections
+	// whether the second process queues behind it (locktest.LockWaiters), so the two projections
 	// meet at the lock every time rather than by chance. The transaction is the hook's to read
 	// only until it returns: the projection goes on with it then.
 	afterSourcesLocked func(tx pgx.Tx)

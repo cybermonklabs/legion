@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // pendingScopeQueries are the reads refs makes of the document a queued row belongs to, one per
@@ -75,7 +76,7 @@ func TestACreateWithNoQuestionCandidateReadsNoScope(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, so the count is the request's

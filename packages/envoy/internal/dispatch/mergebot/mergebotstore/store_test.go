@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 // TestMain runs the tests 4 at once (storetest.SetDefaultParallel), each on a database of its own,
@@ -53,7 +54,7 @@ func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergeb
 	omitted := deliveryrank.Base{Issue: "ACME-10", Project: "ACME", Board: "a1", CreatedAt: day.Add(-2 * time.Hour)}
 	lender := deliveryrank.Base{Issue: "OTHER-1", Project: "OTHER", Board: "00", CreatedAt: day.Add(-3 * time.Hour), Private: true}
 	return mergebot.Group{
-		Repo: repo, ID: newID(t), PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt), BaseSHA: passAt.Format(time.RFC3339Nano),
+		Repo: repo, ID: newID(t), PassAt: passAt, Judgement: mergebottest.Judgement(t, pool, passAt), BaseSHA: passAt.Format(time.RFC3339Nano),
 		Members: []mergebot.Member{
 			{Number: 7, Head: "head-7", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue, Project: own.Project,
 				Priority: &priority, BoardRank: own.Board, Ranked: deliveryrank.Ranked{Own: own, Effective: lender}}},

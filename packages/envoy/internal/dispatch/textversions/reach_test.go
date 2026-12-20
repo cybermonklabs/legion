@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -424,11 +425,11 @@ func createLoginRole(t *testing.T, database *store.Store, kind, options string) 
 
 // storeAs is a store on database's own database that connects as role, closed once the test
 // ends, before role is dropped. It computes the reach with database's margin
-// (store.Store.TextVersionsReachMargin), which storetest.Reopened, building a store of its pool
+// (store.Store.TextVersionsReachMargin), which pooltest.Reopened, building a store of its pool
 // alone, leaves at zero.
 func storeAs(t *testing.T, database *store.Store, role, password string) *store.Store {
 	t.Helper()
-	reopened := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	reopened := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.User, config.ConnConfig.Password = role, password
 		config.MinConns, config.MinIdleConns = 0, 0
 	})

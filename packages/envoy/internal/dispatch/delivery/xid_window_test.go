@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
@@ -32,7 +32,7 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
-	traced := storetest.Traced(t, pool, tracer, nil)
+	traced := pooltest.Traced(t, pool, tracer, nil)
 	settings := seedDeliverySettings(t, ctx, traced)
 	seedDeployedIssues(t, ctx, traced)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
@@ -69,7 +69,7 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
-	traced := storetest.Traced(t, pool, tracer, nil)
+	traced := pooltest.Traced(t, pool, tracer, nil)
 	left := seedHeadIssue(t, ctx, traced, 76)
 	reached := seedHeadIssue(t, ctx, traced, 77)
 	broker := events.NewBroker()

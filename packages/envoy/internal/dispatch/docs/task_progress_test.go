@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -234,7 +236,7 @@ func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 }
 
 // taskProgressService is a document service on database whose lines go to a log of its own.
-func taskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
+func taskProgressService(t *testing.T, database *store.Store) (*Service, *logtest.Buffer) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
@@ -246,10 +248,10 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 // own, every statement of which the counter it answers counts, and on the fake clock it answers
 // (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
 // statement counted is the service's.
-func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
+func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *pooltest.StatementCounter, *clocktest.Fake) {
 	t.Helper()
-	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})

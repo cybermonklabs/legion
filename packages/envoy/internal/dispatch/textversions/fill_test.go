@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,7 +70,7 @@ func TestTheFillContinuesFromItsCursorAfterARestart(t *testing.T) {
 		t.Fatalf("the first fill's cursor is %d, at or past the last event %d: it stopped with nothing left to write", left.eventID, last)
 	}
 
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	var secondLogs logtest.Buffer
 	resumed := testFiller(second, events.NewHorizon(second.Pool), &secondLogs)
 	resumed.maxEvents = restartBatchEvents

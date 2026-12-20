@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -117,7 +119,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	probes := &tickProbes{}
-	step := NewDecisionStep(storetest.TracedStore(t, database, probes), catchUpCommit, nil)
+	step := NewDecisionStep(pooltest.TracedStore(t, database, probes), catchUpCommit, nil)
 	const interval = 20 * time.Millisecond
 	if BlockIndexReconcileInterval != 30*time.Second {
 		t.Fatalf("the production interval is %v, want 30s", BlockIndexReconcileInterval)
@@ -163,7 +165,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	}
 }
 
-// tickProbes counts a step's ticks on a store it traces (storetest.TracedStore): each tick's probe
+// tickProbes counts a step's ticks on a store it traces (pooltest.TracedStore): each tick's probe
 // sends recountProbe once.
 type tickProbes struct{ ticks atomic.Int64 }
 
@@ -209,8 +211,8 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	recorder := &storetest.StatementRecorder{}
-	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
+	recorder := &pooltest.StatementRecorder{}
+	traced := pooltest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
 	step := NewDecisionStep(traced, catchUpCommit, nil)
 	if err := step.Boot(ctx); err != nil {
 		t.Fatalf("boot the step: %v", err)
@@ -357,7 +359,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	step.UseDocuments(issue.service)
 	ticked := make(chan error, 1)
 	go func() { ticked <- step.Tick(ctx) }()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	owedAsk, _ := seedUnmarkedAsk(t, issue.database, "OWED")
 	if owed, err := graphcensus.AsksOwed(ctx, issue.database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed, so the boot takes the step's lock", owed, err)
@@ -434,7 +436,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	defer cancelOwed()
 	owedDeadline, _ := owedCtx.Deadline()
 	bounds := &waitBounds{}
-	traced := storetest.TracedStore(t, database, bounds)
+	traced := pooltest.TracedStore(t, database, bounds)
 	requireNoSessionTimeouts(t, traced.Pool, "a session of the step's pool")
 	since := bounds.mark()
 	booted := make(chan error, 1)
@@ -442,7 +444,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	var waiting int
 	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
 		var err error
-		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
+		if waiting, err = locktest.LockWaiters(ctx, holder); err != nil {
 			t.Fatalf("count the backends queued behind the step's lock: %v", err)
 		}
 		// Read after the count above, so it covers the lock statement of a boot that has queued.
@@ -718,7 +720,7 @@ func appendIssueClaim(t *testing.T, database *store.Store, key string) {
 // those events names by its key, and
 // TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork holds its plan to an
 // index condition on every table it reads.
-func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *storetest.StatementRecorder, what string) []string {
+func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *pooltest.StatementRecorder, what string) []string {
 	t.Helper()
 	before := len(recorder.Statements())
 	if err := step.Tick(ctx); err != nil {
@@ -761,8 +763,8 @@ func TestATickAfterAnEventThatCannotMoveTheCountReadsNoRestoreWork(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	recorder := &storetest.StatementRecorder{}
-	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
+	recorder := &pooltest.StatementRecorder{}
+	traced := pooltest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
 	step := NewDecisionStep(traced, catchUpCommit, nil)
 	if err := step.Boot(ctx); err != nil {
 		t.Fatalf("boot the step: %v", err)
@@ -838,8 +840,8 @@ func TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork(t
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	recorder := &storetest.StatementRecorder{}
-	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
+	recorder := &pooltest.StatementRecorder{}
+	traced := pooltest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
 	step := NewDecisionStep(traced, catchUpCommit, nil)
 	if err := step.Boot(ctx); err != nil {
 		t.Fatalf("boot the step: %v", err)

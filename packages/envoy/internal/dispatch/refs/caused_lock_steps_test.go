@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,7 +121,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 		holder, release := beginCausedHolder(t, database)
 		insertCausedTuple(t, holder, tuple)
 		done := pass.causeInBackground(ctx)
-		if answer, early := storetest.WaitForQueuedBehind(t, holder, pass.pid, done); early {
+		if answer, early := locktest.WaitForQueuedBehind(t, holder, pass.pid, done); early {
 			t.Fatalf("Caused finished without waiting on the held copy of its %s tuple of %s: %v", tuple.Kind, tuple.FromID, answer)
 		}
 		running := causedStatement(t, database, pass.pid)
@@ -145,7 +147,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("Caused after the holder let go: %v", err)
 		}
 	})
-	storetest.RequireNoMarkedCause(t, database, "the passes Caused committed")
+	graphcheck.RequireNoMarkedCause(t, database, "the passes Caused committed")
 }
 
 // newCausedDocument creates one document and indexes its first version at the sentinel, as the
@@ -354,7 +356,7 @@ func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 // taken, and fails naming the statement it waits at.
 func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, done chan error) {
 	t.Helper()
-	finished, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	finished, early := locktest.WaitForQueuedBehind(t, holder, pid, done)
 	if !early {
 		t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
 			causedStatement(t, database, pid))

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,7 +81,7 @@ func vectorsByModel(t *testing.T, database *store.Store) map[string]int {
 func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	seeded := seedEveryKind(t, database.Pool, "ACTV")
 	first := liveProcess(t, database, configuredIdentity, 2*time.Minute)
 	liveProcess(t, database, foreignIdentity, time.Minute)
@@ -150,7 +151,7 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	seedIssue(t, database, "RSTR", "RSTR-1", "Embedded before the restart")
 	first := liveProcess(t, database, configuredIdentity, 2*time.Minute)
 	liveProcess(t, database, foreignIdentity, time.Minute)
@@ -203,7 +204,7 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	ctx := context.Background()
 	const (
 		smaller = 600  // 10 tokens a second

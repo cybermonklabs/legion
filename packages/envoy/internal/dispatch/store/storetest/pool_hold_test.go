@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -193,7 +194,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		// waits for so it does not register a cleanup on a finished test. A hang guard only, past
 		// the connect end, where every shared wait gives up, and before go test's alarm, so the
 		// cleanups still drop the hold.
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
+		guard := time.NewTimer(time.Until(poolfixture.HangGuardAt(end)))
 		defer guard.Stop()
 		select {
 		case <-done:
@@ -324,7 +325,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		// for Empty so it does not register a cleanup on a finished test. A hang guard only, past
 		// the connect end, where every shared wait gives up, and before go test's alarm.
 		letGo()
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
+		guard := time.NewTimer(time.Until(poolfixture.HangGuardAt(end)))
 		defer guard.Stop()
 		select {
 		case <-done:

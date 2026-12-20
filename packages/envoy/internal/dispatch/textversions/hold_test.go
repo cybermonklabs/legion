@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,11 +55,11 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	first := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
+	first := startFillWith(t, pooltest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	plantHoldExpiry(t, database, firstHolder, 24*time.Hour)
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = standbyClock })
+	second := startFillWith(t, pooltest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -154,7 +156,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	hand := startHandOver(t, database, storetest.SecondProcess(t, database), nil)
+	hand := startHandOver(t, database, pooltest.SecondProcess(t, database), nil)
 	hand.first.Stop(t)
 	id := commitComment(t, database, hand.broker, textversionstest.Issue).id
 	hand.standbyTakes(t, id)
@@ -163,7 +165,7 @@ func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 // TestCancelledKeywordBatchReleasesItsHold stops the holder of the fill's hold, as a serving
 // process stops, while a batch of its fill holds an open transaction that has written the row of
 // the event it reads: the batch waits, before pgx sends its move of the cursor
-// (advanceCursorQuery), for the holder's context to end (storetest.StatementGate), and then rolls
+// (advanceCursorQuery), for the holder's context to end (pooltest.StatementGate), and then rolls
 // back on that ended context. A batch that rolls back on a context the holder cannot end sends its
 // rollback, which the database answers, so the row fails on how the rollback ended. The holder
 // still releases its hold, and the standby, whose clock never moves, takes it on the release's
@@ -173,10 +175,10 @@ func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	gate := storetest.NewStatementGate()
+	gate := pooltest.NewStatementGate()
 	// The standby's released wake, to which the test forwards the release's notification.
 	released := make(chan struct{}, 1)
-	hand := startHandOver(t, database, storetest.TracedStore(t, database, gate), released)
+	hand := startHandOver(t, database, pooltest.TracedStore(t, database, gate), released)
 
 	// The batch of the next event is the first whose move of the cursor passes written.
 	reached := make(chan *pgx.Conn, 1)
@@ -193,12 +195,12 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	id := commitComment(t, database, hand.broker, textversionstest.Issue).id
 	hand.first.Wake()
 	held := testwait.Receive(t, "the holder's batch of the next event to reach its move of the cursor", reached)
-	if opened := storetest.ReadBackend(database, held.PgConn().PID()); !opened.IdleInTransaction() || !opened.Xid {
+	if opened := linktest.ReadBackend(database, held.PgConn().PID()); !opened.IdleInTransaction() || !opened.Xid {
 		t.Fatalf("at its move of the cursor the batch's backend read %+v; want it idle in transaction, with a transaction id", opened)
 	}
 
 	hand.first.Stop(t)
-	storetest.RequireUnsentRollback(t, database, gate, held, "the stopped batch's rollback")
+	linktest.RequireUnsentRollback(t, database, gate, held, "the stopped batch's rollback")
 	notification := testwait.Receive(t, "the notification of the stopped holder's release", hand.notified)
 	// The standby has not been told of the release yet, and its clock stands still, so it holds
 	// no hold and has written nothing: what these read is what the stopped batch left.
@@ -237,7 +239,7 @@ func startHandOver(t *testing.T, database, holder *store.Store, relay <-chan str
 	hand := &handOver{database: database, broker: events.NewBroker()}
 	hand.first = startFill(t, holder, nil, true)
 	hand.firstHolder = awaitLiveHolder(t, database, "a fill to take the hold")
-	standbyStore := storetest.SecondProcess(t, database)
+	standbyStore := pooltest.SecondProcess(t, database)
 	hand.notified = releasedWake(t, standbyStore)
 	released := hand.notified
 	if relay != nil {
@@ -303,10 +305,10 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	first := startFill(t, storetest.SecondProcess(t, database), nil, true)
+	first := startFill(t, pooltest.SecondProcess(t, database), nil, true)
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), make(chan struct{}), true, func(config *Config) { config.Clock = standbyClock })
+	second := startFillWith(t, pooltest.SecondProcess(t, database), make(chan struct{}), true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -365,7 +367,7 @@ func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
 	atGate := make(chan struct{})
-	fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
+	fill := startFillWith(t, pooltest.SecondProcess(t, database), nil, false, func(config *Config) {
 		config.awaitingServing = func() { close(atGate) }
 	})
 	var ids []int64
@@ -458,7 +460,7 @@ type caughtUpWatch struct {
 func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
 	watch := &caughtUpWatch{fake: clocktest.New(fakeStart)}
-	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
+	fill := startFillWith(t, pooltest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
 		config.Clock = watch.fake
 		// config is startFillWith's Config, whose Events the fill's goroutine sets before it runs
 		// Run on it, and the hook runs on that goroutine.
@@ -490,7 +492,7 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what strin
 	// test's last wake, so that report came after the pass that wrote them, and a timer due then
 	// is a re-read at rest. A wake standing at the report starts a pass at once, whose first
 	// statements, its read of the horizon, go in a pipeline the tracer does not count
-	// (storetest.Traced), so the count alone cannot tell that report from a rest.
+	// (pooltest.Traced), so the count alone cannot tell that report from a rest.
 	testwait.Until(t, "the fill to wait for its next pass with no wake standing and no statement since it began to wait", func() (string, bool) {
 		w.waited.Lock()
 		seen, woken, due, others := w.waited.seen, w.waited.woken, w.waited.due, w.waited.others
@@ -539,7 +541,7 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what strin
 		renewal = want[0]
 	}
 
-	storetest.RequireNoStatementsBecause(t, &tracer.all, 19*time.Second, what+", on a clock standing still", caughtUpWhy)
+	pooltest.RequireNoStatementsBecause(t, &tracer.all, 19*time.Second, what+", on a clock standing still", caughtUpWhy)
 }
 
 // keptRoundRows bounds a batch of the pass (Config.sweepRows) in
@@ -709,11 +711,11 @@ const caughtUpWhy = "the waiting hook and the fake's armed set show the fill bet
 	"19 s is main's 9 s of quiet and the 10 s after it: main fails a statement that recurs with a period under 19 s, " +
 	"one under 9 s never giving the quiet and one from 9 s to 19 s landing in the 10 s after it, so a shorter span would pass one main fails"
 
-// renewalsApart counts the statements the store it traces sends (storetest.TracedStore): every
+// renewalsApart counts the statements the store it traces sends (pooltest.TracedStore): every
 // one in all, and apart, the hold's renewals (duty's renewHold) in renewals and every other
 // statement in others.
 type renewalsApart struct {
-	all, others storetest.StatementCounter
+	all, others pooltest.StatementCounter
 	renewals    atomic.Int64
 }
 

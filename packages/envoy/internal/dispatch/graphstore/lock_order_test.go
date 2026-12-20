@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -100,7 +102,7 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
 		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
-	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
+	graphcheck.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
 
 // --- the fixture ------------------------------------------------------------------------
@@ -313,16 +315,16 @@ func waitForTheHolderItWaitsOn(
 		default:
 		}
 		var err error
-		if behindFirst, err = storetest.QueuedBehind(ctx, first, pid); err != nil {
+		if behindFirst, err = locktest.QueuedBehind(ctx, first, pid); err != nil {
 			t.Fatalf("inspect the locks %s waits on: %v", what, err)
 		}
-		if behindSecond, err = storetest.QueuedBehind(ctx, second, pid); err != nil {
+		if behindSecond, err = locktest.QueuedBehind(ctx, second, pid); err != nil {
 			t.Fatalf("inspect the locks %s waits on: %v", what, err)
 		}
 		if behindFirst || behindSecond {
 			return fmt.Sprintf("behind the first holder %t, behind the second %t", behindFirst, behindSecond), true
 		}
-		waits, err := storetest.LockWaitsOf(ctx, first, pid)
+		waits, err := locktest.LockWaitsOf(ctx, first, pid)
 		if err != nil {
 			t.Fatalf("read the locks %s waits on: %v", what, err)
 		}
@@ -737,7 +739,7 @@ func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nod
 // claims about it was never put to the test.
 func requireQueued(t *testing.T, holder pgx.Tx, conn *pgxpool.Conn, done chan error, what string) {
 	t.Helper()
-	answer, answered := storetest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), done)
+	answer, answered := locktest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), done)
 	if answered {
 		t.Fatalf("%s finished without waiting for the lock a holder has: %v%s", what, answer, deadlockNote(answer))
 	}

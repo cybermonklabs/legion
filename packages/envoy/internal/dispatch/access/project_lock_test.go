@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +97,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 					return tx.Commit(context.Background())
 				}()
 			}()
-			early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, write.name, done)
+			early, answered, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, write.name, done)
 			if answered {
 				t.Fatalf("%s finished (%v) while another transaction held %s's owner lock; want it to wait for the lock", write.name, early, write.project)
 			}

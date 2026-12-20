@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +27,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	older := writeAgentReply(t, held.tx, root.ID, "session", "s1", databaseNow(t, held.tx))
 
 	replied := startOwnAgentReply(t, f.handler, root.ID)
-	pid := storetest.WaitForStatementBehind(t, f.database, held.tx, ownAgentReplyLockRoot)
+	pid := locktest.WaitForStatementBehind(t, f.database, held.tx, ownAgentReplyLockRoot)
 	var marksLocked bool
 	if err := held.tx.QueryRow(t.Context(), `
 		select exists (
@@ -65,7 +65,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	const parentLock = `select 1 from messages where id = $1 for no key update`
 	held := holdGateRow(t, f.database, "the nested block parent", parentLock, parent.ID)
 	replied := startOwnAgentReplyOn(t, f.handler, parent.ID, "b1")
-	storetest.WaitForStatementBehind(t, f.database, held.tx, parentLock)
+	locktest.WaitForStatementBehind(t, f.database, held.tx, parentLock)
 
 	// While the person waits at the parent, the session's lock order must still be
 	// able to reach the root. NOWAIT makes a reversed order fail without a deadlock.

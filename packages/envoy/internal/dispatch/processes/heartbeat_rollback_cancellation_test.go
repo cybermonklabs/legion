@@ -11,20 +11,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/linktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestDeregisterJoinsAHeartbeatCancelledBeforeRollback ends a heartbeat's lifetime at the entry of
 // the rollback of its refused transaction, which holds the registry's lock (Registration.renew),
-// before pgx sends it (storetest.StatementGate), by the stop Deregister makes first
+// before pgx sends it (pooltest.StatementGate), by the stop Deregister makes first
 // (Registration.stop); Deregister then joins the heartbeat. The row runs with the registration's
-// link frozen at the rollback (storetest.LinkedStore), as a database that stops answering while a
+// link frozen at the rollback (linktest.LinkedStore), as a database that stops answering while a
 // shutdown deregisters, and with it carrying bytes. The heartbeat ticks on a fake clock the test
 // moves once (Instance.Clock). A rollback on a context the stop cannot end waits at the freeze
 // until the test ends, past the beat's own bound (heartbeatTimeout), so the frozen row fails at the
 // shared wait for Deregister, and the carrying row fails on how the rollback ended: the database
 // answers it, where the heartbeat's cancellation must end it unsent. Its row is its own rather than
-// storetest.CancelAtRollback's: the transaction runs on the heartbeat's goroutine at a tick, not
+// linktest.CancelAtRollback's: the transaction runs on the heartbeat's goroutine at a tick, not
 // on a call the test makes, what answers is Deregister's join of it, and what it holds at its
 // rollback is the registry's lock, not a transaction id.
 func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
@@ -32,10 +34,10 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 	// 2 s on the wall clock, for the stop at the rollback to end the beat's context before that
 	// bound does, and the parallel tests' load could make them miss it on a correct product. Its
 	// two rows run one after the other for the same reason.
-	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
+	linktest.LinkRows(t, func(t *testing.T, frozen bool) {
 		database := storetest.Open(t)
-		gate := storetest.NewStatementGate()
-		through, link := storetest.LinkedStore(t, database, gate)
+		gate := pooltest.NewStatementGate()
+		through, link := linktest.LinkedStore(t, database, gate)
 		start := time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC)
 		fake := clocktest.New(start)
 		registration := mustRegisterHolding(t, through, "c1", "K1 K0", fake)
@@ -48,7 +50,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 		// reached is closed.
 		var atRollback registryRollback
 		reached := make(chan struct{})
-		gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
+		gate.Arm(pooltest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
 			if frozen {
 				link.Freeze()
 			}
@@ -91,7 +93,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 			deregistered <- registration.Deregister(deregistering)
 		}()
 		deregisterErr := testwait.Receive(t, "Deregister to join the heartbeat stopped at its rollback, and return", deregistered)
-		storetest.RequireUnsentRollback(t, database, gate, atRollback.conn, "the heartbeat's rollback")
+		linktest.RequireUnsentRollback(t, database, gate, atRollback.conn, "the heartbeat's rollback")
 		refusal := testwait.Receive(t, "the heartbeat's refusal", registration.Lost())
 		if !errors.Is(refusal, ErrKeySetMismatch) || !strings.Contains(refusal.Error(), peer) {
 			t.Fatalf("the heartbeat reported %v; want ErrKeySetMismatch naming the peer %s", refusal, peer)

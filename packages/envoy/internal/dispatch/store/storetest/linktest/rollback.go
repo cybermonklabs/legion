@@ -1,4 +1,4 @@
-package storetest
+package linktest
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,8 +61,8 @@ type CancelledTransaction struct {
 // caller's cancellation must end it unsent.
 func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, database, through *store.Store, caller context.Context) CancelledTransaction) {
 	t.Helper()
-	database := Open(t)
-	gate := NewStatementGate()
+	database := storetest.Open(t)
+	gate := pooltest.NewStatementGate()
 	through, link := LinkedStore(t, database, gate)
 	caller, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -69,7 +71,7 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 	// has.
 	var held *pgx.Conn
 	var opened Backend
-	gate.Arm(IsRollback, func(_ context.Context, conn *pgx.Conn) {
+	gate.Arm(pooltest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
 		held, opened = conn, ReadBackend(database, conn.PgConn().PID())
 		if frozen {
 			link.Freeze()
@@ -120,7 +122,7 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 // that backend on database's own connection (ReadBackend) succeeds and finds it no longer there.
 // Closing conn closes its socket whether or not a link carrying it is frozen, so the backend ends
 // either way.
-func RequireUnsentRollback(t testing.TB, database *store.Store, gate *StatementGate, conn *pgx.Conn, what string) {
+func RequireUnsentRollback(t testing.TB, database *store.Store, gate *pooltest.StatementGate, conn *pgx.Conn, what string) {
 	t.Helper()
 	rolledBack := testwait.Receive(t, what+" to end", gate.RolledBack())
 	if !errors.Is(rolledBack, context.Canceled) || !pgconn.SafeToRetry(rolledBack) {

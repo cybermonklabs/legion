@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,12 +62,12 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
 	database := storetest.Open(t)
-	sent := &storetest.SentStatements{}
+	sent := &wiretest.SentStatements{}
 	registry := metrics.New()
 	listener, state := newMentionListener(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, metrics: registry,
-		store: storetest.SentStore(t, database, sent), logger: logger,
+		store: wiretest.SentStore(t, database, sent), logger: logger,
 	})
 	// A sender whose claim refresh cannot tick while the test runs, with the held gauges read off
 	// it on a registry of its own (the server's read the sender it replaces).
@@ -143,7 +144,7 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 				reads++
 			case isRule:
 				unrecognised = append(unrecognised, "a read of the rule for another send, "+read)
-			case statement.SQL == storetest.PoolPing:
+			case statement.SQL == wiretest.PoolPing:
 				pings++
 			case strict:
 				unrecognised = append(unrecognised, firstChars(statement.SQL, 160))
@@ -269,7 +270,7 @@ func firstChars(statement string, n int) string {
 // ruleRead is whether statement is the rule's own statement (model.MentionCopyRuleSQL), byte for
 // byte, and which send it reads for: the event and the destination bound to it, as "event <id> to
 // <destination>".
-func ruleRead(statement storetest.SentStatement) (string, bool) {
+func ruleRead(statement wiretest.SentStatement) (string, bool) {
 	if statement.SQL != model.MentionCopyRuleSQL {
 		return "", false
 	}
@@ -283,6 +284,6 @@ func ruleRead(statement storetest.SentStatement) (string, bool) {
 
 // refusedStatement describes a statement the server refused or that failed while it ran, which
 // may have read the rule in part, so the read-bound tests count none as expected.
-func refusedStatement(statement storetest.SentStatement) string {
+func refusedStatement(statement wiretest.SentStatement) string {
 	return fmt.Sprintf("a statement the server answered with error %s: %s", statement.Code, firstChars(statement.SQL, 160))
 }

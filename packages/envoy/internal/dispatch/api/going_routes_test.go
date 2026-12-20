@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -633,7 +634,7 @@ func (s *goingStreamSink) text() string {
 // frames read runs, and that read then answers the committed ending itself. On a connection that
 // prepared both, the batch runs the frames read and only then binds the state read, and
 // PostgreSQL takes a prepared statement's locks at its bind. So the server's store is one
-// connection (storetest.SingleConnection), which every poll of the stream takes, and the row
+// connection (pooltest.SingleConnection), which every poll of the stream takes, and the row
 // reads from it, between the stream's first poll and its second, that both statements are
 // prepared there. The row's own statements - the staged ends_at, the ending's transaction and its
 // reads of pg_locks and pg_stat_activity - run on base, a second pool on the same database that
@@ -662,12 +663,12 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	// The row proves its subject only where the stream's second frames read misses the ending
 	// and its state read answers it, so the stream reads its frames a third time: the server's
 	// store counts the stream's frames reads (goingFramesReads). That store is one connection
-	// (storetest.SingleConnection, which storetest.Traced reopens at one), so every poll of the
+	// (pooltest.SingleConnection, which pooltest.Traced reopens at one), so every poll of the
 	// stream runs on the connection its first poll prepared both statements on. base, the pool it
 	// is opened from, is the row's own, and the server never takes a connection of it.
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: pooltest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")

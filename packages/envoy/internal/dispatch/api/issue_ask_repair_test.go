@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -69,7 +71,7 @@ func newRepairFixtureFrom(t *testing.T, settle time.Duration, specRoots string) 
 // ygo's idle sweeper, comparing a room's idle time with it on the real clock, never reaches it.
 const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 
-// newRepairFixtureOn is newRepairFixtureSettlingAfter on a pool tracer traces (storetest.Traced),
+// newRepairFixtureOn is newRepairFixtureSettlingAfter on a pool tracer traces (pooltest.Traced),
 // so the repair's xid window can be measured on it (issue_ask_repair_xid_window_test.go); a nil
 // tracer leaves the pool untraced. Its rooms never idle out (repairRoomsNeverIdleOut), so a room
 // of the fixture leaves residency only through a close. Its server is registered for the quiet
@@ -86,7 +88,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	t.Helper()
 	database := storetest.Open(t)
 	if tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+		database = &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	}
 	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
@@ -264,9 +266,9 @@ func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 }
 
 // captureLogs records what the default logger writes until the test ends.
-func captureLogs(t *testing.T) *storetest.LockedLog {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	return logs
 }
@@ -1009,7 +1011,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 
-	leases := storetest.Leases(t, f.database.Pool)
+	leases := leasetest.Leases(t, f.database.Pool)
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	loopDone := make(chan struct{})
 	go func() {

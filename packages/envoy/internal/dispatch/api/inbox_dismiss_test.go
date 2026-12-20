@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest"
 )
 
 // postInboxDismiss is one Dismiss: the body as written, from login.
@@ -759,8 +759,8 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	for index := range inboxReadRaceThreads {
 		threads = append(threads, seedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
 	}
-	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
-	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
+	byThreadID := markAllOnPlan(t, deps, plantest.IndexScan)
+	byHeap := markAllOnPlan(t, deps, plantest.SequentialScan)
 	for round := range raceRounds {
 		// Every round starts with the threads in the Inbox, unread, and laid out so the two
 		// dismisses disagree about the order they reach them in.

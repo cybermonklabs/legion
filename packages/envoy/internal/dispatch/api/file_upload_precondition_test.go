@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -261,7 +261,7 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 		for _, content := range [][]byte{c.file.second, c.file.third} {
 			go func() { answers <- c.upload(t, content, firstToken) }()
 		}
-		storetest.WaitForLockWaiters(t, holder, 2)
+		locktest.WaitForLockWaiters(t, holder, 2)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release the lock: %v", err)
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,7 +47,7 @@ const webhookRedeliveryLease = "webhook-redelivery"
 // to a clone.
 func redeliverTestLeases(t *testing.T) duty.Leases {
 	t.Helper()
-	return storetest.Leases(t, storetest.Open(t).Pool)
+	return leasetest.Leases(t, storetest.Open(t).Pool)
 }
 
 // startSweep runs the loop until its stop function or the test's cleanup cancels and joins it.

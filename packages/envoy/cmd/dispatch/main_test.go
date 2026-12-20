@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -1503,7 +1504,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	})
 
 	stoodBy := make(chan struct{})
-	second := start(storetest.SecondProcess(t, database), sync.OnceFunc(func() { close(stoodBy) }))
+	second := start(pooltest.SecondProcess(t, database), sync.OnceFunc(func() { close(stoodBy) }))
 	testwait.Receive(t, "the second outbox to try the publisher hold and find it held", stoodBy)
 	if probe(second) || !probe(first) {
 		t.Fatalf("outbox_publisher: first %t, second %t, want only the first, which holds the publisher hold", probe(first), probe(second))
@@ -3606,7 +3607,7 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 		deadline = clock.Real()
 		started = time.Now()
 	}
-	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
+	_, err := searchFillTableHoldsRow(testwait.Context(t), pooltest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
 	var took time.Duration
 	if lane == benchtime.OnTheClock {
 		took = time.Since(started)
@@ -3632,7 +3633,7 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 	}
 }
 
-// readBounds is a query tracer (storetest.TracedStore) that, as the statement read begins, reads
+// readBounds is a query tracer (pooltest.TracedStore) that, as the statement read begins, reads
 // the setting it names in that statement's own session, on its connection and inside its
 // transaction: current_setting's text in value, and as a duration in bound. seen says the read
 // began, and err is the error of the setting's read. The tracer runs on the goroutine that sends

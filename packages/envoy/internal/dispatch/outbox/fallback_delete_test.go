@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 // commitAtStatementStart runs the commit it was armed with, once, as the first statement its
-// matches answers true for starts on the pool it traces (storetest.Traced), before that
+// matches answers true for starts on the pool it traces (pooltest.Traced), before that
 // statement is sent: that statement's snapshot holds the commit, and every statement the code
 // sent before it does not. The commit runs on a pool it does not trace, since a statement of its
 // own on the traced pool would arm nothing and could wait for this one.
@@ -137,7 +138,7 @@ func deleteOfTheComment(t *testing.T, database *store.Store, commentID string, d
 // and the pass reads it in statements of its own after its claim, so a delete can commit in
 // between: the pass reads whether the comment is deleted after every read of its decision, and
 // publishes nothing of a deleted comment. The delete lands, with no timing, at the end of the
-// pass's claim (storetest.CommitBetweenReads) and at the start of its read of the comment's
+// pass's claim (pooltest.CommitBetweenReads) and at the start of its read of the comment's
 // attempts (commitAtStatementStart), where a check read before the attempts would miss it. The
 // control is the mention failing for a reason of its own, nothing deleted: the pass publishes the
 // copy, so the rig shows a publish when one is owed. A row held after the delete, which the
@@ -164,11 +165,11 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
-			atClaim := storetest.NewCommitBetweenReads("comment_fallback_copies")
+			atClaim := pooltest.NewCommitBetweenReads("comment_fallback_copies")
 			atAttempts := commitAtStatement(mentionDeliveryQuery)
-			traced := storetest.TracedStore(t, database, atClaim)
+			traced := pooltest.TracedStore(t, database, atClaim)
 			if tc.atAttempts {
-				traced = storetest.TracedStore(t, database, atAttempts)
+				traced = pooltest.TracedStore(t, database, atAttempts)
 			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: traced, Publisher: publisher, Broker: events.NewBroker()}
@@ -258,7 +259,7 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 			atInsert := commitAtStatementContaining("insert into comment_fallback_copies")
 			publisher := &recordingPublisher{}
 			deps := Deps{
-				Store: storetest.TracedStore(t, database, atInsert), Publisher: publisher,
+				Store: pooltest.TracedStore(t, database, atInsert), Publisher: publisher,
 				Broker: events.NewBroker(),
 			}
 			// The comment of seedHeldFallbackCopy, whose scan this test runs itself: its mention

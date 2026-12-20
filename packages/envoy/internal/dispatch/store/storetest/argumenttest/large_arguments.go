@@ -1,4 +1,4 @@
-package storetest
+package argumenttest
 
 import (
 	"context"

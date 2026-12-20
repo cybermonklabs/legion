@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -62,7 +62,7 @@ func TestAnAttemptRecordWaitingOnItsRunKeepsItsEventFromATakeover(t *testing.T) 
 		call, recorded, err := cancel.RecordAttempt(ctx, conn, first.ID, first.Owner, 100, unknown, at(10))
 		answered <- attempt{call: utcCall(call), recorded: recorded, err: err}
 	}()
-	if early, ok := storetest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), answered); ok {
+	if early, ok := locktest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), answered); ok {
 		t.Fatalf("the attempt answered %+v, %t, %v before it waited on the run's held row", early.call, early.recorded, early.err)
 	}
 	refuseClaim(t, pool, at(61), "the attempt's record, waiting on the run's row, holds the event's row")

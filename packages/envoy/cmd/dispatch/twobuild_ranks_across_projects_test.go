@@ -45,7 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -562,7 +562,7 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 			t.Fatalf("the rank-first release's move answered while the test held %s's row: %s", b.y, early)
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, rowHolder, olderPID)
+		queued, err := locktest.QueuedBehind(ctx, rowHolder, olderPID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,7 +641,7 @@ func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqual
 		t.Fatalf("the rank-first release's move of %s does not hold %s's rank key while it waits for %s's owner lock: it is no release that takes the rank lock first",
 			b.y, b.q, b.y)
 	}
-	if queued, err := storetest.QueuedBehind(ctx, holder, olderPID); err != nil || !queued {
+	if queued, err := locktest.QueuedBehind(ctx, holder, olderPID); err != nil || !queued {
 		t.Fatalf("the rank-first release's move of %s waits for its owner lock but not behind the test's hold of it: %t (%v)", b.y, queued, err)
 	}
 
@@ -787,7 +787,7 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	since := rankAcrossCursor(t, ctx, database)
 
 	moved, finished := rankFirstInversion(t, ctx, builds, b, func() *dispatchProcess { return older }, func(pid uint32, what string) {
-		if queued, err := storetest.QueuedBehind(ctx, registry, pid); err != nil {
+		if queued, err := locktest.QueuedBehind(ctx, registry, pid); err != nil {
 			t.Fatalf("read whether this build's equal move queues behind the registry's lock: %v", err)
 		} else if queued {
 			t.Errorf("this build's equal move, %s, queues behind the registry's lock the test holds", what)

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/migrationtest"
 )
 
 // A read at a cut reaches a direct Send's request key through the messages shadow, joined to
@@ -15,7 +15,7 @@ import (
 // message's created_at it gives the key, and at a cut before it no row, since the shadow gives no
 // message then. That holds on a new database, where the writer stores the message and its key row,
 // and on one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where that release stored the key in the column of
+// (migrationtest.OpenAtSendRequestKeyColumn), where that release stored the key in the column of
 // messages and the next release's Migrate carries it into the table (20261206082611).
 func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	const (
@@ -40,9 +40,9 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 		}},
 		{"on a database that ran the column", func(t *testing.T) world {
 			// The insert of createStoredMessage in the release holding the column
-			// (storetest.SendRequestKeyColumnInsert), then the next release's boot.
-			w := world{t: t, database: storetest.OpenAtSendRequestKeyColumn(t)}
-			w.exec(storetest.SendRequestKeyColumnInsert,
+			// (migrationtest.SendRequestKeyColumnInsert), then the next release's boot.
+			w := world{t: t, database: migrationtest.OpenAtSendRequestKeyColumn(t)}
+			w.exec(migrationtest.SendRequestKeyColumnInsert,
 				id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)
 			if err := w.database.Migrate(context.Background()); err != nil {
 				t.Fatalf("migrate the database as the next release's boot does: %v", err)

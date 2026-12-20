@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -273,7 +274,7 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
-	events := storetest.Traced(t, pool, backend, nil)
+	events := pooltest.Traced(t, pool, backend, nil)
 	done := make(chan error, 1)
 	go func() {
 		_, err := RecordWindowEnvelope(ctx, events, []string{"acme/widgets"},
@@ -281,7 +282,7 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 		done <- err
 	}()
 	pid := testwait.Receive(t, "the event's backend", backend.pids)
-	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
+	if err, early := locktest.WaitForQueuedBehind(t, holder, pid, done); early {
 		t.Fatalf("the event answered %v before it queued behind the facts row", err)
 	}
 	if _, err := holder.Exec(ctx, `

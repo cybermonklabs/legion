@@ -35,7 +35,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,12 +73,12 @@ func testServiceDeps(database *store.Store) Deps {
 // reads their lines while the tests beside it write theirs elsewhere: a text handler at level,
 // with no attributes of its own, writing into the returned log, which the services' goroutines
 // write while the test reads it.
-func testLogger(level slog.Level) (*storetest.LockedLog, *slog.Logger) {
-	logs := &storetest.LockedLog{}
+func testLogger(level slog.Level) (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
 }
 
-// linesHolding is the lines of logged that hold substring, as storetest.LockedLog.Lines reads a
+// linesHolding is the lines of logged that hold substring, as logtest.Buffer.Lines reads a
 // whole log, for a test that reads its log from a mark on.
 func linesHolding(logged, substring string) string {
 	var matched strings.Builder
@@ -6114,11 +6116,11 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
 // databases cloned from one template, so the predicate names this database (docs/testing.md). It
-// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
+// reads the wait through lockwaittest (locktest.CountLockWaits), as every lock wait of the three
 // modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
 	t.Helper()
-	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+	waiting, err := locktest.CountLockWaits(context.Background(), database, "%")
 	if err != nil {
 		t.Fatalf("inspect database locks: %v", err)
 	}

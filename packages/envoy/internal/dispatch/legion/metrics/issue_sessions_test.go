@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -362,7 +364,7 @@ type fillStatements struct{ first, next tracedStatement }
 func recordFill(t *testing.T, ctx context.Context, db *store.Store) fillStatements {
 	t.Helper()
 	tracer := &metricsStatementTracer{}
-	traced := storetest.TracedStore(t, db, tracer)
+	traced := pooltest.TracedStore(t, db, tracer)
 	traced.IssueSessionsFillRows = db.IssueSessionsFillRows
 	if _, err := traced.FillIssueSessions(ctx); err != nil {
 		t.Fatalf("fill issue_sessions on a traced pool: %v", err)
@@ -1403,7 +1405,7 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 	defer holder.Rollback(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- fill(ctx, db) }()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 
 	writer, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -1459,7 +1461,7 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 			_, err := writer.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`)
 			triggerDone <- err
 		}()
-		storetest.WaitForLockWaiters(t, holder, 2)
+		locktest.WaitForLockWaiters(t, holder, 2)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let batch 1 go: %v", err)
 		}
@@ -1585,8 +1587,8 @@ func twoFillsAtOnce(t *testing.T, fill func(ctx context.Context, db *store.Store
 	db := openOwedFill(t, ctx, 5)
 	var attempts [2]lockAttempts
 	var fills [2]*store.Store
-	for i, process := range []*store.Store{db, storetest.SecondProcess(t, db)} {
-		fills[i] = storetest.TracedStore(t, process, &attempts[i])
+	for i, process := range []*store.Store{db, pooltest.SecondProcess(t, db)} {
+		fills[i] = pooltest.TracedStore(t, process, &attempts[i])
 		fills[i].IssueSessionsFillRows = 2
 	}
 
@@ -1609,7 +1611,7 @@ func twoFillsAtOnce(t *testing.T, fill func(ctx context.Context, db *store.Store
 		}()
 	}
 
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	testwait.Until(t, "a call to return or the second fill to try the table lock four times", func() (string, bool) {
 		tried := attempts[0].count.Load() + attempts[1].count.Load()
 		return fmt.Sprintf("%d lock attempts, %d returns", tried, returned.Load()), returned.Load() > 0 || tried >= 5

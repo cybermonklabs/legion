@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 )
 
 // The three question-map revision tables and the version stamp table.
@@ -1064,8 +1064,8 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		t.Fatalf("insert message: %v", err)
 	}
 
-	var sent storetest.SentStatements
-	watched := storetest.SentStore(t, db, &sent)
+	var sent wiretest.SentStatements
+	watched := wiretest.SentStore(t, db, &sent)
 	who := model.Actor{Kind: "user", ID: "alice"}
 
 	for _, tc := range []struct{ kind, id string }{
@@ -1102,7 +1102,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 
 	readTables := map[string]bool{}
 	for _, stmt := range sent.Statements() {
-		if stmt.SQL == storetest.PoolPing || strings.TrimSpace(stmt.SQL) == "" {
+		if stmt.SQL == wiretest.PoolPing || strings.TrimSpace(stmt.SQL) == "" {
 			continue
 		}
 		for _, tbl := range sqlTables(t, stmt.SQL) {

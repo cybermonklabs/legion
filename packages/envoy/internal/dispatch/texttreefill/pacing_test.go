@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -58,7 +58,7 @@ func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
 	t.Helper()
 	tracer := &workTracer{fake: fake, step: step}
-	fill, err := storetest.Traced(t, database.Pool, tracer, nil).TextTrees()
+	fill, err := pooltest.Traced(t, database.Pool, tracer, nil).TextTrees()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}

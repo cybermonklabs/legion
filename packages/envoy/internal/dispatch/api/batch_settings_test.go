@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning: queueLocalSetting
@@ -27,7 +28,7 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 	ctx := context.Background()
 	var mu sync.Mutex
 	var notices []string
-	one := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+	one := pooltest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 			mu.Lock()

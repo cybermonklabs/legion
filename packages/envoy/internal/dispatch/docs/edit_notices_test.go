@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -654,7 +656,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	second := New(Deps{Store: storetest.SecondProcess(t, database), Events: events.NewBroker(), Settle: time.Hour})
+	second := New(Deps{Store: pooltest.SecondProcess(t, database), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		_ = first.Shutdown(context.Background())
 		_ = second.Shutdown(context.Background())
@@ -731,7 +733,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		}()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
+			waiting, err := locktest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
 			if err != nil {
 				t.Errorf("count the sweep's lock waits: %v", err)
 				return nil
@@ -1006,7 +1008,7 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 	editAsConnectedPeer(t, first, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, first, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	waitForLandedAppends(t, first, artifactID)
-	second := New(Deps{Store: storetest.SecondProcess(t, first.store), Events: events.NewBroker(), Settle: time.Hour})
+	second := New(Deps{Store: pooltest.SecondProcess(t, first.store), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = second.Shutdown(context.Background()) })
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	if err := joinedWrite(second, func(ctx context.Context) error {

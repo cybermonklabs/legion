@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +36,7 @@ func TestMain(m *testing.M) {
 // leasesOf is the pool Exclusive takes its lease connections from, the one the server gives it.
 func leasesOf(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
-	return storetest.Leases(t, database.Pool)
+	return leasetest.Leases(t, database.Pool)
 }
 
 // Both lines a tick writes name the tick's own due and the aligned period it fell in. The period
@@ -143,7 +146,7 @@ func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	other := storetest.SecondProcess(t, database)
+	other := pooltest.SecondProcess(t, database)
 	leases, otherLeases := leasesOf(t, database), leasesOf(t, other)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -267,7 +270,7 @@ func waitForRelease(t *testing.T, database *store.Store, name string) {
 func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	leases, otherLeases := leasesOf(t, database), leasesOf(t, second)
 	ctx := context.Background()
 	const name = "webhook-redelivery"
@@ -359,14 +362,14 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 		answered <- duty.ExclusiveOn(stopping, fake, logger, gateLeases, name, tickDue, time.Hour, func(context.Context) { passRan = true })
 	}()
 	gatePID := testwait.Receive(t, "the gate's lease connection PID", gateLeases.pids)
-	if ran, early := storetest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
+	if ran, early := locktest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
 		t.Fatalf("the gate answered (ran %t) before its period read queued behind duty_passes:\n%s", ran, logs.String())
 	}
 	stop()
 	testwait.Quiet(t, "the gate's answer while its period read waits on duty_passes", answered, 500*time.Millisecond,
 		"pgx sets the socket deadline on its own cancellation goroutine, so no state shows that the read is about to end; real Postgres I/O cannot run in synctest, and no later action is ordered after that cancellation")
 	// Inspect this backend once: another queued backend must not stand in for this one's read.
-	if waiting, err := storetest.QueuedBehind(ctx, holder, gatePID); err != nil || !waiting {
+	if waiting, err := locktest.QueuedBehind(ctx, holder, gatePID); err != nil || !waiting {
 		t.Fatalf("the gate's period read stopped waiting on duty_passes at the cancel (backend %d waiting %t, read error %v)", gatePID, waiting, err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
@@ -485,7 +488,7 @@ func TestExclusiveDoesNotLockOutALoopWhosePeriodGrows(t *testing.T) {
 func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	leases, otherLeases := leasesOf(t, database), leasesOf(t, second)
 	ctx := context.Background()
 	const name = "webhook-redelivery"

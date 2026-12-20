@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1985,7 +1985,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	go func() {
 		answered <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 	}()
-	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the Rewrite", answered); answeredEarly {
+	if early, answeredEarly, _ := locktest.AwaitOwnerLockWaiter(t, rig.database, "the Rewrite", answered); answeredEarly {
 		t.Fatalf("the Rewrite answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())
 	}
 	answer, err := json.Marshal(model.AskAnswer{User: "alice", Selected: []string{"Ship it"}, At: time.Now().UTC()})

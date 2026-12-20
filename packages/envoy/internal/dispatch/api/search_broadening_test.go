@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // searchRowsOf is a page as each row's kind and id, which is what a failure here has to show:
@@ -23,7 +24,7 @@ func searchRowsOf(body displaymodel.SearchResponse) []string {
 // searchStatementsSince is the SQL of every statement recorder saw after mark, which is a
 // len(recorder.Statements()) taken before the request under test: the statements that one
 // request made, with the seeding before it left out.
-func searchStatementsSince(recorder *storetest.StatementRecorder, mark int) []string {
+func searchStatementsSince(recorder *pooltest.StatementRecorder, mark int) []string {
 	return recorder.Statements()[mark:]
 }
 
@@ -59,8 +60,8 @@ func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+	recorder := &pooltest.StatementRecorder{}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}
 	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
 	// search's own statements and not the sign-in lookup every request makes.
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})

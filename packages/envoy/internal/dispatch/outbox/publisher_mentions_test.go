@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -918,14 +920,14 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 				`, commentID, stagedAhead); err != nil {
 					t.Fatalf("claim the attempt: %v", err)
 				}
-				through := storetest.SingleConnection(t, database)
+				through := pooltest.SingleConnection(t, database)
 				var pid uint32
 				if err := through.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
 					t.Fatalf("read the publisher's backend: %v", err)
 				}
 				published := make(chan error, 1)
 				go func() { published <- publishing(through) }()
-				if early, answered := storetest.WaitForQueuedBehind(t, claim, pid, published); answered {
+				if early, answered := locktest.WaitForQueuedBehind(t, claim, pid, published); answered {
 					t.Fatalf("the publish answered %v while the claim held the comment's owner lock", early)
 				}
 				var holdingXid bool

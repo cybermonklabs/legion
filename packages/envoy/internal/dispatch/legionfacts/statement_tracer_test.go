@@ -26,8 +26,8 @@ func (s timedStatement) Took() time.Duration {
 	return s.End.Sub(s.Start)
 }
 
-// timedTracer keeps every statement run on the pool it traces (storetest.Traced) with its
-// arguments and the moments it started and ended, where storetest.StatementRecorder keeps the SQL
+// timedTracer keeps every statement run on the pool it traces (pooltest.Traced) with its
+// arguments and the moments it started and ended, where pooltest.StatementRecorder keeps the SQL
 // alone: a check of a read's plan explains the statement with the arguments the read bound, and a
 // timing of a pass reads each read's time beside them. It is a pgx.QueryTracer, so it sees each
 // statement sent on its own, a read's Query among them, and no statement queued in a batch.

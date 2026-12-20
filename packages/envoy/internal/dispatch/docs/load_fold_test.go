@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,7 +143,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bounds := &waitBounds{}
-	traced := storetest.TracedStore(t, database, bounds)
+	traced := pooltest.TracedStore(t, database, bounds)
 	versioned := NewPgVersioned(traced)
 	versioned.foldSlots = make(chan struct{}, 1)
 	rooms, err := traced.Pool.Rooms()
@@ -278,7 +279,7 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 	return trace, false
 }
 
-// waitBounds records each statement a traced store's connections send (storetest.TracedStore),
+// waitBounds records each statement a traced store's connections send (pooltest.TracedStore),
 // pipelines included, with the deadline of the context it was sent under: a test reads from it
 // whether a call it waits on could stop waiting before the test's own bound for anything but what
 // it waits for. A statement that sets a lock_timeout or a statement_timeout bounds what the session

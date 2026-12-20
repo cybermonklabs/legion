@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,7 +21,7 @@ import (
 // appending issue.deployed (whose first statement is that lock) and the COMMIT, and a wait inside
 // the append is statement time, not a gap. Only holding the lock and asking what the waiter holds
 // does. The recorder runs on a connection of its own, and the test reads that backend alone, both
-// for the wait (storetest.WaitForQueuedBehind) and for its transaction id (holdsTransactionID):
+// for the wait (locktest.WaitForQueuedBehind) and for its transaction id (holdsTransactionID):
 // another backend queued on the lock answers for neither.
 func TestTheDeployRecorderWaitsForTheIssuesOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
@@ -52,7 +52,7 @@ func TestTheDeployRecorderWaitsForTheIssuesOwnerLockHoldingNoTransactionID(t *te
 		written, err := RecordDeployedEvents(context.Background(), recorderPool, settings, events.NewBroker())
 		passes <- outcome{written, err}
 	}()
-	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, recorderPID, passes); answeredEarly {
+	if early, answeredEarly := locktest.WaitForQueuedBehind(t, holder, recorderPID, passes); answeredEarly {
 		t.Fatalf("the deploy recorder finished (wrote %d, err %v) while this test held %s: it marked the row "+
 			"without the lock issue.deployed's append takes", early.written, early.err, store.IssueOwner(deployedIssue).LockKey())
 	}

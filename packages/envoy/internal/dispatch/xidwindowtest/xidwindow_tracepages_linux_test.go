@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -307,7 +307,7 @@ func TestABeginThatFindsNoTracerMemoryIsUnknown(t *testing.T) {
 	RequireXidGapJudgment(t)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	xidFindTracerMemory = func([]byte) []xidTracerRange { return nil }
 	testcleanup.Add(t, func() { xidFindTracerMemory = xidTracerRanges })
 	report := tracer.Measure(t, traced.Pool, func() {
@@ -409,7 +409,7 @@ func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	xidStallTheCalibration(t)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	const spin = 8500 * time.Microsecond
 	report := tracer.Measure(t, traced.Pool, func() {
 		runtime.LockOSThread()
@@ -745,7 +745,7 @@ func TestACommitThatEndsAfterTheCaptureIsInsideTheTrace(t *testing.T) {
 		t.Fatalf("take the lock the COMMIT's trigger waits for: %v", err)
 	}
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	committed := make(chan error, 1)
 	var captureEnded time.Time
 	var open, stillHeld int

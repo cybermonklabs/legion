@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +84,7 @@ func (c *settingsReadCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trac
 func countedDeliveryPool(t *testing.T, pool *store.Pool) (*store.Pool, *settingsReadCounter) {
 	t.Helper()
 	counter := &settingsReadCounter{}
-	return storetest.Traced(t, pool, counter, nil), counter
+	return pooltest.Traced(t, pool, counter, nil), counter
 }
 
 // settingsWait is one settingsWaiting report after a settings-cache read: whether it requested a
@@ -271,7 +271,7 @@ func newSettingsLoop(t *testing.T) *settingsLoop {
 	wake := make(chan struct{}, 1)
 	tuning := tuningFor(t)
 	tuning.log, tuning.clock = logger, fake
-	cache := newSettingsCache(storetest.Traced(t, pool, reads, nil), wake, tuning)
+	cache := newSettingsCache(pooltest.Traced(t, pool, reads, nil), wake, tuning)
 	return &settingsLoop{pool: pool, ctx: ctx, clock: fake, reads: reads, wake: wake, cache: cache, waits: make(chan settingsLoopWait), resume: make(chan struct{})}
 }
 

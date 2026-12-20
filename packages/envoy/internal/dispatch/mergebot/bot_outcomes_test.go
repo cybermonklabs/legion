@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 // fakeReads is mergebot.GitHubReads over a GitHub the test sets: each pull request as GitHub holds
@@ -205,7 +206,7 @@ func evaluate(t *testing.T, pool *store.Pool, bot *mergebot.Bot) {
 func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	t.Helper()
 	if evaluation.Judgement == 0 {
-		evaluation.Judgement = storetest.Judgement(t, pool, evaluation.PassAt)
+		evaluation.Judgement = mergebottest.Judgement(t, pool, evaluation.PassAt)
 	}
 	bot.OnEvaluation(t.Context(), repo, snapshot, evaluation)
 }

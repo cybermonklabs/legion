@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -644,7 +644,7 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 // readWhileAWriterHolds runs read while a transaction of its own holds ROW EXCLUSIVE on each of
 // tables and FOR NO KEY UPDATE on the issue whose key is key, and answers what read's backend, the
 // forced plan's one connection, waited on, or "" where read answered without waiting. It waits for
-// one of the two with no span of its own (storetest.WaitForQueuedBehind), polling through the
+// one of the two with no span of its own (locktest.WaitForQueuedBehind), polling through the
 // writer's own connection, since a poll on a pool connection of its own could wait behind the
 // read it watches. Once the backend is seen waiting, the locks it waits on are named, the writer
 // ends, so read ends too (testwait.Receive, which names the wait if it never does), and its error
@@ -682,7 +682,7 @@ func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, table
 
 	done := make(chan error, 1)
 	go func() { done <- read() }()
-	answered, early := storetest.WaitForQueuedBehind(t, writer, reader, done)
+	answered, early := locktest.WaitForQueuedBehind(t, writer, reader, done)
 	if early {
 		if answered != nil {
 			t.Errorf("the read while a writer held its tables failed: %v", answered)

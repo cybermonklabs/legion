@@ -27,7 +27,7 @@ const newestEventFillMigration = "20261125144002_issues_last_event_at_backfill.u
 // takes the row of the middle one `for no key update`, as a request's write does. The fill then
 // runs as its migration file holds it (migrationFiles), on a connection of its own, and the test
 // reads, through the pool, where that backend is until it ends (an ungranted request in pg_locks,
-// lockwaittest.Waiting, and pg_blocking_pids, as storetest.CountLockWaits reads them; that package
+// lockwaittest.Waiting, and pg_blocking_pids, as locktest.CountLockWaits reads them; that package
 // imports this one): a fill that waits behind the second transaction fails the test. Once the fill
 // has ended, with the row still held, the held issue's pair is null and the other two hold the pair
 // of their event of last_seq. Then the second transaction appends an event to the held issue as

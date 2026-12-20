@@ -1,4 +1,4 @@
-package storetest
+package linktest
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // LinkedStore is a store on database's own database whose statements tracer sees, and whose
@@ -24,7 +25,7 @@ import (
 func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*store.Store, *Link) {
 	t.Helper()
 	link := &Link{}
-	return Reopened(t, database, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
 		config.ConnConfig.Tracer = tracer
 		dial := config.ConnConfig.DialFunc

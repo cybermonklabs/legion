@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -1617,7 +1618,7 @@ const readsUnchangedSpec = "Introduction.\n\n" +
 // (readAnswerPaths); the plan is the tables the statements of that read touch.
 func readsUnchanged(t *testing.T) {
 	recorder := &statementRecorder{}
-	database := storetest.TracedStore(t, storetest.Open(t), recorder)
+	database := pooltest.TracedStore(t, storetest.Open(t), recorder)
 	// A listener that holds no session: the comment's mention is stored and its attempt settles
 	// failed, so the comment answers a mention and a delivery, each with every field it has.
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

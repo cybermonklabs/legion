@@ -39,9 +39,9 @@ func questionMapTriggerVersion(i int) int {
 
 // questionMapRevisionsFirstTextFile is e46dcf5c's text of questionMapRevisionsVersion, which
 // created the twenty-one triggers of the nine tables, and two on messages, in its one transaction.
-// storetest embeds the same file (OpenAtQuestionMapRevisionsFirstText); this package cannot import
-// storetest, which imports it, so it reads the file from the package directory a test runs in.
-const questionMapRevisionsFirstTextFile = "storetest/testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"
+// migrationtest embeds the same file (OpenAtQuestionMapRevisionsFirstText); this package cannot
+// import it, since it imports this package, so it reads the file from the package directory.
+const questionMapRevisionsFirstTextFile = "storetest/migrationtest/testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"
 
 // upFileOf is the name of set's forward migration of version, ok false where set holds none or
 // more than one.

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -503,7 +504,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		wake := make(chan struct{}, 1)
 		deps := legionfacts.Deps{
 			Pool: database.Pool, Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
-			Leases: storetest.Leases(t, database.Pool), Deliveries: wake,
+			Leases: leasetest.Leases(t, database.Pool), Deliveries: wake,
 		}
 		go func() {
 			defer close(done)

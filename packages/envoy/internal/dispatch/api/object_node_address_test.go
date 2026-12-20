@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -316,7 +317,7 @@ func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifac
 	}
 	// The removal runs on a connection of its own, so the wait read is its own and never a
 	// background settlement's queued on the same row.
-	remover := storetest.SingleConnection(t, database)
+	remover := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := remover.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the removal's backend: %v", err)
@@ -421,7 +422,7 @@ func waitForLockWait(t *testing.T, database *store.Store, like string, answered 
 			t.Fatalf("the call answered %d before any session waited on a lock at %q, so this test proves nothing: %s", response.Code, like, response.Body.String())
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, like)
+		waiting, err := locktest.CountLockWaits(context.Background(), database, like)
 		if err != nil {
 			t.Fatalf("read the lock waits: %v", err)
 		}

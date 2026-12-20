@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -848,7 +850,7 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 		defer close(reserved)
 		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling, nil)
 	}()
-	storetest.WaitForLockWaiters(t, seed, 1)
+	locktest.WaitForLockWaiters(t, seed, 1)
 	var seeded time.Time
 	if err := seed.QueryRow(ctx, `update embeddings_rate_limit set last_refill_at = clock_timestamp() returning last_refill_at`).Scan(&seeded); err != nil {
 		t.Fatalf("stamp the deficit's refill time: %v", err)
@@ -1674,7 +1676,7 @@ func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 		_, _, _, _, err := ProcessBatch(ctx, Deps{Store: database, Embedder: embedder, Clock: fake})
 		done <- err
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	var scanStarted time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select a.xact_start from pg_locks l join pg_stat_activity a on a.pid = l.pid
@@ -2089,7 +2091,7 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 		t.Fatalf("the scan loop rests after the test's signal, want the scan the signal earns armed")
 	}
 	loop.fire(wait)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	locktest.WaitForLockWaiters(t, hold, 1)
 
 	stop()
 	requireNoTimer(t, fake)
@@ -2185,13 +2187,13 @@ func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 // made before the move and after the span.
 func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 	// Not parallel: it holds a span of real time, 7 s in which Run must make no statement
-	// (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
+	// (pooltest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 	database := storetest.Open(t)
 	seedIssue(t, database, "IDLE", "IDLE-1", "Enqueued by its trigger")
 	insertCommentWithWindow(t, database.Pool, "IDLE-1", "A comment its indexer windowed")
 	fillCounts(t, database)
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	counted := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	fake := newQueueClock(t, database)
 	booted := fake.Now()
 	loop := newScanLoop(fake)
@@ -2269,7 +2271,7 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 	reports := func() [3]int64 { return [3]int64{loop.calls.Load(), idleReports.Load(), parkReports.Load()} }
 	statements, reported := counter.Count(), reports()
 	fake.Set(recheck.Add(-time.Nanosecond))
-	storetest.RequireNoStatementsBecause(t, counter, 7*time.Second, "Run with nothing pending and nothing changing",
+	pooltest.RequireNoStatementsBecause(t, counter, 7*time.Second, "Run with nothing pending and nothing changing",
 		"the reports and the queue's clock account for every timer of Run's on Deps.Clock: the coverage loop parked, the scan loop at rest with no wake waiting, the recheck the one timer armed, and that clock moved to just before it. Neither that state nor that later action reaches a statement from code on no clock of the test, a timer of Run's on the wall clock rather than Deps.Clock or work no state reports, and synctest.Wait cannot hold Run's real Postgres connections; 7 s is retryInterval and 2 s more, so a scan held to the loop's gap on the wall clock falls inside it")
 	if made := counter.Count() - statements; made != 0 {
 		t.Errorf("Run made %d statements once its clock moved to just before the recheck (%v), want none", made, recheck)
@@ -2382,7 +2384,7 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "CLAM", "CLAM-1", "Claimed by a process that crashed")
-	claimed, _, err := scanPending(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)})
+	claimed, _, err := scanPending(ctx, Deps{Store: pooltest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)})
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("the other process's claim = %v, %v; want CLAM-1", claimed, err)
 	}
@@ -2452,7 +2454,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	}
 
 	seedIssue(t, database, "DUE", "DUE-2", "Claimed elsewhere")
-	if claimed, _, err := scanPending(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil || len(claimed) != 1 {
+	if claimed, _, err := scanPending(ctx, Deps{Store: pooltest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil || len(claimed) != 1 {
 		t.Fatalf("the other process's claim = %v, %v; want DUE-2", claimed, err)
 	}
 	// The other process's claim, held stagedAhead past the database's clock.

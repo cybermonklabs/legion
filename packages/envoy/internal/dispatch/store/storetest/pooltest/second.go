@@ -1,4 +1,4 @@
-package storetest
+package pooltest
 
 import (
 	"testing"
@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture"
 )
 
 // SecondProcess opens a second store on the database database is already on, closed after t ends.
@@ -27,8 +28,8 @@ func SecondProcess(t testing.TB, database *store.Store) *store.Store {
 // tracer: the store opens each later pool from a copy of the configuration tracer is installed on
 // (Traced). pgx hands tracer each pipeline too when it is also a pgx.BatchTracer. The store ends
 // the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline).
+// (poolfixture.WithTestDeadline).
 func TracedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
+	return poolfixture.WithTestDeadline(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
 }

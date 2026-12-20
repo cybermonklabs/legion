@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,7 +58,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
@@ -205,23 +207,23 @@ func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, aut
 }
 
 // sentQuestionMapServer is a test server whose store records every statement on the wire
-// (storetest.SentStatements, with the bytes of the rows each answered) and traces the statements
+// (wiretest.SentStatements, with the bytes of the rows each answered) and traces the statements
 // of a counted read on the request's own context (roundTrips), with the caller's identity read on
 // an untraced pool, so the statements of a read are its own and not the sign-in lookup.
 type sentQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
-	sent     *storetest.SentStatements
+	sent     *wiretest.SentStatements
 	counter  *roundTrips
 }
 
 func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 	t.Helper()
 	database := storetest.Open(t)
-	sent := &storetest.SentStatements{}
+	sent := &wiretest.SentStatements{}
 	counter := &roundTrips{}
-	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, counter, nil)}
+	recorded := wiretest.SentStore(t, database, sent)
+	traced := &store.Store{Pool: pooltest.Traced(t, recorded.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
 	return sentQuestionMapServer{handler: handler, database: database, sent: sent, counter: counter}
 }
@@ -232,7 +234,7 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 // the read's are the ones the trace of its request names, each matched by its SQL to one statement
 // the recorder saw meanwhile. A transaction's begin and its commit read no row of the map and are
 // left out, so a read inside a transaction counts the statements a read outside one counts.
-func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
+func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []wiretest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
 	s.counter.take()
@@ -243,7 +245,7 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*http
 	}
 	recorded := s.sent.Statements()[before:]
 	matched := make([]bool, len(recorded))
-	var statements []storetest.SentStatement
+	var statements []wiretest.SentStatement
 	for _, sql := range traced {
 		if transactionControl(sql) {
 			continue
@@ -274,7 +276,7 @@ func transactionControl(sql string) bool {
 }
 
 // resultBytes is the bytes of the rows statements answered, in all.
-func resultBytes(statements []storetest.SentStatement) int {
+func resultBytes(statements []wiretest.SentStatement) int {
 	total := 0
 	for _, statement := range statements {
 		total += statement.ResultBytes
@@ -416,7 +418,7 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	})
 
 	var answers [2]questionMapAnswer
-	var statements [2][]storetest.SentStatement
+	var statements [2][]wiretest.SentStatement
 	for index := range answers {
 		var response *httptest.ResponseRecorder
 		response, statements[index] = server.read(t, "alice", "artifact", issue.PrimaryArtifactID)

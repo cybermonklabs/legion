@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -585,7 +585,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	seedRelatedVectors(t, database, embedder, mine, [][]float32{relatedArcVector(0.8)})
 	own := mine[0]
 
-	indexStore := storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+	indexStore := pooltest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
 		config.ConnConfig.RuntimeParams["enable_sort"] = "off"
 	})

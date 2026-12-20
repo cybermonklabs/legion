@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -647,7 +648,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 
 	// The other process, with a pool of its own on the same database, takes the lease through the
 	// machinery the server takes it through and stands inside its pass.
-	other := storetest.SecondProcess(t, database)
+	other := pooltest.SecondProcess(t, database)
 	otherCallers, err := other.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the other process's lease pool: %v", err)
@@ -760,7 +761,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 func holdSearchItemsFillLease(t *testing.T, database *store.Store, caller string) (<-chan bool, func()) {
 	t.Helper()
 	ctx := context.Background()
-	other := storetest.SecondProcess(t, database)
+	other := pooltest.SecondProcess(t, database)
 	callers, err := other.Pool.Leases()
 	if err != nil {
 		t.Fatal(err)

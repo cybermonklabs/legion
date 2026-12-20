@@ -36,7 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -336,7 +337,7 @@ func (p *intakeProcess) holdDeadline() time.Time {
 }
 
 // startIntakeProcess runs a delivery intake as a process of its own on pool's database (a pool of
-// its own, storetest.SecondProcess) and natsURL's server, until the test ends or its stop is
+// its own, pooltest.SecondProcess) and natsURL's server, until the test ends or its stop is
 // called. Its GitHub answers every pull request 404 after counting it, which the intake logs and
 // acknowledges, and holds the fetch of each number block reports true until the handler's context
 // ends or the test's end. Its client holds its calls to the test's give-up (newHoldingClient), so a
@@ -352,7 +353,7 @@ func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block fu
 // The process's stop is runIntake's, which waits for Run through the shared wait.
 func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), options ...bus.ConnectOption) *intakeProcess {
 	t.Helper()
-	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
+	second := pooltest.SecondProcess(t, &store.Store{Pool: pool})
 	leasePool := deliveryTestLeases(t, second.Pool)
 	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
 	if err != nil {
@@ -1577,7 +1578,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("connect the newer build's process: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, newerBuild) })
-	newerLeases := deliveryTestLeases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
+	newerLeases := deliveryTestLeases(t, pooltest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	hold, err := duty.TryHold(ctx, newerLeases, intakeHold, uuid.New(),
 		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: newer.DeliverSubject})
 	if err != nil || hold == nil {
@@ -2012,10 +2013,10 @@ type previousBuild struct {
 }
 
 // previousBuildReconciler is a process of the build before holds (previousBuild) on pool's database
-// (a pool of its own, storetest.SecondProcess) and natsURL's server, whose passes end with the test.
+// (a pool of its own, pooltest.SecondProcess) and natsURL's server, whose passes end with the test.
 func previousBuildReconciler(t *testing.T, pool *store.Pool, natsURL string) *previousBuild {
 	t.Helper()
-	leases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
+	leases := leasetest.Leases(t, pooltest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	client, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the previous build's process: %v", err)

@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1525,11 +1525,11 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	const project = "BADV"
 	handler, database, deps, issueKey, messageID := unlabelledFillWindow(t, project)
 	// The search runs on a store of one connection, so the connection that holds the cached
-	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
+	// plan is the connection it searches on (pooltest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
 	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
 	// which a busy server refuses with SQLSTATE 53300.
-	deps.Store = storetest.SingleConnection(t, database)
+	deps.Store = pooltest.SingleConnection(t, database)
 	served := directServer(deps)
 	cacheTheProgressRead(t, deps.Store)
 	for _, statement := range []string{

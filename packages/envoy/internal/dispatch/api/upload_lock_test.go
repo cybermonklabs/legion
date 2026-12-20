@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -227,12 +227,12 @@ func uploadLockContext(t *testing.T) context.Context {
 }
 
 // awaitLockWaits waits until reached holds, given how many sessions of the test's database wait on
-// a lock whose statement matches a LIKE pattern (storetest.CountLockWaits), asking every 2 ms;
+// a lock whose statement matches a LIKE pattern (locktest.CountLockWaits), asking every 2 ms;
 // what names the fact. Its one bound is the test binary's deadline (testwait.UntilPolling).
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, what string, reached func(waiting func(like string) int) bool) {
 	t.Helper()
 	waiting := func(like string) int {
-		count, err := storetest.CountLockWaits(ctx, database, like)
+		count, err := locktest.CountLockWaits(ctx, database, like)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -294,7 +295,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		t.Fatalf("open the synthetic corpus's database: %v", err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
-	database = storetest.Reopened(t, database, asOfJITOff)
+	database = pooltest.Reopened(t, database, asOfJITOff)
 	if err := asOfSyntheticCheckQueries(t.Context(), database, queries); err != nil {
 		t.Fatal(err)
 	}

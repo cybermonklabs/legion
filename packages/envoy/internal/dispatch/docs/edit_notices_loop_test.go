@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,8 +90,8 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	`, held, later); err != nil {
 		t.Fatalf("open a held notice and one due in an hour: %v", err)
 	}
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	counted := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	sweeper := newEditNoticeSweeper(t, counted, nil)
 	leases := excerptLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
@@ -101,7 +102,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
 		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
 	})
-	storetest.RequireNoStatements(t, counter, editNoticeSweepSchedule.minGap+2*time.Second, "the edit notice sweep with nothing due")
+	pooltest.RequireNoStatements(t, counter, editNoticeSweepSchedule.minGap+2*time.Second, "the edit notice sweep with nothing due")
 	next := sweeper.editNoticePass(ctx)
 	if until := time.Until(next); until < 59*time.Minute || until > time.Hour {
 		t.Fatalf("a pass with only an hour-off notice asked to run again in %v; want at that notice's due time, an hour off", until)
@@ -128,14 +129,14 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 
 	wake := startEditNoticeHub(t, service.store)
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, service.store.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	counted := &store.Store{Pool: pooltest.Traced(t, service.store.Pool, counter, nil)}
 	sweeper := newEditNoticeSweeper(t, counted, nil)
 	leases := excerptLeases(t, counted)
 	schedule := editNoticeSchedule{minGap: 200 * time.Millisecond}
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.runEditNotices(ctx, leases, wake, schedule) })
 	// The boot pass and the one the hub's signal after its LISTEN earns, then nothing.
-	storetest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
+	pooltest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
 
 	woken := counter.Count()
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -147,13 +148,13 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	}
 	due := time.Now().Add(row.dueAt.Sub(row.now))
 	waitFor(t, 5*time.Second, "the notice's wake to run a sweep", func() bool { return counter.Count() > woken })
-	storetest.AwaitQuiet(t, counter, 300*time.Millisecond, 5*time.Second)
+	pooltest.AwaitQuiet(t, counter, 300*time.Millisecond, 5*time.Second)
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
 		t.Fatalf("the woken sweep sent %d notices inside the quiet window; want none before it ends", len(edits))
 	}
 	// Until shortly before the due time the sweep holds its timer and asks nothing.
 	if idle := time.Until(due) - 500*time.Millisecond; idle > 0 {
-		storetest.RequireNoStatements(t, counter, idle, "the edit notice sweep waiting for a notice's due time")
+		pooltest.RequireNoStatements(t, counter, idle, "the edit notice sweep waiting for a notice's due time")
 	}
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices before the quiet window ended; want none", len(edits))

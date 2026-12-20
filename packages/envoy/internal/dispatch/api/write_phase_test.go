@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,7 +144,7 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	mark := time.Now()
 	marks := make(chan *httptest.ResponseRecorder, 1)
 	go func() { marks <- markThreadRead(t, handler, "alice", root.ID, mark) }()
-	if response, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the thread read", marks); early {
+	if response, early, _ := locktest.AwaitOwnerLockWaiter(t, database, "the thread read", marks); early {
 		t.Fatalf("the thread read answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
 	release()
@@ -254,7 +254,7 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() { seconds <- comment("bravo", "second") }()
-	response, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the second comment", seconds)
+	response, early, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the second comment", seconds)
 	if early {
 		t.Fatalf("the second comment answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
@@ -342,7 +342,7 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 			t.Fatalf("a PATCH answered %d %s while another transaction held the issue's owner lock", response.Code, response.Body.String())
 		default:
 		}
-		waiting, holdingXid := storetest.OwnerLockWaiters(t, database)
+		waiting, holdingXid := locktest.OwnerLockWaiters(t, database)
 		if holdingXid != 0 {
 			t.Fatalf("%d of %d PATCHes wait on the issue's owner lock holding a transaction id, want none", holdingXid, waiting)
 		}

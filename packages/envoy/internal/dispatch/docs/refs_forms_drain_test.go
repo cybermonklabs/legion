@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -689,7 +689,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 		t.Run(row.lease, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
-			holder, mine := storetest.Leases(t, database.Pool), storetest.Leases(t, database.Pool)
+			holder, mine := leasetest.Leases(t, database.Pool), leasetest.Leases(t, database.Pool)
 			comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
 			for _, statement := range row.settle {
 				if _, err := database.Pool.Exec(context.Background(), statement, comment); err != nil {

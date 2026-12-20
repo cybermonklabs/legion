@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/wiretest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -253,7 +254,7 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -435,9 +436,9 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 			t.Fatalf("record each write of a fallback row's next_attempt_at: %v", err)
 		}
 	}
-	sent := &storetest.SentStatements{}
+	sent := &wiretest.SentStatements{}
 	publisher := &recordingPublisher{}
-	deps := withHeldRoles(Deps{Store: storetest.SentStore(t, database, sent), Publisher: publisher, Broker: broker})
+	deps := withHeldRoles(Deps{Store: wiretest.SentStore(t, database, sent), Publisher: publisher, Broker: broker})
 	holder := holding(t, deps).instance
 	// passStatements is every statement a fallback pass sends, byte for byte: its claim, its read
 	// of the rows' own events, its two reads of each row's mentions, the rule's own statement, its
@@ -446,7 +447,7 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	passStatements := map[string]bool{
 		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
 		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
-		fallbackRecordQuery: true, storetest.PoolPing: true,
+		fallbackRecordQuery: true, wiretest.PoolPing: true,
 	}
 	// due is each row's next_attempt_at as last written, nil for due at once, as a fresh row is.
 	due := map[string]*time.Time{}

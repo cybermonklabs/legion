@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "plantest",
+    srcs = ["plans.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest/poolfixture",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

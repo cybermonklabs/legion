@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // Each read of asks - the three lists, GET /api/v2/asks, GET /api/v2/issues/{key}/asks and GET
@@ -24,7 +25,7 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	cookies, cookie := shotSignIn(t, database, traced)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: traced, identity: cookies})
 	asPerson := asShotPerson(t, handler, cookie)

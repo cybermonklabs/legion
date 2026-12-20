@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -197,7 +198,7 @@ func twoProcesses(t *testing.T, fake *limitGitHub, options ...Option) (database 
 	t.Helper()
 	database = storetest.Open(t)
 	a = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(database.Pool))}, options...)...)
-	b = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool))}, options...)...)
+	b = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(pooltest.SecondProcess(t, database).Pool))}, options...)...)
 	return database, a, b
 }
 
@@ -993,7 +994,7 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
 	a := fake.newClient(t, WithLimits(endingLimits{Limits: ratelimit.New(database.Pool), end: end}))
-	b := fake.newClient(t, WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool)))
+	b := fake.newClient(t, WithLimits(ratelimit.New(pooltest.SecondProcess(t, database).Pool)))
 
 	fake.limit("/app/installations/9/access_tokens")
 	_, err := a.Token(ctx, 9)
@@ -1036,7 +1037,7 @@ func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 // it: the database failing never stops every GitHub call.
 func TestAnUnreadableLimitLetsTheRequestGo(t *testing.T) {
 	fake := startLimitGitHub(t)
-	gone := storetest.SecondProcess(t, storetest.Open(t))
+	gone := pooltest.SecondProcess(t, storetest.Open(t))
 	testwait.Returns(t, "every connection of the second process's pool to come back, so the pool closes", gone.Pool.Close)
 	client := fake.newClient(t, WithLimits(ratelimit.New(gone.Pool)))
 	if _, err := client.Token(context.Background(), 7); err != nil {

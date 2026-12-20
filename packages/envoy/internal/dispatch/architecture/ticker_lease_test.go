@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/leasetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,7 +15,7 @@ import (
 // the ticker.
 func architectureLeases(t *testing.T, database *store.Store) duty.Leases {
 	t.Helper()
-	return storetest.Leases(t, database.Pool)
+	return leasetest.Leases(t, database.Pool)
 }
 
 // Every import pass re-reads each enabled source from GitHub against one installation's rate

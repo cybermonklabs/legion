@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -292,7 +293,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, gateA := newGatedServiceInstance(t, database)
-	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, gateB := newGatedServiceInstance(t, pooltest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "First.\n\nOther-start.\n\nTyped-start.\n")
 	settleCurrentGeneration(t, taskA, artifactID)
 	for _, service := range []*Service{taskA, taskB} {

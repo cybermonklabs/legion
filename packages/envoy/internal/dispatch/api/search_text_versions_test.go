@@ -23,7 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -317,7 +318,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	last := backlog[len(backlog)-1].ID
 
 	turns := newKeywordBatchTurns()
-	fill := runKeywordFill(t, filled, reserveKeywordFillLeases(t, storetest.Traced(t, filled.database.Pool, turns, nil)))
+	fill := runKeywordFill(t, filled, reserveKeywordFillLeases(t, pooltest.Traced(t, filled.database.Pool, turns, nil)))
 	keywordAwaitLineFrom(t, fill, 0, keywordBatchLine)
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
@@ -427,7 +428,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	// The fill takes its hold at the fake's start, asks its pause, which no read makes slow, and
 	// begins its first batch, which the gate holds at its first statement.
 	gate := newKeywordBatchGate(t)
-	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
+	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, pooltest.Traced(t, server.database.Pool, gate, nil)))
 	testcleanup.Add(t, gate.release)
 	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
 	pause := newKeywordFillClock(t, fake)
@@ -441,7 +442,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	held := make(chan *httptest.ResponseRecorder, 1)
 	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
 	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
-		queued, err := storetest.LockWaiters(t.Context(), holder)
+		queued, err := locktest.LockWaiters(t.Context(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -689,7 +690,7 @@ const (
 // for it, which names the batch's first statement.
 const keywordBatchFirstStatement = "select set_config('lock_timeout'"
 
-// keywordBatchGate is a tracer (storetest.Traced) that holds the first batch of the keyword fill
+// keywordBatchGate is a tracer (pooltest.Traced) that holds the first batch of the keyword fill
 // on the pool it traces at that batch's first statement (keywordBatchFirstStatement): it closes
 // reached, and waits until release opens it or the batch's context ends. The batch has asked its
 // pause before it began, and holds no lock and has set no timeout yet. Every other statement
@@ -723,7 +724,7 @@ func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// keywordBatchTurns is a tracer (storetest.Traced) that lets the batches of the keyword fill on
+// keywordBatchTurns is a tracer (pooltest.Traced) that lets the batches of the keyword fill on
 // the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: each at once
 // until one has committed, so the fill's retry of a batch that rolls back before then goes as soon
 // as the fill sends it, and each later one while a round runs (during) or once open has run. Until

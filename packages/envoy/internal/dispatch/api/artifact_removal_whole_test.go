@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -576,7 +576,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		// A server of its own, whose settlements run on roomClock, a fake clock the case moves, at
 		// production's settle delay, and whose document service writes to a log of its own (logs),
 		// the one the case reads.
-		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
+		roomClock, logs := clocktest.New(time.Now()), &logtest.Buffer{}
 		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
 			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
 		})
@@ -626,7 +626,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		// A server of its own, whose settlement runs only when the case starts it (SettleNow),
 		// so the one settlement queued below is the case's, and whose rooms Quiesce closes. Its
 		// document service writes to a log of its own (logs), the one the case reads.
-		logs := &storetest.LockedLog{}
+		logs := &logtest.Buffer{}
 		queueHandler, queueDatabase, queueDeps := newTestServer(t, testServerOptions{
 			settle: pastTheRun, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
 		})

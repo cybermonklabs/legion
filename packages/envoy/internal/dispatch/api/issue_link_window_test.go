@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -238,7 +239,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	moved := make(chan error, 1)
 	head.IssueKey = &to
 	go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
-	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
+	if err, early, _ := locktest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
 		t.Fatalf("head write answered before waiting on PATCH: %v", err)
 	}
 	resume()

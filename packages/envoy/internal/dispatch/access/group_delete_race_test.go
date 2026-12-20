@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +25,7 @@ func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answ
 			t.Fatalf("%s finished (%v) while a write naming its group held the group's name lock; want it to wait", what, err)
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%'access_group:'%")
+		waiting, err := locktest.CountLockWaits(context.Background(), database, "%'access_group:'%")
 		if err != nil {
 			t.Fatalf("count the waiters on a group's name lock: %v", err)
 		}
@@ -149,7 +149,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 		}
 		deleted <- result{events: appended, err: err}
 	}()
-	if got, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the delete of crew", deleted); answered {
+	if got, answered, _ := locktest.AwaitOwnerLockWaiter(t, database, "the delete of crew", deleted); answered {
 		t.Fatalf("the delete of crew finished (%v) while a write of OTHER's list held OTHER's lock; want it to wait", got.err)
 	}
 	if _, _, err := SetOwner(ctx, open, broker, "OTHER", carol, by); err != nil {

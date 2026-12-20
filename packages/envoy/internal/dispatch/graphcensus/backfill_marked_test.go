@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -346,7 +347,7 @@ func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T)
 		t.Fatalf("hold issue CORE-2's owner lock: %v", err)
 	}
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+	if early, done := locktest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on its second batch's owner lock", early.report, early.err)
 	}
 	var terminated bool

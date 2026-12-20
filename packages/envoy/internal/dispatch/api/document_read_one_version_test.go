@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,7 +120,7 @@ type oneVersionReadFixture struct {
 func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	t.Helper()
 	hook := &splitReadHook{}
-	database := storetest.TracedStore(t, storetest.Open(t), hook)
+	database := pooltest.TracedStore(t, storetest.Open(t), hook)
 	broker := events.NewBroker()
 	// No settlement runs unasked, so no room loads behind a case that reads the stored document and
 	// no version is written that a case did not make.

@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // Two envoy-dispatch processes run on hosts whose clocks need not agree, so every time a write
@@ -78,7 +78,7 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 		int64(ahead/time.Second))); err != nil {
 		t.Fatalf("create the shadowing now(): %v", err)
 	}
-	shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	shadowed := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
 	})
 	// Without this check a search_path the server ignored would leave the test judging against

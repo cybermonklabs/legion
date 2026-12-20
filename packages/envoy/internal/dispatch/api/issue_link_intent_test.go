@@ -132,7 +132,7 @@ func headIssueOf(t *testing.T, h *mergewindowtest.Harness, n int) string {
 	return issued + ", " + read
 }
 
-// failingStatement is a pgx tracer (storetest.Traced) that runs each statement whose text holds
+// failingStatement is a pgx tracer (pooltest.Traced) that runs each statement whose text holds
 // marker on a context already cancelled, so the statement does not run, as one the process did
 // not live to send does not, and counts them.
 type failingStatement struct {

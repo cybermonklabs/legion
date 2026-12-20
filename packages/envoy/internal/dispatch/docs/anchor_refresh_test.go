@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // ownerLockedTrips is how many round trips the first connection to take an event owner's row lock
@@ -84,7 +85,7 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	tracer := &statementTracer{}
-	traced := storetest.TracedStore(t, database, tracer)
+	traced := pooltest.TracedStore(t, database, tracer)
 	artifactID := createDocument(t, traced, "# First")
 	service, _ := newTestServiceInstance(t, traced)
 	alice := model.Actor{Kind: "user", ID: "alice"}

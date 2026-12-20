@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -571,13 +572,13 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 
 // countedStore is a store on a database of the test's own, every pool of which pings each
 // connection before it hands it out (pgxpool.Config.ShouldPing; the separate pools copy the shared
-// pool's configuration, and so does a second process's, storetest.SecondProcess). A count of the
+// pool's configuration, and so does a second process's, pooltest.SecondProcess). A count of the
 // reads of events (countEventsRead) ends every other backend of the database, so the server reads
 // through this store: a connection the count ended is found dead at its next acquire and dialled
 // again, never handed to the code under test.
 func countedStore(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
 	})
 }

@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -573,7 +574,7 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 }
 
 // windowFirstBackend hands on pids, once, the backend of the first statement naming table on the
-// pool it traces (storetest.Traced): the one connection the call under test waits on.
+// pool it traces (pooltest.Traced): the one connection the call under test waits on.
 type windowFirstBackend struct {
 	table string
 	pids  chan uint32
@@ -634,13 +635,13 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
-				p := storetest.Traced(t, r.pool, backend, nil)
+				p := pooltest.Traced(t, r.pool, backend, nil)
 				go func() {
 					_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
 					written <- err
 				}()
 				pid := testwait.Receive(t, "the event's backend", backend.pids)
-				if err, early := storetest.WaitForQueuedBehind(t, holder, pid, written); early {
+				if err, early := locktest.WaitForQueuedBehind(t, holder, pid, written); early {
 					t.Fatalf("the event answered %v before it queued behind the facts row", err)
 				}
 				started, err = r.windowClock(t.Context())
@@ -661,7 +662,7 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 				entered, release := make(chan struct{}), make(chan struct{})
 				resume := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(resume)
-				p := storetest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
+				p := pooltest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
 					close(entered)
 					<-release
 				})}, nil)
@@ -770,7 +771,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			}
 			refresh := listenConn(t, t.Context(), events, MergeWindowRefreshChannel)
 			backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
-			r.pool = storetest.Traced(t, events, backend, nil)
+			r.pool = pooltest.Traced(t, events, backend, nil)
 			marked := make(chan error, 1)
 			mark := func() {
 				_, err := r.markUnread(t.Context(), repo, 7, started, "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7.", mergewindow.UnreadState, mergewindow.UnreadReviews)
@@ -807,7 +808,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 				holder := testwait.Receive(t, "the event's open transaction on #7's row", held)
 				go mark()
 				pid := testwait.Receive(t, "the mark's backend", backend.pids)
-				if err, early := storetest.WaitForQueuedBehind(t, holder, pid, marked); early {
+				if err, early := locktest.WaitForQueuedBehind(t, holder, pid, marked); early {
 					t.Fatalf("the mark answered %v before it queued behind the event's row lock", err)
 				}
 				releaseEvent()
@@ -841,7 +842,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 	}
 }
 
-// windowDueQueryFault is a pgx tracer on a reconcile's real store (storetest.Traced) that sees each
+// windowDueQueryFault is a pgx tracer on a reconcile's real store (pooltest.Traced) that sees each
 // due query of a refresh, the statement that selects a repository's queue move and unconfirmed
 // approvals (Refresh), keeps the repository each names in order, and runs repo's on the context
 // fault answers.
@@ -923,7 +924,7 @@ func TestAFailedDueQueryMarksItsRepositorysApprovalsUnreadAndGoesOn(t *testing.T
 		cancel(injected)
 		return failed
 	}}
-	r.pool = storetest.Traced(t, r.pool, fault, nil)
+	r.pool = pooltest.Traced(t, r.pool, fault, nil)
 	if err := r.Refresh(t.Context()); err == nil {
 		t.Fatal("a refresh whose due query failed returned no error")
 	}
@@ -959,7 +960,7 @@ func TestARefreshEndedAtItsDueQueryMarksThisAndLaterRepositoriesApprovalsUnread(
 		cancel()
 		return query
 	}}
-	r.pool = storetest.Traced(t, r.pool, fault, nil)
+	r.pool = pooltest.Traced(t, r.pool, fault, nil)
 	if err := r.Refresh(ctx); err == nil {
 		t.Fatal("a refresh whose context ended at its due query returned no error")
 	}

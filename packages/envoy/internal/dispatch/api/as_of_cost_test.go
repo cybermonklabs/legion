@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -330,7 +331,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 		t.Fatalf("open the corpus copy: %v", err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
-	database = storetest.Reopened(t, database, asOfJITOff)
+	database = pooltest.Reopened(t, database, asOfJITOff)
 	if !asOfCorpusHoldsTheCopy(t, database) {
 		t.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
 			"are empty or missing (TestAsOfCostOnACorpusCopy's doc comment says how to load it)")
@@ -420,7 +421,7 @@ func asOfCostReads(targets asOfCostTargets) []asOfCostTimed {
 	}
 }
 
-// asOfJITOff is the change a measurement makes to its pool's configuration (storetest.Reopened): jit
+// asOfJITOff is the change a measurement makes to its pool's configuration (pooltest.Reopened): jit
 // off on each connection, as production runs. Cloud SQL does not support PostgreSQL's LLVM JIT
 // (benchtime.Open says the same), and under the default jit = on a measurement of these statements
 // times their compilation, which production never pays. On TestAsOfMeaningCostOnASyntheticCorpus's

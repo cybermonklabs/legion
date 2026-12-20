@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,10 +59,10 @@ func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, l
 }
 
 // lockWaits counts the sessions of the test's database waiting on a lock whose statement matches
-// like (storetest.CountLockWaits), failing the test when it cannot read them.
+// like (locktest.CountLockWaits), failing the test when it cannot read them.
 func lockWaits(t *testing.T, ctx context.Context, database *store.Store, like string) int {
 	t.Helper()
-	waiting, err := storetest.CountLockWaits(ctx, database, like)
+	waiting, err := locktest.CountLockWaits(ctx, database, like)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 	// backend behind the first transaction, so another session queued on the owner's lock (a
 	// settlement of the service's own) cannot let the snapshot below start before the second edit
 	// waits.
-	if err, early := storetest.WaitForQueuedBehind(t, txOne, secondBackend, secondDone); early {
+	if err, early := locktest.WaitForQueuedBehind(t, txOne, secondBackend, secondDone); early {
 		t.Fatalf("the second edit returned (%v) before it queued behind the first transaction's owner lock", err)
 	}
 

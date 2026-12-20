@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
@@ -76,7 +77,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 	}
 	rereadPlanLogged.Do(func() { logRereadPlan(b, database) })
 	tracer := &statementTimer{}
-	traced := storetest.TracedStore(b, database, tracer)
+	traced := pooltest.TracedStore(b, database, tracer)
 
 	var batches, rows, redone int
 	b.ResetTimer()

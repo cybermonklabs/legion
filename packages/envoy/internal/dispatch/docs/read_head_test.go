@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -105,7 +106,7 @@ func newReadPair(t *testing.T) readPair {
 	artifactID := createDocument(t, database, "# First")
 	writer, _ := newTestServiceInstance(t, database)
 	holdRoomsResident(t, writer)
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	loads := &loadCountingStore{VersionedStore: NewPgVersioned(second)}
 	reader := newReadCacheService(t, second, loads)
 	holdRoomsResident(t, reader)

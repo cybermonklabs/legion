@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,7 +57,7 @@ func TestARenameOfAProjectDocumentBesideACommentOnItBothSucceed(t *testing.T) {
 		})
 	}()
 	testwait.Until(t, "the comment to wait on a lock the correction's transaction holds (the waiting sessions)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), fixture.database, "%")
+		waiting, err := locktest.CountLockWaits(context.Background(), fixture.database, "%")
 		if err != nil {
 			t.Fatal(err)
 		}

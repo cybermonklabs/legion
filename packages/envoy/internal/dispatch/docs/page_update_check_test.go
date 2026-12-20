@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -177,14 +179,14 @@ func pageRefusalRows() []pageCheckRow {
 	}
 }
 
-func pageCheckRoom(t *testing.T, seed string) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+func pageCheckRoom(t *testing.T, seed string) (*Service, string, *statusFramePage, *statusFramePage, *logtest.Buffer) {
 	t.Helper()
 	return pageCheckRoomJudged(t, seed, nil)
 }
 
 // pageCheckRoomJudged installs judged before the room's first load, where the room's check reads
 // the service's test seam once.
-func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedItem)) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedItem)) (*Service, string, *statusFramePage, *statusFramePage, *logtest.Buffer) {
 	t.Helper()
 	if seed == "" {
 		seed = pageCheckSeed
@@ -1312,8 +1314,8 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	counter := &pooltest.StatementCounter{}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, counter, nil)}
 	base := makeGuardedHistory(t, false).base
 	writer := copyPageDocument(t, base, 823)
 	update := pageAttribute("paragraph", "carried", true)(t, writer)

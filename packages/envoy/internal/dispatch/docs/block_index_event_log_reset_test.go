@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -72,7 +73,7 @@ func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing
 	if commented >= oldTop || latestEventID(t, database) <= oldTop || commentNamesItsNode(t, database, comment) {
 		t.Fatal("the reset log must put a node-less comment below the old top and refill past it")
 	}
-	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
+	second := blockIndexProcess(t, pooltest.SecondProcess(t, database), "")
 	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
 	if tick := awaitedBlockIndexTick(t, first); tick.Events != 0 {
 		t.Errorf("A read %d events after B caught up; want none", tick.Events)
@@ -111,8 +112,8 @@ func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
 func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
-	between := storetest.NewCommitBetweenReads("select (select created_at from events")
-	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	between := pooltest.NewCommitBetweenReads("select (select created_at from events")
+	service := blockIndexProcess(t, pooltest.TracedStore(t, database, between), "")
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	appendIssueEvent(t, database)
@@ -140,8 +141,8 @@ func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
-	between := storetest.NewCommitBetweenReads("select coalesce((select max(id) from events)")
-	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	between := pooltest.NewCommitBetweenReads("select coalesce((select max(id) from events)")
+	service := blockIndexProcess(t, pooltest.TracedStore(t, database, between), "")
 	oldTop, _ := resetUnderTheCursor(t, database, service)
 	for range oldTop + 1 {
 		appendIssueEvent(t, database)
@@ -168,8 +169,8 @@ func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
-	between := storetest.NewCommitBetweenReads("begin")
-	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	between := pooltest.NewCommitBetweenReads("begin")
+	service := blockIndexProcess(t, pooltest.TracedStore(t, database, between), "")
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	for range 6 {
@@ -205,7 +206,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	oldTop, _ := resetUnderTheCursor(t, database, first)
 	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "B recovers this first comment.")
 	appendIssueEvent(t, database)
-	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
+	second := blockIndexProcess(t, pooltest.SecondProcess(t, database), "")
 	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
 	recovered := blockIndexEventCursor(t, database, "")
 
@@ -275,7 +276,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 		_, _, err := service.readEventsAfterCursor(poolguard.WithTransactionTracking(ctx), &tick)
 		answered <- err
 	}()
-	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
+	if answer, early, xids := locktest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
 		t.Fatalf("tick returned before waiting at its comment's owner: %v", answer)
 	} else if xids != 0 {
 		t.Errorf("%d owner-lock waiters hold an XID; want none before queued writes", xids)
@@ -312,7 +313,7 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
 	gate := &blockIndexEventReadGate{held: make(chan uint32, 1), release: make(chan struct{})}
-	service := blockIndexProcess(t, storetest.TracedStore(t, database, gate), "")
+	service := blockIndexProcess(t, pooltest.TracedStore(t, database, gate), "")
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)

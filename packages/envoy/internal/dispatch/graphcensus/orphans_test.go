@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,14 +191,14 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("write the created document's row: %v", err)
 	}
-	sweeper := storetest.SingleConnection(t, database)
+	sweeper := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)
 	}
 	swept := make(chan error, 1)
 	go func() { swept <- StateOrphanedGone(ctx, sweeper, ref) }()
-	if early, done := storetest.WaitForQueuedBehind(t, create.Tx, pid, swept); done {
+	if early, done := locktest.WaitForQueuedBehind(t, create.Tx, pid, swept); done {
 		t.Fatalf("the sweep answered %v without waiting on the node the create holds, so this test proves nothing", early)
 	}
 	t.Logf("the sweep waits behind %s at %q", create.Name, lockstep.WaitingStatement(t, database, pid))
@@ -222,7 +224,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	ref, removal := seedOrphan(t, database, "notes-md")
-	sweeper := storetest.SingleConnection(t, database)
+	sweeper := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)
@@ -286,7 +288,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		lens        = "00000000-0000-4000-8000-0000000005b3"
 		risk        = "00000000-0000-4000-8000-0000000005b4"
 	)
-	sweeper := storetest.SingleConnection(t, database)
+	sweeper := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)
@@ -438,7 +440,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 // gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue ORPH-1's
 // owner lock held by another transaction, a pass of one batch, run on a connection of its own,
 // answers no row, no More and the moved row, and its backend never queues behind the held lock
-// (storetest.WaitForQueuedBehind). A pass that queued there would stay queued while the lock is
+// (locktest.WaitForQueuedBehind). A pass that queued there would stay queued while the lock is
 // held, so the test reads that absence from the lock state, and not from a span of time.
 //
 // Its control is writableRows without its check of the project the store holds a node in, so
@@ -485,7 +487,7 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	if err := store.LockOwners(ctx, holder, store.IssueOwner(orphanIssue)); err != nil {
 		t.Fatalf("hold issue %s's owner lock: %v", orphanIssue, err)
 	}
-	passer := storetest.SingleConnection(t, database)
+	passer := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := passer.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the pass's backend: %v", err)
@@ -499,7 +501,7 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 		pass, err := WriteOwedObjectNodes(ctx, passer, 1)
 		answered <- passAnswer{pass, err}
 	}()
-	got, done := storetest.WaitForQueuedBehind(t, holder, pid, answered)
+	got, done := locktest.WaitForQueuedBehind(t, holder, pid, answered)
 	if !done {
 		t.Fatalf("the pass over the backlog queued behind %s's owner lock, held elsewhere, at %q: a batch of rows no pass can write took the owner lock",
 			orphanIssue, lockstep.WaitingStatement(t, database, pid))
@@ -556,7 +558,7 @@ func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 		t.Fatalf("seed the rows whose nodes are gone in another project and the writable row: %v", err)
 	}
 	begins := &beginCounter{}
-	traced := storetest.TracedStore(t, database, begins)
+	traced := pooltest.TracedStore(t, database, begins)
 	pass, err := WriteOwedObjectNodes(ctx, traced, 0)
 	var moved interface{ Unwrap() []error }
 	if err != nil || pass.Rows != 1 || !errors.As(pass.Moved, &moved) || len(moved.Unwrap()) != movedRows {

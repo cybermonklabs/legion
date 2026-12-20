@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 	`, schema, at.UTC().Format(time.RFC3339Nano))); err != nil {
 		t.Fatalf("fix the database's clock: %v", err)
 	}
-	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	return pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
 	}).Pool
 }

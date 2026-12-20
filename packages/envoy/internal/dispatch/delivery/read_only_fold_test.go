@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // resultsHeadsRead is one entry of resultsHeadsReads: one read of pull_request_heads on the
@@ -91,7 +91,7 @@ var processHolds = map[string][]string{
 // TestEachHeadsReadOnTheResultsPathIsOneStatement holds each read of plan D30's inventory of the
 // reads of pull_request_heads on the results path (resultsHeadsReads) to its one statement. In
 // each fold history (foldHistories), on a database of its own (a subtest, which skips where none
-// is set), it runs each read on a traced pool (storetest.Traced) with the history's request's
+// is set), it runs each read on a traced pool (pooltest.Traced) with the history's request's
 // answers, as foldQuestions asks the read, and fails where the read sends more than one
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
 // statement only a read-only read sends, before or beside its one, fails here. The inventory
@@ -110,8 +110,8 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 				t.Parallel()
 				pool, ctx, answers := foldSetup(t, history.steps)
 				attributor := NewAttributor()
-				recorder := &storetest.StatementRecorder{}
-				traced := storetest.Traced(t, pool, recorder, nil)
+				recorder := &pooltest.StatementRecorder{}
+				traced := pooltest.Traced(t, pool, recorder, nil)
 				for _, question := range foldQuestions(t, history.steps) {
 					before := len(recorder.Statements())
 					if _, err := foldRead(ctx, traced, attributor, answers, question); err != nil {

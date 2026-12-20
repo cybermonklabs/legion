@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -251,7 +251,7 @@ var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 // server whose clock the test moves past the check's allowance (relatedCheckAllowance, the
 // deployment's own) once the call has queued behind the lock, and answers what it returned. The
 // call runs on a one-connection store of its own, so the backend the wait watches
-// (storetest.WaitForQueuedBehind) is the call's and no other. Counting every backend queued
+// (locktest.WaitForQueuedBehind) is the call's and no other. Counting every backend queued
 // behind the lock is not enough: the issue create the tests seed schedules the spec's settlement,
 // which queues behind the same locks on the shared pool, so that count passed a call that never
 // waited (sjawhar/legion#2217 review). It fails at once when the call answers before its own
@@ -307,7 +307,7 @@ func suggestionsBehindLock(
 	// ends only by the move below. It has no bound of its own: a call that does neither, one stuck
 	// somewhere other than this lock, holds it until the test binary's deadline less testwait's
 	// margin, where it fails by name.
-	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
+	if s, early := locktest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
 		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)
 	}
 	// The allowance the check armed on the fake, and the move that reaches it: what ends the call

@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,7 +98,7 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 // startRun is startBackfill of run.
 func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
-	backfiller := storetest.SingleConnection(t, database)
+	backfiller := pooltest.SingleConnection(t, database)
 	var pid uint32
 	if err := backfiller.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backfill's backend: %v", err)
@@ -171,7 +173,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+	if early, done := locktest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)
@@ -248,7 +250,7 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+	if early, done := locktest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the owed row", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)
@@ -324,7 +326,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+	if early, done := locktest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)

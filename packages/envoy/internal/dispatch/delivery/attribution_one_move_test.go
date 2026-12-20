@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +38,7 @@ func TestAFirstHeadWriteDuringAWalkStopsItsMoveOfTheRowWithNoHeadRow(t *testing.
 
 	attributor := NewAttributor()
 	pause := &pauseAfterQuery{sql: attributor.batchQuery, paused: make(chan struct{}), release: make(chan struct{})}
-	traced := storetest.Traced(t, m.pool, pause, nil)
+	traced := pooltest.Traced(t, m.pool, pause, nil)
 	walked := make(chan error, 1)
 	go func() {
 		_, err := attributor.AttributePullRequests(m.ctx, traced, m.broker, AttributionResolveBatch)
@@ -488,7 +488,7 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 
 	attributor := NewAttributor()
 	pause := &pauseAfterQuery{sql: attributor.batchQuery, paused: make(chan struct{}), release: make(chan struct{})}
-	traced := storetest.Traced(t, m.pool, pause, nil)
+	traced := pooltest.Traced(t, m.pool, pause, nil)
 	walked := make(chan error, 1)
 	go func() {
 		_, err := attributor.AttributePullRequests(m.ctx, traced, m.broker, AttributionResolveBatch)
@@ -885,7 +885,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			pause := &pauseAfterQuery{sql: `select check_states_rekey_former_heads($1, $2, $3)`, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(pause.release) })
 			t.Cleanup(release)
-			traced := storetest.Traced(t, m.pool, pause, nil)
+			traced := pooltest.Traced(t, m.pool, pause, nil)
 			written := make(chan error, 1)
 			go func() {
 				now := time.Now()

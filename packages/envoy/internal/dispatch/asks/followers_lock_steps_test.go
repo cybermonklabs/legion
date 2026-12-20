@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +92,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 				return err, true
 			default:
 			}
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			queued, err := locktest.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatalf("read what the follow waits on: %v", err)
 			}
@@ -103,7 +106,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("the follow of a known session: %v", answer)
 		}
 		requireFollowerNode(t, database, who.ID, graphstore.NoEvent)
-		storetest.RequireNoMarkedCause(t, database, "the follow of a known session and its Caused")
+		graphcheck.RequireNoMarkedCause(t, database, "the follow of a known session and its Caused")
 	})
 }
 
@@ -135,7 +138,7 @@ func seedFollowLockAsk(t *testing.T, database *store.Store) string {
 func startFollow(t *testing.T, database *store.Store, write func(context.Context, pgx.Tx) error) (uint32, <-chan error) {
 	t.Helper()
 	ctx := context.Background()
-	single := storetest.SingleConnection(t, database)
+	single := pooltest.SingleConnection(t, database)
 	var pid int64
 	if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend the follow runs on: %v", err)

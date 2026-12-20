@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // priority_plans_test.go holds the priorities read to the work of the plans Postgres makes for
@@ -267,7 +267,7 @@ func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
 	ctx := context.Background()
-	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	explaining := pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
 	})

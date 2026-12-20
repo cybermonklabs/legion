@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -202,7 +202,7 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 // alice's POST /api/v1/issues/{key}/lenses on D's address through a handler whose store holds one
 // connection of its own (oneConnectionHandler), so the backend it watches is the write's alone: the
 // write finds D and then waits for that lock. Once that backend waits behind the held lock
-// (storetest.WaitForQueuedBehind) - and not merely some backend, since a document's settlement
+// (locktest.WaitForQueuedBehind) - and not merely some backend, since a document's settlement
 // queues at the same lock - the test deletes D's row in its held transaction as main's removal
 // deletes it (deleteArtifactRows), writing no node, and commits. A write that answers before its
 // backend waits fails the test. The lens write then answers 409 NODE_GONE, naming D by its ref_key
@@ -235,7 +235,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 		answered <- dispatchRequest(t, writeHandler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
 			map[string]any{"on": dAddress, "kind": "trade-off"}, "alice")
 	}()
-	if early, answeredEarly := storetest.WaitForQueuedBehind(t, owner.Tx, writePID, answered); answeredEarly {
+	if early, answeredEarly := locktest.WaitForQueuedBehind(t, owner.Tx, writePID, answered); answeredEarly {
 		t.Fatalf("the lens write on %s answered %d %s before the removal, want it waiting for the issue's owner lock", dAddress, early.Code, early.Body.String())
 	}
 	if err := deleteArtifactRows(ctx, owner.Tx, d); err != nil {

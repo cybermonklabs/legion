@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 const stagingRepo = "acme/widgets"
@@ -308,7 +309,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.group.PassAt = now
-	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.group.Judgement = mergebottest.Judgement(t, r.p, now)
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
 	}

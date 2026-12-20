@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -658,12 +660,12 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		t.Fatalf("claim the live row: %v", err)
 	}
 
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	passDone := make(chan error, 1)
 	go func() {
 		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
 	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
+	locktest.WaitForLockWaiters(t, writer, 1)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the live write: %v", err)
 	}
@@ -1015,7 +1017,7 @@ func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
 	seedCoverageWork(t, concurrent)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
-	for i, database := range []*store.Store{concurrent, storetest.SecondProcess(t, concurrent)} {
+	for i, database := range []*store.Store{concurrent, pooltest.SecondProcess(t, concurrent)} {
 		wg.Go(func() {
 			errs[i] = Cover(context.Background(), Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 		})
@@ -1626,7 +1628,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 
 	testwait.Receive(t, "the scan loop's claim of SIDE-2 to reach the client", proxy.paused)
 	// The pass's insert of the issue kind's missing rows queues behind the test's uncommitted one.
-	storetest.WaitForLockWaiters(t, insert, 1)
+	locktest.WaitForLockWaiters(t, insert, 1)
 	if err := insert.Commit(ctx); err != nil {
 		t.Fatalf("commit SIDE-1's row: %v", err)
 	}

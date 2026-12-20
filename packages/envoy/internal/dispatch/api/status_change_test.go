@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2009,7 +2010,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true, "dry_run": true})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-	if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+	if response, early := locktest.WaitForQueuedBehind(t, hold, pid, answered); early {
 		t.Fatalf("%s answered %d before it waited on the writer: %s", write, response.Code, response.Body.String())
 	}
 	if err := hold.Commit(ctx); err != nil {

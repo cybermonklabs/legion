@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -263,7 +265,7 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 		_, err := b.Exec(ctx, `update artifact_versions set markdown = $2 where id = $1`, version, spec)
 		rewritten <- err
 	}()
-	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, rewritten); early {
+	if err, early := locktest.WaitForQueuedBehind(t, a, bPID, rewritten); early {
 		t.Fatalf("B's rewrite of the spec ended (%v) before A committed: it never waited on A", err)
 	}
 	if err := a.Commit(ctx); err != nil {
@@ -1080,7 +1082,7 @@ const (
 )
 
 // clockedStatements records the SQL of every statement started on the pool it traces
-// (storetest.Traced), each with clock's time.
+// (pooltest.Traced), each with clock's time.
 type clockedStatements struct {
 	clock *clocktest.Fake
 	mu    sync.Mutex
@@ -1123,7 +1125,7 @@ func servingNow() <-chan struct{} {
 }
 
 // clockAdvancer moves fake on by span as each statement whose SQL is sql starts on the pool it
-// traces (storetest.Traced), on the goroutine that sends it: a statement the loop's clock sees
+// traces (pooltest.Traced), on the goroutine that sends it: a statement the loop's clock sees
 // take span.
 type clockAdvancer struct {
 	fake *clocktest.Fake
@@ -1327,7 +1329,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		// as the recount's first find of stale issues starts. So a recount that ends starts the next
 		// gap a minute after the one that started it.
 		const recountTakes = time.Minute
-		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, clockAdvancer{fake, staleIssueKeys, recountTakes}, nil)}
+		traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, clockAdvancer{fake, staleIssueKeys, recountTakes}, nil)}
 		log := &clockedLog{clock: fake}
 		runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(log), recountRandom: fractions(drawn...)}, fake,
 			func(int) bool { return len(log.logged(recountStartedLine)) >= 4 })
@@ -1514,7 +1516,7 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 
 	ran := make(chan error, 1)
 	go func() { ran <- run(CountsDeps{Store: database}, ctx) }()
-	storetest.WaitForLockWaiters(t, hold, 1)
+	locktest.WaitForLockWaiters(t, hold, 1)
 	committed := make(chan error, 1)
 	go func() { committed <- open.Commit(ctx) }()
 	// A commit that waited on the statement or the hold would never return: the hold ends only
@@ -1602,7 +1604,7 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 
 			ended := make(chan error, 2)
 			go func() { ended <- ops[order[0]](CountsDeps{Store: database}, ctx) }()
-			storetest.WaitForLockWaiters(t, hold, 1)
+			locktest.WaitForLockWaiters(t, hold, 1)
 			var waiting, blockers []int32
 			var holders int
 			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 1 || len(waiting) != 0 {
@@ -1654,7 +1656,7 @@ func TestTheFoldRunsEveryTenSecondsPlusItsJitter(t *testing.T) {
 	start := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, statements, nil)}
 	runCountsUntilStopped(t, CountsDeps{Store: traced, foldRandom: fractions(drawn...)}, fake,
 		func(int) bool { return len(statements.of(foldDeltas)) >= 6 })
 
@@ -1686,7 +1688,7 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	fillCounts(t, database)
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, statements, nil)}
 	records := &logtest.Recorder{}
 	// Each step runs while the loop is parked at its wait.
 	runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(records)}, fake, func(index int) bool {
@@ -1755,7 +1757,7 @@ func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	drawn := []float64{0.5, 0.1, 0.999999, 0.75, 1e-9, 0.3}
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, statements, nil)}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	waits := runCountsUntilStopped(t, CountsDeps{Store: traced, backoffRandom: fractions(drawn...)}, fake,
@@ -1799,7 +1801,7 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	const failures = backoffWaitsThroughTheCapTwice
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, statements, nil)}
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold: %v", err)
@@ -1813,7 +1815,7 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 		event := loop.next(t)
 		if event.recount {
 			if held {
-				storetest.WaitForLockWaiters(t, hold, 1)
+				locktest.WaitForLockWaiters(t, hold, 1)
 				deadline := event.at.Add(coverageRecountTimeout)
 				fake.AwaitArmedAt(t, "the recount's bound", deadline)
 				fake.Set(deadline)

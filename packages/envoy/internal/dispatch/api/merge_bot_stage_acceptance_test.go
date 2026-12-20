@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/mergebottest"
 )
 
 func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
@@ -23,7 +23,7 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	passAt := day.Add(2 * time.Hour)
 	group := mergebot.Group{
 		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: passAt,
-		Judgement: storetest.Judgement(t, database.Pool, passAt), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage,
+		Judgement: mergebottest.Judgement(t, database.Pool, passAt), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage,
 		LeftOut: []mergebot.LeftOut{{Number: 7, Rank: rank, Reason: mergebot.LeftOutIssueAcceptanceNotPassed}},
 	}
 	if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {

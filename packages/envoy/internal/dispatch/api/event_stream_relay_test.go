@@ -28,13 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // secondProcessHandler mounts a second API stack on the database the first one is on, as the
-// second envoy-dispatch task of a deployment is: its own pool (storetest.SecondProcess), its own
+// second envoy-dispatch task of a deployment is: its own pool (pooltest.SecondProcess), its own
 // broker, its own document service and its own event stream relay. The two share Postgres and
 // nothing else, which is the whole point -- an in-process fan-out cannot cross between them.
 func secondProcessHandler(t *testing.T, database *store.Store) http.Handler {
@@ -47,7 +48,7 @@ func secondProcessHandler(t *testing.T, database *store.Store) http.Handler {
 // that orders its writes against that relay's start (awaitRelayStart).
 func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStreamRelay) {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
+	second := pooltest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	shutDownAtEnd(t, documentService)
@@ -687,7 +688,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The relay reads through a pool of its own, so its acquires are its alone.
-	deps.Store = storetest.SecondProcess(t, database)
+	deps.Store = pooltest.SecondProcess(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
 	other := createPlainIssue(t, handler, "OTHER")
 	relay, reads, fake := newCountedRelay(t, deps)
@@ -1146,11 +1147,11 @@ type refusedAcquires struct {
 var errAcquireRefused = errors.New("the test refuses every connection of this pool")
 
 // newRefusedAcquires is a refusedAcquires store on database's database, closed after t ends
-// (storetest.Reopened), that refuses nothing until the test sets refusing.
+// (pooltest.Reopened), that refuses nothing until the test sets refusing.
 func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
 	t.Helper()
 	refused := &refusedAcquires{}
-	refused.store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	refused.store = pooltest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
 			if refused.refusing.Load() {
 				return true, errAcquireRefused

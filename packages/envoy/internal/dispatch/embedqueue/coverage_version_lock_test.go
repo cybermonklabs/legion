@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +75,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 			values ($1, 2, $2, '[]')`, document, spec)
 		inserted <- err
 	}()
-	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, inserted); early {
+	if err, early := locktest.WaitForQueuedBehind(t, a, bPID, inserted); early {
 		requireWrite("B's version insert ended before it queued behind A", err)
 		t.Fatal("B's version insert finished without waiting on A's issue row")
 	}

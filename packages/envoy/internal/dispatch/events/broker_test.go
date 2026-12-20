@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -418,7 +420,7 @@ func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	log := &statementLog{}
-	traced := storetest.TracedStore(t, database, log).Pool
+	traced := pooltest.TracedStore(t, database, log).Pool
 	broker := NewBroker()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	planned := []model.Event{
@@ -481,7 +483,7 @@ func TestAppendWritesAReferencesPublishedEventWithNoOwner(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	log := &statementLog{}
-	traced := storetest.TracedStore(t, database, log).Pool
+	traced := pooltest.TracedStore(t, database, log).Pool
 	tx, err := traced.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -850,8 +852,8 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 
 	// What says the two writes wait for each other is PP-2's own backend queued behind a lock
 	// PP-1's open write holds, directly or behind an earlier waiter
-	// (storetest.WaitForQueuedBehind). A count of every backend of this database waiting on any
-	// lock answers a different question, and storetest.CountLockWaits' own callers pass a
+	// (locktest.WaitForQueuedBehind). A count of every backend of this database waiting on any
+	// lock answers a different question, and locktest.CountLockWaits' own callers pass a
 	// statement pattern for that reason: with the pattern "%" it also reports a waiter neither
 	// write made - an autovacuum worker, or any other backend of this cloned database - and
 	// fails on it, which is what took this test red on main at 4ca6415a8. That the counted
@@ -862,7 +864,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 	// then got through before the deadline is caught; its own ceiling is above the write's, so
 	// the write's answer, not the watch, is what ends it.
 	pid := <-backends
-	answer, answered := storetest.WaitForQueuedBehind(t, open, pid, written)
+	answer, answered := locktest.WaitForQueuedBehind(t, open, pid, written)
 	if !answered {
 		t.Fatalf("backend %d, the append on PP-2, queued behind a lock PP-1's open write holds; "+
 			"an append must wait for no lock of another owner's write", pid)
@@ -933,7 +935,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 				}
 				written <- tx.Commit(ctx)
 			}()
-			storetest.WaitForLockWaiters(t, open, 1)
+			locktest.WaitForLockWaiters(t, open, 1)
 			if err := open.Commit(ctx); err != nil {
 				t.Fatalf("commit the first write: %v", err)
 			}

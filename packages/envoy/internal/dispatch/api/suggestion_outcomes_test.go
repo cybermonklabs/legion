@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -111,7 +111,7 @@ type idleSweep struct {
 // (judgeSuggestionPageInTransaction) is the only one the sweep commits on that pool, and its pages
 // run one at a time.
 type sweepStatements struct {
-	storetest.StatementCounter
+	pooltest.StatementCounter
 	pages atomic.Int64
 
 	mu sync.Mutex
@@ -179,7 +179,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 
 	srv := directServer(deps)
 	counter := &sweepStatements{}
-	counted := storetest.Traced(t, database.Pool, counter, nil)
+	counted := pooltest.Traced(t, database.Pool, counter, nil)
 	schedule := suggestionOutcomeSchedule
 	schedule.clock, schedule.settle = srv.clock(), settle
 	waits := recordSweepWaits(&schedule, func() int { return int(counter.pages.Load()) })
@@ -209,7 +209,7 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	sweep := startOutcomeSweep(t, "OIDLE", 0)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").requireRest(t, sweep.clock)
-	storetest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
+	pooltest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
 		"the sweep pool with no events", "the loop's rest report covers its own work only; "+
 			"it cannot establish that a separate goroutine using the counted pool makes no statements")
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "ignored" {
@@ -590,8 +590,8 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, target string) touchedPassCost {
 	t.Helper()
 	ctx := t.Context()
-	counter := &storetest.StatementCounter{}
-	counted := storetest.Traced(t, pool, counter, map[string]string{"enable_seqscan": "off", "jit": "off"})
+	counter := &pooltest.StatementCounter{}
+	counted := pooltest.Traced(t, pool, counter, map[string]string{"enable_seqscan": "off", "jit": "off"})
 	tx, err := counted.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the page's transaction: %v", err)

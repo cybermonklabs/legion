@@ -1,7 +1,6 @@
-// Package storetest gives each Postgres-backed Dispatch test its own fully migrated database, and
-// waits for backends to queue behind a lock a test holds (WaitForLockWaiters). It is an ordinary
-// package rather than a _test.go file so every package whose tests need a Dispatch database can
-// import it; Go cannot share test-only code across packages.
+// Package storetest gives each Postgres-backed Dispatch test its own fully migrated database.
+// It is an ordinary package rather than a _test.go file so every package whose tests need a
+// Dispatch database can import it; Go cannot share test-only code across packages.
 //
 // Open clones each database from a template migrated once for each Postgres server, set of
 // migrations and login, which every test process that runs against that server as that login
@@ -90,6 +89,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/poolfixture"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -141,17 +141,17 @@ func Open(t testing.TB) *store.Store {
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
-// embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
+// embedded set (store.Migrations), runs each of templateSteps on it, in order (MigrateWith), then
 // builds the search indexes (store.Store.BuildSearchIndexes) and drops the indexes this release
 // retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
 // and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
 // copy, holds the search indexes and no retired index, and a search reads them as on a booted
-// server; templateForm names both steps. The templates of a database history (migrateWith's other
+// server; templateForm names both steps. The templates of a database history (MigrateWith's other
 // callers) hold no search index and every index their migrations built, as a boot of that history
 // left them, and the later Migrate a test runs over one builds and drops none either. It closes
 // its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := MigrateWith(databaseURL, store.Migrations()); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -165,13 +165,13 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// migrateWith migrates the database databaseURL names with this tree's runner over set, a
+// MigrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
 // templateSteps on it, in order: a build of Open's template, over the embedded set
 // (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
 // templates, over the sets of their database histories. It closes its pool before it returns, so
 // the database is left with no connection.
-func migrateWith(databaseURL string, set fs.FS) error {
+func MigrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := database.MigrateSet(ctx, set); err != nil {
 			return err
@@ -187,7 +187,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
+// a template's migrate (MigrateWith), and a Filled's Fill, which runs on a second store
 // opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
@@ -384,11 +384,11 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// searchItemsStatistics turns autovacuum off for search_items in each template migrateWith builds
+// searchItemsStatistics turns autovacuum off for search_items in each template MigrateWith builds
 // (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the two question
 // revision templates), and so in each clone of them, for the reason embeddingsStatistics turns it
 // off for embeddings: the table's statistics are then only the template's and any analyze the
-// test runs itself. A template whose OpenFrom migrate does not call migrateWith,
+// test runs itself. A template whose OpenFrom migrate does not call MigrateWith,
 // Built{From: Template1} and Empty keep autovacuum on.
 //
 // A test fills search_items by draining search_items_queue, a batch at a time, oldest first. An
@@ -399,7 +399,7 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// templateSteps are the statements migrateWith runs, each in turn and in this order, on each
+// templateSteps are the statements MigrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
@@ -484,10 +484,10 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone returns a store on a new database cloned from template, dropped after t ends, and logs
 // `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
 // or -json, or where t failed: which test of a process opened a database first, and what one
-// clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
+// clone cost. The store's pool closes before the drop runs (poolfixture.CloseThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline).
+// (poolfixture.WithTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -510,8 +510,8 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
-	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	return withTestDeadline(t, database)
+	poolfixture.CloseThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	return poolfixture.WithTestDeadline(t, database)
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its
@@ -533,58 +533,11 @@ func createFrom(from string, again func() (string, error), create func(from stri
 	return resolved, create(resolved)
 }
 
-// closeThroughTheSharedWait closes pool after t ends, through the shared wait (testwait.Returns):
-// store.Pool's Close returns only once every connection in use has come back, and a row that
-// failed, or the defect it caught, can leave the code under test holding one for good, parked on a
-// fake clock no one moves or a gate no one opens. The wait then fails naming what, the pool, where
-// Close alone would hang the test binary to its timeout.
-//
-// The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
-// same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
-// as the cleanups of a test that makes its statements past it do
-// (TestATestsAdminStatementPastTheConnectEndStillRuns), it would give up on a Close still
-// destroying the pool's idle connections. There Close waits until the hang guard's moment
-// (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
-// a connection never given back holds it, which the guard then names.
-func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	testcleanup.Add(t, func() {
-		end, bounded := testdb.ConnectEnd(t)
-		if !bounded || time.Now().Before(end) {
-			testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
-			return
-		}
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			pool.Close()
-		}()
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
-		defer guard.Stop()
-		select {
-		case <-closed:
-		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, testwait.Margin-hangGuardMargin)
-		}
-	})
-}
-
-// hangGuardMargin is what a hang guard leaves before go test's alarm (the binary's deadline), for
-// the failure it reports and the cleanups after it.
-const hangGuardMargin = 5 * time.Second
-
-// hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
-// that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
-// the binary's deadline less hangGuardMargin. Only a call that never returns reaches it: a guard
-// against a hang, never a bound a row proves.
-func hangGuardAt(end time.Time) time.Time {
-	return end.Add(testwait.Margin - hangGuardMargin)
-}
-
 // untilHangGuard asks holds until it reports true, at the shared wait's pace, or until the hang
 // guard's moment past end, and reports whether it held: a wait for a fact past the connect end,
 // where the shared wait cannot serve.
 func untilHangGuard(end time.Time, holds func() bool) bool {
-	guard := hangGuardAt(end)
+	guard := poolfixture.HangGuardAt(end)
 	for !holds() {
 		if !time.Now().Before(guard) {
 			return holds()
@@ -934,7 +887,7 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (MigrateWith) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left

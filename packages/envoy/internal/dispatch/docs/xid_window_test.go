@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +52,7 @@ func xidService(t *testing.T) (*Service, *store.Store, *xidwindowtest.XidTracer)
 func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, *xidwindowtest.XidTracer) {
 	t.Helper()
 	tracer := xidwindowtest.NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	service := New(xidDeps(traced))
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {

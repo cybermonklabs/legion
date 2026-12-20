@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -543,7 +544,7 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 						return nil
 					})
 				}()
-				if answer, early := storetest.WaitForQueuedBehind(t, record, clearPID, ended); early {
+				if answer, early := locktest.WaitForQueuedBehind(t, record, clearPID, ended); early {
 					t.Fatalf("%s ended (%v) while main's record of the row was still open: it did not wait for that record", owe.name, answer)
 				}
 				if err := record.Commit(ctx); err != nil {
@@ -635,7 +636,7 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 						return nil
 					})
 				}()
-				if answer, early := storetest.WaitForQueuedBehind(t, reconciliation, clearPID, ended); early {
+				if answer, early := locktest.WaitForQueuedBehind(t, reconciliation, clearPID, ended); early {
 					t.Fatalf("%s ended (%v) while main's reconciliation held CORE-1: it did not wait for that reconciliation", owe.name, answer)
 				}
 				if err := reconcile(core2); err != nil {

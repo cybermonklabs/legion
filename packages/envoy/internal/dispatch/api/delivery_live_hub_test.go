@@ -29,7 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/plantest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,7 +108,7 @@ func newClockedHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 func newMeasuredHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	return hubOnStore(t, handler, database, deps, storetest.SecondProcess(t, database), clock, nil)
+	return hubOnStore(t, handler, database, deps, pooltest.SecondProcess(t, database), clock, nil)
 }
 
 // fakeHubClock is the hub's clock in these tests (hubClock). One from newStillHubClock or
@@ -2407,7 +2408,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The hub and its relay read through a pool of their own, so its acquires are theirs alone.
-	deps.Store = storetest.SecondProcess(t, database)
+	deps.Store = pooltest.SecondProcess(t, database)
 	var hubDials listenerDials
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.wrap(hub.dial) })
 	// The relay starts nothing before the hub's first Subscribe.
@@ -3522,7 +3523,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	deps.Store = &store.Store{Pool: storetest.Planned(t, database.Pool, storetest.SequentialScan)}
+	deps.Store = &store.Store{Pool: plantest.Planned(t, database.Pool, plantest.SequentialScan)}
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	seedHubSettings(t, rig.database)
 	ctx := context.Background()

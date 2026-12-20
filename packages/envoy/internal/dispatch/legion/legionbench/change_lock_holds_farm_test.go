@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -52,7 +52,7 @@ import (
 //     writeSessionGroup's) and, in place of every fifth, a delete (delivery.DeleteSessionGroup's
 //     batch), on groups created before the measurement.
 //
-// storetest.SampleAdvisoryHolds samples each hold of the lock (6900, 0) and sampleLockWaits each
+// locktest.SampleAdvisoryHolds samples each hold of the lock (6900, 0) and sampleLockWaits each
 // wait for it. Each writer writes through a pool of its own, whose connections' backends it
 // records, so a hold or a wait is that writer's by its backend; a hold by another backend is the
 // drain's where its statement is delivery_changes_drain. The run row's write, which a run's jobs
@@ -110,7 +110,7 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	if err := setup.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from delivery_changes`).Scan(&startSeq); err != nil {
 		t.Fatalf("read the change log's head: %v", err)
 	}
-	stopHolds := storetest.SampleAdvisoryHolds(t, setup.Pool, changeLockClass, changeLockObject)
+	stopHolds := locktest.SampleAdvisoryHolds(t, setup.Pool, changeLockClass, changeLockObject)
 	stopWaits := sampleLockWaits(t, setup.Pool, changeLockClass, changeLockObject)
 
 	driveCtx, stopDrive := context.WithCancel(ctx)
@@ -809,7 +809,7 @@ var (
 
 // judgeFarmHolds classifies each hold and each wait by its writer, and prints and judges them by
 // the run's gate.
-func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter, holds []storetest.AdvisoryHold, waits []lockWait, drainTakes int64) {
+func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter, holds []locktest.AdvisoryHold, waits []lockWait, drainTakes int64) {
 	writerOf := func(backend uint32) string {
 		for name, writer := range writers {
 			if writer.owns(backend) {

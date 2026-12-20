@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -388,7 +389,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	p := NewPgVersioned(database)
 	f := makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base)
-	s := newTestServiceOn(t, storetest.SecondProcess(t, database))
+	s := newTestServiceOn(t, pooltest.SecondProcess(t, database))
 	s.settle = time.Hour
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
@@ -833,7 +834,7 @@ func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
 	t.Parallel()
 	db, _, room, f := storeGuardedHistory(t, true, true)
 	logs, logger := testLogger(slog.LevelWarn)
-	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
+	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, pooltest.SecondProcess(t, db), logger)
 	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
 	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
 	done := make(chan error, 2)
@@ -1162,7 +1163,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+	if _, err := NewPgVersioned(pooltest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
@@ -1213,7 +1214,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newTestServiceOn(t, storetest.SecondProcess(t, database))
+	s := newTestServiceOn(t, pooltest.SecondProcess(t, database))
 	s.settle = time.Hour
 	var judgedTrusted atomic.Int64
 	s.pageCheckJudged = func(item crdt.InsertedItem) {

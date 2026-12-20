@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,7 +38,7 @@ import (
 // statementTracer records every round trip the connections of one store make to Postgres: each
 // statement sent on its own (pgx.QueryTracer) and each pipeline (pgx.BatchTracer), a pipeline
 // being one round trip however many statements it carries. It is installed on the store's
-// connection configuration (storetest.Traced), and every pool the store opens later is opened from a
+// connection configuration (pooltest.Traced), and every pool the store opens later is opened from a
 // copy of that configuration (store.Pool.separate), so it sees the shared pool's connections and
 // those of the rooms pool and of any pool of the rooms' own alike.
 //
@@ -210,10 +211,10 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	ctx := context.Background()
 	database := storetest.Open(t)
 	tracer := &statementTracer{}
-	traced := storetest.TracedStore(t, database, tracer)
+	traced := pooltest.TracedStore(t, database, tracer)
 	// The test's own reads and its hold of the document's lock go through a store of their own,
 	// so the traced store's shared pool counts the room's acquisitions alone.
-	observer := storetest.SecondProcess(t, database)
+	observer := pooltest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, traced)
 	seedServiceText(t, service, artifactID, "First.\n")
@@ -414,7 +415,7 @@ func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 		{name: "a two-peer update of sessions keeps the person", steps: []creditedStep{{author: &alice}, {author: &carol, beside: &dave}}, person: "alice"},
 	}
 	database := storetest.Open(t)
-	observer := storetest.SecondProcess(t, database)
+	observer := pooltest.SecondProcess(t, database)
 	service, _ := newTestServiceInstance(t, database)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -989,7 +990,7 @@ func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) 
 	// The rows are stored before any room of this process holds the document, as the rows a prune
 	// crashed on were: they come from a store of its own, which no room here shares.
 	writer := newProofHistory(t, 606)
-	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), artifactID,
+	appendUpdates(t, NewPgVersioned(pooltest.SecondProcess(t, database)), artifactID,
 		writer.write("one\n"), writer.write("one\n\ntwo\n"), writer.write("one\n\ntwo\n\nthree\n"),
 		writer.write("one\n\ntwo\n\nthree\n\nfour\n"), writer.write("one\n\ntwo\n\nthree\n\nfour\n\nfive\n"))
 	if head := storedHead(t, database, artifactID); head <= ceiling {

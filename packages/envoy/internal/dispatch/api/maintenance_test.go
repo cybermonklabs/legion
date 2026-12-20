@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 )
 
 // keySweep is the statement a pass of the key sweep is recognised by (sweepRequestKeys).
 const keySweep = "delete from request_keys"
 
 // Two envoy-dispatch processes run the maintenance sweep on one database, each on a pool of its
-// own (storetest.SecondProcess, as a second process has). The keys past their window and the
+// own (pooltest.SecondProcess, as a second process has). The keys past their window and the
 // deliveries a dead process owed need one pass per period across the two, not one per process:
 // each pass records its period under the lease (duty.RunLeasedOn), so the other process's tick
 // inside a period already served makes no statement of its own. Both runners tick at the
@@ -26,8 +27,8 @@ const keySweep = "delete from request_keys"
 func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
-	recorders := make([]*storetest.StatementRecorder, 0, 2)
+	second := pooltest.SecondProcess(t, database)
+	recorders := make([]*pooltest.StatementRecorder, 0, 2)
 	swept := func() int {
 		return countStatements(recorders[0].Statements(), keySweep) +
 			countStatements(recorders[1].Statements(), keySweep)
@@ -50,8 +51,8 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	for _, process := range []*store.Store{database, second} {
-		recorder := &storetest.StatementRecorder{}
-		pool := storetest.Traced(t, process.Pool, recorder, nil)
+		recorder := &pooltest.StatementRecorder{}
+		pool := pooltest.Traced(t, process.Pool, recorder, nil)
 		leases := sweepLeases(t, &store.Store{Pool: pool})
 		recorders = append(recorders, recorder)
 		runSweep(t, func(ctx context.Context) {

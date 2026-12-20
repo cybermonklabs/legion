@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,7 +189,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			go func() {
 				drained <- drainer.drain(ctx, database, comment, enqueuedAt)
 			}()
-			answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the drain", drained)
+			answer, early, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the drain", drained)
 			if early {
 				t.Fatalf("the drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds through its read phase",
 					answer.indexed, answer.err)

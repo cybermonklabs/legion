@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,7 +97,7 @@ type headWriteProcess struct {
 }
 
 // startHeadWriteProcess runs a delivery intake as a process of its own on pool's database (a
-// pool of its own, storetest.SecondProcess) and natsURL's server, until the test ends. Its
+// pool of its own, pooltest.SecondProcess) and natsURL's server, until the test ends. Its
 // GitHub answers the pull request's commit read with no commits, after counting it, and holds
 // the first one when hold is set until the row releases it or the handler making it is
 // abandoned. That read is where a handler can be held for this row: everything after it is the
@@ -108,7 +108,7 @@ type headWriteProcess struct {
 // (holdTries.on). The process's stop is runIntake's, which waits for Run through the shared wait.
 func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold bool, before func(*Intake)) *headWriteProcess {
 	t.Helper()
-	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
+	second := pooltest.SecondProcess(t, &store.Store{Pool: pool})
 	leasePool := deliveryTestLeases(t, second.Pool)
 	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
 	if err != nil {

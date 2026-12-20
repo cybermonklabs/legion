@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,7 +145,7 @@ func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 	// By then the first process has served both 12:05 and 12:06, and both of the second's ticks
 	// must be refused, including its 12:06:50 tick taken a quarter of a minute late.
 	entered, release := make(chan struct{}), make(chan struct{})
-	secondLeases := leasesOf(t, storetest.SecondProcess(t, database))
+	secondLeases := leasesOf(t, pooltest.SecondProcess(t, database))
 	second := startLoggedLeasedLoop(t, fake, lateLeases{Leases: secondLeases, entered: entered, release: release}, name, interval, func(context.Context) {})
 	fire("both processes' ticks on the shared grid", at(5), 2)
 	testwait.Receive(t, "the second process to take its tick and wait before acquiring the lease", entered)

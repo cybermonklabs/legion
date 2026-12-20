@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -230,7 +231,7 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 
 	// Trace one narrow ReadIssues and locate all four new statements by their normalized SQL.
 	tracer := &metricsStatementTracer{}
-	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
+	tracedPool := pooltest.Traced(t, database.Pool, tracer, nil)
 	if _, err := ReadIssues(ctx, tracedPool, "MEAS", []string{"MEAS-2"}, nil, readBoundsNow, nil); err != nil {
 		t.Fatalf("ReadIssues: %v", err)
 	}

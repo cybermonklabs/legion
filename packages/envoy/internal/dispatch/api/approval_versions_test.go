@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -454,7 +454,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	handBackHandler, handBackPID := oneConnectionHandler(t, deps)
 	handedBack := make(chan *httptest.ResponseRecorder, 1)
 	go func() { handedBack <- approvalRequest(handBackHandler) }()
-	if response, early := storetest.WaitForQueuedBehind(t, hold, handBackPID, handedBack); early {
+	if response, early := locktest.WaitForQueuedBehind(t, hold, handBackPID, handedBack); early {
 		t.Fatalf("the hand-back answered %d before it queued behind the ask row: %s", response.Code, response.Body.String())
 	}
 	commentHandler, commentPID := oneConnectionHandler(t, deps)
@@ -463,7 +463,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 		commented <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"ask_id": askID, "body": "And the backoff?"}, "alice")
 	}()
-	if response, early := storetest.WaitForQueuedBehind(t, hold, commentPID, commented); early {
+	if response, early := locktest.WaitForQueuedBehind(t, hold, commentPID, commented); early {
 		t.Fatalf("the comment answered %d before it queued behind the owner row: %s", response.Code, response.Body.String())
 	}
 	if err := hold.Rollback(ctx); err != nil {

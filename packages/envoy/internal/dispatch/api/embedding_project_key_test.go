@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -215,7 +216,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 
 	// The process that is about to die, with a pool of its own on the same database: it takes
 	// the lease through the machinery the server takes it through and stands inside its pass.
-	dying := storetest.SecondProcess(t, database)
+	dying := pooltest.SecondProcess(t, database)
 	dyingCallers, err := dying.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the dying process's lease pool: %v", err)

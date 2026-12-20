@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 		t.Fatalf("create the table the transactions write: %v", err)
 	}
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, tracer, nil)}
 	transaction := func(ctx context.Context, write string, end func(pgx.Tx, context.Context) error, inside func()) {
 		tx, err := traced.Pool.Begin(ctx)
 		if err != nil {

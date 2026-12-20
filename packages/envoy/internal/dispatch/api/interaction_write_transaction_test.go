@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -248,7 +248,7 @@ func heldOpen(t *testing.T, database *store.Store, table string, write func() er
 	planInteractionWrite(t, database, table, "after", "hold")
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	locktest.WaitForLockWaiters(t, holder, 1)
 	read()
 	planInteractionWrite(t, database, table, "after", "")
 	if err := holder.Rollback(ctx); err != nil {
@@ -440,7 +440,7 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, data
 			secondDone <- err
 		}()
 		waitUntil(t, "the second writer waiting on the run's interaction row while the first held it", func() bool {
-			waiting, err := storetest.CountLockWaits(ctx, database, graphstore.NodeRowLockSQL)
+			waiting, err := locktest.CountLockWaits(ctx, database, graphstore.NodeRowLockSQL)
 			if err != nil {
 				t.Fatalf("count the writers waiting on the run's node: %v", err)
 			}

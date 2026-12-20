@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphcheck"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 // peopleLockAt is the time every write of the people lock steps test is made at.
@@ -213,7 +215,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			SourceEvent: second, Asserted: true,
 		}, 0)
 	})
-	storetest.RequireNoMarkedCause(t, database, "QueueAuthored, QueueReached and the settles that caused them")
+	graphcheck.RequireNoMarkedCause(t, database, "QueueAuthored, QueueReached and the settles that caused them")
 }
 
 // settleWrite is the settle of a delivery attempt with its receipt appended before the session's
@@ -265,13 +267,13 @@ func runPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, wh
 }
 
 // requireUnblockedBy holds the write on backend pid to committing while holder holds rows,
-// without ever queueing behind it. It waits through storetest.WaitForQueuedBehind until the write
+// without ever queueing behind it. It waits through locktest.WaitForQueuedBehind until the write
 // answers or queues behind the holder: a write that queues fails at once, with the statement it
 // waits at and why it may not, and a write that does neither fails at the shared wait's give-up,
 // which names the locks its backend waited for at the last read.
 func requireUnblockedBy(t *testing.T, ctx context.Context, database *store.Store, holder pgx.Tx, pid uint32, done chan error, what, why string) {
 	t.Helper()
-	answer, answered := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	answer, answered := locktest.WaitForQueuedBehind(t, holder, pid, done)
 	if !answered {
 		t.Fatalf("%s queued behind the holder, waiting on %q: %s", what, runningStatement(t, ctx, database, pid), why)
 	}

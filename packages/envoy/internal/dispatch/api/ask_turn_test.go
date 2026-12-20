@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -297,7 +297,7 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 // oneConnectionHandler serves deps's routes from a store of one connection of its own and answers
 // that connection's backend process id, so every statement a request sent through it makes on
 // deps.Store runs on that one backend, and a test watches the backend that request waits on
-// (storetest.WaitForQueuedBehind) rather than count every session queued behind a lock. Its
+// (locktest.WaitForQueuedBehind) rather than count every session queued behind a lock. Its
 // listener, broker and document service are deps's, so what it writes is what the test's own
 // handler reads. The store is oneConnectionStore's (item_row_owner_lock_test.go), which a writer
 // that is not a route runs on directly; this is that store with deps' routes registered over it.
@@ -386,7 +386,7 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 			callHandler, callPID := oneConnectionHandler(t, deps)
 			replied := make(chan *httptest.ResponseRecorder, 1)
 			go func() { replied <- agentReply(callHandler) }()
-			if response, early := storetest.WaitForQueuedBehind(t, hold, callPID, replied); early {
+			if response, early := locktest.WaitForQueuedBehind(t, hold, callPID, replied); early {
 				t.Fatalf("the agent's reply answered %d before it queued behind the owner row: %s", response.Code, response.Body.String())
 			}
 			var humanReplyID string

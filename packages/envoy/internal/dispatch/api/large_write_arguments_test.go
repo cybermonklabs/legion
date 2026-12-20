@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumenttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -185,7 +185,7 @@ func largeNoteRepository() *fakeGitHubApp {
 // kind the release counts, or a connection keeps that write for the half hour it idles.
 func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	t.Parallel()
-	reader := storetest.NewLargeArguments()
+	reader := argumenttest.NewLargeArguments()
 	// Registered before the server, so it runs after the server's own cleanups have shut its
 	// document services down, and reads a statement a write left running too.
 	testcleanup.Add(t, func() { reader.RequireCounted(t) })

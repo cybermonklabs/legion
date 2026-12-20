@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -551,8 +552,8 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	commits := storetest.NewCommitBetweenReads("from user_threads u")
-	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	commits := pooltest.NewCommitBetweenReads("from user_threads u")
+	handler, _, _ := newTestServer(t, testServerOptions{store: pooltest.TracedStore(t, database, commits)})
 	const project = "SNAP"
 	createReferenceAPIProject(t, handler, project)
 	seeded := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "A gate that moves between reads")

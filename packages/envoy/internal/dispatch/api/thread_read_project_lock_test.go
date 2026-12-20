@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
 )
 
 // A thread mark that moves its row takes the project's lock before the row's update
@@ -43,7 +43,7 @@ func TestAThreadMarkWaitsForTheProjectLockHoldingNoTransactionID(t *testing.T) {
 	mark := databaseNow(t, database.Pool)
 	marks := make(chan *httptest.ResponseRecorder, 1)
 	go func() { marks <- markThreadRead(t, handler, "alice", thread.ID, mark) }()
-	response, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the thread mark", marks)
+	response, early, holdingXid := locktest.AwaitOwnerLockWaiter(t, database, "the thread mark", marks)
 	if early {
 		t.Fatalf("the thread mark answered %d %s while this test held the project's lock: it moved the row "+
 			"without the lock its event's append takes", response.Code, response.Body.String())

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -365,7 +366,7 @@ type sentStatement struct {
 	args []any
 }
 
-// sentRecorder records every statement started on the pool it traces (storetest.Traced), with its
+// sentRecorder records every statement started on the pool it traces (pooltest.Traced), with its
 // arguments, so a test can explain each one as it was sent.
 type sentRecorder struct {
 	mu   sync.Mutex
@@ -406,7 +407,7 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 			database := seedRouteState(t, state, 10)
 			tables := indexTables(t, database)
 			recorder := &sentRecorder{}
-			traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+			traced := &store.Store{Pool: pooltest.Traced(t, database.Pool, recorder, nil)}
 			for _, identity := range []string{configuredIdentity, ""} {
 				requireAnswers(t, traced, identity, state.answers, fmt.Sprintf("identity %q", identity))
 				reads := 0

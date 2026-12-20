@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/locktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/pooltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,7 +49,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 
 	// The comment runs on a store of one connection, so the backend it waits on is known before
 	// it starts and no other session queued behind the same row is taken for it.
-	call := storetest.SingleConnection(t, rig.database)
+	call := pooltest.SingleConnection(t, rig.database)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
@@ -88,7 +89,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 			map[string]any{"body": "The session answers in the ask's thread.", "ask_id": ask}))
 		commented <- response
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, other, backend, commented); early {
+	if answer, early := locktest.WaitForQueuedBehind(t, other, backend, commented); early {
 		t.Fatalf("the comment finished without waiting at the author's person node: status=%d body=%s",
 			answer.Code, answer.Body.String())
 	}
