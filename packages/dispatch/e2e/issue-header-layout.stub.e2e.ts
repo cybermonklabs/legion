@@ -39,11 +39,13 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await pinFontFaces(page);
   const header = page.getByTestId("issue-header");
   // Drawn in full: the title in the header, and the claim and the labels in the sidebar, which
-  // stands beside the body at 1280 px and after it at 360 px (the design's 11.2).
+  // stands beside the body where the page leaves it room, folds under the header where it does
+  // not (at 1280 px beside the open review margin) and stands after the body at 360 px (the
+  // design's 11.2). A folded sidebar still holds its groups, so they are read as drawn.
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
   const sidebar = issueSidebar(page);
-  await expect(sidebar.getByTestId("issue-claim")).toBeVisible();
-  await expect(sidebar.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
+  await expect(sidebar.getByTestId("issue-claim")).toBeAttached();
+  await expect(sidebar.locator('[data-layout-group="labels"] > *').first()).toBeAttached();
   await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
     11
   );

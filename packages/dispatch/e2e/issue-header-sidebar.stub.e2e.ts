@@ -163,7 +163,13 @@ async function expectSidebarPlace(
   const body = page.locator("[role='tabpanel']:not([hidden])").first();
   const fold = issueSidebarFold(page);
   if (width >= 1280) {
-    await expect(fold, "no fold beside the body").toHaveCount(0);
+    // The page's own column, whose width decides the place (`useRoomBesideBody`), said with the
+    // reading so a fold here names how much room the page left.
+    const room = await page.evaluate(() => {
+      const place = document.querySelector("[data-sidebar-fold], [data-issue-sidebar-slot]");
+      return { column: place?.parentElement?.clientWidth ?? 0, window: window.innerWidth };
+    });
+    await expect(fold, `no fold beside the body (${JSON.stringify(room)})`).toHaveCount(0);
     const [side, column] = await Promise.all([sidebar.boundingBox(), body.boundingBox()]);
     expect(side !== null && column !== null && side.x >= column.x + column.width, "beside").toBe(
       true

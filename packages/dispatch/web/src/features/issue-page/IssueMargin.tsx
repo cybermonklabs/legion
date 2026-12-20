@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, } from "../../api/client";
+import { api } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
@@ -32,7 +32,7 @@ import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
-import { SendStoppedError, } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
