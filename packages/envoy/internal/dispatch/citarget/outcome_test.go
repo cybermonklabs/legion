@@ -75,6 +75,10 @@ func TestTargetOutcomes(t *testing.T) {
 					t.Fatalf("answer=%+v, want a detail containing %q", answer, reason)
 				}
 			}
+			// The reads write the check's own words after the detail, so it ends its sentence.
+			if !strings.HasSuffix(answer.Detail, ".") {
+				t.Fatalf("answer=%+v, want a detail that ends with a full stop", answer)
+			}
 		})
 	}
 	t.Run("a base commit's pass is never borrowed", func(t *testing.T) {
@@ -211,7 +215,8 @@ func TestNewestSelectionDecidesAtAHead(t *testing.T) {
 		{name: "a head failure decides whatever the newest selection says", want: "fail", reports: []Report{failing("head")}, selections: []Selection{link(2, false, "")}},
 		{name: "a selector reads only its configuration's newest selection", want: "not_selected", reason: "did not select", selector: "race", selections: []Selection{link(1, false, "race"), link(2, true, "")}},
 		{name: "a selector's configuration that selected the target needs a report", want: "no_result", reason: "selected target has no report", selector: "race", selections: []Selection{link(1, true, "race"), link(2, false, "")}},
-		{name: "a selector reads no other configuration's non-selection", want: "no_result", reason: "sent no selection report", selector: "race", selections: []Selection{link(2, false, "")}},
+		{name: "a selector reads no other configuration's non-selection", want: "no_result", reason: "no report and no selection of " + target + " in configuration race at head", selector: "race", selections: []Selection{link(2, false, "")}},
+		{name: "a selector names its configuration where only another configuration reported", want: "no_result", reason: "no report and no selection of " + target + " in configuration race at head", selector: "race", reports: []Report{passing("head", "executed")}, selections: []Selection{link(2, true, "")}},
 		{name: "without a selector a selection in any configuration needs a report", want: "no_result", reason: "selected target has no report", selections: []Selection{link(1, false, "race"), link(2, true, "")}},
 		{name: "the newest selection's external tag refuses a reused head pass", want: "no_result", reason: "external", reports: []Report{passing("head", "reused-remote")}, selections: []Selection{link(1, false, ""), link(2, false, "", "external")}},
 		{name: "an older selection's external tag decides nothing", want: "pass", reports: []Report{passing("head", "reused-remote")}, selections: []Selection{link(1, false, "", "external"), link(2, false, "")}},

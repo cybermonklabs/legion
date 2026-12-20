@@ -222,7 +222,7 @@ function targetCheck(
     block_id: "c-target",
     ci: {
       commit: COMMIT,
-      detail: `the run at ${COMMIT} did not select ${TARGET}; the merge group's run decides it`,
+      detail: `the run at ${COMMIT} did not select ${TARGET}; the merge group's run decides it.`,
       line: `- Check c-target (before_merge): not due at ${COMMIT}: the pull request's run did not select Bazel target ${TARGET}; the merge group's run decides it.`,
       run: TARGET,
       target: TARGET,

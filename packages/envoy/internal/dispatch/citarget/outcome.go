@@ -243,7 +243,18 @@ type groupKey struct{ job, unit, configuration string }
 // commit's newest selection reports answer: a target the run there did not select is
 // not_selected, which is no pass; a target it selected, and a target no selection report names,
 // give no result.
+//
+// The answer's Detail is one sentence that ends with a full stop: the reads write the check's own
+// words after it.
 func DeriveAt(evidence Evidence, commit string, sel Selector) Answer {
+	answer := deriveAt(evidence, commit, sel)
+	if !strings.HasSuffix(answer.Detail, ".") {
+		answer.Detail += "."
+	}
+	return answer
+}
+
+func deriveAt(evidence Evidence, commit string, sel Selector) Answer {
 	label, configuration := NormalizeLabel(sel.Target), ConfigurationKey(sel.Config)
 	answer := Answer{State: StateNoResult, Target: label, Test: sel.Test}
 	groups := newestGroups(evidence.Reports, label)
@@ -283,6 +294,8 @@ func DeriveAt(evidence Evidence, commit string, sel Selector) Answer {
 		answer.Detail = slices.Min(absent)
 	case evidence.SelectionOverflow:
 		answer.Detail = fmt.Sprintf("selection reports at %s passed the per-commit bound of %d reports, so the selection at %s is unknown", commit, MaxSelectionReports, commit)
+	case !named && configuration != "":
+		answer.Detail = fmt.Sprintf("no report and no selection of %s in configuration %s at %s: the run at %s sent no selection report of that configuration that names it", label, configuration, commit, commit)
 	case !named:
 		answer.Detail = fmt.Sprintf("no report and no selection of %s at %s: the run at %s sent no selection report that names it", label, commit, commit)
 	case selected:

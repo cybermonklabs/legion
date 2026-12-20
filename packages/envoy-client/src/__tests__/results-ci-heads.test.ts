@@ -381,7 +381,7 @@ const notSelected: CheckCI = {
   target,
   state: "not_selected",
   case: "target_not_selected",
-  detail: `the run at ${newer} did not select ${target}; the merge group's run decides it`,
+  detail: `the run at ${newer} did not select ${target}; the merge group's run decides it.`,
   line: `- Check gone (before_merge): not due at ${newer}: the pull request's run did not select Bazel target ${target}; the merge group's run decides it.`,
   commit: newer,
   repo,
@@ -409,7 +409,7 @@ test("a head whose target the pull request's run did not select reads not due, n
 });
 
 test("a target with no result names its target before the reason, not another head's pass", () => {
-  const detail = `target ${target} has no unique terminal pass of case "TestA/sub"`;
+  const detail = `target ${target} has no unique terminal pass of case "TestA/sub" in every configured run.`;
   const rendered = render({
     ...targetCheck,
     ci_test: targetCase,
@@ -428,6 +428,6 @@ test("a target with no result names its target before the reason, not another he
     results: [{ ...derivedPass, id: `${targetResultID}:older` }],
   });
   expect(block(rendered)[0]).toBe(
-    `- gone (before_merge): no result: Bazel target ${target} case "TestA/sub"; configuration race; ${detail} The unit tests pass.`
+    `- gone (before_merge): no result: Bazel target ${target} case "TestA/sub"; configuration race; target ${target} has no unique terminal pass of case "TestA/sub" in every configured run. The unit tests pass.`
   );
 });

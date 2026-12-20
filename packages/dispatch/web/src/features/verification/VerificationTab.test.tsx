@@ -998,6 +998,7 @@ test("target checks name their Bazel target, its case, configuration, execution 
     expect(fact.textContent).toBe(
       `${target} case "TestA/sub"; configuration natslive race; ${execution.join(", ")}; job unit-tests / test; ${jobUrl}`
     );
+    expect(within(fact).getByRole("link", { name: jobUrl }).getAttribute("href")).toBe(jobUrl);
     expect(card.queryByTestId("verification-check-ci-unproved")).toBeNull();
   }
   const job = within(cards[executions.length] as HTMLElement).getByTestId("verification-check-ci");
@@ -1039,7 +1040,7 @@ test("an unproved target shows the current head's reason beside an older target 
 test("a target the pull request's run did not select reads Not due at this head, never a pass", async () => {
   const notSelected = {
     case: "target_not_selected",
-    detail: `the run at ${commit} did not select ${target}; the merge group's run decides it`,
+    detail: `the run at ${commit} did not select ${target}; the merge group's run decides it.`,
     line: `- Check c-not-due (before_merge): not due at ${commit}: the pull request's run did not select Bazel target ${target}; the merge group's run decides it.`,
     state: "not_selected",
   } as const;

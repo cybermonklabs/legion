@@ -32,7 +32,7 @@ var ciTargetResultsDescription = routeDescriptionNumbers.Sprintf("A check that c
 	"line is - Check <id> (before_merge): <state> at <sha>, from Bazel target <label>, followed by its case, configuration and execution kinds where they apply, then the detail's words; for a target the run did not select it is - Check <id> (before_merge): not due at <sha>: the pull request's run did not select Bazel target <label>; the merge group's run decides it.; and with no head it is - Check <id> (before_merge): Bazel target <label> has no result (<case>). "+
 	"The label and case keep all their words or the line says the Bazel target the check names instead, and a configuration none of whose words may stand reads the set the check names. "+
 	"A passing or failing head contributes a derived result whose id is ci-run:target:<check run id>:<document>:<block>:<repository>:<head>: it names the deciding report's verified check run, so an identical delivery retry derives the same result, though the explaining report may change, and a newer check run derives another. "+
-	"Its run names the target with its case, configuration and execution kinds, observed is the detail and the line, actor is {kind: github_app, id: github-actions}, and created_at is when the deciding report was stored.",
+	"Its run names the target with its case, configuration and execution kinds, observed is the detail (ci.line holds the line), actor is {kind: github_app, id: github-actions}, and created_at is when the deciding report was stored.",
 	citarget.MaxTargetRows, citarget.MaxSelectionReports)
 
 // targetCheckCI derives check, a check that names ci_target, at head from the reports CI stored at
@@ -85,7 +85,7 @@ func targetCheckCI(ctx context.Context, q cireports.Querier, check displaymodel.
 	// another one.
 	id := ciResultIDPrefix + "target:" + strconv.FormatInt(answer.CheckRunID, 10) + ":" + check.ArtifactID + ":" + check.BlockID + ":" + head.Repo + ":" + head.HeadSHA
 	ci.Result = id
-	result := &displaymodel.CheckResult{ID: id, IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey, CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: check.Version, CheckSHA256: check.SHA256, Role: ciResultRole, Surface: check.Surface, Run: source, Observed: answer.Detail + "\n" + ci.Line, CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: answer.State, Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: "github-actions"}, CreatedAt: answer.RecordedAt}
+	result := &displaymodel.CheckResult{ID: id, IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey, CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: check.Version, CheckSHA256: check.SHA256, Role: ciResultRole, Surface: check.Surface, Run: source, Observed: answer.Detail, CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: answer.State, Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: "github-actions"}, CreatedAt: answer.RecordedAt}
 	result.CommitRepo = &ci.Repo
 	return ci, result, nil
 }

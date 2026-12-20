@@ -23,6 +23,8 @@ import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
+  linkHoverText,
+  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -134,6 +136,32 @@ function Fact({
  *  issue that recorded it; one that names nothing shows as the text it is. */
 function Screenshot({ reference }: { reference: string }): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
+}
+
+/** A CI fact's words: a job check's run, or a target check's `ciTargetSourceWords`, whose last
+ *  part, the deciding job's page, is a link a reader can follow. */
+function CIFactWords({
+  target,
+  jobURL,
+  run,
+}: {
+  target: string | undefined;
+  jobURL: string | undefined;
+  run: string;
+}): ReactNode {
+  if (target === undefined) return run;
+  if (jobURL === undefined || !target.endsWith(jobURL)) return target;
+  return (
+    <>
+      {target.slice(0, target.length - jobURL.length)}
+      <a
+        className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+        href={jobURL}
+      >
+        {jobURL}
+      </a>
+    </>
+  );
 }
 
 /** What one basis is, in words: the commit a reader named in the request, the head of a pull
@@ -431,7 +459,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             label={target === undefined ? "CI check" : "Bazel target"}
             testId="verification-check-ci"
           >
-            {target ?? check.ci.run}
+            <CIFactWords target={target} jobURL={check.ci.job_url} run={check.ci.run} />
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">
@@ -465,7 +493,10 @@ function CheckResults({
 }): ReactNode {
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
-      <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
+      <p
+        className={`text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+        data-testid="verification-check-ci-unproved"
+      >
         {check.ci.detail}
       </p>
     );

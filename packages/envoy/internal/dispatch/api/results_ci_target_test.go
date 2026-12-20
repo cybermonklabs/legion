@@ -218,8 +218,16 @@ func assertTargetCI(t *testing.T, check displaymodel.CheckBlock, state, ciCase, 
 	if derived != strings.HasPrefix(ci.Result, ciResultIDPrefix+"target:") {
 		t.Fatalf("result=%q, want a derived target result only for a pass or a fail", ci.Result)
 	}
-	if derived && !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.ID == ci.Result }) {
+	if !derived {
+		return
+	}
+	index := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.ID == ci.Result })
+	if index < 0 {
 		t.Fatalf("the derived result %s is not among the check's results %+v", ci.Result, check.Results)
+	}
+	// The line is ci.line's; the result's observed words are the reports' answer alone.
+	if observed := check.Results[index].Observed; observed != ci.Detail {
+		t.Fatalf("the derived result observed %q, want the detail %q", observed, ci.Detail)
 	}
 }
 

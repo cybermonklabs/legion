@@ -399,7 +399,7 @@ export async function targetChecksRow(browser: Browser, testInfo: TestInfo): Pro
     );
     await expect(pending.getByTestId("verification-check-ci")).toHaveText(importTest);
     await expect(pending.getByTestId("verification-check-ci-unproved")).toHaveText(
-      `selected target has no report at ${firstHead}`
+      `selected target has no report at ${firstHead}.`
     );
     await expect(pending.getByTestId("verification-result")).toHaveCount(0);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("target-checks.png") });
