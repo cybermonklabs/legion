@@ -63,7 +63,7 @@ const (
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
-	CIStateBucket = "envoy_ci_state" // INFRA-6469 control, never merged: the contract's name spelled again
+	CIStateBucket = cievidence.BucketName
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
