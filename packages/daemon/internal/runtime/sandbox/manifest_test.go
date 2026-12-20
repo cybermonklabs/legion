@@ -480,8 +480,9 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
-		// testMicroVM's 256 MiB.
+		// testMicroVM's 256 MiB, and the guest's segmentation offload off.
 		want[kataDefaultMemoryAnnotation] = "256"
+		want[kataKernelParamsAnnotation] = "virtio_net.gso=0"
 	}
 	return want
 }
@@ -1305,8 +1306,7 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"unix stream":               {func(o *Options) { o.StreamURL = "unix:///run/legion.sock" }, "is not tcp://host:port"},
 		"relative tool":             {func(o *Options) { o.Tools.Git = "git" }, "git path \"git\" is not absolute"},
 		"bad project":               {func(o *Options) { o.Project = "s4a run" }, "is not a label value"},
-		"url no bearer":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
-		"bearer no url":             {func(o *Options) { o.Dispatch.Bearer = "dispatch-bearer" }, "configured together"},
+		"url no broker":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
 		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool"},
 		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "legion"} }, "legion.dev/pool"},
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
@@ -1433,17 +1433,9 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
 			"configured together",
 		},
-		"bearer and broker": {
-			func(o *Options) {
-				o.DispatchURL, o.AgentSecrets = "https://dispatch.internal", exchangeEnrolled()
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Broker: true}
-			},
-			"Dispatch.Bearer is given beside Dispatch.Broker",
-		},
 		"transition without the broker": {
 			func(o *Options) {
-				o.DispatchURL = "https://dispatch.internal"
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Transition: "dispatch-transition"}
+				o.Dispatch = DispatchCredential{Transition: "dispatch-transition"}
 			},
 			"Dispatch.Transition is given without Dispatch.Broker",
 		},
@@ -1468,13 +1460,18 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // expectStaticEnvironmentReservations confirms that every initial worker variable is protected
 // from a launch spec. Role-init supplies LEGION_REVIEW_GIT later. The published Git environment
 // reservations stay reserved even though ordinary launches no longer set those names.
-func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
+// DISPATCH_TOKEN_FILE stays reserved and set by no first start: only a launch that carries the
+// transition token into a kept pod sets it (relaunch), since every other launch's role trades its
+// own Dispatch token. unset are the names the case's deployment configures nothing for.
+func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool, unset ...string) {
 	t.Helper()
 	reservedOnly := []string{
 		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+		"DISPATCH_TOKEN_FILE",
 	}
+	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
 		if !reserved[name] || carried[name] {
 			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
@@ -1517,7 +1514,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
-			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
+			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			// The settings overlays reach a role only where something names one, so the operator
@@ -1543,7 +1540,13 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
-			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned())
+			// Dispatch needs the broker, which needs the exchange audience: the case that names none
+			// configures no Dispatch, so no role is told DISPATCH_URL.
+			var unset []string
+			if opts.DispatchURL == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
 		})
 	}
 }
@@ -1605,7 +1608,6 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":     "45000",
 		"LEGION_STALL_RESUME_MS":       "15000",
 		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
 	}
 	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
 		t.Run(kind, func(t *testing.T) {
@@ -1625,8 +1627,8 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -1670,37 +1672,6 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 			}
 			if !maps.Equal(carried, handed) {
 				t.Errorf("a role launched now carries the addresses %v, and handedAddresses is %v", carried, handed)
-			}
-		})
-	}
-}
-
-func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		url, bearer string
-	}{
-		"configured":     {"https://dispatch.internal", "dispatch-bearer"},
-		"not configured": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			opts := testOptions()
-			opts.DispatchURL, opts.Dispatch = tc.url, DispatchCredential{Bearer: tc.bearer}
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			l, err := r.prepare(workerSpec(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pointer, pointed := envOf(workerOf(t, r, workerSpec(t)))["DISPATCH_TOKEN_FILE"]
-			if got := l.secrets[dispatchTokenKey]; got != tc.bearer || pointed != (tc.bearer != "") {
-				t.Fatalf("the launch carries %q as %s and DISPATCH_TOKEN_FILE is %q (set: %t), want %q",
-					got, dispatchTokenKey, pointer, pointed, tc.bearer)
-			}
-			if want := generationDir(workerSpec(t).Generation) + "/" + dispatchTokenKey; pointed && pointer != want {
-				t.Fatalf("DISPATCH_TOKEN_FILE = %q, want the generation's private %s", pointer, want)
 			}
 		})
 	}
@@ -2187,7 +2158,6 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	// The settings overlays are a composed name a role is told only where something names one.
@@ -2229,6 +2199,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			for _, store := range []ompsessions.Store{opts.SessionStore, cloudSQLWriterStore} {
 				opts := opts
 				opts.AgentSecrets, opts.SessionStore = agentSecrets, store
+				opts.DispatchURL, opts.Dispatch = brokerDispatchFor(agentSecrets)
 				var err error
 				if r, err = configure(opts); err != nil {
 					t.Fatal(err)
@@ -2274,7 +2245,11 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved)
+			var unset []string
+			if agentSecrets.ExchangeAudience == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})
 	}
 }
@@ -2969,10 +2944,12 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB, and its guest NIC's segmentation
+	// offload is off.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256",
+		kataKernelParamsAnnotation: "virtio_net.gso=0"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
@@ -3065,6 +3042,14 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				// Every microVM pod, and no other, turns its guest NIC's segmentation offload off.
+				params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]
+				switch {
+				case pod.memory == "" && asked:
+					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
+				case pod.memory != "" && params != "virtio_net.gso=0":
+					t.Errorf("%s asks Kata for the guest kernel parameters %q (carried %t), want virtio_net.gso=0", what, params, asked)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3304,8 +3289,10 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
-					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
+				for _, key := range []string{kataDefaultMemoryAnnotation, kataKernelParamsAnnotation} {
+					if value, ok := pod.template.Metadata.Annotations[key]; ok {
+						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
+					}
 				}
 				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 					if slices.Contains(c.Command, "--microvm") {
