@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,11 +21,13 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -897,36 +901,85 @@ func (r *identifierAgentRelay) close() {
 	}
 }
 
-// identifierAgentRelayConfirmationOwed reports whether the settle before a window waits on a relay
-// viewer's sign-in confirmation that lapses in lapse: from lead before the lapse until the viewer's
-// heartbeat has refreshed it, so the refresh's write falls outside the window.
-func identifierAgentRelayConfirmationOwed(lapse, lead time.Duration) bool {
+// identifierSignInConfirmationOwed reports whether the settle before a window waits on a person's
+// sign-in confirmation that lapses in lapse: from lead before the lapse until a refresh has renewed
+// it, so the refresh's write falls outside the window.
+func identifierSignInConfirmationOwed(lapse, lead time.Duration) bool {
 	return lapse <= lead
 }
 
-// agentRelayConfirmationOwed answers how long until the sign-in confirmation of s's relay viewer
-// lapses, where s has a viewer, and whether the settle before a window waits on it
-// (identifierAgentRelayConfirmationOwed).
-func (s *identifierRoleStack) agentRelayConfirmationOwed(ctx context.Context, lead time.Duration) (time.Duration, bool, error) {
-	if s.Probes == nil || s.Probes.AgentRelay == nil {
-		return 0, false, nil
+// signInConfirmationBusy is what the settle before a window on s still waits for of the sign-in
+// confirmation of the person s signed in as, "" where nothing, with how long until it lapses. Where
+// it lapses within lead (identifierSignInConfirmationOwed), a stack with a relay viewer waits until
+// the viewer's heartbeat refreshes it, and a stack with none, once it has lapsed, sends one cookie
+// request of its own outside any window (refreshSignInConfirmation): Dispatch refreshes a lapsed
+// confirmation on the first cookie request it serves (identity.Membership.Confirm), so a request a
+// window compares would otherwise make that refresh, its people row write and the statements it
+// counts on the request's access line, on one side and not the other. A stack that signed no
+// person in owes none.
+func (s *identifierRoleStack) signInConfirmationBusy(ctx context.Context, lead time.Duration) (string, time.Duration, error) {
+	relay := s.Probes != nil && s.Probes.AgentRelay != nil
+	if s.Creds.PersonCookie == nil && !relay {
+		return "", 0, nil
 	}
 	lapse, err := s.signInConfirmationLapse(ctx)
-	if err != nil {
-		return 0, false, err
+	switch {
+	case err != nil:
+		return "", 0, err
+	case !identifierSignInConfirmationOwed(lapse, lead):
+		return "", lapse, nil
+	case relay:
+		return fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)), lapse, nil
+	case lapse > 0:
+		return fmt.Sprintf("the person's sign-in confirmation lapses in %s, after which one cookie request outside the window refreshes it", lapse.Round(time.Millisecond)), lapse, nil
 	}
-	return lapse, identifierAgentRelayConfirmationOwed(lapse, lead), nil
+	if err := s.refreshSignInConfirmation(ctx); err != nil {
+		return "", lapse, err
+	}
+	return "a cookie request outside the window refreshed the person's lapsed sign-in confirmation, to be read again", lapse, nil
 }
 
-// signInConfirmationLapse is how long until the sign-in confirmation of the person a relay viewer
-// signs in as lapses, on the database's clock, as identity.Membership reads its age.
+// refreshSignInConfirmation sends GET /api/v1/whoami with s's person cookie, which Dispatch
+// serves only once it has confirmed the person's membership, refreshing a lapsed confirmation.
+func (s *identifierRoleStack) refreshSignInConfirmation(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Process.url("/api/v1/whoami"), nil)
+	if err != nil {
+		return err
+	}
+	req.Host = idRefCanonicalHost
+	req.Header.Set("Cookie", s.Creds.PersonCookie.Name+"="+s.Creds.PersonCookie.Value)
+	req.Header.Set("User-Agent", "idref-sign-in-refresh")
+	resp, err := s.DirectHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("refresh the person's sign-in confirmation: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("refresh the person's sign-in confirmation: GET /api/v1/whoami answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// identifierSignInLapseInWindow is the failure of a window that opens on a stack whose person's
+// sign-in confirmation lapses within the window's bound, nil where it does not: a cookie request
+// the window compares would refresh it there.
+func identifierSignInLapseInWindow(role string, lapse, bound time.Duration) error {
+	if lapse > bound {
+		return nil
+	}
+	return fmt.Errorf("%s: the person's sign-in confirmation lapses in %s, inside the window's bound %s, so a cookie request the window compares would refresh it there", role, lapse.Round(time.Millisecond), bound)
+}
+
+// signInConfirmationLapse is how long until the sign-in confirmation of the person s signed in as
+// lapses, on the database's clock, as identity.Membership reads its age.
 func (s *identifierRoleStack) signInConfirmationLapse(ctx context.Context) (time.Duration, error) {
 	var ageMillis *int64
 	if err := s.Pool.QueryRow(ctx, `SELECT (extract(epoch FROM now() - confirmed_at) * 1000)::bigint FROM people WHERE email = $1`, idRefPersonEmail).Scan(&ageMillis); err != nil {
-		return 0, fmt.Errorf("read the sign-in confirmation of the viewer's person: %w", err)
+		return 0, fmt.Errorf("read the sign-in confirmation of the stack's person: %w", err)
 	}
 	if ageMillis == nil {
-		return 0, errors.New("the viewer's person holds no sign-in confirmation")
+		return 0, errors.New("the stack's person holds no sign-in confirmation")
 	}
 	return identifierSignInConfirmationAge - time.Duration(*ageMillis)*time.Millisecond, nil
 }
@@ -1166,11 +1219,124 @@ func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 			{"lapses-within-lead", 20 * time.Second, true},
 			{"lapsed-and-not-yet-refreshed", -time.Second, true},
 		} {
-			if owed := identifierAgentRelayConfirmationOwed(tc.lapse, lead); owed != tc.owed {
+			if owed := identifierSignInConfirmationOwed(tc.lapse, lead); owed != tc.owed {
 				t.Errorf("%s: owed=%t, want %t", tc.name, owed, tc.owed)
 			}
 		}
 	})
+}
+
+// TestIdentifierSettleRefreshesTheSignInConfirmationBeforeTheWindow holds the settle before a
+// window on a stack with no relay viewer (signInConfirmationBusy) to the person's hourly sign-in
+// refresh, against a stand-in that refreshes a confirmation an hour old on a cookie request as
+// identity.Membership.Confirm does: with the confirmation lapsing within the settle's lead, the
+// settle waits for the lapse, sends one cookie request of its own and reads the refresh, so the
+// window's opening check (identifierSignInLapseInWindow) passes and the window's own cookie request
+// writes no people row. Its control opens the window with no settle: the opening check fails
+// naming the lapse, and the window's cookie request makes the refresh inside the window.
+func TestIdentifierSettleRefreshesTheSignInConfirmationBeforeTheWindow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var refreshes atomic.Int64
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cookie, err := r.Cookie("dsession"); err != nil || cookie.Value != "t1-session" || r.URL.Path != "/api/v1/whoami" {
+			http.Error(w, "unknown session", http.StatusUnauthorized)
+			return
+		}
+		tag, err := pool.Exec(r.Context(), `UPDATE people SET (confirmed_at, refresh_token) = (now(), $2)
+			WHERE email = $1 AND confirmed_at <= now() - interval '1 hour'`, idRefPersonEmail, "renewed")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		refreshes.Add(tag.RowsAffected())
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(front.Close)
+	s := &identifierRoleStack{Role: "T1", Pool: pool, Process: &dispatchProcess{port: front.Listener.Addr().(*net.TCPAddr).Port},
+		DirectHTTP: front.Client(), Creds: identifierCredentials{PersonCookie: &http.Cookie{Name: "dsession", Value: "t1-session"}}}
+	if _, err := pool.Exec(ctx, `INSERT INTO people (email, refresh_token, confirmed_at) VALUES ($1, 'signed-in', now())`, idRefPersonEmail); err != nil {
+		t.Fatal(err)
+	}
+	lapseIn := func(d time.Duration) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE people SET (refresh_token, confirmed_at) = ($3, now() - interval '1 hour' + make_interval(secs => $2)) WHERE email = $1`,
+			idRefPersonEmail, d.Seconds(), "signed-in"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func() string {
+		t.Helper()
+		var confirmed time.Time
+		var token string
+		if err := pool.QueryRow(ctx, `SELECT confirmed_at, refresh_token FROM people WHERE email = $1`, idRefPersonEmail).Scan(&confirmed, &token); err != nil {
+			t.Fatal(err)
+		}
+		return confirmed.UTC().Format(time.RFC3339Nano) + " " + token
+	}
+	const lead, bound = 30 * time.Second, 20 * time.Second
+	opening := func() error {
+		t.Helper()
+		lapse, err := s.signInConfirmationLapse(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identifierSignInLapseInWindow(s.Role, lapse, bound)
+	}
+
+	lapseIn(2 * time.Second)
+	var waited []string
+	if !identifierAwait(lead, func() bool {
+		reason, _, err := s.signInConfirmationBusy(ctx, lead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason != "" && !slices.Contains(waited, reason) {
+			waited = append(waited, reason)
+		}
+		return reason == ""
+	}) {
+		t.Fatalf("the settle still waits on the person's sign-in confirmation after %s: %q", lead, waited)
+	}
+	if refreshes.Load() != 1 || len(waited) < 2 || !strings.Contains(waited[0], "lapses in") || !strings.Contains(waited[len(waited)-1], "refreshed") {
+		t.Fatalf("the settle must wait for the lapse and then refresh the confirmation once with a cookie request of its own: refreshes=%d waited=%q", refreshes.Load(), waited)
+	}
+	if err := opening(); err != nil {
+		t.Fatalf("a window opening after the settle's refresh: %v", err)
+	}
+	before := row()
+	if err := s.refreshSignInConfirmation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := row(); after != before || refreshes.Load() != 1 {
+		t.Fatalf("the window's cookie request refreshed the confirmation the settle had refreshed: %s -> %s, refreshes=%d", before, after, refreshes.Load())
+	}
+
+	lapseIn(2 * time.Second)
+	err = opening()
+	if err == nil || !strings.Contains(err.Error(), "the person's sign-in confirmation lapses in") {
+		t.Fatalf("a window opening with no settle while the confirmation lapses within its bound must fail naming the lapse, got %v", err)
+	}
+	if !identifierAwait(lead, func() bool {
+		lapse, err := s.signInConfirmationLapse(ctx)
+		return err == nil && lapse <= 0
+	}) {
+		t.Fatal("the confirmation never lapsed")
+	}
+	before = row()
+	if err := s.refreshSignInConfirmation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := row(); after == before || refreshes.Load() != 2 {
+		t.Fatalf("with no settle the window's cookie request must make the refresh inside the window: %s -> %s, refreshes=%d", before, after, refreshes.Load())
+	}
+	t.Logf("must-fail control, a window opened with no settle: %v; the window's cookie request then refreshed the confirmation inside it", err)
 }
 
 type actRowSeededIssue struct {
