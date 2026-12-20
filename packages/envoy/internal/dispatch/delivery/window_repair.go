@@ -54,22 +54,30 @@ const (
 	windowColdReadAge     = time.Hour
 )
 
-// WindowEventState is the delivery durable, which carries the window's events, as one read of it
-// and of its stream answers (WindowEventFeed): whether its holder is bound and every message the
-// stream holds for it has been delivered (CaughtUp), and the stream's creation time and MaxAge.
-type WindowEventState struct {
-	CaughtUp bool
-	Created  time.Time
-	MaxAge   time.Duration
+// WindowStream is the notification stream as the repair pass reads it at its start: its identity
+// (bus.StreamIDMetadataKey, "" where it carries none), the last sequence it holds and its MaxAge.
+type WindowStream struct {
+	ID      string
+	LastSeq uint64
+	MaxAge  time.Duration
 }
 
-// WindowEventFeed reads the delivery durable's state (WindowEventState).
+// WindowConsumer is the delivery durable, which carries the window's events, as one read of it
+// answers: whether a holder is bound to it, and its acknowledgement floor, the stream sequence below
+// which every message its filters take has been acknowledged, so its window write committed.
+type WindowConsumer struct {
+	Bound    bool
+	AckFloor uint64
+}
+
+// WindowEventFeed reads the notification stream (WindowStream) and the delivery durable
+// (WindowConsumer).
 type WindowEventFeed interface {
-	State(ctx context.Context) (WindowEventState, error)
+	Stream(ctx context.Context) (WindowStream, error)
+	Consumer(ctx context.Context) (WindowConsumer, error)
 }
 
-// natsWindowFeed is the WindowEventFeed of a NATS client: one read of the delivery durable and one
-// of its stream.
+// natsWindowFeed is the WindowEventFeed of a NATS client: one stream info, one consumer info.
 type natsWindowFeed struct{ client *bus.Client }
 
 // NewWindowEventFeed is the WindowEventFeed of client, a connection of Dispatch's NATS user, which
@@ -78,33 +86,82 @@ func NewWindowEventFeed(client *bus.Client) WindowEventFeed {
 	return natsWindowFeed{client: client}
 }
 
-func (f natsWindowFeed) State(ctx context.Context) (WindowEventState, error) {
-	info, err := f.client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable, natsgo.Context(ctx))
+func (f natsWindowFeed) Stream(ctx context.Context) (WindowStream, error) {
+	info, err := f.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
-		return WindowEventState{}, fmt.Errorf("read the delivery durable: %w", err)
+		return WindowStream{}, fmt.Errorf("read the stream: %w", err)
 	}
-	stream, err := f.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
-	if err != nil {
-		return WindowEventState{}, fmt.Errorf("read the stream: %w", err)
-	}
-	return WindowEventState{CaughtUp: info.PushBound && info.NumPending == 0, Created: stream.Created, MaxAge: stream.Config.MaxAge}, nil
+	return WindowStream{ID: info.Config.Metadata[bus.StreamIDMetadataKey], LastSeq: info.State.LastSeq, MaxAge: info.Config.MaxAge}, nil
 }
 
-// WithEventFeed has the repair pass read feed, the delivery durable's state, at its start: it
-// stamps a repository's read_at only where every message the stream holds for the durable had been
-// delivered to a bound holder then, and records the gaps the state shows. With none, no repair pass
-// stamps read_at, and only a cold start does.
+func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
+	info, err := f.client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable, natsgo.Context(ctx))
+	if err != nil {
+		return WindowConsumer{}, fmt.Errorf("read the delivery durable: %w", err)
+	}
+	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info))}, nil
+}
+
+// WithEventFeed has the repair pass read feed: the stream at its start, and the delivery durable
+// when it records a repository, which it stamps read through the pass's start only where the
+// durable has acknowledged every message the stream held then (windowEventsThrough). With none,
+// every pass reads each repository whole, as Pass does: no event can be shown applied.
 func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	r.events = feed
 	return r
 }
 
-// Repair is one repair pass over the repositories, within windowPassTimeout: it reads the delivery
-// durable's state and records the gaps it shows (checkWindowEvents), then reads each repository,
-// in the order Pass reads them, as its cold start (repository) where one is owed
-// (windowColdStartOwed) and by a repair (readRepository) otherwise, then repairs stale
-// mergeability with the time left. Every call is counted under the window caller.
+// windowEventsThrough is what a repair pass read of the window's events at its start: the time it
+// began, on the database's clock, and the stream's last sequence then. A repair stamps a
+// repository read at that time only where the delivery durable's acknowledgement floor has reached
+// that sequence (caughtUp): every event published before the pass began has been applied.
+type windowEventsThrough struct {
+	at  time.Time
+	seq uint64
+}
+
+// caughtUp is whether the delivery durable is bound and has acknowledged every message the stream
+// held at the pass's start: nil, or a durable that cannot be read, is not. It reads the durable once.
+func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThrough) bool {
+	if through == nil || r.events == nil {
+		return false
+	}
+	consumer, err := r.events.Consumer(ctx)
+	if err != nil {
+		r.logger.Warn("dispatch: merge window: read the delivery durable", "error", err)
+		return false
+	}
+	return consumer.Bound && consumer.AckFloor >= through.seq
+}
+
+// Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
+// reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
+// it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
+	return r.sweep(ctx, r.events == nil)
+}
+
+// windowGapKeep is how long a gap stays recorded: a gap owes the repositories whose last complete
+// read began before it a cold start, and every repository reads whole at least hourly.
+const windowGapKeep = 7 * 24 * time.Hour
+
+// sweep reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. It gives the first turn to the repository whose last first turn was longest
+// ago, from a shared record, so a repository started near a deadline still gets a full first turn
+// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
+// Where the order cannot be read, the repositories are read in configuration order. The reads
+// remain sequential and share one GraphQL pace. A failure does not stop another unless the
+// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
+// started. Each repository logs its result and failed stage; every call is counted under the
+// window caller.
+//
+// With complete, each repository is read whole (readRepository). Otherwise the pass first reads
+// the window's events (startWindowEvents), and reads whole only a repository that owes a cold
+// start (windowColdStartOwed), and each other by its repair; after the repositories it records
+// whether the durable caught up, or the outage it shows (finishWindowEvents). It forgets gaps
+// older than windowGapKeep.
+func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
@@ -113,9 +170,13 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
-	caughtUp, err := r.checkWindowEvents(ctx)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("read the window's events: %w", err))
+	var through *windowEventsThrough
+	var stream WindowStream
+	if !complete {
+		var err error
+		if through, stream, err = r.startWindowEvents(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("read the window's events: %w", err))
+		}
 	}
 	repos, err := r.repositoriesByAttempt(ctx)
 	if err != nil {
@@ -125,6 +186,8 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 	colds := 0
 	for i, full := range repos {
 		if ctx.Err() != nil {
+			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
+				"stage", "not started", "error", ctx.Err(), "wall", time.Duration(0))
 			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
 			continue
 		}
@@ -135,19 +198,28 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
 		}
-		cold, err := r.windowColdStartOwed(ctx, full)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("merge window %s: read whether a cold start is owed: %w", full, err))
-		case cold:
+		whole := complete
+		if !whole {
+			if whole, err = r.windowColdStartOwed(ctx, full); err != nil {
+				errs = append(errs, fmt.Errorf("merge window %s: read whether a cold start is owed: %w", full, err))
+				continue
+			}
+		}
+		if whole {
 			colds++
-			if err := r.repository(ctx, full, &cost); err != nil {
-				errs = append(errs, fmt.Errorf("merge window %s: cold start: %w", full, err))
-			}
-		default:
-			if err := r.readRepository(ctx, full, false, caughtUp, &cost); err != nil {
-				errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-			}
+		}
+		if err := r.readRepository(ctx, full, whole, through, &cost); err != nil {
+			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
+		}
+	}
+	caughtUp := false
+	if !complete {
+		var err error
+		if caughtUp, err = r.finishWindowEvents(ctx, through, stream); err != nil {
+			errs = append(errs, fmt.Errorf("record the window's events: %w", err))
+		}
+		if _, err := r.pool.Exec(ctx, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
+			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
 		}
 	}
 	if ctx.Err() == nil {
@@ -156,80 +228,102 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 		}
 	}
 	r.logUnread(&cost)
-	r.logger.Info("dispatch: merge window repair pass", "repositories", len(r.repos), "cold_starts", colds, "events_caught_up", caughtUp,
-		"failed", len(errs), "queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github,
-		"wait", cost.wait, "heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead,
+	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
+		"events_caught_up", caughtUp, "failed", len(errs),
+		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
+		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
+		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
 
-// windowColdStartOwed is whether full owes a cold start: no complete read of it is recorded, a gap
-// of the window's stream was recorded after its last complete read began, or the slow reconcile is
-// due, windowColdReadPeriods periods (its repair passes, merge_window_repositories.repair_passes)
-// or windowColdReadAge by the database's clock after its last complete read began.
+// windowColdStartOwed is whether full owes a complete read: no complete read of it is recorded, a
+// gap of the window's stream was recorded after its last complete read began, a push event moved
+// its base since (base_moved_at), so each mergeable answer it holds is the old base's, or the slow
+// reconcile is due, windowColdReadPeriods periods (its repair passes,
+// merge_window_repositories.repair_passes) or windowColdReadAge by the database's clock after its
+// last complete read began.
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
+				or w.base_moved_at >= w.complete_read_at
 				or w.repair_passes + 1 >= $2
 				or w.complete_read_at <= clock_timestamp() - $3::interval
 			from merge_window_repositories w where w.repo = $1), true)`, full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
 	return cold, err
 }
 
-// checkWindowEvents reads the delivery durable's state (WindowEventFeed) and answers whether every
-// message the stream held for it had been delivered to a bound holder, recording a gap where the
-// state shows events may have been lost before the window applied them: the stream created again
-// since the last read of it, and the last time the durable was found caught up lying further back
-// than the stream's MaxAge less windowGapAgeMargin. An outage's gap is recorded once: it forgets
-// that time, so the next is recorded only after the durable is caught up again and falls behind
-// again. With no feed it reads nothing and answers false.
-func (r *WindowReconcile) checkWindowEvents(ctx context.Context) (bool, error) {
-	if r.events == nil {
-		return false, nil
-	}
-	state, err := r.events.State(ctx)
+// startWindowEvents reads, at the repair pass's start, the database's clock and then the stream
+// (WindowEventFeed.Stream), which it answers as the events the pass's repairs are stamped through,
+// and records a gap where the stream's identity differs from the one the last pass read: the
+// stream was created again, and what the old one held is gone. A stream with no identity is
+// compared with nothing. The pass goes on without what it could not read.
+func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {
+	at, err := r.windowClock(ctx)
 	if err != nil {
-		return false, err
+		return nil, WindowStream{}, err
 	}
-	tx, err := r.pool.Begin(ctx)
+	stream, err := r.events.Stream(ctx)
 	if err != nil {
-		return false, err
+		return nil, WindowStream{}, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	var created, caughtUpAt *time.Time
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
-		return false, err
-	}
-	switch err := tx.QueryRow(ctx, `select created_at, caught_up_at from merge_window_event_stream where stream = $1 for update`, bus.Stream).Scan(&created, &caughtUpAt); {
+	var stored *string
+	switch err := r.pool.QueryRow(ctx, `select stream_id from merge_window_event_stream where stream = $1`, bus.Stream).Scan(&stored); {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return false, err
+		return nil, stream, err
 	}
-	var gaps []string
-	if created != nil && !created.Equal(state.Created.UTC().Truncate(time.Microsecond)) {
-		gaps = append(gaps, fmt.Sprintf("the stream %s was created again (%s, before %s)", bus.Stream, state.Created.UTC().Format(time.RFC3339Nano), created.UTC().Format(time.RFC3339Nano)))
+	if stored != nil && *stored != "" && stream.ID != "" && *stored != stream.ID {
+		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", bus.Stream, stream.ID, *stored)
+		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
+		if err := recordWindowGap(ctx, r.pool, "", gap); err != nil {
+			return nil, stream, err
+		}
 	}
-	outage := !state.CaughtUp && caughtUpAt != nil && state.MaxAge > windowGapAgeMargin && now.Sub(*caughtUpAt) >= state.MaxAge-windowGapAgeMargin
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
+		on conflict (stream) do update set stream_id = excluded.stream_id`, bus.Stream, stream.ID); err != nil {
+		return nil, stream, err
+	}
+	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
+}
+
+// finishWindowEvents reads the delivery durable after the pass's repositories (caughtUp) and
+// answers whether it had acknowledged every message the stream held at the pass's start, which it
+// records as the last time the durable was found caught up (caught_up_at, the pass's start). Where
+// it had not, and that time lies further back than the stream's MaxAge less windowGapAgeMargin, it
+// records a gap, once: it forgets that time, so the next is recorded only after the durable is
+// caught up again and falls behind again.
+func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windowEventsThrough, stream WindowStream) (bool, error) {
+	if through == nil {
+		return false, nil
+	}
+	caughtUp := r.caughtUp(ctx, through)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return caughtUp, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var caughtUpAt *time.Time
+	if err := tx.QueryRow(ctx, `select caught_up_at from merge_window_event_stream where stream = $1 for update`, bus.Stream).Scan(&caughtUpAt); err != nil {
+		return caughtUp, err
+	}
+	outage := !caughtUp && caughtUpAt != nil && stream.MaxAge > windowGapAgeMargin && through.at.Sub(*caughtUpAt) >= stream.MaxAge-windowGapAgeMargin
 	if outage {
-		gaps = append(gaps, fmt.Sprintf("the delivery durable has not been caught up since %s, within %s of the stream's MaxAge %s", caughtUpAt.UTC().Format(time.RFC3339), windowGapAgeMargin, state.MaxAge))
-	}
-	for _, gap := range gaps {
+		gap := fmt.Sprintf("the delivery durable has not been caught up since %s, within %s of the stream's MaxAge %s", caughtUpAt.UTC().Format(time.RFC3339), windowGapAgeMargin, stream.MaxAge)
 		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
 		if err := recordWindowGap(ctx, tx, "", gap); err != nil {
-			return false, err
+			return caughtUp, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into merge_window_event_stream (stream, created_at, caught_up_at) values ($1, $2, case when $3 then $4::timestamptz end)
-		on conflict (stream) do update set created_at = excluded.created_at,
-			caught_up_at = case when $3 then $4::timestamptz when $5 then null else merge_window_event_stream.caught_up_at end`,
-		bus.Stream, state.Created.UTC(), state.CaughtUp, now, outage); err != nil {
-		return false, err
+		update merge_window_event_stream set caught_up_at = case when $2 then $3::timestamptz when $4 then null else caught_up_at end
+		where stream = $1`, bus.Stream, caughtUp, through.at, outage); err != nil {
+		return caughtUp, err
 	}
-	return state.CaughtUp, tx.Commit(ctx)
+	return caughtUp, tx.Commit(ctx)
 }
 
 // repairPullRequests is a repair's read of repo's pull requests (readRepository): one direct read
@@ -318,14 +412,19 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 }
 
 // endWindowRepairs ends what each of numbers owed (merge_window_repairs) as the repair pass's read
-// of it began at started, on the database's clock: only where the read wrote the pull request's
-// facts (their updated_at at or after started), and only a debt recorded before started. A read
-// that failed, was refused or was fenced off by an event leaves its debt for the next pass.
+// of it began at started, on the database's clock: only a debt recorded before started, and only
+// where a read written since started wrote the pull request's facts. writePull alone writes
+// mergeable_read_at, with its read's start, in the write an event fences off, so an event that
+// reached the row during the read, which writes updated_at and not mergeable_read_at, ends
+// nothing. A mergeable debt also needs the read to have answered at the facts' head: an UNKNOWN,
+// while GitHub computes, leaves it for the next pass. A read that failed or was refused leaves its
+// debt too.
 func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, started time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d
 		where d.repo = $1 and d.number = any($2) and d.owed_at <= $3
-			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.updated_at >= $3)`,
-		repo, numbers, started)
+			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $3
+				and (d.reason <> $4 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
+		repo, numbers, started, windowRepairMergeable)
 	return err
 }

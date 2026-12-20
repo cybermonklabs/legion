@@ -662,60 +662,10 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. It gives the first turn to the repository whose last first turn was longest
-// ago, from a shared record, so a repository started near a deadline still gets a full first turn
-// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
-// Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and share one GraphQL pace. A failure does not stop another unless the
-// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
-// started. Each repository logs its result and failed stage; every call is counted under the
-// window caller.
+// Pass reads each repository whole (sweep with complete): the merge window's harness and tests
+// read through it, and Repair reads so where no event feed is set.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
-	if r == nil || len(r.repos) == 0 {
-		return nil
-	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
-	defer cancel()
-	start := r.clock.Now()
-	var cost windowPassCost
-	var errs []error
-	repos, err := r.repositoriesByAttempt(ctx)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
-		repos = r.repos
-	}
-	for i, full := range repos {
-		if ctx.Err() != nil {
-			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
-				"stage", "not started", "error", ctx.Err(), "wall", time.Duration(0))
-			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
-			continue
-		}
-		if _, err := r.pool.Exec(ctx, `
-			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
-			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
-			on conflict (repo) do update set attempted_at = excluded.attempted_at,
-				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
-			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
-		}
-		if err := r.repository(ctx, full, &cost); err != nil {
-			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		}
-	}
-	if ctx.Err() == nil {
-		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	r.logUnread(&cost)
-	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
-		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
-		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
-		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
-		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
-	return errors.Join(errs...)
+	return r.sweep(ctx, true)
 }
 
 // repositoriesByAttempt orders repositories by their shared last first-turn time, with those
@@ -733,12 +683,6 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// repository reads one repository completely: its cold start, the slow reconcile and each read of
-// Pass (readRepository with complete).
-func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost) error {
-	return r.readRepository(ctx, full, true, true, cost)
-}
-
 // readRepository reads one repository and records the read in merge_window_repositories. Both of
 // its kinds read the merge queue (readQueue), which also answers the default branch, that branch's
 // head and the repository's name as GitHub spells it; the default branch's rules (readRules, a
@@ -754,11 +698,13 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 //     windowRepairReads, reads the CODEOWNERS file only where a push owes it a read, and counts a
 //     repair pass.
 //
-// Each records the queue read's start as read_at only where caughtUp (WindowReconcile.Repair's
-// read of the window's events; true for a complete read) and every read it owed was made: the
-// window's state is then current as of that start. The base moves only if no push event moved it
-// since the read began, or the default branch changed.
-func (r *WindowReconcile) readRepository(ctx context.Context, full string, complete, caughtUp bool, cost *windowPassCost) (err error) {
+// A complete read records the queue read's start as read_at: it read every pull request the
+// window judges. A repair records the pass's start (through.at) as read_at only where every read
+// it owed was made and the delivery durable has acknowledged every message the stream held at that
+// start (caughtUp): every event before it is applied, so the window's state is current as of then.
+// The base moves only if no push event moved it since the read began, or the default branch
+// changed. Each also forgets what owed a read of a pull request whose head row is no longer open.
+func (r *WindowReconcile) readRepository(ctx context.Context, full string, complete bool, through *windowEventsThrough, cost *windowPassCost) (err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	defer func() {
@@ -789,6 +735,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
+	}
+	// A base that moved with no push event the window applied (a lost push) leaves each mergeable
+	// answer the old base's: the repair reads the repository whole, as a push event's base move owes
+	// (windowColdStartOwed).
+	if !complete && prior != "" && queue.base != prior {
+		complete = true
 	}
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
@@ -822,7 +774,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 		whole = whole && (codeOwnersRead || !codeOwnersOwed)
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
-	// push could still make it one.
+	// push could still make it one, and a debt of a pull request no longer open owes nothing.
 	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_checks c
@@ -832,9 +784,18 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 		full, queue.started, windowReplayHorizon); err != nil {
 		return err
 	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from merge_window_repairs d where d.repo = $1
+			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,
+		full); err != nil {
+		return err
+	}
 	var readAt *time.Time
-	if caughtUp && whole {
+	switch {
+	case complete:
 		readAt = &queue.started
+	case whole && r.caughtUp(ctx, through):
+		readAt = &through.at
 	}
 	apps := rules.checkApps
 	if apps == nil {
@@ -846,11 +807,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, complete_read_at, code_owners_owed)
-		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true, case when $15 then $16::timestamptz end, not $14)
+		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, case when $15 then $16::timestamptz end, not $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
-			required_checks = excluded.required_checks, read_at = coalesce(excluded.read_at, merge_window_repositories.read_at),
+			required_checks = excluded.required_checks, read_at = coalesce($5::timestamptz, merge_window_repositories.read_at),
 			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue,
 			required_approving_review_count = excluded.required_approving_review_count,
 			require_code_owner_review = excluded.require_code_owner_review,
@@ -1888,6 +1849,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
 			event_at = greatest(event_at, $5),
+			changed_files = case when head_sha = $3 then changed_files end,
+			additions = case when head_sha = $3 then additions end,
+			deletions = case when head_sha = $3 then deletions end,
 			stack_head = case when $6 then stack_head else $3 end,
 			stack_base = case when $6 then stack_base else $7 end,
 			stack_number = case when $6 then stack_number else $8 end,

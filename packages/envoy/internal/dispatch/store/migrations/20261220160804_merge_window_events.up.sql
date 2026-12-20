@@ -19,16 +19,18 @@
 -- of it owes a cold start, a complete read (merge_window_repositories.complete_read_at).
 --
 -- merge_window_event_stream: the stream the window's events come on as the repair pass last read
--- it: its creation time, by which a stream created again is a gap, and when the durable was last
--- found with every message delivered to a bound holder, by which an outage past the stream's
--- MaxAge is a gap.
+-- it: its identity (bus.StreamIDMetadataKey, '' where it carries none), by which a stream created
+-- again is a gap, and when the delivery durable was last found to have acknowledged every message
+-- the stream held at a pass's start, by which an outage past the stream's MaxAge is a gap.
 --
 -- merge_window_repositories.complete_read_at is when the last complete read of the repository
 -- began: a cold start or the slow reconcile, an hour after the last, makes one now, where read_at
 -- is when the window's state was last found current. repair_passes counts the repair passes since
 -- that complete read, by which the slow reconcile comes due at the period an hour after it.
--- code_owners_owed is whether the CODEOWNERS file waits for a read: a push to the base that
--- touched it, or one that says too little to tell, owes one.
+-- base_moved_at is when a push event last moved the recorded base: a complete read after it reads
+-- every open pull request's mergeable at the new base. code_owners_owed is whether the CODEOWNERS
+-- file waits for a read: a push to the base that touched it, or one that says too little to tell,
+-- owes one.
 --
 -- pull_request_window_facts' and pull_request_window_files' changed_files, additions and deletions
 -- are GitHub's counts of a pull request's change: the facts' from its last pull_request body, the
@@ -58,13 +60,14 @@ create table merge_window_event_gaps (
 
 create table merge_window_event_stream (
     stream text primary key,
-    created_at timestamptz not null,
+    stream_id text not null,
     caught_up_at timestamptz
 );
 
 alter table merge_window_repositories
     add column complete_read_at timestamptz,
     add column repair_passes bigint not null default 0,
+    add column base_moved_at timestamptz,
     add column code_owners_owed boolean not null default true;
 
 alter table pull_request_window_facts

@@ -664,7 +664,10 @@ func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) 
 // recordWindowPush moves the default branch's recorded head only from the head the push extends
 // (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
 // the repair pass's read of the merge queue, which answers the base, settles any base no push
-// extends (WindowReconcile.Repair). A push to the default branch owes the CODEOWNERS file a read
+// extends (WindowReconcile.Repair). A push that moves the base records when (base_moved_at): every
+// mergeable answer the window holds was GitHub's at the old base, so the repository owes a complete
+// read, whose list answers each open pull request's mergeable, at the next pass
+// (windowColdStartOwed). A push to the default branch owes the CODEOWNERS file a read
 // (code_owners_owed) unless its body shows none of its commits touched it (windowPushOwesCodeOwners):
 // a payload names no paths, so a push it carries owes one.
 func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -676,7 +679,7 @@ func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool,
 		}
 	}
 	tag, err := db.Exec(ctx, `
-		update merge_window_repositories set base_sha = $3
+		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, e.p["ref"], e.p["after"], e.p["before"])
 	return tag.RowsAffected() > 0, err

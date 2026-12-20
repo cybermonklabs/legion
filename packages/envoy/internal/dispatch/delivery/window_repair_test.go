@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ func windowGitHubReadsOf(fake *windowTestGitHub) windowGitHubReads {
 func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
 	run := startWindowRun(t, r, nil)
 	hour := windowTestStart.Add(time.Hour)
 	passes := 1
@@ -104,6 +106,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.WithEventFeed(caughtUpFeed())
 			run := startWindowRun(t, r, nil)
 			second := run.next(t, "the loop's wait after its cold start")
 			if got := windowHeadAndDraft(t, t.Context(), r.pool, 7); got != "head=head-7 draft=false" {
@@ -133,5 +136,207 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 				t.Errorf("the period after the repair read %+v of GitHub in all, want %+v: its queue read alone, since nothing owes a read any more", got, want)
 			}
 		})
+	}
+}
+
+// windowRepairTestRig is a reconcile of acme/widgets with a caught-up event feed after its cold
+// start, and an intake that routes envelopes into the window as the delivery intake does.
+func windowRepairTestRig(t *testing.T) (*WindowReconcile, *windowTestGitHub, *Intake) {
+	t.Helper()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(t.Context()); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	return r, fake, in
+}
+
+// windowMergeableOf is #number's mergeable answer as the facts hold it: the head GitHub answered it
+// MERGEABLE at, or "-".
+func windowMergeableOf(t *testing.T, r *WindowReconcile, number int) string {
+	t.Helper()
+	var head string
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(mergeable_head, '-') from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+// A push to a pull request has its mergeable answer read for the new head at the next repair pass:
+// the merge bot takes a pull request only where GitHub reads it mergeable at its head
+// (mergebot.Ready), and no event carries that answer. #7 is read MERGEABLE at head-7; a
+// synchronize moves it to head-7b, which leaves no answer at the new head, and owes one read; the
+// next pass reads #7 alone (no list) and holds GitHub's MERGEABLE at head-7b. An UNKNOWN while
+// GitHub computes keeps the debt: the pass after reads #7 again, and the one after that, with
+// GitHub's answer in, reads nothing.
+//
+// Fails without the debt: the pass reads nothing, and #7 stays with no answer at head-7b.
+func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7")}
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7")
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the read that answers MERGEABLE at head-7: %v", err)
+	}
+	if got := windowMergeableOf(t, r, 7); got != "head-7" {
+		t.Fatalf("control: #7's mergeable answer after its read = %s, want head-7", got)
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7b")
+	fake.direct[7]["mergeable"] = "UNKNOWN"
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	fake.mu.Unlock()
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
+		windowPullRequestBody("synchronize", 7, "head-7b", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
+		t.Fatalf("route #7's synchronize: %v", err)
+	}
+	pass := func(step string, direct int) {
+		t.Helper()
+		before := windowGitHubReadsOf(fake)
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct + direct}); got != want {
+			t.Errorf("%s read %+v of GitHub in all, want %+v", step, got, want)
+		}
+	}
+	pass("the pass after the push, GitHub computing", 1)
+	if got := windowMergeableOf(t, r, 7); got != "-" {
+		t.Errorf("#7's mergeable answer after GitHub answered UNKNOWN = %s, want none", got)
+	}
+	fake.mu.Lock()
+	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	pass("the pass after the UNKNOWN", 1)
+	if got := windowMergeableOf(t, r, 7); got != "head-7b" {
+		t.Errorf("#7's mergeable answer after the repair read = %s, want head-7b", got)
+	}
+	pass("the pass after the answer", 0)
+}
+
+// A push to the base has every open pull request's mergeable read at the new base by the next
+// repair pass: the window keys an answer by head and base branch name, so each answer it holds was
+// GitHub's at the old base. A push event that moves the base owes the repository a complete read,
+// whose list answers each pull request's mergeable; a base the queue read finds moved with no push
+// event the window applied (a lost push) does the same in the pass that finds it.
+//
+// Fails without the base move's complete read: the passes read no list.
+func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	lists := windowGitHubReadsOf(fake).lists
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
+		t.Fatalf("route the push to main: %v", err)
+	}
+	fake.mu.Lock()
+	fake.base = "base-2"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the push event: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != lists+1 {
+		t.Errorf("the pass after a push event moved the base read the list %d times, want once", got-lists)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after that: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != lists+1 {
+		t.Errorf("the pass after the complete read read the list %d more times, want none", got-lists-1)
+	}
+
+	fake.mu.Lock()
+	fake.base = "base-3"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that finds the base moved with no event: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != lists+2 {
+		t.Errorf("the pass that found the base moved with no event read the list %d times, want once", got-lists-1)
+	}
+}
+
+// A repair read that moves a pull request's head forgets the change counts of the old head, which
+// key the head's files (windowFilesCounted): a body gave #7's counts at head-7; its synchronize is
+// lost, and a read through the App moves the head row to head-7b; the repair pass reads #7, and the
+// facts hold head-7b with no counts, so the files listed at head-7b count, whatever their counts.
+//
+// Fails where writePull keeps the counts: the facts hold head-7b with head-7's counts.
+func TestARepairReadThatMovesTheHeadForgetsTheOldCounts(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-labeled-7", "pr.7", "pull_request",
+		windowPullRequestBody("labeled", 7, "head-7", "2026-12-31T12:00:00Z", 3, 40, 2))); err != nil {
+		t.Fatalf("route #7's labeled: %v", err)
+	}
+	if got := windowFactsCounts(t, ctx, r.pool, 7); got != "head=head-7 files=3 +40 -2" {
+		t.Fatalf("control: #7's facts after its body = %s, want head-7's counts", got)
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7b")
+	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	fake.mu.Unlock()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b",
+		HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatalf("move #7's head row: %v", err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if got := windowFactsCounts(t, ctx, r.pool, 7); got != "head=head-7b files=- +- --" {
+		t.Errorf("#7's facts after the read moved its head = %s, want head-7b with no counts", got)
+	}
+}
+
+// A repair read that an event fences off, the event reaching #7's facts while the read is in
+// flight, writes nothing, so it ends no debt: the marker's read stays owed for the next pass, which
+// reads #7 again and ends it.
+//
+// Fails where the event's write passes for the read's: the debt ends unread.
+func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7")
+	fake.beforeDirect = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","state":"open","updated_at":"2026-12-31T12:00:00Z"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	owed := func() int {
+		t.Helper()
+		var n int
+		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets' and number = 7`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the fenced repair pass: %v", err)
+	}
+	if got := owed(); got != 1 {
+		t.Fatalf("after a read an event fenced off, #7 owes %d reads, want its marker's still owed", got)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	if got := owed(); got != 0 {
+		t.Errorf("after an unfenced read, #7 owes %d reads, want none", got)
 	}
 }
