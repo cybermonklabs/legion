@@ -20,14 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // responseThreshold is the response threshold of each test's cluster: the export list's default R.
 const responseThreshold = time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond
-
-// operatorInbox is the reply prefix of the operator's connections in these tests, under
-// _INBOX_envoy., which the answering identity publishes on.
-const operatorInbox = "_INBOX_envoy.operator.catchup-test"
 
 // Two replicas each list, in their NATS Services $SRV.INFO answer, an endpoint on every subject a
 // catch-up endpoint takes requests on (catchuptest.EndpointSubjects: each verb of
@@ -49,7 +46,7 @@ func TestEveryCatchupEndpointIsListedInSRVInfo(t *testing.T) {
 	// Each round asks once and reads the answers that come within a short window, until a round
 	// reads both replicas': a member hears the second replica's discovery subscription over its
 	// routes some time after the first's.
-	operator := cluster.Connect(t, 1, cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := cluster.Connect(t, 1, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	infos := testwait.Until(t, "both replicas to answer "+discovery, func() (map[string]micro.Info, bool) {
 		infos := map[string]micro.Info{}
 		inbox := operator.NewInbox()
@@ -185,7 +182,7 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the operator's replay subject: %v", err)
 	}
-	operator := cluster.Connect(t, 2, cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := cluster.Connect(t, 2, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	cases = append(cases, endpointCase{replay, operator, "CatchupReplayRequest", "CatchupReplayAnswer"})
 
 	for _, c := range cases {

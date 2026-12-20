@@ -22,9 +22,6 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 	if !ok {
 		return refuse(badRequest())
 	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupInheritedAnswer{}, false
-	}
 	storeCtx, cancel := context.WithTimeout(ctx, requestWait)
 	err := s.applyProgress(storeCtx, sid, cid, request.Progress)
 	cancel()

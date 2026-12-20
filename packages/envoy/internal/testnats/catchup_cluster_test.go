@@ -229,17 +229,19 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 // The answering user publishes answers only: the server refuses its publish on a session's live
 // subject, which only the storage user's frames take. No store-account user but the operator may
 // subscribe to the reply subjects of imported requests or to everything: the server refuses each
-// such subscription of the answering, storage, writer and daemon users, and takes the operator's.
+// such subscription of the answering, storage, writer, daemon and Dispatch users, and takes the
+// operator's.
 // The storage user's grant holds the queue's path: with ENVOY_CATCHUP_REQUESTS and its durable
 // made from their declaration, it stores a request on its context's queue subject, pulls it
 // through the durable and acknowledges it, with no refusal.
 func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_store")
-	const token = "infra"
+	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
 	cluster := StartCatchupCluster(t, CatchupClusterConfig{
-		ResponseThreshold: catchupTestThreshold,
-		DaemonTokens:      []string{token},
-		SessionIDs:        []string{sid},
+		ResponseThreshold:  catchupTestThreshold,
+		DaemonTokens:       []string{token},
+		SessionIDs:         []string{sid},
+		DispatchIdentities: []string{identity},
 	})
 	live, err := native.SessionLiveSubject(sid, ctx)
 	if err != nil {
@@ -255,6 +257,7 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 		{"storage", cluster.Storage},
 		{"writer", cluster.Writer},
 		{"daemon", cluster.Daemon(t, token)},
+		{"dispatch", cluster.Dispatch(t, identity)},
 	} {
 		t.Run(user.name, func(t *testing.T) {
 			conn := cluster.Connect(t, 0, user.user)
@@ -313,6 +316,109 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	}
 	if err := storage.LastError(); err != nil {
 		t.Fatalf("the server refused the storage user's queue path: %v", err)
+	}
+}
+
+// The Dispatch user of a dotted machine id publishes its own removal endpoint, and its request
+// reaches the answering user with a reply under its own reply prefix, where the answer comes back
+// to it. The server refuses its publish on another identity's endpoint and its subscription to
+// another identity's reply prefix and to every direct caller's (_INBOX_envoy.>). The operator keeps
+// its publish on every subject but a session's requests: the server takes its publish on
+// Dispatch's endpoint, the replay, a daemon's read, JetStream's API and a direct subject, and
+// refuses each of its publishes under the session export.
+func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T) {
+	// Two dotted machine ids as bus.ListenerSpelling spells them, which testnats cannot import.
+	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
+	sid, ctx := catchupSession(t, "ses_catchup_dispatch")
+	const token = "infra"
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+		ResponseThreshold:  catchupTestThreshold,
+		DaemonTokens:       []string{token},
+		SessionIDs:         []string{sid},
+		DispatchIdentities: []string{own, other},
+	})
+	endpoint, err := listenerwire.CatchupDispatchUnfollowSubject(own)
+	if err != nil {
+		t.Fatalf("Dispatch's endpoint: %v", err)
+	}
+	othersEndpoint, err := listenerwire.CatchupDispatchUnfollowSubject(other)
+	if err != nil {
+		t.Fatalf("the other identity's endpoint: %v", err)
+	}
+	prefix, err := listenerwire.CatchupDispatchReplyPrefix(own)
+	if err != nil {
+		t.Fatalf("Dispatch's reply prefix: %v", err)
+	}
+	othersPrefix, err := listenerwire.CatchupDispatchReplyPrefix(other)
+	if err != nil {
+		t.Fatalf("the other identity's reply prefix: %v", err)
+	}
+	dispatch := cluster.Dispatch(t, own)
+	if dispatch.InboxPrefix != prefix {
+		t.Fatalf("Dispatch's user takes the inbox prefix %q, want its reply prefix %q", dispatch.InboxPrefix, prefix)
+	}
+
+	received := make(chan *natsgo.Msg, 2)
+	answerer := cluster.Connect(t, 0, cluster.Answerer)
+	if _, err := answerer.Subscribe(listenerwire.CatchupDispatchUnfollowPattern, func(msg *natsgo.Msg) {
+		// The operator's publish below names no reply; only Dispatch's request is answered.
+		if msg.Reply == "" {
+			return
+		}
+		received <- msg
+		if err := msg.Respond([]byte("answer")); err != nil {
+			t.Errorf("answer %s: %v", msg.Subject, err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the answering user to %s: %v", listenerwire.CatchupDispatchUnfollowPattern, err)
+	}
+	if err := answerer.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the answering user's subscription: %v", err)
+	}
+	cluster.AwaitAccountInterest(t, CatchupStoreAccount, endpoint)
+	conn := cluster.Connect(t, 1, dispatch)
+	answer, err := conn.RequestWithContext(Context(t), endpoint, []byte("removal"))
+	if err != nil {
+		t.Fatalf("Dispatch's request on %s: %v", endpoint, err)
+	}
+	if string(answer.Data) != "answer" {
+		t.Fatalf("Dispatch's request was answered %q, want the answering user's answer", answer.Data)
+	}
+	if got := receive(t, boundOf(t), "Dispatch's request at the answering user", received); got.Subject != endpoint || !strings.HasPrefix(got.Reply, prefix+".") {
+		t.Fatalf("the answering user received Dispatch's request on %s with reply %s, want it on %s with a reply under %s", got.Subject, got.Reply, endpoint, prefix)
+	}
+	requireCatchupPublishRefused(t, conn, othersEndpoint)
+	for _, subject := range []string{othersPrefix + ".>", envoyInboxes} {
+		requireCatchupSubscriptionRefused(t, conn, subject)
+	}
+
+	replay, err := listenerwire.CatchupReplaySubject("catchup-operator")
+	if err != nil {
+		t.Fatalf("the operator's replay subject: %v", err)
+	}
+	read, err := native.DaemonReadSubject(token)
+	if err != nil {
+		t.Fatalf("the daemon's read subject: %v", err)
+	}
+	kept := cluster.Connect(t, 2, cluster.Operator)
+	for _, subject := range []string{endpoint, replay, read, "$JS.API.INFO", contracts.AgentSubject(contracts.NoProject, sid)} {
+		if err := kept.Publish(subject, []byte("{}")); err != nil {
+			t.Fatalf("send the operator's publish on %s: %v", subject, err)
+		}
+	}
+	if err := kept.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the operator's publishes: %v", err)
+	}
+	if err := kept.LastError(); err != nil {
+		t.Fatalf("the server refused a publish the operator keeps: %v", err)
+	}
+	operator := cluster.Connect(t, 2, cluster.Operator)
+	for _, verb := range listenerwire.AllCatchupVerbs {
+		subject, err := native.SessionServiceSubject(string(verb), sid, ctx)
+		if err != nil {
+			t.Fatalf("the session's %s subject: %v", verb, err)
+		}
+		requireCatchupPublishRefused(t, operator, subject)
 	}
 }
 

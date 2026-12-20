@@ -100,9 +100,6 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	default:
 		return refuse(badRequest())
 	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupStoredReadAnswer{}, false
-	}
 	if restrictedLane(request.Subject) {
 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
 	}
@@ -146,9 +143,6 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupDaemonReadAnswer{}, false
 	}
 	read := pageRead{
 		stream: native.MailboxStream,

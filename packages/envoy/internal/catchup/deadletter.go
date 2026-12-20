@@ -46,7 +46,7 @@ const (
 // and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
 // sequence that holds no data copy of the session is refused copy_not_found; a dead letter whose
 // reads or writes fail or do not end within deadLetterOperationWait is answered unavailable;
-// neither counts. A request with no reply subject has no one to answer, and is not taken.
+// neither counts.
 func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDeadLetterAnswer, bool) {
 		return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -54,9 +54,6 @@ func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, 
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbDeadLetter)
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupDeadLetterAnswer{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, deadLetterOperationWait)
 	defer cancel()

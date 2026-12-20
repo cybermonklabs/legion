@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -722,18 +723,17 @@ func TestRestrictedLanesAreRefusedForEveryCallerKind(t *testing.T) {
 }
 
 // The caller kinds of envoy.catchup.v1.read.<kind>.<caller> are a closed list: a read under a kind
-// it does not hold, from a store-account identity that may send one, is refused bad_request for its
-// request id, as is a session read whose caller names no context, while each kind the list holds
-// is answered a page.
+// it does not hold, from a store-account identity that may send one with a reply in the kind's reply
+// family where the kind has one, is refused bad_request for its request id, while each kind the
+// list holds is answered a page.
 func TestAnUnlistedReadKindIsRefused(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
-	operator := rc.r.cluster.Connect(t, 2, rc.r.cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := rc.r.cluster.Connect(t, 2, rc.r.cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	read := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
 	for _, subject := range []string{
 		read + "role.ses_catchup_role",
 		read + "operator.catchup-operator",
 		read + "sessions." + rigSession + "." + newContext(),
-		read + string(listenerwire.CatchupStoredReadSession) + "." + rigSession,
 	} {
 		request := readAfter(alphaTopic, rc.identity, 0, 10)
 		body, err := listenerwire.EncodeCatchup(request)

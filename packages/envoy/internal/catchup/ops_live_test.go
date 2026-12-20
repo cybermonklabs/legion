@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -64,7 +66,7 @@ func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing
 	if err != nil {
 		t.Fatalf("the replay subject: %v", err)
 	}
-	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 
 	before := len(a.subjects(t))
 	id := newRequestID()
@@ -135,6 +137,37 @@ func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing
 	}
 	if frames := c.framesOf(attempt, -1); len(frames) != 0 {
 		t.Errorf("a session's replay request sent %d frames", len(frames))
+	}
+}
+
+// A replay body that a writer stores in ENVOY_NOTIFICATIONS and a push consumer delivers to the
+// operator's replay subject, with the $JS.ACK. reply of its acknowledgement, is outside the operator
+// kind's reply family: the replica logs its refusal and starts no replay read, so it sends no
+// request that names ENVOY_MAILBOXES, no replay frame reaches the context's live subject, and its
+// active-reader gauge reads 0.
+func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	logs := &logLines{}
+	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	ctx := newContext()
+	r.register(rigSession, ctx)
+	for range 2 {
+		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	}
+	c := r.client(1, ctx)
+	subject, err := listenerwire.CatchupReplaySubject(replayOperator)
+	if err != nil {
+		t.Fatalf("the replay subject: %v", err)
+	}
+	id := newRequestID()
+	mark := a.mark(t)
+	delivery := deliverByPushConsumer(t, r, listenerwire.CatchupOperatorKind, subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
+	requireDropped(t, logs, a, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	if frames := c.framesOf(id, -1); len(frames) != 0 {
+		t.Errorf("the delivered replay sent %d frames to the context's live subject", len(frames))
+	}
+	if readers := scrape(t, a.service).values["envoy_catchup_active_readers"]; readers != 0 {
+		t.Errorf("the replica's active-reader gauge reads %d after the delivered replay, want 0", readers)
 	}
 }
 

@@ -135,6 +135,10 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
 
+// ReplyFamily is the reply family of the caller kind that subject names, and whether the service
+// serves that kind (replyFamily).
+func ReplyFamily(subject string) (string, bool) { return replyFamily(subject) }
+
 // LastBySubject and NextBySubject are the leader reads the service makes of a stream
 // (bus.Client.LastBySubject, NextBySubject), made on the connection of js, for a test that reads a
 // stream as the service reads it.

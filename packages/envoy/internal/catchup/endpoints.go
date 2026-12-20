@@ -180,13 +180,18 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, 
 	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
 }
 
-// serve is the NATS Services handler of e (bus.Service.AddEndpoint): it runs e's handler on a
-// goroutine of its own for each request, so the endpoint's requests are answered beside each other
-// rather than one after another, each under a context that also ends as the stop channel closes
-// (serviceboot.FromStop). Once Stop has begun, a request still delivered runs on the subscription's
-// goroutine instead, under a context already ended, so Stop's wait for the handlers counts no
-// handler that starts after it. A failed publish of an answer is logged, unless the request named
-// no reply subject, as a forwarded acknowledgement does: no answer is owed to it.
+// serve is the NATS Services handler of e (bus.Service.AddEndpoint). A request whose caller kind the
+// service serves and whose reply is outside that kind's reply family (outsideReplyFamily), no reply
+// and a JetStream acknowledgement subject among them, is dropped before e's handler, with no answer,
+// no read and no write, and logged: a store-account identity that delivers a stored body onto an
+// endpoint's subject, by a consumer or with a reply it chose, so gets nothing done. serve runs e's
+// handler on a goroutine of its own for each other request, so the endpoint's requests are answered
+// beside each other rather than one after another, each under a context that also ends as the stop
+// channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered runs on the
+// subscription's goroutine instead, under a context already ended, so Stop's wait for the handlers
+// counts no handler that starts after it. A failed publish of an answer is logged, unless the
+// request named no reply subject, as one of a kind the service does not serve may: no answer is
+// owed to it.
 func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 	run := func(ctx context.Context, req *bus.ServiceRequest) {
 		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
@@ -198,6 +203,11 @@ func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 		}
 	}
 	return func(ctx context.Context, req *bus.ServiceRequest) {
+		if outsideReplyFamily(req.Subject(), req.Reply()) {
+			kind, _ := callerKind(req.Subject())
+			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())
+			return
+		}
 		s.mu.Lock()
 		stopping := s.stopping
 		if !stopping {
