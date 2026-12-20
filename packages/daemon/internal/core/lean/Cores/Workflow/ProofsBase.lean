@@ -1025,7 +1025,7 @@ theorem lateMember_reportOn {st : Stepping} {r : Report} {ti : Nat}
       r.generation != st.s.generation) = true := by
     rcases h with h | h | h | h <;> simp [h]
   unfold lateMember
-  rw [if_pos hc]
+  simp only [hc, ↓reduceIte]
 
 /-- Else a late member's report is counted nowhere: one effect tells its agent so, and the state keeps all but the
 allocator. -/
@@ -1116,35 +1116,18 @@ def RefShapeOn (s : State) (t : Core.Time) (g : Option GroupTake) (r : Report) (
   (∃ code w, out = refuseSpent { s, effects := [], «at» := t, group := g } r code w) ∨
   (∃ status code w, out = refuse { s, effects := [], «at» := t, group := g } status code w)
 
+/-- `RefShapeOn`, as the stepping `reportOn` returns: the refusal on the stepping it starts from, whose group stays. -/
+def RefShapeFin (s : State) (t : Core.Time) (g : Option GroupTake) (r : Report) (st : Stepping) : Prop :=
+  (∃ code w, st = reportOn.fin { s, effects := [], «at» := t, group := g }
+    (refuseSpent { s, effects := [], «at» := t, group := g } r code w)) ∨
+  (∃ status code w, st = reportOn.fin { s, effects := [], «at» := t, group := g }
+    (refuse { s, effects := [], «at» := t, group := g } status code w))
+
 /-! Each refusal below is read on any stepping a report starts from: a task's own, or a member's under its group's
-take (`report`'s member branch), whose state reads the task at the member's place. -/
+take (`report`'s member branch), whose state reads the task at the member's place. Each `_fin` lemma gives the
+stepping `reportOn` returns, the refusal on the stepping it starts from (`reportOn.fin`), so its group stays for
+`afterMemberReport`; the lemma without `_fin` gives its output. -/
 
-theorem reportOn_invalidReturnTo {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
-    (h : InvalidReturnTo r) :
-    (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse { s, effects := [], «at» := t, group := g } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by
-  have h' : r.returnTo < 0 := h
-  navigate [h']
-
-theorem reportOn_noRun {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : NoRun s r) :
-    (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      servesNoRun { s, effects := [], «at» := t, group := g } (s.tasks.getD (taskIndex s.tasks r.task).1 default) r := by
-  obtain ⟨hF, h0, hf⟩ := h
-  have f0 := Fresh.bools hF
-  navigate [f0, beq_iff_eq.mpr h0, hf]
-
-theorem reportOn_stale {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleAttempt s r) :
-    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuseSpent { s, effects := [], «at» := t, group := g } r "HANDOFF_STALE_GENERATION" w := by
-  obtain ⟨hF, h0, h1⟩ := h
-  have f0 := Fresh.bools hF
-  have h1' : (r.serving != s.generation || r.generation != s.generation) = true := by
-    simpa only [Bool.or_eq_true, bne_iff_ne] using h1
-  navigate [f0, beq_eq_false_iff_ne.mpr h0, h1']
-  split <;> exact ⟨_, rfl⟩
-
-/-- `reportOn_invalidReturnTo`, as the stepping it returns: the refusal on the stepping it starts from, whose group
-stays. -/
 theorem reportOn_invalidReturnTo_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
     (h : InvalidReturnTo r) :
     reportOn { s, effects := [], «at» := t, group := g } r =
@@ -1155,7 +1138,27 @@ theorem reportOn_invalidReturnTo_fin {s : State} {t : Core.Time} {g : Option Gro
   navigate [h']
   all_goals rfl
 
-/-- `reportOn_stale`, as the stepping it returns. -/
+theorem reportOn_invalidReturnTo {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (h : InvalidReturnTo r) :
+    (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuse { s, effects := [], «at» := t, group := g } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by
+  rw [reportOn_invalidReturnTo_fin h, out_fin]
+
+theorem reportOn_noRun_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : NoRun s r) :
+    reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (servesNoRun { s, effects := [], «at» := t, group := g } (s.tasks.getD (taskIndex s.tasks r.task).1 default)
+          r) := by
+  obtain ⟨hF, h0, hf⟩ := h
+  have f0 := Fresh.bools hF
+  navigate [f0, beq_iff_eq.mpr h0, hf]
+  all_goals rfl
+
+theorem reportOn_noRun {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : NoRun s r) :
+    (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      servesNoRun { s, effects := [], «at» := t, group := g } (s.tasks.getD (taskIndex s.tasks r.task).1 default) r := by
+  rw [reportOn_noRun_fin h, out_fin]
+
 theorem reportOn_stale_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleAttempt s r) :
     ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
       reportOn.fin { s, effects := [], «at» := t, group := g }
@@ -1167,11 +1170,18 @@ theorem reportOn_stale_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r
   navigate [f0, beq_eq_false_iff_ne.mpr h0, h1']
   all_goals first | exact ⟨_, rfl⟩ | (split <;> exact ⟨_, rfl⟩)
 
-theorem reportOn_noTask {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+theorem reportOn_stale {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleAttempt s r) :
+    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuseSpent { s, effects := [], «at» := t, group := g } r "HANDOFF_STALE_GENERATION" w := by
+  obtain ⟨w, e⟩ := reportOn_stale_fin (t := t) (g := g) h
+  exact ⟨w, by rw [e, out_fin]⟩
+
+theorem reportOn_noTask_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
     (h : Serves s r ∧
       (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) :
-    ∃ code w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuseSpent { s, effects := [], «at» := t, group := g } r code w := by
+    ∃ code w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (refuseSpent { s, effects := [], «at» := t, group := g } r code w) := by
   obtain ⟨hS, hx⟩ := h
   have f0 := Fresh.bools hS.1
   by_cases ha : r.role = Architect
@@ -1189,9 +1199,18 @@ theorem reportOn_noTask {s : State} {t : Core.Time} {g : Option GroupTake} {r : 
   navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf', hp]
   exact ⟨_, _, rfl⟩
 
-theorem reportOn_author {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : AnotherAuthor s r) :
-    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w := by
+theorem reportOn_noTask {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (h : Serves s r ∧
+      (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) :
+    ∃ code w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuseSpent { s, effects := [], «at» := t, group := g } r code w := by
+  obtain ⟨code, w, e⟩ := reportOn_noTask_fin (t := t) (g := g) h
+  exact ⟨code, w, by rw [e, out_fin]⟩
+
+theorem reportOn_author_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : AnotherAuthor s r) :
+    ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w) := by
   obtain ⟨hT, hi, hw1, hw2, hw3⟩ := h
   have f0 := Fresh.bools hT.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
@@ -1201,11 +1220,19 @@ theorem reportOn_author {s : State} {t : Core.Time} {g : Option GroupTake} {r : 
   navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk]
   exact ⟨_, rfl⟩
 
+theorem reportOn_author {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : AnotherAuthor s r) :
+    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w := by
+  obtain ⟨w, e⟩ := reportOn_author_fin (t := t) (g := g) h
+  exact ⟨w, by rw [e, out_fin]⟩
+
 /-- Rule 7a: a report read against a superseded run is refused `HANDOFF_RUN_SUPERSEDED`, and changes nothing: its key
 unspent, no other effect. -/
-theorem reportOn_superseded {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : RunSuperseded s r) :
-    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+theorem reportOn_superseded_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (h : RunSuperseded s r) :
+    ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_RUN_SUPERSEDED" w) := by
   obtain ⟨hT, hw, hsup⟩ := h
   have f0 := Fresh.bools hT.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
@@ -1216,15 +1243,23 @@ theorem reportOn_superseded {s : State} {t : Core.Time} {g : Option GroupTake} {
   navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
   exact ⟨_, rfl⟩
 
+theorem reportOn_superseded {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : RunSuperseded s r) :
+    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+  obtain ⟨w, e⟩ := reportOn_superseded_fin (t := t) (g := g) h
+  exact ⟨w, by rw [e, out_fin]⟩
+
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :
     (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by
   obtain ⟨-, h1, h2, h3⟩ := h
   simp only [Bool.and_eq_true, bne_iff_ne]
   exact ⟨⟨h1, h2⟩, h3⟩
 
-theorem reportOn_ahead {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryAhead s r) :
-    ∃ code w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse { s, effects := [], «at» := t, group := g } 409 code w := by
+theorem reportOn_ahead_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (h : StaleEntryAhead s r) :
+    ∃ code w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (refuse { s, effects := [], «at» := t, group := g } 409 code w) := by
   obtain ⟨hd, ha⟩ := h
   have f0 := Fresh.bools hd.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
@@ -1240,6 +1275,12 @@ theorem reportOn_ahead {s : State} {t : Core.Time} {g : Option GroupTake} {r : R
     · navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, Bool.eq_false_iff.mpr hra]
       exact ⟨_, _, rfl⟩
 
+theorem reportOn_ahead {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryAhead s r) :
+    ∃ code w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuse { s, effects := [], «at» := t, group := g } 409 code w := by
+  obtain ⟨code, w, e⟩ := reportOn_ahead_fin (t := t) (g := g) h
+  exact ⟨code, w, by rw [e, out_fin]⟩
+
 /-- The owe of rule 8c: the run `entry` is owed to `r`'s claim again. -/
 def staleOwe (s : State) (r : Report) : Owe :=
   { (default : Owe) with
@@ -1247,14 +1288,23 @@ def staleOwe (s : State) (r : Report) : Owe :=
     phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
     movedBack := (Case.entry s r).movedBack }
 
-theorem reportOn_behind {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryBehind s r) :
-    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+/-- Rule 8c on the stepping `reportOn` returns: the start owed again where its task runs free there, then the refusal
+on that stepping, whose group stays. -/
+theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (h : StaleEntryBehind s r) :
+    ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t, group := g } EffectOweEntry (staleOwe s r)
-        else { s, effects := [], «at» := t, group := g }) 409 "HANDOFF_STALE_ENTRY" w := by
+        else { s, effects := [], «at» := t, group := g })
+        (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+          if owes s.owed r.claim (Case.entry s r) then
+            (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
+              kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+          else owe { s, effects := [], «at» := t, group := g } EffectOweEntry (staleOwe s r)
+        else { s, effects := [], «at» := t, group := g }) 409 "HANDOFF_STALE_ENTRY" w) := by
   obtain ⟨hd, hra, hgt, hans⟩ := h
   have f0 := Fresh.bools hd.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
@@ -1267,7 +1317,20 @@ theorem reportOn_behind {s : State} {t : Core.Time} {g : Option GroupTake} {r : 
     rintro ⟨h1, h2, h3, h4⟩
     exact hans ⟨by simpa only [bne_iff_ne] using h1, h2, h3, h4⟩
   navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, hra, hgt, hcl]
-  exact ⟨_, rfl⟩
+  first
+    | exact ⟨_, rfl⟩
+    | (refine ⟨_, ?_⟩; split <;> (try split) <;> rfl)
+
+theorem reportOn_behind {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryBehind s r) :
+    ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
+      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+          if owes s.owed r.claim (Case.entry s r) then
+            (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
+              kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+          else owe { s, effects := [], «at» := t, group := g } EffectOweEntry (staleOwe s r)
+        else { s, effects := [], «at» := t, group := g }) 409 "HANDOFF_STALE_ENTRY" w := by
+  obtain ⟨w, e⟩ := reportOn_behind_fin (t := t) (g := g) h
+  exact ⟨w, by rw [e, out_fin]⟩
 
 
 theorem body_bools {s : State} {r : Report} (h : BodyMismatch s r) :
@@ -1314,10 +1377,10 @@ theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
     r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true :=
   ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
 
-/-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
-theorem reportOn_later {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (hJ : Judged s r)
+/-- Past rule 8, rules 10 to 16 refuse the report, spent or not: the stepping `reportOn` returns. -/
+theorem reportOn_later_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (hJ : Judged s r)
     (hRL : RefusedLater s r) :
-    RefShapeOn s t g r (reportOn { s, effects := [], «at» := t, group := g } r).out := by
+    RefShapeFin s t g r (reportOn { s, effects := [], «at» := t, group := g } r) := by
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   have fwk := OfTheWorker.bool hJ.1
@@ -1447,6 +1510,14 @@ theorem reportOn_later {s : State} {t : Core.Time} {g : Option GroupTake} {r : R
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
       hF', hAt', hb1, hb2, hrr]
     exact Or.inr ⟨_, _, _, rfl⟩
+
+/-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
+theorem reportOn_later {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (hJ : Judged s r)
+    (hRL : RefusedLater s r) :
+    RefShapeOn s t g r (reportOn { s, effects := [], «at» := t, group := g } r).out := by
+  rcases reportOn_later_fin (t := t) (g := g) hJ hRL with ⟨code, w, e⟩ | ⟨status, code, w, e⟩
+  · exact Or.inl ⟨code, w, by rw [e, out_fin]⟩
+  · exact Or.inr ⟨status, code, w, by rw [e, out_fin]⟩
 
 /-! ### Rules 1 and 3 on every report
 
