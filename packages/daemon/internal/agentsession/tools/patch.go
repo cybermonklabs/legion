@@ -83,9 +83,6 @@ func parsePatch(text string) ([]patchOp, error) {
 			if op.hunks, i, err = parseHunks(lines, i); err != nil {
 				return nil, err
 			}
-			if len(op.hunks) == 0 && op.moveTo == "" {
-				return nil, fmt.Errorf("the update of %s changes nothing", op.path)
-			}
 			ops = append(ops, op)
 		case strings.TrimSpace(line) == "":
 			i++
