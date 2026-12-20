@@ -89,17 +89,16 @@ const maxNodeRepositories = 8
 const maxOwnerAnswer = 1 << 20
 
 // githubAccount is the chooser's answer for one request: the account and repository it read, the
-// one routed secret of the grant that serves them, the installation of that secret's slot, where
-// the account was read, and the repository id where it was read from one. serveBound hands the
-// request to Secret and its slot, and the call line names Account, Source and Installation
-// (callFields); the zero value is a request no chooser ran for.
+// one routed secret of the grant that serves them, the installation of that secret's slot, and
+// where the account was read. serveBound hands the request to Secret and its slot, and the call
+// line names Account, Source and Installation (callFields); the zero value is a request no
+// chooser ran for.
 type githubAccount struct {
 	Account      string // lowercased owner login
 	Repository   string // OWNER/REPO, lowercased; "" for an owner-only route (/orgs/{o}/…)
 	Secret       string // the one routed secret of the grant whose serves covers it
 	Installation int64  // secret.GitHubScopes[chosen.slot].InstallationID, read after the chooser sets chosen.slot; 0 for a token secret
 	Source       string // "header" | "path" | "graphql" | "node-id" | "search"
-	RepositoryID int64  // from a node id or /repositories/{id}; 0 otherwise
 }
 
 // callFields is what a call line names of the account its call was sent under: the account and
@@ -381,7 +380,7 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 			return githubAccount{}, notServed(name, routed)
 		}
 	}
-	picked := githubAccount{Account: first.account, Secret: serving[0].Name, Source: first.source, RepositoryID: first.repositoryID}
+	picked := githubAccount{Account: first.account, Secret: serving[0].Name, Source: first.source}
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
