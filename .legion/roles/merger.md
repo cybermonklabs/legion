@@ -4,10 +4,24 @@
 | --- | --- |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
-- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
+- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the first case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
-  When the read fails, or the rules match both cases or neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
+  When the read fails, or the rules both hold a `merge_queue` rule and require `merge-bot`, or do neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
+
+- **While the rules hold a rule of type `merge_queue` and the Envoy role `_.infra-7964-train` has a holder, the merge bot session's hand-run train merges into `main`: take no queue step and merge nothing into `main`.**
+  Read the role each time you read the rules, with `envoy_role_get` and the arguments `{"role":"_.infra-7964-train"}`.
+  An answer that names a holder, live or unresponsive, means this case, and an answer of no holder with the reason `unclaimed` means the next case.
+  On a holder that is gone, last seen over an hour ago, or on any other failed read, take no queue step and tell the architect, with the read.
+  The train tests one group of accepted pull requests on the newest tested tree, then squash-merges each member at its tested head.
+  Take step 1's cases with this in place of steps 2 and 3.
+  Once the issue's architect, its acceptor, has accepted the pull request at the head that you read, as the issue's checks require it to be recorded in Dispatch, send the holder this line alone, once for that head, with `envoy_send`: `#<number> at <full head>: YES by <acceptor>, record <Dispatch link of the acceptance>`.
+  Where the acceptance names another head, such as the one before your base merge, ask the architect to accept the head that you read, and send nothing until it does.
+  Then call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
+  The train sends the merge commit when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
+  After you send a head, push nothing to it, not even a merge of `main`, until the train or a comment names a conflict or a failed check of it: the train lands each member from its tested tree and drops a member whose head moved.
+  Then take step 4 or step 6, and send the new head once the architect accepts it.
+  When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
 
 - **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
