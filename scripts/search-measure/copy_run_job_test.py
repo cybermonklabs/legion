@@ -3,14 +3,17 @@
 import base64
 import gzip
 import hashlib
+import http.server
 import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -772,25 +775,78 @@ class ScriptTest(JobFixture):
 
 
 class KeywordHitsTest(JobFixture):
-    def keyword_run(self, *hit_counts):
-        return SavedRun(header={"mode": "keywords_only", "set_version": 2},
-                        lines=[{"id": f"q{i}", "results": [{"id": "x", "kind": "issue", "rank": r + 1}
-                                                            for r in range(n)]}
-                               for i, n in enumerate(hit_counts)])
+    def keyword_run(self, commit, *queries):
+        # Each query is the kinds of its results, in rank order.
+        return SavedRun(header={"mode": "keywords_only", "set_version": 2, "commit": commit},
+                        lines=[{"id": f"q{i}", "results": [{"id": f"x{r}", "kind": kind, "rank": r + 1}
+                                                            for r, kind in enumerate(kinds)]}
+                               for i, kinds in enumerate(queries)])
 
-    def test_a_hit_in_any_keyword_run_passes_and_frames_the_count(self):
+    def job_with_builds(self):
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
-        run = self.job()
-        run.keyword_hits_present([self.keyword_run(0, 2), self.keyword_run(0, 0),
-                                  SavedRun(header={"mode": "full", "set_version": 2}, lines=[])])
+        return self.job()
+
+    def test_a_non_issue_hit_in_mains_build_passes_and_frames_the_count(self):
+        run = self.job_with_builds()
+        run.keyword_hits_present([self.keyword_run(self.commit, [], ["issue", "comment"], ["document"]),
+                                  self.keyword_run(self.other, []),
+                                  SavedRun(header={"mode": "full", "set_version": 2, "commit": self.commit},
+                                           lines=[])])
         [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
-        self.assertEqual((frame["runs"], frame["queries_with_hits"]), (2, 1))
+        self.assertEqual((frame["runs"], frame["build_commit"], frame["queries_with_hits"]), (2, self.commit, 2))
 
-    def test_no_keyword_hit_fails_the_restored_run(self):
+    def test_issue_hits_alone_fail_the_restored_run(self):
+        # A query that is only a key is answered by the named-key arm from issues, so issue hits
+        # appear with search_items empty: they prove nothing about the keyword half.
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([self.keyword_run(self.commit, ["issue"], [], ["issue", "issue"])])
+
+    def test_hits_only_in_another_build_fail_the_restored_run(self):
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([self.keyword_run(self.commit, [], []),
+                                      self.keyword_run(self.other, ["comment"], ["document"])])
+
+    def test_no_keyword_run_fails_the_restored_run(self):
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([SavedRun(header={"mode": "full", "set_version": 2}, lines=[])])
+
+
+class RestoredSearchItemsTest(JobFixture):
+    def check(self, restored):
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
         run = self.job()
-        with self.assertRaisesRegex(job.JobError, "keyword arm returned no hits"):
-            run.keyword_hits_present([self.keyword_run(0, 0)])
+        with patch.object(run, "psql", return_value=json.dumps(restored)) as psql:
+            run.restored_search_items()
+        self.assertEqual(psql.call_args.args, (job.RESTORED_SEARCH_ITEMS_SQL,))
+        return [r for r in self.records() if r["kind"] == "restored_search_items"]
+
+    sources = {"issue": 4, "comment": 9, "message": 2, "ask": 1}
+
+    def test_a_filled_copy_with_every_kind_passes_and_is_framed(self):
+        restored = {"fill": [True], "items": {"issue": 4, "document": 3, "comment": 9, "message": 2, "ask": 1},
+                    "sources": self.sources}
+        [frame] = self.check(restored)
+        self.assertEqual({k: frame[k] for k in restored}, restored)
+
+    def test_a_fill_not_done_or_missing_is_refused(self):
+        for fill in ([False], [], [True, True]):
+            with self.subTest(fill=fill):
+                self.output = io.StringIO()
+                self.writer = FrameWriter(self.output)
+                with self.assertRaisesRegex(job.JobError, "search_items_fill holds"):
+                    self.check({"fill": fill, "items": {"issue": 4, "comment": 9, "message": 2, "ask": 1},
+                                "sources": self.sources})
+
+    def test_an_empty_or_missing_kind_whose_sources_hold_rows_is_refused(self):
+        with self.assertRaisesRegex(job.JobError, "no row of comment, issue, whose"):
+            self.check({"fill": [True], "items": {"message": 2, "ask": 1}, "sources": self.sources})
+
+    def test_a_kind_with_no_source_rows_may_be_absent(self):
+        self.check({"fill": [True], "items": {"issue": 4, "comment": 9},
+                    "sources": {"issue": 4, "comment": 9, "message": 0, "ask": 0}})
 
 
 class SearchIndexesTest(JobFixture):
@@ -815,12 +871,13 @@ class SearchIndexesTest(JobFixture):
     def test_the_wait_answers_only_once_the_probe_is_unmarked(self):
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
         run = self.job()
-        reads = iter([(503, None), (200, job.INDEXES_BUILDING), (200, "")])
+        # (200, None) is a 200 whose body the reader could not read as an object: not ready.
+        reads = iter([(503, None), (200, job.INDEXES_BUILDING), (200, None), (200, "")])
         with patch.object(run, "check"):
             run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
                                         read=lambda: next(reads), interval=0)
         frames = [(r["status"], r["degraded"]) for r in self.records() if r["kind"] == "search_indexes"]
-        self.assertEqual(frames, [(503, None), (200, job.INDEXES_BUILDING), (200, "")])
+        self.assertEqual(frames, [(503, None), (200, job.INDEXES_BUILDING), (200, None), (200, "")])
 
     def test_the_wait_stops_at_the_run_deadline(self):
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
@@ -829,6 +886,92 @@ class SearchIndexesTest(JobFixture):
             with self.assertRaisesRegex(job.JobError, "deadline"):
                 run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
                                             read=lambda: (200, job.INDEXES_BUILDING), interval=0)
+
+    def serve_export(self, set_path, scripts=()):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+        run.binaries[self.commit, "dispatch"] = self.server
+        build = self.build("main")
+        build["scripts"] = list(scripts)
+        order = []
+        with (patch.object(run, "wait_for_search_indexes", side_effect=lambda *a: order.append("wait")),
+              patch.object(run, "answer", side_effect=lambda *a: order.append("answer")),
+              patch.object(run, "psql", return_value="")):
+            run.serve(1, build, set_path, runs=[])
+        return order
+
+    def test_an_export_build_waits_for_its_indexes_before_it_answers_or_runs_a_script(self):
+        self.assertEqual(self.serve_export(self.scratch / "set.jsonl.gz"), ["wait", "answer"])
+        self.assertEqual(self.serve_export(None, [{"path": "x.sh", "args": []}]), ["wait", "answer"])
+
+    def test_an_export_build_that_searches_nothing_does_not_wait(self):
+        self.assertEqual(self.serve_export(None), ["answer"])
+
+    def test_an_export_run_checks_its_restored_items_and_then_the_answers_it_kept(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        self.plan["builds"] = [self.build("main")]
+        run = self.job()
+        calls, kept = [], [SavedRun(header={"mode": "keywords_only"}, lines=[])]
+        note = lambda name: (lambda *a, **k: calls.append(name))
+        with (patch.object(run, "inventory"), patch.object(run, "build", return_value=self.server),
+              patch.object(run, "restore", side_effect=note("restore")),
+              patch.object(run, "psql", return_value='{"items": 0, "current": 0, "not_current": 0}'),
+              patch.object(run, "restored_search_items", side_effect=note("restored_search_items")),
+              patch.object(run, "start_services"), patch.object(run, "prepare_identity"),
+              patch.object(job, "set_file", return_value=self.scratch / "set.jsonl.gz"),
+              patch.object(run, "serve", side_effect=lambda *a, runs, last: (calls.append("serve"), runs.extend(kept))),
+              patch.object(run, "answers_read_built_indexes", side_effect=lambda runs: calls.append(("indexed", runs))),
+              patch.object(run, "keyword_hits_present", side_effect=lambda runs: calls.append(("keywords", runs)))):
+            run.run()
+        self.assertEqual(calls, ["restore", "restored_search_items", "serve", ("indexed", kept), ("keywords", kept)])
+
+
+class ReadSearchDegradedTest(unittest.TestCase):
+    def serve(self, status, body):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        answer = job.read_search_degraded(f"http://127.0.0.1:{server.server_port}", "probe-bearer", timeout=5)
+        return answer, seen
+
+    def test_the_probe_is_a_keyword_search_of_the_present_with_the_jobs_bearer(self):
+        _, [(path, auth)] = self.serve(200, b'{"results": []}')
+        self.assertEqual(path, "/api/v1/search/results?q=dispatch&keywords_only=true&limit=1")
+        self.assertEqual(auth, "Bearer probe-bearer")
+
+    def test_only_an_object_answer_reads_as_its_mark(self):
+        for status, body, want in (
+            (200, b'{"results": []}', (200, "")),
+            (200, b'{"results": [], "degraded": null}', (200, "")),
+            (200, b'{"results": [], "degraded": "indexes_building"}', (200, "indexes_building")),
+            (200, b'{"degraded": 7}', (200, None)),
+            (200, b'[]', (200, None)),
+            (200, b'not json', (200, None)),
+            (503, b'{"code": "SEARCH_ITEMS_NOT_FILLED"}', (503, None)),
+        ):
+            with self.subTest(status=status, body=body):
+                self.assertEqual(self.serve(status, body)[0], want)
+
+    def test_no_server_reads_as_no_answer(self):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        self.assertEqual(job.read_search_degraded(f"http://127.0.0.1:{port}", "b", timeout=5), (None, None))
 
 
 class ScriptRedactionTest(JobFixture):
@@ -849,7 +992,8 @@ class ScriptRedactionTest(JobFixture):
         record = self.run_script(seeded=False, snippet_safe=False)
         self.assertNotIn("output", record)
         self.assertEqual((record["lines"], record["redacted"]), (2, True))
-        self.assertEqual(len(record["sha256"]), 64)
+        self.assertNotIn("sha256", record)
+        self.assertNotIn("item snippet", json.dumps(record))
 
     def test_a_copy_run_keeps_a_snippet_safe_scripts_output(self):
         record = self.run_script(seeded=False, snippet_safe=True)
