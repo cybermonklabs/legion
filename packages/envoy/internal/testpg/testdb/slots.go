@@ -652,6 +652,9 @@ func (t *take) try() (bool, error) {
 // openatFunc matches openat, so tests can wrap the real openat syscall without package globals.
 type openatFunc func(dirfd int, name string, flags int, mode uint32) (int, error)
 
+// fstatFunc matches fstat, so tests can wrap the real fstat syscall without package globals.
+type fstatFunc func(fd int, stat *unix.Stat_t) error
+
 // sharedModeWait is how long openSharedAt waits for an existing gate or slot file to reach
 // sharedFileUnixMode before it refuses it. The binary that made the file, of this account or of
 // another, sets its mode with fchmod a moment after its O_CREAT|O_EXCL. A binary that opens the file
@@ -679,11 +682,12 @@ const sharedModePace = 10 * time.Millisecond
 // in for the mode of the opened file, which only its owner can change. So the take writes only a
 // file it made or one every account may already write.
 func openSharedAt(dirFD int, name, path string) (*os.File, error) {
-	return openSharedAtWith(dirFD, name, path, openat)
+	return openSharedAtWith(dirFD, name, path, openat, fstat)
 }
 
-// openSharedAtWith is openSharedAt using openFn to perform each openat call.
-func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File, error) {
+// openSharedAtWith is openSharedAt using openFn to perform each openat call and fstatFn each fstat
+// of the file it opens.
+func openSharedAtWith(dirFD int, name, path string, openFn openatFunc, fstatFn fstatFunc) (*os.File, error) {
 	const (
 		baseFlags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC
 		attempts  = 8
@@ -693,7 +697,7 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 		fd, err := openFn(dirFD, name, baseFlags, 0)
 		switch {
 		case err == nil:
-			return sharedFileFound(fd, path, until)
+			return sharedFileFound(fd, path, until, fstatFn)
 		case errors.Is(err, unix.EACCES) && time.Now().Before(until):
 			time.Sleep(sharedModePace)
 			continue
@@ -719,13 +723,13 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 	}
 }
 
-// sharedFileFound is the existing file open at fd, path as errors print it, once fstat of fd reads
+// sharedFileFound is the existing file open at fd, path as errors print it, once fstatFn of fd reads
 // a regular file at sharedFileUnixMode: it reads the mode again every sharedModePace until until,
 // and then refuses the file, naming it, and closes fd.
-func sharedFileFound(fd int, path string, until time.Time) (*os.File, error) {
+func sharedFileFound(fd int, path string, until time.Time, fstatFn fstatFunc) (*os.File, error) {
 	for {
 		var stat unix.Stat_t
-		if err := fstat(fd, &stat); err != nil {
+		if err := fstatFn(fd, &stat); err != nil {
 			_ = unix.Close(fd)
 			return nil, &fs.PathError{Op: "fstat", Path: path, Err: err}
 		}
