@@ -1,0 +1,20 @@
+# proxy-graphql-query-row-admits-two-operations: a row of the operation query reads a document of
+# more than one operation by its first, so a query beside a mutation goes out, and GitHub runs the
+# one operationName picks.
+# must fail: TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_token_secret.go b/packages/envoy/internal/cipher/proxy/github_token_secret.go
+index 858bc78ecd4..2b901ee08d0 100644
+--- a/packages/envoy/internal/cipher/proxy/github_token_secret.go
++++ b/packages/envoy/internal/cipher/proxy/github_token_secret.go
+@@ -151,7 +151,8 @@ func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
+ 		return "the broker reads no GraphQL request in its body, so it cannot tell its operation"
+ 	}
+ 	switch operations := graphQLOperationTypes(graphql.tokens); {
+-	case len(operations) != 1:
++	// MUTANT: a document of more than one operation is read by its first.
++	case len(operations) == 0:
+ 		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
+ 	case operations[0] != operation:
+ 		return "its document holds a " + operations[0]

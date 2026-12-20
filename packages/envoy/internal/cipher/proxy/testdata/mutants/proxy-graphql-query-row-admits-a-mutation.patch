@@ -1,0 +1,20 @@
+# proxy-graphql-query-row-admits-a-mutation: a row of the operation query admits a document of one
+# mutation too, so the read-only token's profile writes: a comment goes out on upstream's pull
+# request as the token's owner.
+# must fail: TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_token_secret.go b/packages/envoy/internal/cipher/proxy/github_token_secret.go
+index 858bc78ecd4..1f5f34eb81d 100644
+--- a/packages/envoy/internal/cipher/proxy/github_token_secret.go
++++ b/packages/envoy/internal/cipher/proxy/github_token_secret.go
+@@ -153,7 +153,8 @@ func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
+ 	switch operations := graphQLOperationTypes(graphql.tokens); {
+ 	case len(operations) != 1:
+ 		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
+-	case operations[0] != operation:
++	// MUTANT: a row of the operation query admits a mutation too.
++	case operations[0] != operation && operations[0] != "mutation":
+ 		return "its document holds a " + operations[0]
+ 	}
+ 	return ""

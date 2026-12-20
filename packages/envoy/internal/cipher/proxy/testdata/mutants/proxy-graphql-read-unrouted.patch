@@ -5,15 +5,15 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
-index 9c59eea98dd..b122ee73321 100644
+index 2bd6c476302..65dcfc41555 100644
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -515,6 +515,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
- 	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
- 	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
- 	var account githubAccount
+@@ -520,6 +520,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+ 	// (operationRefused) where the chooser did not read it, and every other call's body streams to
+ 	// its service unread.
+ 	var graphql githubGraphQL
 +	// MUTANT: every GraphQL body is read, routed or not.
 +	_ = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
  	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
- 		// The GraphQL request of a call the chooser decides, read once, bounded, and put back for
- 		// the call (readGitHubGraphQL); every other call's body streams to its service unread.
+ 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+ 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
