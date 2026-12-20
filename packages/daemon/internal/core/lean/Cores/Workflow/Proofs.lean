@@ -359,31 +359,31 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by
       simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8 l9
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, fwk,
       hlf]
     done
 
@@ -422,7 +422,9 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent;
 - rule 15 (doc.go:514-515): 400 HANDOFF_REPORT_REQUIRED where reported ends with r.Role's handoff record and r has no
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
-- rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent. -/
+- rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent;
+- rule 16a (doc.go's rule 16, its second sentence): the merger's current report at T's merge while the record holds no
+  pull request of T (`NoPullMerge`): 409 MERGE_NO_PULL_REQUEST, unspent, so the merger's report stays owed. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
@@ -443,7 +445,10 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
+    Refused s 409 "MERGE_NO_PULL_REQUEST" out)
 
 /-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
@@ -1474,7 +1479,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
-    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
+    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_,
+    fun hJ _ hl hRet hF hAt hB hRat hN => ?_⟩
   -- rule 4: the architect
   · have f0 := Fresh.bools hS.1
     navigate [↓ite_serves hS, f0, beq_iff_eq.mpr ha]
@@ -1655,6 +1661,9 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
+  -- rule 16a: the merger's report of a merge the record holds no pull request of
+  · rw [report_noPull hJ hl hRet hF hAt hB hRat hN]
+    exact refused_refuse s t _ _ _
 
 
 
@@ -9883,12 +9892,17 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 /-- Rule 16 refuses r (doc.go:516-517). -/
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
+/-- Rule 16a (doc.go's rule 16, its second sentence): r is current, T stands at its merge, r.Role is the merger, and
+the record holds no pull request of T (PullRequest has no State). -/
+def NoPullMerge : Prop :=
+  Current s r ∧ stands s r = Merging ∧ r.role = Merger ∧ s.pullRequest.state = ""
+
+/-- Rules 10 to 16a refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ NoPullMerge s r
 
-/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
+/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16a. -/
 def Invalid : Prop :=
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
   Judged s r ∧ RefusedLater s r
@@ -9957,9 +9971,11 @@ theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
   simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
 theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
+theorem noPullMerge_iff : NoPullMerge s r ↔ Workflow.NoPullMerge s r := by
+  simp only [NoPullMerge, Workflow.NoPullMerge, current_iff, stands_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff]
+    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, noPullMerge_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -10054,7 +10070,10 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
+    Refused s 409 "MERGE_NO_PULL_REQUEST" out)
 
 end Steps
 
@@ -10094,7 +10113,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, Bool.not_eq_true]
+    takes_iff, ratingMismatch_iff, endsRetro_iff, noPullMerge_iff, Bool.not_eq_true]
 
 end StepsEqual
 

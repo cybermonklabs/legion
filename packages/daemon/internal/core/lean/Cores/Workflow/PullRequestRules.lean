@@ -16,7 +16,10 @@ doc.go:667-674:
 LEGION's rulings of 2026-12-18, which doc.go does not hold yet, add two cases: at row's Commit a pull request merged
 into any branch applies the completion too (15:40Z, `Applies`); where PullRequest is closed without merging, or merged
 at another head (`SettledAt`), and the tree does not linger, the event ends the hold as the refusal the completion
-would have had (16:29Z and 17:48Z, `refused`).
+would have had (16:29Z and 17:48Z, `refused`). LEGION's rule 2 (INFRA-6532, 2026-12-18 23:44Z with its run end of
+2026-12-19) answers a task that stands at its merge (`atMerge`): its own pull request ends the open merge run where it
+merged into another issue's branch, tells that run's merger where it opened, and starts the merger where it opened
+with no merger run open (`MergePullRules`); doc.go holds it beside this rule.
 
 `PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
 with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
@@ -160,9 +163,17 @@ def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
+/-- LEGION's rule 2 of 2026-12-18 23:44Z, with its run end of 2026-12-19 (INFRA-6532): where T stands at its merge
+(phase(T) is merging), T's own pull request ends its open merge run where it merged into another issue's branch, tells
+the merger of that run where it opened, and starts the merger where no merger run of T is open and T runs at its merge
+with no wait (the copy's `atMergePull`, from the state where PullRequest is p's). -/
+def atMerge (s : State) (t : Core.Time) (p : PullRequestEvent) (T : Task) : State × List Effect :=
+  let st := atMergePull { s := recorded s p, effects := [], «at» := t } T p.pullRequest
+  (st.s, st.effects)
+
 /-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
-of a task that stands as on main (`StandsOnMain`) and its rulings of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on
-a pull request that can change no more. -/
+of a task that stands as on main (`StandsOnMain`), its rulings of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on
+a pull request that can change no more, and its rule 2 at a task's merge (`atMerge`). -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if p.own = false then (s, [])
@@ -171,6 +182,9 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
     | none => (recorded s p, [])
     | some ti =>
       let T := s.tasks.getD ti default
+      -- LEGION rule 2: T stands at its merge
+      if CaseRules.phaseOf T = Merging then atMerge s t p T
+      else
       let row := implementerRow s T
       -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
       if StandsOnMain T then (recorded s p, [])
@@ -330,6 +344,14 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | some ti =>
       simp only []
       generalize s.tasks.getD ti default = T
+      by_cases hMg : CaseRules.phaseOf T = Merging
+      · have hS : (standing T == Merging) = true := by simp [CaseRules.standing_rule, hMg]
+        rw [ite_eq_left_of_eq_true _ _ (eq_true hMg)]
+        simp only [hS, Bool.true_and, ↓reduceIte]
+        rfl
+      have hS : (standing T == Merging) = false := by simp [CaseRules.standing_rule, hMg]
+      rw [ite_eq_right_of_eq_false _ _ (eq_false hMg)]
+      simp only [hS, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
       by_cases hM : StandsOnMain T
       · have hM' : (onMain T && stepsPassed T) = true := by
           simp only [Bool.and_eq_true]; exact hM

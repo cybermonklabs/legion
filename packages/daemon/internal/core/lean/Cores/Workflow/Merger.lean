@@ -38,6 +38,17 @@ answers `HANDOFF_ALREADY_RECORDED` in its own words (`api/handoff.go:593-594` at
 def alreadyRecordedWords (issue : String) (generation : Int64) : String :=
   s!"this completion of {issue} was already received: the daemon recorded it as the merger's completion of generation {generation}; this call changed nothing"
 
+/-- The words of MERGE_NO_PULL_REQUEST: a merger's completion of a merge while the record holds no pull request of the
+task (LEGION 2026-12-18 23:26Z, INFRA-6532). The merger can open or name the pull request and complete again. -/
+def mergeNoPullRequestWords (issue task : String) : String :=
+  let work := if task == "" then issue else s!"task {task} of {issue}"
+  s!"the record holds no pull request of {work}, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
+
+/-- The tell of a merger still working a merge whose task's own pull request is now `pr`, newly opened (LEGION
+2026-12-19 00:08:46Z, INFRA-6532 rule 2). -/
+def mergerNewPullWords (issue task : String) (pr : PullRequest) : String :=
+  s!"task {task} of {issue} has a new pull request of its own, {pr.repo}#{pr.number} at {pr.head}: merge that one, not the pull request your task named"
+
 /-- Go's `servesNoRun` (`merger.go`). A merger's repeat its receipt says was taken in this generation, its task still
 in verifying (`recoversByReceipt`), is refused 409 `HANDOFF_ALREADY_RECORDED`, unspent: the explicit refusal the
 route's `AnswerOf` reads, where at 0d2156a2 the step answered nothing and `AnswerOf` inferred the code from "unspent

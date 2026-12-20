@@ -828,6 +828,28 @@ theorem KeepsStarts.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {c 
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' keeps_step
 
+theorem KeepsStarts.endMergeRun {a x : Stepping} {r : OpenRun} (h : KeepsStarts a x) :
+    KeepsStarts a (endMergeRun x r) := by
+  unfold Workflow.endMergeRun
+  dsimp only
+  refine KeepsStarts.mk (KeepsStarts.emit ?_) rfl rfl rfl
+  split
+  · exact KeepsStarts.mootOwed h
+  · exact h
+
+theorem KeepsStarts.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KeepsStarts a x) :
+    KeepsStarts a (atMergePull x t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact KeepsStarts.endMergeRun h
+    · split
+      · exact KeepsStarts.emit h
+      · exact h
+  · split
+    · exact KeepsStarts.enter h
+    · exact h
+
 theorem KeepsStarts.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r : Round} (h : KeepsStarts a x) :
     KeepsStarts a (tellStuckMergeState x t row r) := by
   ok_unfold [Workflow.tellStuckMergeState]

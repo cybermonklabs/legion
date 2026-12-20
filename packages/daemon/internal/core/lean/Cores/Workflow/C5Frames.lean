@@ -151,13 +151,20 @@ enters the place again). It reads no row, so it is exact only together with the 
 `HeldCompletion.hold_ends_rule`, which gives `PullRequestRules.refused` as the answer exactly where the pull request
 is closed, or merged at another head than the held completion's commit (`PullRequestRules.SettledAt`), and
 `HeldCompletion.refused_entry`, which states that answer whole as the entry of the task at its own place
-(`endHold`). Without the added disjunct this is the candidate before those rulings. -/
+(`endHold`). Without the second disjunct this is the candidate before those rulings. LEGION's rule 2 (2026-12-18
+23:44Z, INFRA-6532) adds the third: the merger's start at the task's own merge place, where the task runs there with no
+wait, its step there is a merge, the pull request is open, and no merger run of the task is open at that place in the
+generation, so no second merger start is made beside an open run and one live start per agent holds. -/
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
   p.own = true ∧ selected.2 = true ∧ task = source.id ∧
     (place = source.«at» + 1 ∨
-      (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
+      (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at» ∨
+      place = source.«at» ∧ source.state = TaskRunning ∧ source.wait = "" ∧
+        (stepAt source source.«at»).1.phase = Merging ∧ p.pullRequest.state = PullRequestOpen ∧
+        ∀ r ∈ s.openRuns, ¬ (r.task = source.id ∧ r.place = source.«at» ∧ r.role = Merger ∧
+          r.generation = s.generation))
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧

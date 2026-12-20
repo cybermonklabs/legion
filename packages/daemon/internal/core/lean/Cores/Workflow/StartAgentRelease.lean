@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.StartAgentSettle
 
 /-!
 # The per-agent invariant through a release, a delivery and a pull request event
@@ -518,10 +519,42 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
   rw [hget]
   exact ready_keeps hB hti ht hHt hHk h2id h2at h2line h2or hclaim hfree
 
+/-- Rule 2 at a task's merge (`atMergePull`) keeps the invariant: the run end withdraws owed tasks and drops an open run,
+the merger's tell changes neither tasks, owed starts nor running agents, and the merger's start is an entry of the task
+where it stands (`StartAgentSettle.enter_keeps'`). -/
+theorem atMergePull_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s)
+    (hf : (taskIndex s.tasks p.task).2 = true) :
+    AgentInv (atMergePull { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := at_ }
+      (s.tasks.getD (taskIndex s.tasks p.task).1 default) p.pullRequest).s := by
+  have hti := (C5Frames.taskIndex_found hf).1
+  have hB : AgentInv ({ s with pullRequest := p.pullRequest } : State) :=
+    calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun o h => h)) h
+  unfold Workflow.atMergePull
+  split
+  · split
+    · unfold Workflow.endMergeRun
+      dsimp only
+      split
+      · refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_) hB <;> simp only [emit_eq, mootOwed_eq]
+        all_goals (intro o ho; exact (List.mem_filter.1 ho).1)
+      · refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_) hB <;> simp only [emit_eq]
+        all_goals exact fun o h => h
+    · split
+      · refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_) hB <;> simp only [emit_eq]
+        all_goals exact fun o h => h
+      · exact hB
+  · split
+    · have hX : ({ s := { s with pullRequest := p.pullRequest }, effects := [], «at» := at_ } : Stepping) =
+          { ({ s := { s with pullRequest := p.pullRequest }, effects := [], «at» := at_ } : Stepping) with
+            s.tasks := s.tasks.set (taskIndex s.tasks p.task).1 (s.tasks.getD (taskIndex s.tasks p.task).1 default) } := by
+        rw [C5Frames.set_getD_self]
+      exact (StartAgentSettle.enter_keeps' hX rfl hti false default "" default hB rfl).1
+    · exact hB
+
 /-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
 the end of a hold as work on main keep it: it changes only the pull request and the time of the move, tells the owner,
-moves the task on (`moveOn`), enters it again at its place (`endHold`), or moves it on as work on main
-(`applyOnMain`). -/
+moves the task on (`moveOn`), enters it again at its place (`endHold`), moves it on as work on main
+(`applyOnMain`), or answers a task at its merge (`atMergePull_keeps`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
@@ -539,6 +572,9 @@ theorem pullRequest_keeps_of
     fun X h1 h2 h3 h4 h5 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)) h
   split
   · exact h
+  split
+  · rename_i hm
+    exact atMergePull_keeps s at_ p h ((Bool.and_eq_true _ _).mp hm).1
   split
   · exact hc _ rfl rfl rfl rfl rfl
   rename_i hfound

@@ -181,9 +181,14 @@ def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
 (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step names the run ... with
-Result stopped"). Under the input rule `C5Frames.RunEntryNamesRun` that task, role and entry name one run. -/
+Result stopped"). Under the input rule `C5Frames.RunEntryNamesRun` that task, role and entry name one run. LEGION's
+rule 2 (INFRA-6532) ends one more run the same way: a merger's run, at its task's own pull request event where that
+pull request merged into another issue's branch. -/
 def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
-  (e.kind = EventSettle ∨ e.kind = EventSettleStart) ∧ 0 < o.entry ∧
+  ((e.kind = EventSettle ∨ e.kind = EventSettleStart) ∨
+      e.kind = EventPullRequest ∧ e.pullRequest.own = true ∧
+        e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true ∧
+        o.role = Merger) ∧ 0 < o.entry ∧
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
       g.step.role = o.role ∧ g.step.entry = o.entry
 
@@ -3123,9 +3128,36 @@ theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own
   intro _
   rw [ht]
   obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
-  refine ⟨?_, Or.inr (Or.inl ⟨he, hown, hf, rfl, Or.inr ⟨hm, rfl⟩⟩)⟩
+  refine ⟨?_, Or.inr (Or.inl ⟨he, hown, hf, rfl, Or.inr (Or.inl ⟨hm, rfl⟩)⟩)⟩
   rw [hid]
   exact Prod.ext rfl hf
+
+/-- `openMergeRun` finds an open run of the task's merger at the task's place, in the generation. -/
+theorem openMergeRun_some {st : State} {t : Task} {r : OpenRun} (h : openMergeRun st t = some r) :
+    r ∈ st.openRuns ∧ r.task = t.id ∧ r.place = t.«at» ∧ r.role = Merger ∧ r.generation = st.generation := by
+  unfold openMergeRun at h
+  have hp := List.find?_some h
+  simp only [Bool.and_eq_true, beq_iff_eq] at hp
+  exact ⟨List.mem_of_find?_eq_some h, hp.1.1.1, hp.1.1.2, hp.1.2, hp.2⟩
+
+/-- Where `openMergeRun` finds none, no open run is the task's merger's at its place in the generation. -/
+theorem openMergeRun_none {st : State} {t : Task} (h : openMergeRun st t = none) :
+    ∀ r ∈ st.openRuns, ¬ (r.task = t.id ∧ r.place = t.«at» ∧ r.role = Merger ∧ r.generation = st.generation) := by
+  unfold openMergeRun at h
+  intro r hr hc
+  have := List.find?_eq_none.mp h r hr
+  simp [hc.1, hc.2.1, hc.2.2.1, hc.2.2.2] at this
+
+/-- A running task that stands in merging stands at a merge step. -/
+theorem phase_of_standing {t : Task} (hs : standing t = Merging) (hr : t.state = TaskRunning) :
+    (stepAt t t.«at»).1.phase = Merging := by
+  unfold standing at hs
+  rw [hr] at hs
+  rcases hst : stepAt t t.«at» with ⟨step, ok⟩
+  rw [hst] at hs
+  cases ok
+  · simp [Admitted, Merging] at hs
+  · simpa using hs
 
 /-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
 passed head written. -/
@@ -3136,30 +3168,6 @@ theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   unfold Workflow.applyOnMain
   exact ok_update hm
     (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
-
-set_option maxHeartbeats 1000000 in
-theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
-    Good s e (pullRequestEvent s t e.pullRequest).2 := by
-  unfold pullRequestEvent
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
-    Id.run_bind, id_pure, id_run]
-  repeat' split
-  all_goals (try dsimp only)
-  all_goals first
-    | (with_reducible exact good_nil)
-    | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
-       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
-        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
-    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
-       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
-        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
-    | (with_reducible show Good _ _ (endHold _ _ _ _).effects
-       exact (Ok.endHold (ok_initPull t he (by simp_all))
-        (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
-    | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
-       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
-    | exact good_nil
-    | exact (ok_initPull t he (by simp_all)).good
 
 /-! ## The held starts' events -/
 
@@ -3398,9 +3406,12 @@ def runEnd (r : OpenRun) : Effect :=
       task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
       result := ResultStopped, generation := r.generation } }
 
-/-- A settle's end of one run: each task still owed for it withdrawn as run end, then its `end_step`. -/
+/-- A settle's end of one run, or rule 2's end of a merger's run at its task's own pull request merged into another
+issue's branch: each task still owed for it withdrawn as run end, then its `end_step`. -/
 theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
-    (he : e.kind = EventSettle ∨ e.kind = EventSettleStart) (hr : r.entry > 0) :
+    (he : (e.kind = EventSettle ∨ e.kind = EventSettleStart) ∨
+      e.kind = EventPullRequest ∧ e.pullRequest.own = true ∧ e.pullRequest.pullRequest.state = PullRequestMerged ∧
+        e.pullRequest.pullRequest.mergedIntoIssueBase = true ∧ r.role = Merger) (hr : r.entry > 0) :
     Ok s e A (emit (mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd)
       (runEnd r)).2 := by
   refine ok_of_block (m := fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) (by_ := Core.RunEnd)
@@ -3429,7 +3440,13 @@ theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
   case hw =>
     intro o _ hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    exact Or.inr (Or.inl ⟨rfl, he, by rw [hmo.2]; exact hr, _, List.mem_singleton_self _, rfl, rfl,
+    have he' : (e.kind = EventSettle ∨ e.kind = EventSettleStart) ∨
+        e.kind = EventPullRequest ∧ e.pullRequest.own = true ∧ e.pullRequest.pullRequest.state = PullRequestMerged ∧
+          e.pullRequest.pullRequest.mergedIntoIssueBase = true ∧ o.role = Merger := by
+      rcases he with he | ⟨h1, h2, h3, h4, h5⟩
+      · exact Or.inl he
+      · exact Or.inr ⟨h1, h2, h3, h4, hmo.1.2.trans h5⟩
+    exact Or.inr (Or.inl ⟨rfl, he', by rw [hmo.2]; exact hr, _, List.mem_singleton_self _, rfl, rfl,
       hmo.1.1.symm, hmo.1.2.symm, hmo.2.symm⟩)
   case hlines =>
     simp only [emit_eq, mootOwed_eq]
@@ -3457,7 +3474,7 @@ theorem Ok.endOverRuns {st : Stepping} {starting : Option StartPlace} (h : Ok s 
     split
     · exact hb
     split
-    · exact ok_endRun (r := r) hb he (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
+    · exact ok_endRun (r := r) hb (Or.inl he) (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
     · exact ok_emit' (f := runEnd r) hb (by rfl)
   · refine hloop _ _ _ h fun r _ b hb => ?_
     dsimp only [Id.run, pure, bind]
@@ -3466,8 +3483,83 @@ theorem Ok.endOverRuns {st : Stepping} {starting : Option StartPlace} (h : Ok s 
     split
     · exact hb
     split
-    · exact ok_endRun (r := r) hb he (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
+    · exact ok_endRun (r := r) hb (Or.inl he) (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
     · exact ok_emit' (f := runEnd r) hb (by rfl)
+
+/-- Rule 2 at a task's merge (`atMergePull`): the end of the open merge run where the task's own pull request merged
+into another issue's branch (a run end, `ok_endRun`), the merger's tell where it opened beside that run, and the
+merger's start (`Ok.enter`) where it opened with no merger run open, the task running at its merge with no wait. -/
+theorem Ok.atMergePull {t : Core.Time} (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+    (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
+    (hS : standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = Merging) :
+    Ok s e s.applied (atMergePull { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t }
+      (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) e.pullRequest.pullRequest) := by
+  have h := ok_initPull (s := s) t he hown
+  unfold Workflow.atMergePull
+  rcases hr : openMergeRun { s with pullRequest := e.pullRequest.pullRequest }
+      (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) with _ | r
+  · dsimp only
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨hopen, hrun⟩, hwait⟩ := hc
+      refine Ok.enter h (C5Frames.linked_getD (C5Frames.lines_refl s) _) (fun _ => ?_) (fun _ => ?_)
+      · exact Or.inr (Or.inl ⟨he, hown, hf, rfl, Or.inr (Or.inr ⟨rfl, hrun, hwait, phase_of_standing hS hrun, hopen,
+          fun r hr' => openMergeRun_none hr r hr'⟩)⟩)
+      · refine ⟨(taskIndex s.tasks e.pullRequest.task).1, ?_, rfl⟩
+        obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
+        show taskIndex s.tasks (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default).id = _
+        rw [hid]
+        exact Prod.ext rfl hf
+    · exact h
+  · obtain ⟨-, -, -, hrole, -⟩ := openMergeRun_some hr
+    dsimp only
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      unfold Workflow.endMergeRun
+      dsimp only
+      refine ok_setOpenRuns ?_
+      split
+      · exact ok_endRun (r := r) h (Or.inr ⟨he, hown, hc.1, hc.2, hrole⟩) (by assumption)
+      · exact ok_emit' (f := runEnd r) h (by rfl)
+    · split
+      · exact ok_emit' h (by rfl)
+      · exact h
+
+set_option maxHeartbeats 1000000 in
+theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
+    Good s e (pullRequestEvent s t e.pullRequest).2 := by
+  unfold pullRequestEvent
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run]
+  by_cases hown : (!e.pullRequest.own) = true
+  · rw [if_pos hown]
+    exact good_nil
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks e.pullRequest.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    simp only [Bool.and_eq_true, beq_iff_eq] at hm
+    exact (Ok.atMergePull he (by simpa using hown) hm.1 hm.2).good
+  rw [if_neg hm]
+  repeat' split
+  all_goals (try dsimp only)
+  all_goals first
+    | (with_reducible exact good_nil)
+    | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
+       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
+       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+    | (with_reducible show Good _ _ (endHold _ _ _ _).effects
+       exact (Ok.endHold (ok_initPull t he (by simp_all))
+        (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
+    | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
+       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
+    | exact good_nil
+    | exact (ok_initPull t he (by simp_all)).good
 
 theorem endOverRuns_tasks (st : Stepping) (starting : Option StartPlace) :
     (endOverRuns st starting).s.tasks = st.s.tasks := by

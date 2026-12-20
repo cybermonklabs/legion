@@ -555,6 +555,32 @@ theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) :
   rw [hB]
   exact ⟨List.filter_sublist.trans h.1, h.2⟩
 
+/-- Rule 2's run end keeps only runs of its input: the ended run leaves `OpenRuns`. -/
+theorem Rf.endMergeRun {st : Stepping} {r : OpenRun} (h : Rf X G st) : Rf X G (endMergeRun st r) := by
+  unfold Workflow.endMergeRun
+  have h1 : Rf X G (if r.entry > 0 then
+      Workflow.mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd else st) :=
+    rf_ite (Rf.mootOwed h) h
+  have h2 := rf_emit (f := { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }) h1
+  exact ⟨List.filter_sublist.trans h2.1, h2.2⟩
+
+theorem Rf.atMergePull {st : Stepping} {t : Task} {pr : PullRequest} (h : Rf X G st) :
+    Rf X G (atMergePull st t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact Rf.endMergeRun h
+    · split
+      · exact rf_emit h
+      · exact h
+  · split
+    · exact Rf.enter h
+    · exact h
+
 theorem Rf.releaseHeldRetro {st : Stepping} (h : Rf X G st) : Rf X G (releaseHeldRetro st) := by
   ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
@@ -655,6 +681,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   all_goals first
     | (refine runsKept_of ?_
        first
+         | ((with_reducible apply Rf.atMergePull); exact h0)
          | ((with_reducible apply Rf.applyOnMain); exact h0)
          | ((with_reducible apply Rf.endHold); exact h0)
          | ((with_reducible apply Rf.moveOn); exact h0)

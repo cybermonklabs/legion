@@ -324,6 +324,7 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kd_step
        all_goals first
          | exact fun hd => Or.inl hd
+         | exact EnterOK.fresh_ref hN _
          | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)

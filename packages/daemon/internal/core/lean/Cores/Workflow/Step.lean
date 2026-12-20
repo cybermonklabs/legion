@@ -592,12 +592,52 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
+/-- The open run of `t`'s merger at `t`'s place, in the generation. -/
+def openMergeRun (s : State) (t : Task) : Option OpenRun :=
+  s.openRuns.find? fun r => r.task == t.id && r.place == t.«at» && r.role == Merger && r.generation == s.generation
+
+/-- The end of the merge run `r` whose task's own pull request merged into another issue's branch: its owed task mooted
+as the run's end, its end_step (stopped), and the run dropped from the open runs (LEGION 2026-12-19 00:08:46Z). -/
+def endMergeRun (st : Stepping) (r : OpenRun) : Stepping :=
+  let st := if r.entry > 0 then
+      mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+    else st
+  let st := (emit st { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }).2
+  { st with s.openRuns := st.s.openRuns.filter (· != r) }
+
+/-- Rule 2 (LEGION 2026-12-18 23:44Z, run end 2026-12-19, INFRA-6532): `t`'s own pull request `pr` while `t` stands at
+its merge. Merged into another issue's branch, it ends the open merge run in the same step (`endMergeRun`), and `t`
+stands at its merge with no run, until a pull request of its own opens. Open, with the merger's run still open, it
+tells that merger and starts nothing new, so one live start per agent holds. Open, with no merger run of `t` open and
+`t` running at its merge with no wait, it starts the merger on it (`enter`: the entry of the merge place, as the move
+into merging owes). A task that waits at its merge's gate has no merger yet, and its gate's release starts it. The
+merger's report (handoff_complete, before each merge) ends no run. -/
+def atMergePull (st : Stepping) (t : Task) (pr : PullRequest) : Stepping :=
+  match openMergeRun st.s t with
+  | some r =>
+    if pr.state == PullRequestMerged && pr.mergedIntoIssueBase then endMergeRun st r
+    else if pr.state == PullRequestOpen then
+      (emit st { (default : Effect) with
+        kind := EffectRoleMessage
+        message := { «to» := r.claim, role := Merger, body := mergerNewPullWords st.s.issue t.id pr } }).2
+    else st
+  | none =>
+    if pr.state == PullRequestOpen && t.state == TaskRunning && t.wait == "" then enter st t false default "" default
+    else st
+
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
+  if found && standing (s.tasks.getD ti default) == Merging then
+    let merged := atMergePull st (s.tasks.getD ti default) p.pullRequest
+    return (merged.s, merged.effects)
   if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
   let t := s.tasks.getD ti default
@@ -765,6 +805,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  -- The merger's completion of a merge while the record holds no pull request of its task: no merged event can move
+  -- the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays owed
+  -- (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).
+  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }

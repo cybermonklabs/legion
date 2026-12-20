@@ -665,6 +665,35 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
     | (guard_target =ₛ EnterOK a t; exact ht)
     | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
 
+/-- Rule 2's run end writes no task: it withdraws owed tasks, ends a run and drops it from the open runs. -/
+theorem KeepsDone.endMergeRun {a x : Stepping} {r : OpenRun} (h : KeepsDone a x) : KeepsDone a (endMergeRun x r) := by
+  unfold Workflow.endMergeRun
+  have h1 : KeepsDone a (if r.entry > 0 then
+      Workflow.mootOwed x (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd else x) := by
+    split
+    · exact KeepsDone.mootOwed h
+    · exact h
+  exact KeepsDone.mk (KeepsDone.emit (f := { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }) h1) rfl rfl rfl
+
+/-- Rule 2 at a task's merge makes no task done: the run end and the merger's tell write no task, and the merger's
+start is an entry of the task where it stands (`KeepsDone.enter`), read fresh by its id (`EnterOK`). -/
+theorem KeepsDone.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KeepsDone a x) (ht : EnterOK a t) :
+    KeepsDone a (atMergePull x t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact KeepsDone.endMergeRun h
+    · split
+      · exact KeepsDone.emit h
+      · exact h
+  · split
+    · exact KeepsDone.enter h ht
+    · exact h
+
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
   induction l generalizing init with
