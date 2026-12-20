@@ -31,4 +31,4 @@ body: |-
   plan for a step it lacks, now says it refuses a plan for its own rules alone.
 time: 2026-12-19T20:31:38Z
 custom:
-  Issue: INFRA-6532
+  Issue: pr11143
