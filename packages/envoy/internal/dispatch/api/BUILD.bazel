@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 go_library(
@@ -2580,7 +2581,9 @@ go_test_part(
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). Its data replaces api_test's.
+# in the tree of the files it declares (source_tree): this package's test files, which every part
+# holds, and the sources of api_test and every package of this repository it imports, with the
+# files they embed (counted_walk_go_srcs). Its data replaces api_test's.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2590,7 +2593,7 @@ go_test_part(
         anchored(NORACE_COUNTED),
     ],
     data = [
-        "//packages/envoy:tree",
+        ":counted_walk_go_srcs",
     ],
     deadline = 480,
     tags = ["resources:memory:7500"],
@@ -2598,6 +2601,16 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# The repository's Go sources the counted walks' `go test -c` of this package reads
+# (bazel/go/srcs.bzl): api_test's, its library's and those of every package of this repository
+# they import, with the files they embed.
+# keep
+go_srcs(
+    name = "counted_walk_go_srcs",
+    testonly = True,
+    deps = [":api_test_inner"],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner.
