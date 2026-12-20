@@ -151,7 +151,7 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		return Head{}, err
 	}
 	if workspace != nil {
-		h.Spec.Workspace = &WorkspaceRef{}
+		h.Spec.Workspace = &event.WorkspaceRef{}
 		if err := json.Unmarshal(workspace, h.Spec.Workspace); err != nil {
 			return Head{}, fmt.Errorf("workspace: %w", err)
 		}
