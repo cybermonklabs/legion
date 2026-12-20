@@ -896,7 +896,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}
 	report.Head = head + 1
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("detach the rebuilt document's history", `update doc_updates set artifact_id = null where artifact_id = $1`, room)
+		b.Queue("delete rebuilt document data", `delete from doc_updates where artifact_id = $1`, room)
 		for _, deletion := range []string{
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
