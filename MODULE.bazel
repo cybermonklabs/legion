@@ -211,8 +211,7 @@ ci_tools_archive(
     strip_prefix = "linux-arm64",
 )
 
-# promtool, which //packages/envoy/alerts:test_rules takes as data rather than as a tool of
-# bazel/tools: its row has a linux-amd64 build only.
+# promtool, which //packages/envoy/alerts:test_rules takes as data.
 ci_tools_archive(
     name = "promtool_linux_amd64",
     build_file_content = 'exports_files(["promtool"])',
