@@ -70,6 +70,11 @@ Then:
   Without it the tests that write through `withTriggersOff` in `packages/envoy/internal/dispatch/embedqueue`, and the horizon test in `packages/envoy/internal/dispatch/events` whose event writer does the same, fail in the pod alone with `permission denied to set parameter "session_replication_role"` (SQLSTATE 42501).
   The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
+  The role is granted `SET` on the parameter `deadlock_timeout` too (`grant set on parameter deadlock_timeout`), so a test may set how long its own transaction waits before Postgres checks it for a deadlock, for that transaction alone.
+  The version-count fill's deadlock subtest in `packages/envoy/internal/dispatch/store/version_count_test.go` sets it on the write it does not want ended, and the broker's `packages/envoy/internal/cipher/requests/withheld_race_test.go` sets it too.
+  Without it, both run with the server's `deadlock_timeout`, and the store subtest falls back to waiting out a margin, so its outcome then rests on timing.
+  The grant reaches that one setting, and a server already running takes it at its next start.
+  The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
   Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.

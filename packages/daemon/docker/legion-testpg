@@ -520,7 +520,8 @@ start() {
 	# packages/envoy/internal/dispatch/store/version_count_test.go) sets it on the write it does
 	# not want ended, so the fill is the waiter Postgres ends whatever the timing; without the
 	# grant the test falls back to waiting out a margin, as a role that is no superuser must. The
-	# grant reaches that one setting, as the grant above does.
+	# broker's packages/envoy/internal/cipher/requests/withheld_race_test.go sets it the same way.
+	# The grant reaches that one setting, as the grant above does.
 	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
 	# USAGE on schema pg_toast lets the DSN's role name a TOAST table, pg_toast.pg_toast_<oid>;

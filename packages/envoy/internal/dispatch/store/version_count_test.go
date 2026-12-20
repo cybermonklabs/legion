@@ -648,10 +648,10 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	// wait has lasted twice its deadlock_timeout on the server's clock, the second as a margin for
 	// the write's backend to run its check: that path rests on the margin, the other on nothing.
 	// Before the third write commits, a fourth transaction queues for a share lock on
-	// artifact_version_counts, and the insert of the batch the fill runs again queues behind it, so that
-	// batch goes on only once the write has committed: one that went on while the write's insert
-	// had not yet stored the earlier file's row would store it first and close the cycle again,
-	// with the fill waiting first.
+	// artifact_version_counts, and the insert of the batch the fill runs again queues behind it,
+	// so that batch goes on only once the write has committed: one that went on while the write's
+	// insert had not yet stored the earlier file's row would store it first and close the cycle
+	// again, with the fill waiting first.
 	//
 	// Negative controls: FillVersionCounts with no retry of a batch ended by a deadlock fails with
 	// "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: deadlock detected
