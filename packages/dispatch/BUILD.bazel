@@ -346,6 +346,9 @@ bun_script_test(
 # arm64 machine of the build cluster such a fault took 21 to 25 s, as long as the first check of
 # the whole program, and merge group 1's 21 faults took 165 s in one run; on CI's loaded arm64
 # leg that run passed its 300 s timeout (run 50613743207).
+# resources:memory: a fault's tsc held 2,294 MB (run 50601219288's test-arm64 (5), its leg's
+# `ci-leg: machine` line at 08:29:29Z, when one action ran every fault); each shard runs its faults
+# one at a time, so each reserves that with a tenth more (INFRA-6469).
 bun_script_test(
     name = "e2e_planted_faults_apply",
     command = [
@@ -367,6 +370,7 @@ bun_script_test(
     directory = ".",
     overlay = API_GENERATED,
     shard_count = 4,
+    tags = ["resources:memory:2600"],
 )
 
 # Job test-arm64: the scripts program.
