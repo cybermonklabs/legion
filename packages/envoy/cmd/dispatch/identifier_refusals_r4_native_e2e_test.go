@@ -2789,7 +2789,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		start := time.Now().UTC()
 		keepFalse := false
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1770 at B, :1771 at H.
+		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1782 at B, :1783 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -2848,7 +2848,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	hDisp, hEnvoy, hObs, hLogs := probe(head)
 	r4NativeLogCompare(t, raw, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
 	if hDisp.status != http.StatusBadRequest {
-		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1771), got %d", hDisp.status)
+		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1783), got %d", hDisp.status)
 	}
 	if hEnvoy.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/publish source:envoy status=%d, want 404", hEnvoy.status)
@@ -3621,20 +3621,20 @@ const (
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
 // own reads, at W 6cece6d2 and B 9021eea7 alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:1138 and role_keep.go:1902-1905 at B), the same claim again by
+// role_keep.go:1503-1506 at W, api.go:1144 and role_keep.go:1902-1905 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
 // internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
 // :1923-1924 at B; internal/store/roles.go:1198-1200 at W and :1220-1222 at B), and then the
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
-// :281-284 at B; internal/session/registry.go:1512-1514 at W and :1637-1639 at B). Nothing the
+// :281-284 at B; internal/session/registry.go:1512-1514 at W and :1651-1653 at B). Nothing the
 // route does before the first claim read sends a request: B's size check sends nothing
-// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3777), and the sender limit is the process's
+// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3788), and the sender limit is the process's
 // own count. Each entry names its bucket's stream and the key it reads, and the worker that reads
 // it.
 var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
 	// The selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new
-	// connection (internal/bus/marker_gate.go:103-104 and :138 at W and B; guardFixedNaming installs
+	// connection (internal/bus/marker_gate.go:103-104 and :138 at W, :157-158 and :192 at B; guardFixedNaming installs
 	// the hook on each gated connection, cmd/listener/consumer_naming.go:82 at both) through the
 	// selection store's leader read of its sentinel (consumernames/kv.go:168 and :284 at W, :164 and
 	// :280 at B). A try's cut follows the previous try's, whose reconnect runs that hook.
@@ -3701,14 +3701,14 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 // whose jetstream Stream sends none (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132
 // of nats.go@v1.55.0 at W and of nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The
 // listener's watchers are the role claims' (internal/store/kv.go:416 at W, :420 at B), the session
-// registry's (internal/session/registry.go:623 at W, :704 at B), the interest registry's
-// (store/kv.go:399 at W, :403 at B) and the known session store's (session/known.go:584 at W, :504
+// registry's (internal/session/registry.go:623 at W, :711 at B), the interest registry's
+// (store/kv.go:399 at W, :403 at B) and the known session store's (session/known.go:584 at W, :543
 // at B). The notification stream is read by the stream keeper every 30 s
 // (internal/bus/keeper.go:19, :170 and :254 at W, :19, :151 and :359 at B), which a listener that
-// is no edge runs, since it owns the stream (cmd/listener/edge_nats.go:62 at W, :63 at B), and by
+// is no edge runs, since it owns the stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by
 // the read of its subjects every 60 s
 // (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
-// :1518-1522 at W, :1499, :1705 and :1637-1641 at B; readStreamSubjects, stream.go:819-820 at W,
+// :1518-1522 at W, :1510, :1716 and :1648-1652 at B; readStreamSubjects, stream.go:819-820 at W,
 // :891-892 at B), both through a legacy StreamInfo with no request options, which sends none
 // (jsm.go:987-1006 of W's nats.go, :988-1007 of B's).
 var r4NativeMovedRoleBackgroundStreamInfos = []string{
@@ -3755,7 +3755,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
 //     waits for until its context ends (internal/bus/kv.go:791-793 at H): the holder's read
 //     (internal/roles/roles.go:167) of RefreshFromLeader's "read session %s from the bucket: %w"
-//     (internal/session/registry.go:1516 and :1519 at W, :1641 and :1644 at B, :1642 and :1645 at H)
+//     (internal/session/registry.go:1516 and :1519 at W, :1655 and :1658 at B, :1656 and :1659 at H)
 //     with the context's deadline.
 //   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
 //     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
@@ -3764,12 +3764,12 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     leader read's JetStream context refused it at once (kv_leader_read.go:413 of bus's
 //     ErrReconnecting, reconnecting.go:26 at W, B and H), so BoundedOn answered and RefreshFromLeader
 //     handed the error on as applyRead returns it, with no "read session" of its own
-//     (registry.go:1521 at W, :1646 at B, :1647 at H). Only a holder nats.go's key alphabet accepts
+//     (registry.go:1521 at W, :1660 at B, :1661 at H). Only a holder nats.go's key alphabet accepts
 //     reaches that read (RefusesRead, r4NativeNATSKeyValid); the same text with any other holder is
 //     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
 //
 // The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
-// (contracts.BusUnansweredPrefix, generated.go:903 at W, :998 at B and H) and the error
+// (contracts.BusUnansweredPrefix, generated.go:903 at W, :999 at B and H) and the error
 // (cmd/listener/api.go:413 at W, :414 at B, :415 at H). The lost request is a JetStream call's
 // (internal/bus/kv.go:759 at W, :1128 at B and H) ErrRequestLostWithConnection (request_lost.go:36
 // at W, :69 at B and H). Any other answer names no miss.
@@ -4303,8 +4303,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 	}
 	// shownBy is the holder as role's build shows it in a refusal: H shows a lone-CR holder by its
 	// words (lonecr.Diagnostic, cmd/listener/role_holder.go:162 and
-	// internal/session/registry.go:1642 at H), W and B whole (role_holder.go:161, registry.go:1516
-	// at W and :1641 at B), and so does the rehearsal head, which keeps B's raw values.
+	// internal/session/registry.go:1656 at H), W and B whole (role_holder.go:161, registry.go:1516
+	// at W and :1655 at B), and so does the rehearsal head, which keeps B's raw values.
 	shownBy := func(role string) string {
 		if role == "H" && !raw {
 			return form.shown()

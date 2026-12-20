@@ -4487,7 +4487,7 @@ const recoveryPruneInterval = time.Minute
 //     least a minute apart (api/suggestion_outcomes.go:52, :246-279): every such row is owed,
 //     whatever its age, since the image's startup check refuses any change to
 //     suggestion_outcome_cursor or write_suggestions;
-//   - the edit notices sweep (startup_store_loops.go:196, :217 at H) sends each notice once its
+//   - the edit notices sweep (startup_store_loops.go:196, :224 at H) sends each notice once its
 //     document has been quiet 30 s (docs/edit_notices.go:21, :144-159, :141-156 at H), appending
 //     an event;
 //   - the registry's prune (registry.go:83, :85 at H) deletes each row recoveryStartupPruneAge
@@ -4500,19 +4500,19 @@ const recoveryPruneInterval = time.Minute
 //   - the Legion facts consumer (startup_late_background.go:36, :40 at H) reads the events,
 //     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
 //   - the reference excerpt reconciliation and the reference forms drain
-//     (startup_store_loops.go:171 and :211, :188 and :234 at H) work their queues, and the
+//     (startup_store_loops.go:171 and :211, :195 and :241 at H) work their queues, and the
 //     compaction queue each process starts with its document service (docs/service.go:1253 at R
-//     and H, :1196 at W) compacts the documents that process wrote or read
+//     and :1261 at H, :1196 at W) compacts the documents that process wrote or read
 //     (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no row
 //     above its fold point (compaction.go:303); the hourly compaction sweep
-//     (startup_store_loops.go:175, :193 at H) runs under document-compaction, an idle duty the
+//     (startup_store_loops.go:175, :200 at H) runs under document-compaction, an idle duty the
 //     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
 //   - delivery.DrainPending moves the pending changes at the target's boot
 //     (startup_database.go:100-105, :103-109 at H);
 //   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
-//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :97-100, :165-182,
-//     :340-393 and :1201 at H; identifierCheckStatesOwedBusy).
+//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :124-127, :241-258,
+//     :416-469 and :1329 at H; identifierCheckStatesOwedBusy).
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},

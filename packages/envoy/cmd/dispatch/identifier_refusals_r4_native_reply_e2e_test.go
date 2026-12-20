@@ -551,14 +551,14 @@ const (
 //     all the same where the read's wait saw the drop before that refusal came back
 //     (internal/bus/kv.go:879-888, :1052-1058 and internal/bus/request_lost.go:67 at both). Either
 //     session read's text holds the holder as Refresh writes it, "read session %s from the bucket:
-//     %w" (internal/session/registry.go:1584 at B, the holder as it is; :1585 at H, through
+//     %w" (internal/session/registry.go:1625 at B, the holder as it is; :1626 at H, through
 //     lonecr.Diagnostic), under the resolution's and the listener's prefixes (below).
 //   - r4NativeCaptureRefusedReconnecting: Refresh read the state as connected, and nats.go marked
 //     the connection down before the session read's send, which it then refused at once, the
 //     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
-//     a read it answered as it is (internal/session/registry.go:1613 and :1689-1690 at B 9021eea7,
-//     :1614 and :1690-1691 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
+//     a read it answered as it is (internal/session/registry.go:1627 and :1703-1704 at B 8e79a101,
+//     :1628 and :1704-1705 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
 //     (internal/bus/kv.go:550-552 and internal/bus/reconnecting.go:26 and :41 at both), the
 //     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the
 //     listener writes "%s: %s" of its bus-unanswered prefix and that error (writeBusUnavailable,

@@ -538,7 +538,7 @@ func requireLoneCRCompatRefusal(t *testing.T, label string, response *httptest.R
 
 func requireLoneCRLogClean(t *testing.T, label, added, sent string) {
 	t.Helper()
-	// The access log's path field is the request's own escaped path (accesslog.go:787), logged
+	// The access log's path field is the request's own escaped path (accesslog.go:1312), logged
 	// whatever the answer, so a value sent in the path is checked everywhere but there.
 	var kept []string
 	for _, field := range strings.Fields(added) {

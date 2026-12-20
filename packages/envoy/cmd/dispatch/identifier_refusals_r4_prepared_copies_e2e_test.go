@@ -2177,7 +2177,7 @@ func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string
 // where the one version row with a token that delta's window wrote of it was written. That row's
 // document_token is the token of the tree its markdown was rendered from (renderStampOf,
 // docs/render_stamp.go:53 at W 6cece6d2, B 9021eea7 and H; versionInsert, docs/mutation.go:3408 at
-// W, :3574 at B, :3575 at H), and its head_version and doc_update_row are the head that write left
+// W, :3601 at B, :3602 at H), and its head_version and doc_update_row are the head that write left
 // and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
 // moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:41 at B and
 // H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
