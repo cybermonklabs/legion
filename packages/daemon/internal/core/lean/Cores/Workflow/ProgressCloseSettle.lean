@@ -575,7 +575,7 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
     · exact Or.inr hU
 
 /-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`. -/
-theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -591,7 +591,7 @@ theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.step
   · exact Or.inl hc
 
 /-- The work `S` reads of a waiting task does not stand on `Z`, where it does not stand on `S`. -/
-theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hu : WorkUnstood s v) : ¬ SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -612,9 +612,9 @@ theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.task
 
 /-- The row of an attesting task's step reads alike on `Z`. -/
 theorem FixRel.stepRow {Z : Stepping} {S : State} (hF : FixRel Z S) {v : Task} (hv : v ∈ S.tasks)
-    (ha : Attesting v) : SettleAttest.stepRow Z.s v = rowHere S v := by
+    (ha : Attesting v) : Workflow.stepRow Z.s v = rowHere S v := by
   obtain ⟨j, -, hSj, -⟩ := hF.attesting hv ha
-  unfold SettleAttest.stepRow rowHere
+  unfold Workflow.stepRow rowHere
   have := hF.rowAt (j := j) (hSj ▸ ha) v.«at» (stepAt v v.«at»).1.role
   rw [hSj] at this
   exact this.symm
@@ -798,7 +798,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- the join `Z` reads of a ready join of `S`, and the row of its step
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=
     hF.joinInputs_eq hI ht
-  have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
+  have hrowZ : Workflow.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
   -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
   -- it is not rejoined, and its review's approval is at its pull request's head
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
