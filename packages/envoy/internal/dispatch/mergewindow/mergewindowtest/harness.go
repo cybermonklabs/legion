@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -674,15 +673,19 @@ func (h *Harness) Done(key string) {
 
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
-// deliveryrank.MaxClosure the window reads no rank of issue. The write runs with its
-// statement_timeout off (storetest.WithoutStatementTimeout): n past deliveryrank.MaxClosure is a
-// write of a size no production statement makes, which the role's 30 s default can cut on a loaded
-// runner, while the window under test keeps the default.
+// deliveryrank.MaxClosure the window reads no rank of issue. The write runs in a transaction whose
+// statement_timeout is off, transaction-local, as storetest.WithoutStatementTimeout does, which no
+// non-test file may import (textcheck's environment-reads guard): n past deliveryrank.MaxClosure
+// is a write of a size no production statement makes, which the role's 30 s default can cut on a
+// loaded runner, while the window under test keeps the default.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
 	ctx := h.t.Context()
-	if err := storetest.WithoutStatementTimeout(ctx, h.Store.Pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, h.Store.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			insert into issues (key, project_key, number, title, status, created_by, rank)
 			select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
