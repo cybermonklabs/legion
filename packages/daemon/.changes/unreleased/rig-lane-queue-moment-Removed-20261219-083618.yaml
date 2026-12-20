@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The label daemon of the skill-scenarios rig no longer takes a world's `moveBack`, the move back
+  from merging to implementing that only the deleted `lane-queue` world gave, and its moments test
+  no longer walks a `lane-queue` moment. The role-profile live proof's control that puts repository
+  guidance into Legion's generic implementer prompt now plants the author-verification command,
+  since the role files state no lane rule.
+time: 2026-12-19T08:36:18Z
+custom:
+  Issue: INFRA-7804
