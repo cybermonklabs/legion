@@ -35,40 +35,31 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
-# pins <root> [bun] [ARG JJ_TOOL] [ARG UV_VERSION] [ARG UV_SHA256] [DockerPluginVersion]
-#   [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256] [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]
-#   [ARG JJ_SHA256]: writes the pins the rows answer to.
-#   The four Bazel ARGs default to the version and digest of the fixture's self-pinned row, so a
-#   fixture that names that row bazelisk or bazel agrees with them. ARG JJ_SHA256 is written only
-#   where one is given, as the gate reads it only where the Dockerfile declares it.
+# pins <root>: writes the pins the fixture rows answer to.
 pins() {
-  local root=$1 bun=${2:-9.9.9} jj_tool=${3:-github:example/jj@5.5.5} uv_version=${4:-6.6.6} \
-    uv_sha256=${5:-$UV_ARCHIVE} docker_plugin=${6:-4.4.4} bazelisk_version=${7:-1.0.0} \
-    bazelisk_sha256=${8:-$TOOL} bazel_version=${9:-1.0.0} bazel_sha256=${10:-$TOOL} \
-    jj_sha256=${11:-} jj_sha256_line=
-  [ -z "$jj_sha256" ] || jj_sha256_line="ARG JJ_SHA256=$jj_sha256"
-  printf '%s\n' "$bun" > "$root/.bun-version"
+  local root=$1
+  printf '%s\n' 9.9.9 > "$root/.bun-version"
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
 # syntax=docker/dockerfile:1
-ARG JJ_TOOL=$jj_tool
-$jj_sha256_line
-ARG UV_VERSION=$uv_version
-ARG UV_SHA256=$uv_sha256
-ARG BAZELISK_VERSION=$bazelisk_version
-ARG BAZELISK_SHA256=$bazelisk_sha256
-ARG BAZEL_VERSION=$bazel_version
-ARG BAZEL_SHA256=$bazel_sha256
+ARG JJ_TOOL=github:example/jj@5.5.5
+
+ARG UV_VERSION=6.6.6
+ARG UV_SHA256=$UV_ARCHIVE
+ARG BAZELISK_VERSION=1.0.0
+ARG BAZELISK_SHA256=$TOOL
+ARG BAZEL_VERSION=1.0.0
+ARG BAZEL_SHA256=$TOOL
 FROM scratch
 DOCKERFILE
   cat > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go" <<GO
 package pulumitest
 
 // DockerPluginVersion is the plugin version the live programs pin.
-const DockerPluginVersion = "$docker_plugin"
+const DockerPluginVersion = "4.4.4"
 GO
 }
 
-# fixture <name> [self-pinned row name]: a green tree with five rows, the pins they agree with,
+# fixture <name>: a green tree with five rows, the pins they agree with,
 # and a workflow and an action that fetch a tool through the helper and name no URL
 # of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
 # would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
@@ -92,7 +83,7 @@ fixture() {
 registry: $REGISTRY
 
 tools:
-  - name: ${2:-tool}
+  - name: tool
     version: 1.0.0
     digest: $TOOL
     digest_of: the release tarball, whole
