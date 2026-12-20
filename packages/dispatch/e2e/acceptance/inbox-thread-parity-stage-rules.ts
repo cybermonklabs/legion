@@ -55,7 +55,7 @@ const DOCUMENT_CONTEXT_AT_MARK: readonly DocumentContextItem[] = [
     sources: {
       base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at c2d5629723e750109bab17842fb8af5263079aa8: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
       candidate:
-        "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at ce0c57e0723078811d0b3fb1d9a6105733d411c8: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
+        "packages/dispatch/web/src/features/inbox/ReadingPane.tsx in this tree: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
     },
     effect:
       "scrolls the document column to the answer block: skipToBlock (features/inbox/PaneDocument.tsx) calls scrollBlockToTop (features/doc/scroll-block.ts)",
