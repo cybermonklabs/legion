@@ -412,7 +412,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "SLOT")
 	slots := srv.meaningSearchSlots().shared
-	pick := &relatedPick{ready: make(chan struct{})}
+	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	answered := make(chan relatedStage, 1)
 	stopped := make(chan struct{})
 	go func() {
@@ -438,6 +438,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 
 	pick.terms = relatedTerms{Terms: []relatedTerm{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
 	close(pick.ready)
+	pick.found(relatedMatches{}, nil)
 	// The stage takes an internal place and then waits for a slot; it has no slot to run its
 	// statement in, so it must not answer.
 	waitUntil(t, "the stage to take its internal place, or to answer", func() bool {
@@ -562,14 +563,16 @@ const relatedLegQuestion = "astrolabe"
 // so offers nothing (warningLine).
 const crossProjectDropped = `msg="dispatch: the related-item check offers no answered question of another project"`
 
-// pickedRelatedTerms is a stage 1 that has already picked its terms, so a meaning stage given it
-// keeps its slot from its embedding through its meaning statement.
+// pickedRelatedTerms is a stage 1 that has already picked its terms and matched no row, so a
+// meaning stage given it keeps its slot from its embedding through its meaning statement.
 func pickedRelatedTerms() *relatedPick {
 	pick := &relatedPick{
-		ready: make(chan struct{}),
-		terms: relatedTerms{Terms: []relatedTerm{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
+		ready:   make(chan struct{}),
+		matched: make(chan struct{}),
+		terms:   relatedTerms{Terms: []relatedTerm{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
 	}
 	close(pick.ready)
+	pick.found(relatedMatches{}, nil)
 	return pick
 }
 
