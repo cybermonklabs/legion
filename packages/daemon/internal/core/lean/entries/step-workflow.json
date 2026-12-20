@@ -137,6 +137,7 @@
       "Cores.Workflow.ProgressStated",
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
+      "Cores.Workflow.VerifyingDoneInputs",
       "Cores.Workflow.VerifyingStill",
       "Cores.Workflow.VerifyingStillReach",
       "Cores.Workflow.Witnesses.DoneRerunWindow",
