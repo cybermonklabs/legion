@@ -442,7 +442,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			err := start()
 			return beforeMarkdown, err
-		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
+		}, func() (*crdt.Doc, error) { return nil, nil }, mutateErr), start)
 	}
 	// A write whose transactions changed nothing made no update and writes nothing. Appended, an
 	// empty update would refresh the anchors and mark the document owing a settlement again
@@ -659,6 +659,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			live, forkErr := fork()
 			if forkErr != nil {
 				return forkErr
+			}
+			if live == nil {
+				return nil
 			}
 			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
 		}
