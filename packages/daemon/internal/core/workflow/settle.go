@@ -110,18 +110,21 @@ func (st *stepping) returnLacking() {
 }
 
 // settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
-// order, where the plan does not attest, the tree does not linger and none of the three holds on the
-// acceptance holds it (signOffHeld): the task moves as a pass of its acceptance moves it, carrying
-// the report of the step the owner accepted (acceptedReport), the acceptance's run ended passed, and
-// tells the owner nothing, since the owner signed off. A hold refuses every sign-off, and a task
-// that stands anywhere else is left. An attesting plan's sign-off is the attestation settle's.
+// order, where the tree does not linger and none of the three holds on the acceptance holds it
+// (signOffHeld): the task moves as a pass of its acceptance moves it, carrying the report of the
+// step the owner accepted (acceptedReport), the acceptance's run ended passed, and tells the owner
+// nothing, since the owner signed off. On a plan that attests the move is moveOn's too: passAttested
+// writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
+// it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
+// core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
+// stands anywhere else is left.
 //
 // Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
 // place opens (the step obligation of the task it owes there, or the start obligation of a busy
 // agent's held start) and withdraws what that entry supersedes; a move past the task's last place
 // opens, closes and withdraws none.
 func (st *stepping) settleSignOffs() {
-	if st.s.Attests || st.s.Lingers || signOffHeld(st.s) {
+	if st.s.Lingers || signOffHeld(st.s) {
 		return
 	}
 	for ti := range st.s.Tasks {

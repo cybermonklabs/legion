@@ -148,8 +148,6 @@ func signOffSequences() []sequence {
 			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
 		unchangedCase("an acceptance with no step before it is left: there is no step the sign-off accepts",
 			"the sign-off pass reads no step before the acceptance", first),
-		unchangedCase("on an attesting plan the sign-off pass moves nothing: a signed-off task with no wait stays where it stands",
-			"the sign-off pass runs on an attesting plan too", with(signed, func(s *State) { s.Attests = true })),
 		{
 			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on, ending the acceptance's " +
 				"run passed, and tells no phase-finished notice of the sign-off",
@@ -162,5 +160,45 @@ func signOffSequences() []sequence {
 				acceptanceEnd(7),
 			}}},
 		},
+	}
+}
+
+// On a plan that attests the owner's sign-off moves the task as every move on moves it (the review
+// of cybermonklabs/legion#11047, M1; the copy's SignOffCases.attesting_held and attesting_moves): on
+// the default steps' line the acceptance is the task's last step and the line merges, so the move
+// reads the merge's gate, which nothing opens, and the task waits for its attestation at its
+// acceptance, its acceptance's run ended passed; on a line with no merge the task moves on to its
+// retro. Neither tells a notice. Its fault: the pass leaves an attesting plan's sign-off alone (the
+// engine's own move, which S4 deletes), so the task stays at its acceptance with no wait and its run
+// open.
+func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
+	t.Parallel()
+	signed := with(atSignOff(), func(s *State) { s.Attests = true })
+	noMerge := with(signed, func(s *State) { s.Tasks[0].Line = signOffLine()[:4] })
+	for _, c := range []struct {
+		name  string
+		start State
+		at    int64
+		wait  string
+		ended bool
+	}{
+		{"the default steps' line: the merge's gate holds the task at its acceptance", signed, 3, WaitAttestation, true},
+		{"a line with no merge: the task moves on to its retro", noMerge, 4, "", true},
+	} {
+		got, effects := Step(c.start, NewSettle(300))
+		a := got.Tasks[0]
+		ended := false
+		for _, f := range effects {
+			if f.Kind == EffectNotice {
+				t.Errorf("%s: the sign-off told a notice %+v; want none", c.name, f.Notice)
+			}
+			if f.Kind == EffectEndStep && f.Step.Place == 3 && f.Step.Result == ResultPassed {
+				ended = true
+			}
+		}
+		if a.At != c.at || a.Wait != c.wait || ended != c.ended {
+			t.Errorf("%s: task a is at %d waiting %q, its acceptance's run ended passed %v; want at %d waiting %q, ended %v\n%s",
+				c.name, a.At, a.Wait, ended, c.at, c.wait, c.ended, encoded(effects))
+		}
 	}
 }

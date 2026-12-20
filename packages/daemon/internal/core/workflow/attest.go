@@ -738,14 +738,7 @@ func (st *stepping) passAttested(ti int) bool {
 	changed := t.Wait != ""
 	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
 		step := t.Line[t.At-1]
-		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
-			head = row.Decision.Head
-		}
-		if head == "" && t.PullState != "" {
-			head = t.PullHead
-		}
+		head := passHead(st.s, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
 		if implemented || !implements(t) {
 			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 			t.PassedHead = head
@@ -766,6 +759,36 @@ func (st *stepping) passAttested(ti int) bool {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	return false
+}
+
+// passHead is the head a pass of t at its step step records, its row there row: the row's commit,
+// or the approved head of a review. At the owner's acceptance it is the head the accepted step's
+// reviewer approved, else the pull request's head, else the task's joined head, as main's
+// transitionReporting took the reviewer's approved Decision.Head of the report a sign-off carries
+// (LEGION's ruling of 2026-12-20 04:37:26Z on the review of cybermonklabs/legion#11047). Elsewhere it
+// is the row's commit or the approved head, else the pull request's head (the copy's passHead,
+// Attest.lean).
+func passHead(s State, t Task, step LineStep, row Row) string {
+	head := row.Commit
+	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
+		head = row.Decision.Head
+	}
+	if step.Phase == Accepting {
+		head = ""
+		if t.At >= 2 {
+			accepted := rowAt(s.Rows, t.ID, t.At-1, t.Line[t.At-2].Role)
+			if accepted.Role == Reviewer && accepted.Decision.State == DecisionApproved {
+				head = accepted.Decision.Head
+			}
+		}
+	}
+	if head == "" && t.PullState != "" {
+		head = t.PullHead
+	}
+	if step.Phase == Accepting && head == "" {
+		head = t.JoinedHead
+	}
+	return head
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an

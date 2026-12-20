@@ -263,6 +263,11 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
+	// An acceptance with no step before it accepts no report: the core leaves that state unchanged
+	// with no refusal, so the engine keeps main's error for it.
+	if _, err := acceptedRoleOn(s.issue, s.walk); err != nil {
+		return intake.Result{}, err
+	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -280,8 +285,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
 	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
-	// parent's release. The core moves the task on: its sign-off pass on a plan that does not attest,
-	// and its attestation settle, which the fact's close runs, on a plan that does.
+	// parent's release. The core moves the task on with its sign-off pass, on every plan.
 	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
 	return intake.Result{Refusal: refusal}, err
 }
