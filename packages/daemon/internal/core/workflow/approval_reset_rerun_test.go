@@ -216,3 +216,48 @@ func TestAResetWhileTheHeadIsHeldHoldsItAgain(t *testing.T) {
 			a.Reruns, heldAt(s), len(rrOwedAt(s, Reviewer, 4)), effectKinds(effects))
 	}
 }
+
+// A reset withdraws a held start at a rerun place as mootAgentTask withdraws a task's held starts
+// (CHECK's finding of 2026-12-20 09:01Z): a held start loaded with no episode (an earlier release's
+// wait) is removed with no moot, since it names no open start, and one of an earlier generation is
+// mooted as its run's end (core.RunEnd), not as superseded. Each case holds the reviewer's start at
+// place 4 for its busy agent, as TestAResetWhileTheHeadIsHeldHoldsItAgain does, then changes that
+// held start before the second dismissal resets the approval.
+func TestAResetWithdrawsAHeldRerunStartAsTheTaskWithdrawsIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(w *AgentWaiter, s State)
+		want   []core.Withdrawal
+	}{
+		{"a held start loaded with no episode is removed with no moot", func(w *AgentWaiter, _ State) { w.Episode = 0 }, nil},
+		{"a held start of an earlier generation is mooted as its run's end", func(w *AgentWaiter, s State) { w.Generation = s.Generation - 1 },
+			[]core.Withdrawal{core.RunEnd}},
+	} {
+		start := with(abAtMerge(abYes("h2")), func(s *State) {
+			s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+		})
+		s, effects := rrStep(t, start, abReview(start, abPerson(21, "dismissed", "h2")))
+		held := slices.IndexFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == "a" && w.Place == 4 && w.Role == Reviewer })
+		if held < 0 {
+			t.Fatalf("%s: the dismissal held no reviewer's start at place 4 for its busy agent: %v", c.name, effectKinds(effects))
+		}
+		s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h2")))
+		if !s.PullRequest.Approval.Yes {
+			t.Fatalf("%s: the person's approval during the reviewer's held rerun left the approval no; this case needs a reset", c.name)
+		}
+		s.AgentWaiters = slices.Clone(s.AgentWaiters)
+		c.change(&s.AgentWaiters[held], s)
+		subject := agentWaitSubject(s.Issue, s.AgentWaiters[held])
+		_, effects = rrStep(t, s, abReview(s, abPerson(24, "dismissed", "h2")))
+		var got []core.Withdrawal
+		for _, f := range effects {
+			if f.Kind == EffectMoot && f.Moot.Kind == "start" && f.Moot.Subject == subject {
+				got = append(got, f.Moot.By)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: the reset withdrew the held start with moots %v; want %v (as mootAgentTask withdraws it)", c.name, got, c.want)
+		}
+	}
+}

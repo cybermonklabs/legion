@@ -199,9 +199,18 @@ func (st *stepping) removeAgentWait(i int) {
 }
 
 func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
+	st.withdrawAgentWaits(func(w AgentWaiter) bool { return w.Task == task }, by)
+}
+
+// withdrawAgentWaits withdraws each held start for which which holds, as mootAgentTask has always
+// withdrawn a task's held starts: one loaded with no episode (an earlier release's wait) is removed
+// with no moot, since it names no open start; one of an earlier generation is mooted as its run's
+// end (core.RunEnd); any other is mooted by by. supersedeReruns uses it too, so the two cannot drift
+// (CHECK's finding of 2026-12-20 09:01Z).
+func (st *stepping) withdrawAgentWaits(which func(AgentWaiter) bool, by core.Withdrawal) {
 	for i := 0; i < len(st.s.AgentWaiters); {
 		w := st.s.AgentWaiters[i]
-		if w.Task != task {
+		if !which(w) {
 			i++
 		} else if w.Episode == 0 {
 			st.removeAgentWait(i)
