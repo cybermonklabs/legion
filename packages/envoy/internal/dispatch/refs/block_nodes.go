@@ -592,6 +592,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			kept = append(kept, link)
 			continue
 		}
+		b.relinks = true
 		b.moved = append(b.moved, link.target)
 		fromKind, address := link.from(b.refKey)
 		// A mention's or a pointer's far end is a reference target, which the block's row holds
@@ -662,6 +663,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			links = append(links, link)
 			continue
 		}
+		b.relinks = true
 		b.moved = append(b.moved, pair.target)
 		if already {
 			link.toTypes = pair.toTypes
@@ -843,8 +845,20 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 // the row, the move of each surviving row whose pair hangs on another node now (queueRehomed),
 // and, where the rows may be another release's (namesSurvivingRows: on the drain of this build's
 // mark and where the store's statement is stale), the naming of each surviving row that names
-// none.
+// none. A plan that drops, adds and retypes no pair (relinks) queues neither the delete nor the
+// insert.
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	// planBlockRefs compared the pairs with every block_refs row of the document as this
+	// transaction reads it, or as its own earlier indexing of the document leaves them
+	// (ReadBlockIndex, Held), and the transaction holds the document's owner, so no other writer
+	// moves them before the write phase. Where the plan drops, adds and retypes no pair, the delete
+	// and the insert would change no row, and each statement would still fire block_refs'
+	// statement triggers.
+	if !b.relinks && !b.namesSurvivingRows {
+		b.queueCopied(batch)
+		b.queueRehomed(batch)
+		return
+	}
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))
 	kinds := make([]string, len(pairs))
@@ -881,38 +895,42 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if b.scope != nil {
 		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
 	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
+	if b.relinks {
+		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+			delete from block_refs r
+			where r.artifact_id = $1 and not exists (
+				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
+				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+			  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
+	}
 	if len(pairs) == 0 {
 		return
 	}
-	// A surviving pair takes this version's to_types, so a change of an attribute's targets
-	// reaches it here; PlanBlocks named the targets it moves. Adding the node columns to the
-	// conflict update would rewrite a surviving row no version changed, so a surviving row that
-	// names no node learns its node in the statement after this one, and only where the pass names
-	// surviving rows (namesSurvivingRows).
-	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
-		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
-		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
-		       case when octet_length(p.to_id) > $11 then null
-		            when p.node_kind is not null then p.node_kind
-		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then $10 end,
-		       case when octet_length(p.to_id) > $11 then null
-		            when p.node_kind is not null then p.node_address
-		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
-		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
-		cross join (select ref_key from artifacts where id = $1::uuid) a
-		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
-		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
-		nodeKinds, nodeAddresses)
+	if b.relinks {
+		// A surviving pair takes this version's to_types, so a change of an attribute's targets
+		// reaches it here; PlanBlocks named the targets it moves. Adding the node columns to the
+		// conflict update would rewrite a surviving row no version changed, so a surviving row that
+		// names no node learns its node in the statement after this one, and only where the pass
+		// names surviving rows (namesSurvivingRows).
+		batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
+			insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
+			select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
+			       case when octet_length(p.to_id) > $11 then null
+			            when p.node_kind is not null then p.node_kind
+			            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then $10 end,
+			       case when octet_length(p.to_id) > $11 then null
+			            when p.node_kind is not null then p.node_address
+			            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
+			       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
+			     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
+			cross join (select ref_key from artifacts where id = $1::uuid) a
+			on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
+			where block_refs.to_types is distinct from excluded.to_types
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
+			nodeKinds, nodeAddresses)
+	}
 	b.queueCopied(batch)
 	b.queueRehomed(batch)
 	if !b.namesSurvivingRows {
