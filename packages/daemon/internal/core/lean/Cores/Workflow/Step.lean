@@ -24,49 +24,16 @@ def agentOfStep (step : LineStep) (claim : String) : AgentIdentity :=
 def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
-/-- Whether another unreported member of this task holds the start's agent. -/
+/-- Go's `groupAgentRunning` (`group.go`): a member of `t`'s group other than the one at `place`, whose report the group
+has not taken, holds `identity`: the record's running agents where it reads them, then a start owed to that member. -/
 def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
-  if s.runningAgentsKnown then
-    s.runningAgents.any fun running =>
-      running.task == t.id && running.place != place && !running.childrenHeld &&
-        !(t.groupTaken.contains running.place) &&
-        agentsMatch identity { planned := running.agent, claim := running.claimAgent }
-  else
-    (groupOf t).any fun other =>
-      other != place && !(t.groupTaken.contains other) &&
-        (s.openRuns.any (fun run => run.task == t.id && run.place == other && run.generation == s.generation) ||
-          s.owed.any (fun owed => owed.task == t.id && owed.place == other)) &&
-        agentsMatch identity (agentOfStep (stepAt t other).1 (claimOf s t other))
-
-/-- A sibling already queued for this agent keeps its place ahead of a new member start. -/
-def groupWaitBusy (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
-  s.agentWaiters.any fun w =>
-    w.task == t.id && w.place != place && w.generation == s.generation && !w.childrenHeld &&
-      (groupOf t).contains w.place && !(t.groupTaken.contains w.place) &&
-      agentsMatch identity { planned := w.agent, claim := w.claimAgent }
-
-theorem groupAgentRunning_of_occupant (s : State) (t : Task) (place : Int64) (identity : AgentIdentity)
-    (a : AgentOccupant) (known : s.runningAgentsKnown = true) (mem : a ∈ s.runningAgents)
-    (sameTask : a.task = t.id) (otherPlace : a.place ≠ place) (notHeld : a.childrenHeld = false)
-    (unreported : t.groupTaken.contains a.place = false)
-    (sameAgent : agentsMatch identity { planned := a.agent, claim := a.claimAgent } = true) :
-    groupAgentRunning s t place identity = true := by
-  simp only [groupAgentRunning, known, ↓reduceIte, List.any_eq_true]
-  exact ⟨a, mem, by simp [sameTask, otherPlace, notHeld, unreported, sameAgent]⟩
-
-private def groupBusyExampleTask : Task :=
-  { (default : Task) with
-    id := "a", «at» := 3, state := TaskRunning,
-    line := [default, default, { (default : LineStep) with role := Tester, phase := Testing, agent := "shared" },
-      { (default : LineStep) with role := Reviewer, phase := Reviewing, agent := "shared", together := true }] }
-
-private def groupBusyExampleState : State :=
-  { (default : State) with
-    runningAgentsKnown := true,
-    runningAgents := [{ (default : AgentOccupant) with task := "a", place := 3, agent := "shared" }] }
-
-example : groupAgentRunning groupBusyExampleState groupBusyExampleTask 4 { planned := "shared", claim := "" } = true := by decide
-example : groupAgentRunning groupBusyExampleState groupBusyExampleTask 3 { planned := "shared", claim := "" } = false := by decide
+  let members := wholeGroupOf t
+  (s.runningAgentsKnown && s.runningAgents.any fun o =>
+      o.task == t.id && o.place != place && !o.childrenHeld && members.contains o.place &&
+        !t.groupTaken.contains o.place && agentsMatch identity { planned := o.agent, claim := o.claimAgent }) ||
+    s.owed.any fun o =>
+      o.task == t.id && o.place != place && members.contains o.place && !t.groupTaken.contains o.place &&
+        (stepAt t o.place).2 && agentsMatch identity (agentOfStep (stepAt t o.place).1 o.claim)
 
 /-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
 `workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
@@ -106,14 +73,16 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
 
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
-keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
+keeps that name in the snapshot the step leaves, as the record's own next read gives it. A task holds one occupant at
+each place, so each member of a group holds its own. -/
 def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) : Stepping :=
   if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
   else
     let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
       { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
-    { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
+    { st with s.runningAgents := put st.s.runningAgents occupant fun a b =>
+      (compare a.task b.task).then (compare a.place b.place) }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
   if !st.s.runningAgentsKnown then return st
@@ -172,7 +141,7 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   let claim := start.claim
   let o : Owe := { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack := start.movedBack,
-    report := start.report, reason := start.reason, failed := start.failed }
+    report := start.report, reason := start.reason, failed := start.failed, groupReports := start.groupReports }
   let a := agentOfStep step claim
   let identity : AgentWaitIdentity :=
     { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
@@ -220,11 +189,8 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 
 /-- Go's `agentBusy` (`step.go`) under the agent `identity`: the step of `t` at its place waits for that agent
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
-It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
-registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
-`workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
-`Task` a `JoinReported` for this read first. -/
+The members of `t`'s own group are not another task: a member's busy read adds them (`memberBusy`,
+`groupAgentRunning`). -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
     Bool := Id.run do
   if t.id == "" || claim == "" || step.phase == Merging || step.owner then
@@ -250,20 +216,7 @@ def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :
 /-- The busy read of a start the engine hands the core: under the agent that start runs as (`startIdentity`), the
 stored claim of the task's own open run at that place where the record holds one. -/
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
-  let place := rolePlace t step.role
-  let view := if (wholeGroupOf t).length > 1 then { t with «at» := place } else t
-  let identity := startIdentity s view step claim
-  if t.id == "" || claim == "" || step.phase == Merging || step.owner then false
-  else agentBusyUnder s t step claim identity ||
-    ((wholeGroupOf t).length > 1 &&
-      (groupAgentRunning s t place identity || groupWaitBusy s t place identity))
-
-example : startBusy groupBusyExampleState groupBusyExampleTask
-    (groupBusyExampleTask.line.getD 3 default) "reviewer-claim" = true := by decide
-
-example : startBusy { groupBusyExampleState with
-    runningAgents := [{ (default : AgentOccupant) with task := "a", place := 4, agent := "shared" }] }
-    groupBusyExampleTask (groupBusyExampleTask.line.getD 3 default) "reviewer-claim" = false := by decide
+  agentBusyUnder s t step claim (startIdentity s t step claim)
 
 /-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
 to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
@@ -303,14 +256,14 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
-  let startHead := if (wholeGroupOf t).length > 1 then carried.head else ""
+  let startHead := if grouped t then carried.head else ""
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
                                                                     claim, entry, movedBack, given := true, startHead } }
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
-    reason, failed, fromAgentWait := fromAgent }
+    reason, failed, fromAgentWait := fromAgent, groupReports := st.carry }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
   if step.phase == Merging && onMainByOwnPullRequest t then
@@ -319,99 +272,90 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
       merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
-/-- Remove only this member's obsolete wait, leaving its siblings' waits in the queue. -/
-def mootAgentMember (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) : Stepping := Id.run do
+/-- Go's `memberBusy` (`group.go`): the member of `view`'s task at `view`'s place waits for its agent: another task
+holds or waits for it (`agentBusy`), or another member of the same group that has not reported runs on it or is owed
+a start on it (`groupAgentRunning`). -/
+def memberBusy (s : State) (view : Task) (step : LineStep) (claim : String) : Bool :=
+  if view.id == "" || claim == "" || step.phase == Merging || step.owner then false
+  else agentBusy s view step claim || groupAgentRunning s view view.«at» (agentOfStep step claim)
+
+/-- Go's `enterMember` (`group.go`): `t`'s member at `p` starts, or waits in the group where its agent is busy, its row's
+last completion cleared and any start still owed for it withdrawn either way. -/
+def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carried : Handoff) (reason : String)
+    (told : Notice) : Stepping := Id.run do
   let mut st := st
-  let mut i := 0
-  for _ in st.s.agentWaiters do
-    let w := st.s.agentWaiters.getD i default
-    if w.task != task || w.place != place then
-      i := i + 1
-    else if w.episode == 0 then
-      st := removeAgentWait st i
-    else
-      st := mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)
-  return st
-
-/-- A group records occupants by task and member place, not by task alone. -/
-def rememberGroupMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (claim : String) : Stepping :=
-  if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
-  else
-    let view := { t with «at» := place }
-    let identity := startIdentity st.s view step claim
-    let occupant : AgentOccupant :=
-      { task := t.id, place, agent := identity.planned, claimAgent := identity.claim, childrenHeld := false }
-    { st with s.runningAgents := put st.s.runningAgents occupant fun a b =>
-      (compare a.task b.task).then (compare a.place b.place) }
-
-/-- Hold a member's own start without putting the other members in an agent wait. -/
-def waitGroupMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
-    (since : Core.Time) : Stepping := Id.run do
-  let mut st := mootAgentMember st t.id place Core.EntrySuperseded
-  let claim := start.claim
-  let o : Owe := { (default : Owe) with
-    claim, role := step.role, task := t.id, place, phase := step.phase, movedBack := start.movedBack,
-    report := start.report, reason := start.reason, failed := start.failed, groupReports := start.groupReports }
-  let a := agentOfStep step claim
-  let identity : AgentWaitIdentity :=
-    { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
-  let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
-  st := next
-  let w : AgentWaiter :=
-    { generation := identity.generation, task := t.id, place, role := step.role,
-      claim, agent := identity.agent, claimAgent := identity.claimAgent, since, episode := id,
-      childrenHeld := false, start := o }
-  st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
-    (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
-  let opened : Core.Open :=
-    { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
-      owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
-  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
-
-/-- Owe one member's start at its own place, retaining the head and reports it was given. -/
-def startGroupMemberReady (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
-    (fromAgent : Bool) : Stepping := Id.run do
-  let mut st := st
-  let view := { t with «at» := place }
-  if !fromAgent then
-    st := mootAgentMember st t.id place Core.EntrySuperseded
+  let view := memberView t p
+  let step := (stepAt t p).1
+  let claim := claimOf st.s view p
+  if step.phase == Accepting then
+    st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := p, role := step.role, claim } }
+    return tellEnded st told
+  if memberBusy st.s view step claim then
     let (row, stands) := enteredRow st.s view step
     if stands then st := { st with s.rows := putRow st.s.rows row }
-  else if step.role == Reviewer then
-    let (row, stands) := rowOf st.s.rows t.id place step.role
-    if stands && !row.decision.person && row.decision.state != "" then
-      st := { st with s.rows := putRow st.s.rows { row with decision := default } }
-  st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
-  let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
-  st := { st with s.runs := putRun st.s.runs { (default : Run) with
-    task := t.id, place, role := step.role, claim := start.claim, entry,
-    movedBack := start.movedBack, given := true, startHead := start.report.head } }
-  if step.role == Reviewer then
-    st := { st with s.linked := withoutLinkedDecisions st.s.linked }
-  st := owe st EffectOweTask { (default : Owe) with
-    claim := start.claim, role := step.role, task := t.id, place, phase := step.phase, entry,
-    movedBack := start.movedBack, report := start.report, reason := start.reason,
-    failed := start.failed, fromAgentWait := fromAgent, groupReports := start.groupReports }
-  return rememberGroupMember st t place step start.claim
+    st := mootOwed st (fun o => o.task == t.id && o.place == p && o.role == step.role) Core.EntrySuperseded
+    return tellEnded st told
+  return enterReady st view step claim movedBack carried reason told false default
 
+/-- Go's `enterGroup` (`group.go`): each active member of `t`'s group starts at its own place (`enterMember`); the owner
+is told the step the move ended once. -/
+def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
+    Stepping := Id.run do
+  let (ti, _) := taskIndex st.s.tasks t.id
+  let t := { t with groupTaken := [], groupReturnTo := 0 }
+  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  let mut first := true
+  for p in groupOf t do
+    st := enterMember st t p movedBack carried reason (if first then ended else default)
+    first := false
+  return st
 
-/-- Decide a member's start independently; siblings sharing an agent enter the wait queue in order. -/
-def startGroupMember (st : Stepping) (t : Task) (place : Int64) (movedBack : Bool)
-    (carried : Handoff) (reason : String) (reports : List GroupReport) : Stepping :=
-  let (step, found) := stepAt t place
-  if !found then st
+/-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
+report, a start of it is owed, or it runs, by the record's running agents where it reads them and else by an open run
+of it. -/
+def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
+  if t.groupTaken.contains p || s.owed.any (fun o => o.task == t.id && o.place == p) then true
+  else if s.runningAgentsKnown then s.runningAgents.any fun o => o.task == t.id && o.place == p
+  else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
+
+/-- Go's `handoffOfRow` (`group.go`): `row`'s report as a next task carries it, its word that of `phase` where `row`'s
+role writes it. -/
+def handoffOfRow (row : Row) (phase : Phase) : Handoff :=
+  let (word, writer) := handoffOf phase
+  { word := if writer != row.role then "" else word, version := row.version, role := row.role, session := row.session,
+    head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+
+/-- Go's `workFromHandoff` (`group.go`): the report of the step whose work `t`'s group reads, the first step before the
+group's first member of the type implementation (`returnTarget`), as its row holds it. -/
+def workFromHandoff (s : State) (t : Task) : Handoff :=
+  let first := memberView t (groupStart t)
+  let «from» := returnTarget first
+  if «from» == 0 then default
   else
-    let claim := claimOf st.s t place
-    let view := { t with «at» := place }
-    let identity := agentOfStep step claim
-    let start : Owe := { (default : Owe) with
-      claim, role := step.role, task := t.id, place, phase := step.phase,
-      movedBack, report := carried, reason, groupReports := reports }
-    if agentBusy st.s view step claim || groupAgentRunning st.s t place identity ||
-        groupWaitBusy st.s t place identity then
-      waitGroupMember st t place step start st.«at»
-    else
-      startGroupMemberReady st t place step start false
+    let step := (stepAt t «from»).1
+    handoffOfRow (rowAt s.rows t.id «from» step.role) step.phase
+
+/-- Go's `startWaitingMembers` (`group.go`): each active member of the task at `ti`'s group that waits in the group for
+its agent (`memberStarted` false) and whose agent is now free starts, in place order, its task carrying the report of
+the step whose work the group reads. -/
+def startWaitingMembers (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t0 := st.s.tasks.getD ti default
+  if t0.state != TaskRunning || !grouped t0 || st.s.lingers then return st
+  let mut st := st
+  for p in groupOf t0 do
+    let t := st.s.tasks.getD ti default
+    if memberStarted st.s t p then continue
+    let view := memberView t p
+    let step := (stepAt t p).1
+    let claim := claimOf st.s view p
+    if step.phase == Accepting || memberBusy st.s view step claim then continue
+    st := enterReady st view step claim false (workFromHandoff st.s t) "" default false default
+  return st
+
+/-- Go's `forgetMember` (`group.go`): the member of `task` at `place` holds its agent no more: the group took its report. -/
+def forgetMember (st : Stepping) (task : String) (place : Int64) : Stepping :=
+  if !st.s.runningAgentsKnown then st
+  else { st with s.runningAgents := st.s.runningAgents.filter fun o => !(o.task == task && o.place == place) }
 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
@@ -420,6 +364,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+  if grouped t && isStepPlace t t.«at» then
+    return enterGroup st t movedBack carried reason ended
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -429,15 +375,18 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason, groupReports := st.carry } st.«at»
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
 there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
-design row 3: no obligation outlives its task's standing). -/
+design row 3: no obligation outlives its task's standing). Under a member's report (`Stepping.group`) the group takes
+the pass and nothing moves. -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  if let some g := st.group then
+    return { st with group := some { g with reported := true } }
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
@@ -549,9 +498,12 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
 
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
 is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
-own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. Under a
+member's report (`Stepping.group`) the group takes the fail, its step to return to and its reason, and nothing moves. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  if let some g := st.group then
+    return { st with group := some { g with reported := true, failed := true, returnTo, reason } }
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried
   if returned then
@@ -626,6 +578,247 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
       return openRound (tellStuckMergeState st t row r) ti worked
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
+
+/-! ## A group of joined steps (Go's `group.go`) -/
+
+/-- Go's `memberReport`: one active member as the group reads it when it settles: its place, step, row and run, the
+head its report is of, whether it passed, and for a reviewer what its round comes to now. -/
+structure MemberReport where
+  place : Int64
+  step : LineStep
+  row : Row
+  entry : Run
+  head : String
+  passed : Bool := false
+  reviewer : Bool := false
+  waiting : Bool := false
+  invalidated : Bool := false
+  onItsWay : Bool := false
+  reason : String := ""
+  deriving Inhabited
+
+/-- Go's `groupHead`: the head the members of `t`'s group report on: its pull request's where the record holds one,
+else the head its runs started on; "" where neither names one. -/
+def groupHead (s : State) (t : Task) : String := Id.run do
+  if s.pullRequest.state != "" && s.pullRequest.head != "" then return s.pullRequest.head
+  for p in groupOf t do
+    let (run, ok) := entryRun s.runs t.id p (stepAt t p).1.role
+    if ok && run.startHead != "" then return run.startHead
+  return ""
+
+/-- Go's `approvalWaits`: of the round of `view`'s reviewer at its place, whether an approval stands on the head of each
+pull request of the round that waits on GitHub's merge state (`waiting`) and whether a push is on its way from an
+approved head (`onItsWay`): the task's own pull request, and for the task that works the links each open linked one
+that merges in the round. -/
+def approvalWaits (s : State) (view : Task) (row : Row) : Bool × Bool := Id.run do
+  let mut waiting := false
+  let mut onItsWay := false
+  let mut checks : List (PullRequest × ReviewDecision) := []
+  if s.pullRequest.state != "" then checks := [(s.pullRequest, row.decision)]
+  if worksLinks view then
+    for other in s.linked do
+      if other.state == PullRequestOpen && mergesInRound other false then checks := checks ++ [(other, other.decision)]
+  for (pr, d) in checks do
+    if d.state != DecisionApproved then continue
+    if codeOnItsWay pr then
+      onItsWay := true
+      continue
+    if roundWaitsOnMergeState d pr then waiting := true
+  return (waiting, onItsWay)
+
+/-- Go's `readMember`: the member of `t` at `p` as `settleGroup` reads it. A report that names no commit is of the head
+its run started on. The reviewer's report is its round, read again now (`reviewRound`). -/
+def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
+  let step := (stepAt t p).1
+  let view := memberView t p
+  let row := rowAt st.s.rows t.id p step.role
+  let entry := (entryRun st.s.runs t.id p step.role).1
+  let m : MemberReport := { place := p, step, row, entry, head := if row.commit != "" then row.commit else entry.startHead }
+  if step.phase != Reviewing then { m with passed := row.verdict == VerdictPass }
+  else
+    let r := reviewRound st.s view row st.«at»
+    let (waiting, onItsWay) := approvalWaits st.s view row
+    { m with reviewer := true, waiting, onItsWay, passed := r.outcome == .roundApproved || waiting,
+             invalidated := r.outcome != .roundApproved && r.outcome != .roundRejected && !waiting && !onItsWay,
+             reason := r.body,
+             head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then groupHead st.s t
+                     else row.decision.head }
+
+/-- Go's `unreadyEarlier`: the earliest member of `t`'s stored group before its active ones whose row holds no pass of
+`head`, 0 for none. -/
+def unreadyEarlier (s : State) (t : Task) (head : String) : Int64 := Id.run do
+  for p in wholeGroupOf t do
+    if p >= t.«at» then return 0
+    let step := (stepAt t p).1
+    let row := rowAt s.rows t.id p step.role
+    let (pass, reported) :=
+      if step.phase == Reviewing then (row.decision.state == DecisionApproved, row.decision.head)
+      else (row.verdict == VerdictPass, row.commit)
+    if !pass || head != "" && reported != head then return p
+  return 0
+
+/-- Go's `enterGroupAgain`: the task at `ti`'s group is entered again from its member at `place`, earlier than the one it
+stands at. -/
+def enterGroupAgain (st : Stepping) (ti : Nat) (place : Int64) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let old := groupOf t
+  let st := mootOwed st (fun o => o.task == t.id && old.contains o.place) Core.NoLongerWanted
+  let t := { t with «at» := place }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  let reason := s!"the step at place {place} of task {t.id} of {st.s.issue} passed on another head than the one the steps it runs together with report on, so it runs again with them"
+  enter st t false (workFromHandoff st.s t) reason default
+
+/-- Go's `rerunMembers`: each member of `stale`, whose report is of another head than `head` or whose review round no
+longer ends, starts again on `head`: the group takes its report back, and a failure of a step that is no reviewer
+takes the named step back too. -/
+def rerunMembers (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) : Stepping := Id.run do
+  let mut t := st.s.tasks.getD ti default
+  let said := reports.map fun m => s!"step {m.place} ({m.step.role}) on {m.head}"
+  let mut reason := s!"the steps that run together reported on different heads: {String.intercalate ", " said}, and the pull request's head is {head}, so each step whose report is of another head runs again on {head}; a report counts for the head its handoff record names"
+  if stale.any (·.invalidated) then
+    reason := s!"the review round no longer ends on the current pull requests, so the reviewer runs again on {head}; each step's report must still decide the work it reads"
+  for m in stale do
+    t := { t with groupTaken := t.groupTaken.filter (· != m.place) }
+    if !m.reviewer && !m.passed then t := { t with groupReturnTo := 0 }
+  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  for m in stale do
+    st := enterMember st (st.s.tasks.getD ti default) m.place false { (default : Handoff) with head } reason default
+  return st
+
+/-- Go's `groupReportsOf`: the report of each member, in place order, the move the group makes carries
+(`Owe.groupReports`). -/
+def groupReportsOf (reports : List MemberReport) : List GroupReport :=
+  reports.map fun m =>
+    { place := m.place, head := m.head, verdict := if m.reviewer then m.row.decision.state else m.row.verdict,
+      returnTo := 0, report := m.row.report, role := m.step.role, record := m.row.record, version := m.row.version,
+      session := m.row.session, summary := m.row.summary }
+
+/-- Go's `carriedOf`: the report the group's move carries as its own. -/
+def carriedOf (reports : List MemberReport) (failed : Bool) : MemberReport :=
+  match reports.find? (fun m => m.reviewer && (!failed || !m.passed)) with
+  | some m => m
+  | none =>
+    match (if failed then reports.find? (fun m => !m.passed) else none) with
+    | some m => m
+    | none => reports.headD default
+
+/-- Go's `endGroupRuns`: each member's step but the carried one is told finished and its run ends, passed, or failed
+returning to `target` where it failed; the carried member's notice and run end are the move's own. -/
+def endGroupRuns (st : Stepping) (t : Task) (reports : List MemberReport) (carried : MemberReport) (target : Int64) :
+    Stepping × Notice × StepRecord := Id.run do
+  let mut st := st
+  let mut ended : Notice := default
+  let mut worked : StepRecord := default
+  for m in reports do
+    let (notice, run) := endingOf st.s (memberView t m.place) m.step.phase m.row m.entry
+    if m.place == carried.place then
+      ended := notice
+      worked := run
+      continue
+    st := tellEnded st notice
+    let run := if m.passed then { run with result := ResultPassed } else { run with result := ResultFailed, returnedTo := target }
+    st := (emit st { (default : Effect) with kind := EffectEndStep, step := run }).2
+  return (st, ended, worked)
+
+/-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
+failed, to the earliest step a failed member names, carrying every member's report. -/
+def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let fallback := returnPlace (memberView t t.«at») 0
+  let mut earliest : Int64 := 0
+  for m in reports do
+    if m.passed then continue
+    let named := if !m.reviewer && t.groupReturnTo > 0 then t.groupReturnTo else fallback
+    if earliest == 0 || named < earliest then earliest := named
+  let carried := carriedOf reports true
+  let handoff := handoffOfRow carried.row carried.step.phase
+  let reason := if carried.reviewer && !carried.passed then carried.reason else ""
+  let (st, ended, worked) := endGroupRuns st t reports carried earliest
+  let st := { st with s.tasks := putTask st.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
+  let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended worked
+  return { st with carry := [] }
+
+/-- Go's `passGroup`: the task at `ti` moves on once past its group's last member, every member having passed on one
+head, carrying every member's report. -/
+def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let carried := carriedOf reports false
+  let handoff := handoffOfRow carried.row carried.step.phase
+  let (st, ended, worked) := endGroupRuns st t reports carried 0
+  let t := { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  let st := moveOn { st with carry := groupReportsOf reports } ti handoff ended worked
+  { st with carry := [] }
+
+/-- Go's `settleGroup`: the task at `ti`, which stands at a group, moves once every active member has reported
+(`groupTaken`), and nothing moves before that. -/
+def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  if t.state != TaskRunning || !grouped t then return st
+  let members := groupOf t
+  if members.any (fun p => !t.groupTaken.contains p) then return startWaitingMembers st ti
+  let reports := members.map (readMember st t)
+  if reports.any (·.onItsWay) then return st
+  let head := groupHead st.s t
+  let stale := reports.filter fun m => head != "" && (m.head != head || m.invalidated)
+  if !stale.isEmpty then return rerunMembers st ti reports stale head
+  let earliest := unreadyEarlier st.s t head
+  if earliest != 0 then return enterGroupAgain st ti earliest
+  if reports.any (!·.passed) then return returnGroup st ti reports
+  if reports.any (·.waiting) then return st
+  return passGroup st ti reports
+
+/-- Go's `reviewGroup`: each active reviewer of the task at `ti`'s group whose round has ended since (approved, or
+rejected, as the attestation of its inputs allows) is taken, and the group settles. -/
+def reviewGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t0 := st.s.tasks.getD ti default
+  if t0.state != TaskRunning || !grouped t0 then return st
+  let mut st := st
+  let mut t := t0
+  for p in groupOf t0 do
+    let step := (stepAt t0 p).1
+    if step.phase != Reviewing || t.groupTaken.contains p then continue
+    let view := memberView t p
+    let row := rowAt st.s.rows t.id p step.role
+    let r := reviewRound st.s view row st.«at»
+    let mut take := false
+    if r.outcome == .roundApproved then
+      let (ok, st') := approveAttestation st view row
+      st := st'
+      take := ok
+    else if r.outcome == .roundRejected then
+      let (ok, st') := rejectedAttestation st view row
+      st := st'
+      take := ok
+    if take then
+      t := st.s.tasks.getD ti default
+      t := { t with groupTaken := put t.groupTaken p compare }
+      st := { st with s.tasks := putTask st.s.tasks ti t }
+      st := forgetMember st t.id p
+  return settleGroup st ti
+
+/-- Go's `afterMemberReport`: the task stands at its group's first active member again (`first`), the group takes the
+report where it was one, and settles. -/
+def afterMemberReport (st : Stepping) (ti : Nat) (first : Int64) : Stepping :=
+  let g := st.group.getD { place := 0 }
+  let st := { st with group := none }
+  let t := { st.s.tasks.getD ti default with «at» := first }
+  let t := if g.reported then
+      let t := { t with groupTaken := put t.groupTaken g.place compare }
+      if g.failed && g.returnTo > 0 && (t.groupReturnTo == 0 || g.returnTo < t.groupReturnTo) then
+        { t with groupReturnTo := g.returnTo } else t
+    else t
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  if g.reported then settleGroup (forgetMember st t.id g.place) ti else st
+
+/-- Go's `reportMember`: the task a report scopes to and the place of the member of its group the report is of, 0 for
+none. -/
+def reportMember (s : State) (r : Report) : Nat × Int64 :=
+  let (ti, found) := taskIndex s.tasks (scopeTask s r)
+  if !found then (0, 0)
+  else
+    let t := s.tasks.getD ti default
+    if t.state != TaskRunning || !grouped t then (ti, 0) else (ti, groupMember t r.role)
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
@@ -744,7 +937,14 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
+/-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group takes the end of each reviewer member's round
+the event brings, and settles the group (`reviewGroup`). -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  let (gi, gfound) := taskIndex s.tasks p.task
+  if gfound && p.own && (s.tasks.getD gi default).state == TaskRunning && grouped (s.tasks.getD gi default) then
+    let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
+    let st := if !s.lingers then reviewGroup st gi else st
+    return (st.s, st.effects)
   if !p.own then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
@@ -816,17 +1016,9 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
-/-- The member's report keeps its run's start head where the report names none. -/
-def groupReportOf (r : Report) (entry : Run) (place : Int64) : GroupReport :=
-  { place, head := if r.commit == "" then entry.startHead else r.commit, verdict := r.verdict,
-    returnTo := r.returnTo, report := r.body, role := r.role, record := r.record, version := r.version,
-    session := r.session, summary := r.summary }
 
-/-- Taking a member's new report replaces its earlier report, including an earlier head. -/
-def putGroupReport (reports : List GroupReport) (report : GroupReport) : List GroupReport :=
-  put reports report fun a b => compare a.place b.place
-
-/-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
+/-- Go's `reportOn` (`step.go`): the report rules on `st0`, the stepping `report` makes; a member's report runs under
+`st0.group`, whose moves the group takes. It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
 - The key: the report's `key` is the runner's event key (`ReportOf(key, fact)`, `corerun/workflowcore/report.go:16-17`,
@@ -837,27 +1029,29 @@ both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited 
 - The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
   refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
   `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
+def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
+  let s := st0.s
+  let «at» := st0.«at»
+  let mut st := st0
   if r.returnTo < 0 then
-    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
+    return fin st (refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo))
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
-      return servesNoRun st (s.tasks.getD ti default) r
+      return fin st (servesNoRun st (s.tasks.getD ti default) r)
   else if r.serving != s.generation || r.generation != s.generation then
     let mut reported := r.serving
     if reported == s.generation then
       reported := r.generation
-    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
+    return fin st (refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported))
   if r.role == Architect then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
+    return fin st (refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue))
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
+    return fin st (refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue))
   let t := s.tasks.getD ti default
   if t.state == TaskPassed then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
+    return fin st (refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue))
   let stands := standing t
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
@@ -870,18 +1064,18 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if ok && !ran then
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
-    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+    return fin st (refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker))
   -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
   -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
   -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
   let superseding := supersedingEntry s.owed t.id place r.role entry.entry
   if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
+    return fin st (refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding))
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
     if !runsAt s stands r.role then
-      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+      return fin st (refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue))
     else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
+      return fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry))
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
@@ -894,39 +1088,39 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
           st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
+      return fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause))
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    return fin st (refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue))
   if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
+    return fin st (refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue))
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
       site := t.«at»
     let words := returnRefusal s.issue t site reported r.returnTo
     if words != "" then
-      return refuseSpent st r "RETURN_REFUSED" words
+      return fin st (refuseSpent st r "RETURN_REFUSED" words)
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
-    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
+    return fin st (refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words)
   let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
-    return refuse st 409 code words
+    return fin st (refuse st 409 code words)
   let (word, writer) := handoffOf reported
   let mut word := word
   let takes := word != "" && writer == r.role
   if takes && r.body == "" then
-    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
+    return fin st (refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word))
   if !takes && r.body != "" then
-    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
+    return fin st (refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue))
   let endsRetro := current && stands == Retro
   if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
+    return fin st (refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue)))
   if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+    return fin st (refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue)))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -998,9 +1192,19 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
+  /-- A refusal's state and effects on `st`, whose group, unreported, stays. -/
+  fin (st : Stepping) (out : State × List Effect) : Stepping := { st with s := out.1, effects := out.2 }
+  settleStep (st : Stepping) : Stepping := settleAttestations st
+
+/-- Go's `report` (`step.go`): a report of a member of a group (`reportMember`) is read at the member's own place
+(`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`). -/
+def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect :=
+  let (ti, member) := reportMember s r
+  let first := (s.tasks.getD ti default).«at»
+  let s := if member != 0 then { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) member) } else s
+  let st := reportOn { s, effects := [], «at», group := if member != 0 then some { place := member } else none } r
+  let st := if member != 0 then afterMemberReport st ti first else st
+  (st.s, st.effects)
 
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do
@@ -1040,7 +1244,11 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
       st := rememberHeldRetroAgent st t.id
       continue
     let t := st.s.tasks.getD ti default
-    st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    st := enterReady { st with carry := w.start.groupReports } t step w.claim w.start.movedBack w.start.report
+      w.start.reason default true w.start.failed
+    st := { st with carry := [] }
+  for ti in List.range st.s.tasks.length do
+    st := startWaitingMembers st ti
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
@@ -1072,7 +1280,9 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   if !startBusy s t step start.claim then
     if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
       return (s, [])
-    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
+    st := enterReady { st with carry := start.groupReports } t step start.claim start.movedBack start.report
+      start.reason default true start.failed
+    st := { st with carry := [] }
     return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id

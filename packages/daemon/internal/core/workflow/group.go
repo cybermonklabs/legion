@@ -489,10 +489,24 @@ func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head str
 	}
 }
 
-// memberEnding is the phase-finished notice and the end of the run of member m of t.
-func memberEnding(s State, t Task, m memberReport) (Notice, StepRecord) {
-	view := memberView(t, m.place)
-	return endingOf(s, view, m.step.Phase, m.row, m.entry)
+// endGroupRuns tells each member's step but carried's finished and ends its run: passed, or failed
+// and returned to target where it failed. The carried member's notice and the end of its run are
+// the move's own (ended, worked), which the move that follows tells and ends.
+func (st *stepping) endGroupRuns(t Task, reports []memberReport, carried memberReport, target int64) (ended Notice, worked StepRecord) {
+	for _, m := range reports {
+		notice, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
+		if m.place == carried.place {
+			ended, worked = notice, run
+			continue
+		}
+		st.tellEnded(notice)
+		run.Result = ResultPassed
+		if !m.passed {
+			run.Result, run.ReturnedTo = ResultFailed, target
+		}
+		st.emit(Effect{Kind: EffectEndStep, Step: run})
+	}
+	return ended, worked
 }
 
 // groupReportsOf is the report of each member of reports, in place order: the head its report is
@@ -552,21 +566,7 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	if carried.reviewer && !carried.passed {
 		reason = carried.reason
 	}
-	var ended Notice
-	var worked StepRecord
-	for _, m := range reports {
-		notice, run := memberEnding(st.s, t, m)
-		if m.place == carried.place {
-			ended, worked = notice, run
-			continue
-		}
-		st.tellEnded(notice)
-		run.Result = ResultPassed
-		if !m.passed {
-			run.Result, run.ReturnedTo = ResultFailed, earliest
-		}
-		st.emit(Effect{Kind: EffectEndStep, Step: run})
-	}
+	ended, worked := st.endGroupRuns(t, reports, carried, earliest)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
@@ -581,18 +581,7 @@ func (st *stepping) passGroup(ti int, reports []memberReport) {
 	t := st.s.Tasks[ti]
 	carried := carriedOf(reports, false)
 	handoff := handoffOfRow(carried.row, carried.step.Phase)
-	var ended Notice
-	var worked StepRecord
-	for _, m := range reports {
-		notice, run := memberEnding(st.s, t, m)
-		if m.place == carried.place {
-			ended, worked = notice, run
-			continue
-		}
-		st.tellEnded(notice)
-		run.Result = ResultPassed
-		st.emit(Effect{Kind: EffectEndStep, Step: run})
-	}
+	ended, worked := st.endGroupRuns(t, reports, carried, 0)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	t.At = reports[len(reports)-1].place
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
