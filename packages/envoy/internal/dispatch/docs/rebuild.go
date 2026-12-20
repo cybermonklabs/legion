@@ -279,16 +279,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 // of its room in this process is refused until that transaction ends (Ledger.holdRebuild,
 // refuseIfRebuilding), and answers the cause that a room of the document may be open, or "" for
 // none: roomOpenHere where open finds one in this process, roomOpenElsewhere where another
-// envoy-dispatch process answers that it holds one, resident or loading (roomQueries.query), and,
-// where every process must be heard from (every), roomUnanswered where a member did not answer or
-// where the live processes (server_processes) outnumber the members that can be asked, and
-// roomOtherBuild where a live process serves another build. A document another rebuild holds is
+// envoy-dispatch process answers that it holds one, resident or loading (roomQueries.query),
+// roomOtherBuild where a live process serves another build, which may read the history whatever
+// its floor, and, where every process must be heard from (every), roomUnanswered where a member did
+// not answer or where the live processes (server_processes) outnumber the members that can be
+// asked. A document another rebuild holds is
 // refused, ErrDocumentLive, and leaves that rebuild's mark in place; a failed read of the members
 // or of the live processes is ErrServiceUnavailable.
 //
 // Both rebuild paths take it, and their checks differ. A person's rebuild (RebuildDocument)
 // replaces a history that cannot load, so no room anywhere can serve it: it tests this process by
-// resident rooms alone, and goes on past a process it could not ask. An automatic rebuild
+// resident rooms alone, and goes on past a process it could not ask, though not past a live
+// process of another build. An automatic rebuild
 // (rebuildUpload) replaces a history that loads and that a room in any process may serve, and the
 // edits such a room acknowledges after the rebuild reach no store: it tests this process by every
 // room resident or loading (roomHeld), and is refused unless every live process is a member that
@@ -345,12 +347,10 @@ func (s *Service) roomOpenForRebuild(ctx context.Context, q store.Queryer, artif
 			return roomOpenElsewhere, nil
 		}
 	}
-	if !every {
-		return "", nil
-	}
-	if len(unanswered) > 0 {
-		return roomUnanswered, nil
-	}
+	// A process of another build may be the release before this one, which reads every stored row
+	// of a document whatever its floor (doc_history_floors): a rebuild beside it would leave it
+	// reading the history the rebuild superseded. So no rebuild, a person's included, sets a floor
+	// while one is live.
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
@@ -359,6 +359,12 @@ func (s *Service) roomOpenForRebuild(ctx context.Context, q store.Queryer, artif
 		if process.Commit != s.buildCommit {
 			return roomOtherBuild, nil
 		}
+	}
+	if !every {
+		return "", nil
+	}
+	if len(unanswered) > 0 {
+		return roomUnanswered, nil
 	}
 	if len(live) > len(members) {
 		return roomUnanswered, nil
@@ -416,7 +422,11 @@ func (p *RebuildPreparation) read(ctx context.Context) error {
 		return err
 	}
 	if cause != "" {
-		return liveRebuildRefusal(ctx, q, artifactID, cause, askAfterTwoMinutes)
+		next := askAfterTwoMinutes
+		if cause == roomOtherBuild {
+			next = rebuildAfterDeploy
+		}
+		return liveRebuildRefusal(ctx, q, artifactID, cause, next)
 	}
 	// The head of the history the refusal below judges. RebuildTx replaces that history only
 	// while the head is still this one, and Load answers no head when it fails, which is the
@@ -507,6 +517,7 @@ const (
 	roomOtherBuild     = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding     = "is being rebuilt by another request now"
 	askAfterTwoMinutes = "Stop. Ask a person whether to rebuild the document after two minutes"
+	rebuildAfterDeploy = "Rebuild it again once the deploy has ended, in a few minutes"
 	readAgainFirst     = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
 	closeThenUpload    = "Close it in every browser, then upload again after two minutes"
 	uploadAfterAnswer  = "Upload again after two minutes"

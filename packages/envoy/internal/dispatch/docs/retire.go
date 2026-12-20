@@ -230,7 +230,7 @@ func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey strin
 // the visible head to its ceiling. It also includes a checkpoint that outlived the rows.
 func retirementUpdateHead(artifact string) string {
 	return `greatest(
-		coalesce((select max(version) from doc_updates where artifact_id = ` + artifact + `), 0),
+		coalesce((select max(version) from doc_updates where artifact_id = ` + artifact + ` and version >= ` + historyFloorOf(artifact) + `), 0),
 		coalesce((select ceiling from doc_checkpoints where artifact_id = ` + artifact + `), 0)
 	)`
 }

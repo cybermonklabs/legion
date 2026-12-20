@@ -51,7 +51,7 @@ type DocumentStamp struct {
 const documentStampSQL = `
 		select h.version, coalesce(u.xmin::text, '') as row_xmin
 		from (select ` + headVersion + ` as version) h
-		left join doc_updates u on u.artifact_id = $1 and u.version = h.version`
+		left join doc_updates u on u.artifact_id = $1 and u.version >= ` + historyFloor + ` and u.version = h.version`
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
 func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {

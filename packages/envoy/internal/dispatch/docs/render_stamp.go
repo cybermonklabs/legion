@@ -44,7 +44,7 @@ const RenderStampColumns = `head_version, doc_update_row, document_token, render
 // evaluate it once, since Postgres materialises a `with` query two references read.
 const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
-			where u.artifact_id = $1 and u.version = (select version from head))`
+			where u.artifact_id = $1 and u.version >= ` + historyFloor + ` and u.version = (select version from head))`
 
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and this
 // build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is

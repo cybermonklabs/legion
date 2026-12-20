@@ -612,8 +612,9 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
 // and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
 // whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
-// says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
-// appends and a rebuild's seed, and changed says one of them changed the document's content.
+// says a queued rebuild raised the document's floor above every row the table holds; appended
+// counts the rows queued since, appends and a rebuild's seed, and changed says one of them changed
+// the document's content.
 type pendingRoom struct {
 	head      int64
 	deletes   int64
@@ -1343,7 +1344,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		l.endRebuilds()
 	})
 	if err == nil && rebuilt {
-		l.service.deleteDetachedLater()
+		l.service.deleteSupersededLater()
 	}
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {

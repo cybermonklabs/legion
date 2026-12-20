@@ -208,7 +208,7 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	}
 	var first, last, count int64
 	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0), count(*) from doc_updates where artifact_id = $1
+		select coalesce(min(version), 0), coalesce(max(version), 0), count(*) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`
 	`, artifactID).Scan(&first, &last, &count); err != nil {
 		return fmt.Errorf("read the document's stored updates: %w", err)
 	}
@@ -262,7 +262,7 @@ func pendingGuardMoves(ctx context.Context, tx pgx.Tx, artifactID string, cuts *
 	}
 	first := slices.Min(slices.Collect(maps.Keys(cuts.rows)))
 	rows, err := tx.Query(ctx, `
-		select version, update from doc_updates where artifact_id = $1 and version > $2 order by version
+		select version, update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version > $2 order by version
 	`, artifactID, first)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's stored updates for pending guarded moves: %w", err)
@@ -392,7 +392,7 @@ func renderStoredFold(doc *crdt.Doc) storedRender {
 // (pmdoc.RenderingSum), not the render, which is as large as the document.
 func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
 	rows, err := tx.Query(ctx, `
-		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
+		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 and version >= `+historyFloor+` order by version
 	`, artifactID)
 	if err != nil {
 		return fmt.Errorf("read the document's stored updates: %w", err)
@@ -687,7 +687,7 @@ func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after,
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		select version, update from doc_updates where artifact_id = $1 and version <= $2 and version > $3 order by version
+		select version, update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version <= $2 and version > $3 order by version
 	`, artifactID, through, after)
 	if err != nil {
 		return fmt.Errorf("read the document's stored updates again: %w", err)

@@ -1140,6 +1140,7 @@ const preparedWeightStatement = `
 		select d.copies, coalesce(sum(octet_length(u.update)), 0)::bigint as bytes
 		from unnest($1::uuid[], $2::int[]) with ordinality as d(artifact_id, copies, place)
 		left join doc_updates u on u.artifact_id = d.artifact_id
+			and u.version >= coalesce((select f.floor from doc_history_floors f where f.artifact_id = d.artifact_id), 0)
 		group by d.place, d.copies
 	) weighed`
 
@@ -1313,16 +1314,16 @@ func (p *Preparation) Release() {
 // and the bytes of the rows past $2 through that stamp's version.
 const preparedDeltaStatement = `
 	select s.version, s.row_xmin,
-	       coalesce((select d.xmin::text from doc_updates d where d.artifact_id = $1 and d.version = $2), ''),
+	       coalesce((select d.xmin::text from doc_updates d where d.artifact_id = $1 and d.version >= ` + historyFloor + ` and d.version = $2), ''),
 	       coalesce((select sum(octet_length(d.update)) from doc_updates d
-	                 where d.artifact_id = $1 and d.version > $2 and d.version <= s.version), 0)::bigint
+	                 where d.artifact_id = $1 and d.version >= ` + historyFloor + ` and d.version > $2 and d.version <= s.version), 0)::bigint
 	from (` + documentStampSQL + `
 	) s`
 
 // preparedRowsStatement reads room $1's rows past $2 through $3, oldest first, each with its xmin.
 const preparedRowsStatement = `
 	select version, update, xmin::text from doc_updates
-	where artifact_id = $1 and version > $2 and version <= $3
+	where artifact_id = $1 and version >= ` + historyFloor + ` and version > $2 and version <= $3
 	order by version`
 
 // currentPrepared brings d's stored read to the store's state as q reads it: the transaction

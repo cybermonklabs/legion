@@ -462,7 +462,7 @@ func announceDocumentHead(room, head, process string) string {
 // announceDocumentChangeStatement announces room ($2, as text) at the head its history stands at
 // now in the transaction ($1 is the same id as the uuid the rows are keyed by), for the sender $3.
 var announceDocumentChangeStatement = `select ` + announceDocumentHead(
-	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
+	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1 and version >= "+historyFloor+")", "$3::text")
 
 // announceDocumentChange announces room's durable change inside tx, the transaction that made it,
 // which holds the document's advisory lock (lockDocumentRoom), with the head that transaction

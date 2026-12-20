@@ -303,12 +303,12 @@ type historyCount struct {
 	head int64
 }
 
-// historyCountOf is artifactID's stored history now.
+// historyCountOf is artifactID's stored history now, as its readers read it: at or above its floor.
 func historyCountOf(t *testing.T, service *Service, artifactID string) historyCount {
 	t.Helper()
 	var history historyCount
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*), coalesce(max(version), 0) from doc_updates where artifact_id = $1
+		select count(*), coalesce(max(version), 0) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`
 	`, artifactID).Scan(&history.rows, &history.head); err != nil {
 		t.Fatalf("read the stored history: %v", err)
 	}

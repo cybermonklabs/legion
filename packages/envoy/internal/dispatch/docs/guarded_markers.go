@@ -98,7 +98,7 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 		from doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
-			where artifact_id = g.artifact_id and version >= g.version
+			where artifact_id = g.artifact_id and version >= `+historyFloorOf("g.artifact_id")+` and version >= g.version
 			order by version limit 1
 		) retained
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
@@ -131,7 +131,7 @@ const rowMarkersSQL = `(
 		where g.artifact_id = $1 and g.version <= stored.version
 		  and not exists (
 			select 1 from doc_updates earlier
-			where earlier.artifact_id = $1 and earlier.version >= g.version and earlier.version < stored.version
+			where earlier.artifact_id = $1 and earlier.version >= ` + historyFloor + ` and earlier.version >= g.version and earlier.version < stored.version
 		  )
 	)`
 
@@ -531,7 +531,7 @@ func refusalBatch(ctx context.Context, conn *pgxpool.Conn, room string, walk *re
 		var err error
 		switch blob.kind {
 		case "update":
-			err = conn.QueryRow(ctx, `select update from doc_updates where artifact_id = $1 and version = $2`, room, blob.version).Scan(&stored)
+			err = conn.QueryRow(ctx, `select update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = $2`, room, blob.version).Scan(&stored)
 		case "checkpoint":
 			err = conn.QueryRow(ctx, `select state from doc_checkpoints where artifact_id = $1`, room).Scan(&stored)
 		case "snapshot":
@@ -620,7 +620,7 @@ func (walk *refusalWalk) refusalBlobs(ctx context.Context, q store.Queryer, room
 	}
 	return listRefusalBlobs(ctx, q, `
 		select 'update', version, '', octet_length(update) from doc_updates
-		where artifact_id = $1 and version > $2 order by version limit $3
+		where artifact_id = $1 and version >= `+historyFloor+` and version > $2 order by version limit $3
 	`, room, walk.version, guardMoveRows)
 }
 

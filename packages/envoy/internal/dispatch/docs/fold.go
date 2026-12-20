@@ -343,7 +343,7 @@ func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, erro
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
-			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
+			from doc_updates d where d.artifact_id = $1 and d.version >= `+historyFloor+` and d.version <= s.version
 		) r
 	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
@@ -480,7 +480,7 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 // the version $2, oldest first.
 const updatesThroughSQL = `
 		select version, update from doc_updates
-		where artifact_id = $1 and version <= $2
+		where artifact_id = $1 and version >= ` + historyFloor + ` and version <= $2
 		order by version asc
 	`
 

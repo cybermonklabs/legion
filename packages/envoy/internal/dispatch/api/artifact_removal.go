@@ -455,7 +455,8 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 // keys that cascade and the checks of those that do not. The same statement deletes the rows of
 // the four keys to artifacts(id) that carry no `on delete cascade` and that an untouched document
 // can hold - its versions, stored updates, snapshots and checkpoint - since a key's check runs at
-// the statement's end and finds them gone. So the statement stands alone: removeArtifact's wait
+// the statement's end and finds them gone, and its history floor, which no key ties to the
+// artifact (doc_history_floors). So the statement stands alone: removeArtifact's wait
 // for a row it was refused sends it again in a transaction of its own
 // (store.Pool.WaitForRefusedTry), where a delete of the artifact row alone would meet those rows'
 // keys and fail rather than wait.
@@ -463,7 +464,8 @@ const removeArtifactRow = `
 	with versions as (delete from artifact_versions where artifact_id = $1),
 	updates as (delete from doc_updates where artifact_id = $1),
 	snapshots as (delete from doc_snapshots where artifact_id = $1),
-	checkpoints as (delete from doc_checkpoints where artifact_id = $1)
+	checkpoints as (delete from doc_checkpoints where artifact_id = $1),
+	floors as (delete from doc_history_floors where artifact_id = $1)
 	delete from artifacts where id = $1`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row is
@@ -547,7 +549,8 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// the artifact row.
 	var unsettled bool
 	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&unsettled) }, `
-		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
+		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2
+			and version >= coalesce((select f.floor from doc_history_floors f where f.artifact_id = $1), 0))
 	`, artifact.ID, settledThrough); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
 	}
