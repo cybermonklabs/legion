@@ -1591,18 +1591,20 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
+		brokerRequired: listenerRequiresBrokerToken(cfg, brokerTokenAuth, allowUnauthenticated),
 		edgeProjects:   cfg.EdgeProjects,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
 		logger:         logger,
 	}
-	if err := validateListenerAPIAuth(cfg, apiAuthConfig, os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")); err != nil {
+	if err := validateListenerAPIAuth(cfg, apiAuthConfig, allowUnauthenticated); err != nil {
 		log.Fatal(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))

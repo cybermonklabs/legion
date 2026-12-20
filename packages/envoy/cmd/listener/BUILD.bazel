@@ -348,6 +348,7 @@ go_test(
         "agent_subject_wake_test.go",
         "api_pods_test.go",
         "api_test.go",
+        "apiauth_broker_required_test.go",
         "apiauth_credentials_test.go",
         "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
