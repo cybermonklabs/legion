@@ -448,7 +448,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
-      rcases hvs with ⟨hidle, hstep, hnh⟩ | ⟨hs', hw'⟩
+      rcases hvs with ⟨hidle, hstep, hnh⟩ | ⟨hs', hw', -⟩
       · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep) fun p j hra hrh => by
           obtain ⟨hm, hW⟩ := rerunW_of_held hrh
           exact absurd ⟨by rw [hW.2.1]; exact hra, by rw [hW.2.1]; exact hW⟩ (hnh _ hm)
@@ -801,7 +801,7 @@ theorem occupant_not_rerunHeld {s : State} (hO : Occupants s) (hN : (s.tasks.map
   obtain ⟨v, hv, hid, hvs⟩ := hO.2 a ha
   have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
   subst this
-  rcases hvs with ⟨-, -, hnh⟩ | ⟨-, hw'⟩
+  rcases hvs with ⟨-, -, hnh⟩ | ⟨-, hw', -⟩
   · obtain ⟨hm, hW⟩ := rerunW_of_held hrh
     exact hnh _ hm ⟨by rw [hW.2.1]; exact hra, by rw [hW.2.1]; exact hW⟩
   · exact absurd (hra.1.2.symm.trans hw') (by decide)
@@ -889,11 +889,13 @@ end CrossedRerunCx
 #guard_msgs in #print axioms attest_next
 /-- info: 'Workflow.Progress.Close.occupant_not_rerunHeld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms occupant_not_rerunHeld
-/-- info: 'Workflow.Progress.Close.CrossedRerunCx.cx_crossed' depends on axioms: [propext] -/
+/-- info: 'Workflow.Progress.Close.CrossedRerunCx.cx_crossed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms CrossedRerunCx.cx_crossed
-/-- info: 'Workflow.Progress.Close.CrossedRerunCx.old_refuted' depends on axioms: [propext] -/
+/-- info: 'Workflow.Progress.Close.CrossedRerunCx.old_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms CrossedRerunCx.old_refuted
-/-- info: 'Workflow.Progress.Close.CrossedRerunCx.control_released' depends on axioms: [propext] -/
+/--
+info: 'Workflow.Progress.Close.CrossedRerunCx.control_released' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms CrossedRerunCx.control_released
 
 end Close
