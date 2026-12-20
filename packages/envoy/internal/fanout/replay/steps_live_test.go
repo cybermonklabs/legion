@@ -282,12 +282,9 @@ func (r *replay) restore(before, after modelState) error {
 	r.arm.hold()
 	r.w.restoreMailboxes(snap, deletes, "restore-mailboxes")
 	if j < len(before.stream) {
-		notifications, ok := r.restartedNotificationSnaps[j]
-		if !ok {
-			notifications, ok = r.notificationSnaps[j]
-		}
-		if !ok {
-			return fmt.Errorf("the replay took no snapshot of ENVOY_NOTIFICATIONS at the model's %d records", j)
+		notifications, err := r.notificationSnapshot(j)
+		if err != nil {
+			return err
 		}
 		r.links = append(r.links, r.w.restore(bus.Stream, notifications, "restore-notifications"))
 	}
@@ -295,10 +292,63 @@ func (r *replay) restore(before, after modelState) error {
 	return r.recover(before.fanout.ownerTerm, after)
 }
 
-// restoreNotifications refuses a restore of ENVOY_NOTIFICATIONS alone: every trace of the
-// notificationsRestore profile is heldForSpecV17's, so no replay drives one.
+// notificationSnapshot is the snapshot of ENVOY_NOTIFICATIONS at the model's first j records: the
+// one taken after a restart, where there is one, which holds the restart's copy fence.
+func (r *replay) notificationSnapshot(j int) (testnats.StreamSnapshot, error) {
+	if snap, ok := r.restartedNotificationSnaps[j]; ok {
+		return snap, nil
+	}
+	if snap, ok := r.notificationSnaps[j]; ok {
+		return snap, nil
+	}
+	return testnats.StreamSnapshot{}, fmt.Errorf("the replay took no snapshot of ENVOY_NOTIFICATIONS at the model's %d records", j)
+}
+
+// restoreNotifications restores ENVOY_NOTIFICATIONS alone to its first s model records under a new
+// identity, with its recovery record, while the arm's storage connections are held, as restore
+// does; ENVOY_MAILBOXES keeps its identity. Before any owner reads after the hold, the bucket's
+// source of the next epoch is attached, as a restore of either stream attaches it, and lands again
+// each context record the snapshot lost, the records the model lands again; with the model's
+// replace, the library registers N again first, so the source lands N's replacing registration
+// alone. The live owner then reads the restore and recovers in place (recover).
 func (r *replay) restoreNotifications(before, after modelState) error {
-	return errors.New("a restore of ENVOY_NOTIFICATIONS alone belongs to a trace heldForSpecV17 holds")
+	j, err := after.pickInt("s")
+	if err != nil {
+		return err
+	}
+	notifications, err := r.notificationSnapshot(j)
+	if err != nil {
+		return err
+	}
+	landed := after.stream[len(before.stream):]
+	var replacing *modelSrc
+	if n := len(landed); n > 0 && landed[n-1].kind == "register" && landed[n-1].rev == len(after.stream) {
+		replacing, landed = &landed[n-1], landed[:n-1]
+	}
+	if replacing != nil && len(landed) > 0 {
+		return fmt.Errorf("the model lands %d context records again besides %s's replacing registration, which the replay's library registers before the source lands any", len(landed), replacing.ctx)
+	}
+	contexts := map[string]bool{}
+	for _, e := range landed {
+		if contexts[e.ctx] {
+			return fmt.Errorf("the model lands two records of %s again, where the bucket keeps the newest value of its head alone", e.ctx)
+		}
+		contexts[e.ctx] = true
+	}
+	r.arm.hold()
+	r.links = append(r.links, r.w.restore(bus.Stream, notifications, "restore-notifications"))
+	r.arm.heal()
+	if replacing != nil {
+		cut := r.w.register(replacing.ctx, replacing.topics)
+		r.w.heads.AttachNextEpoch()
+		r.addRecord(cut)
+	} else {
+		r.w.heads.AttachNextEpoch()
+		for _, e := range landed {
+			r.addRecord(r.w.headsOf(e.ctx).Landed())
+		}
+	}
+	return r.recover(before.fanout.ownerTerm, after)
 }
 
 // restoreFanout restores envoy_fanout's stream to the snapshot taken at the model's checkpoint s,

@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,11 +128,7 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 	for _, kind := range []string{"scan", "router"} {
 		t.Run(kind, func(t *testing.T) {
 			for _, trace := range all {
-				states := traceStates(t, trace)
-				if commits := specV17Expectations(states); len(commits) > 0 {
-					t.Skipf("heldForSpecV17: restartTrace/%s, expectation set by %v", trace.Name, commits)
-				}
-				replayStates(t, kind, trace.Name, states)
+				replayStates(t, kind, trace.Name, traceStates(t, trace))
 			}
 		})
 	}
@@ -142,43 +139,21 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
 	modules := append(slices.Clone(rowModules), traceModules...)
-	type result struct {
-		ran  bool
-		held *heldTrace
-	}
-	results := make([][]result, len(modules))
+	var ran atomic.Int64
 	t.Cleanup(func() {
-		ran := 0
-		var heldForSpecV17 []heldTrace
-		for _, module := range results {
-			for _, trace := range module {
-				if trace.ran {
-					ran++
-				}
-				if trace.held != nil {
-					heldForSpecV17 = append(heldForSpecV17, *trace.held)
-				}
-			}
-		}
-		t.Logf("heldForSpecV17: %v", heldForSpecV17)
-		t.Logf("replayed %d traces against the %s arm in %s", ran, kind, time.Since(start).Round(time.Millisecond))
+		t.Logf("replayed %d traces against the %s arm in %s", ran.Load(), kind, time.Since(start).Round(time.Millisecond))
 	})
-	for m, module := range modules {
+	for _, module := range modules {
 		t.Run(module, func(t *testing.T) {
 			t.Parallel()
 			began := time.Now()
 			all := traces(t, module)
 			t.Logf("loaded %d traces of %s in %s", len(all), module, time.Since(began).Round(time.Millisecond))
-			results[m] = make([]result, len(all))
 			for i, trace := range all {
 				t.Run(strconv.Itoa(i)+"_"+trace.Name, func(t *testing.T) {
 					t.Parallel()
 					states := traceStates(t, trace)
-					if commits := specV17Expectations(states); len(commits) > 0 {
-						results[m][i].held = &heldTrace{module: module, trace: trace.Name, commits: commits}
-						t.Skipf("heldForSpecV17: %s/%s, expectation set by %v", module, trace.Name, commits)
-					}
-					results[m][i].ran = true
+					ran.Add(1)
 					began := time.Now()
 					replayStates(t, kind, trace.Name, states)
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
@@ -200,6 +175,7 @@ type replay struct {
 	w       *world
 	arm     arm
 	kind    string
+	name    string
 	profile string
 	trace   []modelState
 	// records are the arm's record that stands for each record of the model's stream, by the
@@ -243,6 +219,9 @@ type replay struct {
 	// unrouted are the model records the router arm may acknowledge without any owner
 	// (unroutedSources).
 	unrouted map[int]bool
+	// excused are the model mailbox messages the comparison excused (excuse), by their
+	// position, each logged once.
+	excused map[int]bool
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -271,12 +250,12 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 	w := startWorld(t, durable)
 	t.Logf("started the trace's cluster and stores in %s", time.Since(started).Round(time.Millisecond))
 	r := &replay{
-		t: t, w: w, kind: kind, profile: states[0].profile, trace: states,
+		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
 		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
-		unrouted: unroutedSources(kind, states),
+		unrouted: unroutedSources(kind, states), excused: map[int]bool{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)
@@ -518,12 +497,13 @@ func (r *replay) snapshotAfter(after modelState) {
 }
 
 // armItems are the arm's mailbox messages that stand for model mailbox messages, in stream order:
-// every message of a model context's mailbox but the setup's baseline.
+// every message of a model context's mailbox but the setup's baseline and the term markers, which
+// the model leaves out.
 func (r *replay) armItems() []uint64 {
 	var seqs []uint64
 	for _, c := range modelContexts {
 		for _, m := range r.w.mailbox(c) {
-			if !r.baseline[m.seq] {
+			if !r.baseline[m.seq] && m.kind != native.MarkerTerm {
 				seqs = append(seqs, m.seq)
 			}
 		}

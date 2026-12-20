@@ -442,7 +442,7 @@ func (r *headRecords) proveEnd() error {
 	if status.ID != r.anchor.identity || status.LastSequence < r.anchor.seq {
 		return fmt.Errorf("the subject index for %s at %s/%d does not cover its landing anchor %s/%d", r.subject, status.ID, status.LastSequence, r.anchor.identity, r.anchor.seq)
 	}
-	epoch, named, err := sourceEpoch(status.Sources)
+	epoch, named, err := contextstate.SourceEpoch(headSources(status.Sources))
 	if err != nil {
 		return err
 	}

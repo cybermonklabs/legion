@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
@@ -88,52 +87,31 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", bus.Stream, err)
 	}
-	first := uint64(1)
-	current := headEpoch{origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources)}
-	current.bucketHistory, current.streamHistory = chain.Links(), history.Links()
-	if restore, ok := chain.Restore(); ok {
-		first = restore.Epoch
-		current.restored = true
-		current.restoredThrough = restore.RestoredThrough
-	}
-	sourced, named, err := sourceEpoch(notifications.Sources)
+	epochs, err := contextstate.HeadEpochOf(chain, headSources(notifications.Sources))
 	if err != nil {
 		return headEpoch{}, err
 	}
-	current.source, current.sourceNamed = sourced, named
-	last := first
-	if named {
-		if sourced < first {
-			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, first)
-		}
-		last = sourced
+	current := headEpoch{
+		origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources),
+		restored: epochs.Restored, restoredThrough: epochs.Restore.RestoredThrough,
+		source: epochs.Sourced, sourceNamed: epochs.Named,
+		bucketHistory: chain.Links(), streamHistory: history.Links(),
 	}
-	current.hashes = make([]string, 0, last-first+1)
-	for epoch := first; epoch <= last; epoch++ {
-		current.hashes = append(current.hashes, contextstate.SourceHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
+	current.hashes = make([]string, 0, epochs.Last-epochs.First+1)
+	for epoch := epochs.First; epoch <= epochs.Last; epoch++ {
+		current.hashes = append(current.hashes, contextstate.SourceHash(contextstate.HeadSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
 	}
 	return current, nil
 }
 
-// sourceEpoch is the newest epoch whose consumer ENVOY_NOTIFICATIONS sources the bucket's stream
-// through. A restore of either stream attaches the next epoch's consumer, and only a restore of
-// the bucket records that epoch in the bucket's recovery record. named is false when no source of
-// the bucket names a consumer.
-func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
-	var newest uint64
-	named := false
+// headSources are ENVOY_NOTIFICATIONS's sources as the epoch rule takes them
+// (contextstate.HeadEpochOf, contextstate.SourceEpoch).
+func headSources(sources []bus.StreamSource) []contextstate.HeadSource {
+	out := make([]contextstate.HeadSource, 0, len(sources))
 	for _, source := range sources {
-		if source.Name != contextRecordsStream || source.Consumer == "" {
-			continue
-		}
-		raw, ok := strings.CutPrefix(source.Consumer, headSourceConsumerPrefix)
-		epoch, err := strconv.ParseUint(raw, 10, 64)
-		if !ok || err != nil || epoch == 0 {
-			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch", bus.Stream, contextRecordsStream, source.Consumer)
-		}
-		newest, named = max(newest, epoch), true
+		out = append(out, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
 	}
-	return newest, named, nil
+	return out
 }
 
 // current reports whether r came through the consumer of an epoch e counts: a record of an epoch

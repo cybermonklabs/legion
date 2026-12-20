@@ -57,6 +57,10 @@ type Heads struct {
 	// names (listenerwire.CatchupHeadIdentity), and mailboxes ENVOY_MAILBOXES' identity, which each
 	// registration's watermark names.
 	origin, mailboxes string
+	// epoch is the epoch of the bucket's source attached last, and external whether the source
+	// reads the bucket through nativeaccounts.ContextSourceAPIPrefix.
+	epoch    uint64
+	external bool
 }
 
 // ContextHeads is ContextHeadsOf the first epoch, with envoy_context_records in the store account
@@ -112,15 +116,32 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 	if origin == "" {
 		t.Fatalf("%s in %s names no stream identity", store.ContextRecordsStream, account)
 	}
+	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
+	mailboxes, err := ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	h := &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:]),
+		origin: origin, mailboxes: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey],
+		external: account != ops.placement.Of(bus.Stream)}
+	h.attach(epoch, bucketStream.CachedInfo().State.LastSeq+1)
+	return h
+}
+
+// attach makes the durable consumer store.ContextHeadsConsumer(epoch) of the bucket's stream from
+// start, and gives ENVOY_NOTIFICATIONS the bucket's source through it in place of every source it
+// held (ContextHeadsOf).
+func (h *Heads) attach(epoch, start uint64) {
+	h.t.Helper()
 	consumer, deliver := store.ContextHeadsConsumer(epoch), headsDeliverSubject(epoch)
 	keys := "$KV." + native.ContextRecordsBucket + "."
-	apiRequest(t, recordsConn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
+	apiRequest(h.t, h.records.Conn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
 		"stream_name": store.ContextRecordsStream,
 		"config": map[string]any{
 			"durable_name":    consumer,
 			"deliver_subject": deliver,
 			"deliver_policy":  "by_start_sequence",
-			"opt_start_seq":   bucketStream.CachedInfo().State.LastSeq + 1,
+			"opt_start_seq":   start,
 			"ack_policy":      "flow_control",
 			"flow_control":    true,
 			"idle_heartbeat":  time.Second,
@@ -131,7 +152,7 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 	var current struct {
 		Config map[string]any `json:"config"`
 	}
-	apiAnswer(t, notificationsConn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
+	apiAnswer(h.t, h.notifications.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
 	source := map[string]any{
 		"name":     store.ContextRecordsStream,
 		"consumer": map[string]any{"name": consumer, "deliver_subject": deliver},
@@ -140,18 +161,30 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 			map[string]any{"src": native.ContextSyncKeySubject, "dest": native.ContextSyncSubject},
 		},
 	}
-	if account != ops.placement.Of(bus.Stream) {
+	if h.external {
 		source["external"] = map[string]any{"api": nativeaccounts.ContextSourceAPIPrefix}
 	}
 	current.Config["sources"] = []any{source}
-	apiRequest(t, notificationsConn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
-	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
-	mailboxes, err := ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	apiRequest(h.t, h.notifications.Conn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
+	h.epoch = epoch
+}
+
+// AttachNextEpoch attaches the bucket's source of the epoch after the one attached last, from the
+// revision after the newest ENVOY_NOTIFICATIONS holds a head or sync record of, as a restore of
+// either stream attaches the next epoch's source: the source lands again the bucket's newest value
+// of each head key written after that revision, which a restore of ENVOY_NOTIFICATIONS lost.
+func (h *Heads) AttachNextEpoch() {
+	h.t.Helper()
+	start := uint64(1)
+	newest, err := h.notifications.LastBySubject(testnats.Context(h.t), bus.Stream, native.ContextPrefix+">")
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		h.t.Fatalf("read the newest head record of %s: %v", bus.Stream, err)
+	default:
+		start = SourcedRevision(h.t, newest.Header) + 1
 	}
-	return &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:]),
-		origin: origin, mailboxes: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]}
+	h.attach(h.epoch+1, start)
 }
 
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
@@ -453,6 +486,14 @@ func (c *HeadContext) Write(head listenerwire.CatchupContextHead) uint64 {
 	}
 	c.revision, c.head = revision, &head
 	return c.landed(revision)
+}
+
+// Landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context's head key at the
+// revision this writer wrote last, and returns its sequence: after a restore of the stream that
+// lost it, the sequence the next epoch's source landed it at again (Heads.AttachNextEpoch).
+func (c *HeadContext) Landed() uint64 {
+	c.h.t.Helper()
+	return c.landed(c.revision)
 }
 
 // landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context's head key at

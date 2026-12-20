@@ -26,9 +26,6 @@ const (
 	// (contextstate.ReadSourceOrigin). The server refuses it on every publish that is not a
 	// source's, so it is how a head record proves it came from the bucket.
 	streamSourceHeader = "Nats-Stream-Source"
-	// headSourceConsumerPrefix begins the name of each epoch's durable consumer of the bucket's
-	// stream, through which ENVOY_NOTIFICATIONS sources the head keys: envoy_context_heads_<epoch>.
-	headSourceConsumerPrefix = "envoy_context_heads_"
 )
 
 // head is what a context's head key holds, read at the leader of the bucket's stream: its last
