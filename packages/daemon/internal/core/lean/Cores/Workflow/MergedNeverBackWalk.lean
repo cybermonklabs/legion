@@ -1260,7 +1260,11 @@ theorem KeepsMerged.returnWork' {a x : Stepping} {ti : Nat} {rt : Int64} {c : Ha
     have hO : KeepsMerged a (Rows.ownMarked x (x.s.tasks.getD ti default) c w) := by
       unfold Rows.ownMarked
       dsimp only
-      exact KeepsMerged.tellFailStands (KeepsMerged.mk (KeepsMerged.recordDefect h) rfl)
+      exact KeepsMerged.tellFailStands (KeepsMerged.mk (KeepsMerged.recordDefect (t := x.s.tasks.getD ti default)
+        (failed := x.s.tasks.getD ti default) (role := w.role) (head := c.head) (summary := c.summary)
+        (record := w.record)
+        (key := (rowAt x.s.rows (x.s.tasks.getD ti default).id (x.s.tasks.getD ti default).«at» w.role).reportKey)
+        (b := true) h) rfl)
     exact KeepsMerged.goesOnFailed hO (by rw [hD]; exact hti) hl (by rw [hD]; exact hok) (by rw [hD]; exact hN)
   · unfold Workflow.returnWork
     generalize Workflow.returnAttested x ti c = p at hR hb ⊢

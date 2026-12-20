@@ -987,8 +987,7 @@ theorem fr_ownMarked (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
       (fr_tellFailStands _ _ _ _ _ _))
   unfold recordDefect
   dsimp only
-  split
-  exact fr_emit _ _
+  first | exact fr_emit _ _ | (split; exact fr_emit _ _)
 
 /-- `Rows.ownMarked` writes no task: the move on reads the stepping's own tasks and index. -/
 theorem ownMarked_tasks (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
