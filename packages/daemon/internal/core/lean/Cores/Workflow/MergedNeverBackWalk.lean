@@ -1251,15 +1251,16 @@ theorem KeepsMerged.returnWork' {a x : Stepping} {ti : Nat} {rt : Int64} {c : Ha
   · have he : Workflow.returnAttested x ti c = (false, x) := Prod.ext hb (hF hb)
     rw [Rows.returnWork_onMain x ti rt c reason n w he hm]
     have hD : (Rows.ownMarked x (x.s.tasks.getD ti default) c w).s.tasks = x.s.tasks := by
-      unfold Rows.ownMarked Workflow.recordDefect
+      unfold Rows.ownMarked
+      dsimp only
+      rw [Workflow.tellFailStands_tasks]
+      unfold Workflow.recordDefect
       dsimp only
       rw [emit_eq]
-    have hO : KeepsMerged a (Rows.ownMarked x (x.s.tasks.getD ti default) c w) :=
-      KeepsMerged.mk (KeepsMerged.recordDefect (t := x.s.tasks.getD ti default)
-        (failed := (x.s.tasks.getD ti default).id) (role := w.role) (head := c.head) (summary := c.summary)
-        (record := w.record)
-        (key := (rowAt x.s.rows (x.s.tasks.getD ti default).id (x.s.tasks.getD ti default).«at» w.role).reportKey)
-        (b := true) h) rfl
+    have hO : KeepsMerged a (Rows.ownMarked x (x.s.tasks.getD ti default) c w) := by
+      unfold Rows.ownMarked
+      dsimp only
+      exact KeepsMerged.tellFailStands (KeepsMerged.mk (KeepsMerged.recordDefect h) rfl)
     exact KeepsMerged.goesOnFailed hO (by rw [hD]; exact hti) hl (by rw [hD]; exact hok) (by rw [hD]; exact hN)
   · unfold Workflow.returnWork
     generalize Workflow.returnAttested x ti c = p at hR hb ⊢
