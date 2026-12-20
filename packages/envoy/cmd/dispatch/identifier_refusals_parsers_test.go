@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -636,13 +637,24 @@ func parseRouteRosterResponse(body []byte) (parsedRouteRoster, error) {
 	return out, nil
 }
 
+// identifierInventoryControl is an entry's control forms: the forms its field is sent in with a
+// lone CR, and the answer W's warning build gives them. Base names, by form, B's own answer to a
+// control form B's main refuses where W accepts it; B answers every other control form as W does.
 type identifierInventoryControl struct {
-	Form          string   `json:"form"`
-	Forms         []string `json:"forms"`
-	WarningStatus int      `json:"warningStatus"`
-	WarningCode   string   `json:"warningCode"`
-	Dependency    string   `json:"dependency"`
-	NeedsCapture  bool     `json:"needsCapture"`
+	Form          string                               `json:"form"`
+	Forms         []string                             `json:"forms"`
+	WarningStatus int                                  `json:"warningStatus"`
+	WarningCode   string                               `json:"warningCode"`
+	Dependency    string                               `json:"dependency"`
+	NeedsCapture  bool                                 `json:"needsCapture"`
+	Base          map[string]identifierInventoryAnswer `json:"base"`
+}
+
+// identifierInventoryAnswer is one build's answer to a form: its status and, for a refusal, its
+// code.
+type identifierInventoryAnswer struct {
+	Status int    `json:"status"`
+	Code   string `json:"code"`
 }
 
 type identifierInventoryCompat struct {
@@ -725,6 +737,8 @@ const (
 	formClassLineEndings identifierFormClass = "line-endings"
 )
 
+// identifierFormSpec is what each build answers one form of an entry. Base is B's answer to a
+// control form where the entry's control.base gives one, nil where B answers the form as W.
 type identifierFormSpec struct {
 	Form           string
 	CanonicalForm  string
@@ -736,6 +750,7 @@ type identifierFormSpec struct {
 	RefusalField   string
 	Compat         *identifierInventoryCompat
 	AnsweredTarget string
+	Base           *identifierInventoryAnswer
 }
 
 var knownIdentifierForms = []string{
@@ -755,12 +770,74 @@ func isKnownIdentifierForm(form string) bool {
 	return slices.Contains(knownIdentifierForms, form)
 }
 
+// identifierInventoryBaseProblem refuses an entry's control.base that would say B's answer other
+// than where B's main refuses a control form W accepts: a base on an entry of another class than
+// refuses, whose lone-CR forms are not control forms, a base for a form outside the entry's
+// control forms, or for its control.form, which the families that send one form for the entry
+// send to B expecting W's answer, and a base answer that is no refusal or is W's own answer.
+func identifierInventoryBaseProblem(entry identifierInventoryEntry) error {
+	if entry.Control == nil || len(entry.Control.Base) == 0 {
+		return nil
+	}
+	forms := entry.Control.Forms
+	if len(forms) == 0 {
+		forms = []string{entry.Control.Form}
+	}
+	for _, form := range slices.Sorted(maps.Keys(entry.Control.Base)) {
+		base := entry.Control.Base[form]
+		switch {
+		case entry.Class != entryClassRefuses:
+			return fmt.Errorf("entry %s: control.base[%q] on an entry of class %q, which has no control forms", entry.ID, form, entry.Class)
+		case !slices.Contains(forms, form):
+			return fmt.Errorf("entry %s: control.base names form %q, which is none of its control forms %q", entry.ID, form, forms)
+		case form == entry.Control.Form:
+			return fmt.Errorf("entry %s: control.base names its control.form %q, which B must answer as W's warning build does", entry.ID, form)
+		case base.Status < http.StatusBadRequest || base.Code == "" || base.Status == entry.Control.WarningStatus:
+			return fmt.Errorf("entry %s: control.base[%q] is %d %q, which is no refusal of a form W's warning build answers %d", entry.ID, form, base.Status, base.Code, entry.Control.WarningStatus)
+		}
+	}
+	return nil
+}
+
+// identifierBaseAnswerProblem names how B's answer, status and body, to a form differs from the
+// answer spec gives B, "" where it does not: spec's Base where the entry gives one, and otherwise
+// W's warning-build answer, its code only where W refuses. head is whether B's request was a HEAD,
+// whose refusal carries no body.
+func identifierBaseAnswerProblem(spec identifierFormSpec, head bool, status int, body []byte) string {
+	want, code, source := spec.WarningStatus, spec.WarningCode, "warning baseline"
+	if spec.Base != nil {
+		want, code, source = spec.Base.Status, spec.Base.Code, "control.base"
+	}
+	switch {
+	case status != want:
+		return fmt.Sprintf("status=%d, want %s %d", status, source, want)
+	case code == "":
+		return ""
+	case head:
+		if len(body) != 0 {
+			return fmt.Sprintf("HEAD refusal carried %d body bytes, want 0", len(body))
+		}
+		return ""
+	}
+	rb, err := parseRefusalBody(body)
+	if err != nil {
+		return fmt.Sprintf("%s refusal body invalid: %v", source, err)
+	}
+	if rb.Code != code {
+		return fmt.Sprintf("code=%q, want %s %q", rb.Code, source, code)
+	}
+	return ""
+}
+
 func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]identifierInventoryEntry, form string) (identifierFormSpec, error) {
 	if entry.Unreachable {
 		return identifierFormSpec{}, fmt.Errorf("entry %s is marked unreachable (%s) and must not register request forms", entry.ID, entry.NoControl)
 	}
 	if !slices.Contains(knownIdentifierEntryClasses, entry.Class) {
 		return identifierFormSpec{}, fmt.Errorf("entry %s: class %q is none of %q, so the harness cannot tell what any build answers its forms", entry.ID, entry.Class, knownIdentifierEntryClasses)
+	}
+	if err := identifierInventoryBaseProblem(entry); err != nil {
+		return identifierFormSpec{}, err
 	}
 	canonical := form
 	if form == "lone-cr" {
@@ -781,7 +858,7 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 	}
 
 	if entry.Control != nil && (slices.Contains(entry.Control.Forms, canonical) || (len(entry.Control.Forms) == 0 && entry.Control.Form == canonical)) {
-		return identifierFormSpec{
+		spec := identifierFormSpec{
 			Form:          form,
 			CanonicalForm: canonical,
 			Class:         formClassControl,
@@ -790,7 +867,11 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 			HeadStatus:    entry.Status,
 			HeadCode:      entry.Code,
 			RefusalField:  entry.Field,
-		}, nil
+		}
+		if base, ok := entry.Control.Base[canonical]; ok {
+			spec.Base = &base
+		}
+		return spec, nil
 	}
 
 	for i := range entry.Compat {
@@ -1452,5 +1533,94 @@ func TestIdentifierRoutesHitNamesOnlyMethodAndRoute(t *testing.T) {
 		if strings.Contains(pair, token) || strings.ContainsAny(pair, "\r\n") {
 			t.Errorf("the pair %q holds text a caller wrote", pair)
 		}
+	}
+}
+
+// TestIdentifierInventoryBaseSaysBsAnswer holds an entry's control.base to B's answer to its form.
+// A form with a base wants B's refusal it names, so a B answer that differs fails, named; every
+// other control form wants W's warning-build answer, as with no base. The parser refuses a base
+// for a form outside the entry's control forms, for its control.form, on an entry that is not of
+// class refuses, and one that is no refusal. The inventory's two broadcast session-ids rows give B
+// main's BROADCAST_INPUT refusal of the interior form, whose session id keeps its CR when trimmed.
+func TestIdentifierInventoryBaseSaysBsAnswer(t *testing.T) {
+	t.Parallel()
+	row := func(base map[string]identifierInventoryAnswer) identifierInventoryEntry {
+		return identifierInventoryEntry{ID: "r15-test", Class: entryClassRefuses, Field: "session_ids[]", Code: "BROADCAST_INPUT", Status: http.StatusBadRequest,
+			Control:  &identifierInventoryControl{Form: "leading", Forms: identifierLoneCRForms, WarningStatus: http.StatusCreated, Base: base},
+			Ordinary: identifierInventoryOrdinary{Status: http.StatusCreated}}
+	}
+	refusal := func(code string) []byte { return []byte(`{"code":"` + code + `","error":"x"}` + "\n") }
+	based := row(map[string]identifierInventoryAnswer{"interior": {Status: http.StatusBadRequest, Code: "BROADCAST_INPUT"}})
+	for _, tc := range []struct {
+		name, form string
+		entry      identifierInventoryEntry
+		status     int
+		body       []byte
+		want       string
+	}{
+		{"B refuses the based form as its base says", "interior", based, http.StatusBadRequest, refusal("BROADCAST_INPUT"), ""},
+		{"B accepts the based form", "interior", based, http.StatusCreated, []byte(`{"id":"b-1"}`), "status=201, want control.base 400"},
+		{"B refuses the based form with another code", "interior", based, http.StatusBadRequest, refusal("INVALID_JSON"), `code="INVALID_JSON", want control.base "BROADCAST_INPUT"`},
+		{"B accepts a form with no base", "leading", based, http.StatusCreated, []byte(`{"id":"b-1"}`), ""},
+		{"B refuses a form with no base", "trailing", based, http.StatusBadRequest, refusal("BROADCAST_INPUT"), "status=400, want warning baseline 201"},
+		{"B accepts the form of an entry with no base", "interior", row(nil), http.StatusCreated, []byte(`{"id":"b-1"}`), ""},
+		{"B refuses the form of an entry with no base", "interior", row(nil), http.StatusBadRequest, refusal("BROADCAST_INPUT"), "status=400, want warning baseline 201"},
+	} {
+		spec, err := classifyIdentifierForm(tc.entry, nil, tc.form)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := identifierBaseAnswerProblem(spec, false, tc.status, tc.body); got != tc.want {
+			t.Errorf("%s: problem %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	compat := row(map[string]identifierInventoryAnswer{"interior": {Status: http.StatusBadRequest, Code: "BROADCAST_INPUT"}})
+	compat.Class = entryClassCompat
+	for name, tc := range map[string]struct {
+		entry identifierInventoryEntry
+		want  string
+	}{
+		"a form outside the control forms": {row(map[string]identifierInventoryAnswer{"lf": {Status: http.StatusBadRequest, Code: "BROADCAST_INPUT"}}), `control.base names form "lf"`},
+		"the control form":                 {row(map[string]identifierInventoryAnswer{"leading": {Status: http.StatusBadRequest, Code: "BROADCAST_INPUT"}}), `control.base names its control.form "leading"`},
+		"an entry of another class":        {compat, `on an entry of class "compat"`},
+		"W's own answer":                   {row(map[string]identifierInventoryAnswer{"interior": {Status: http.StatusCreated}}), `control.base["interior"] is 201 ""`},
+		"a refusal with no code":           {row(map[string]identifierInventoryAnswer{"interior": {Status: http.StatusBadRequest}}), `control.base["interior"] is 400 ""`},
+	} {
+		if _, err := classifyIdentifierForm(tc.entry, nil, "trailing"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: classify err=%v, want one naming %q", name, err, tc.want)
+		}
+	}
+
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv identifierInventoryFile
+	if err := json.Unmarshal(data, &inv); err != nil {
+		t.Fatal(err)
+	}
+	based = identifierInventoryEntry{}
+	for _, entry := range inv.Entries {
+		if err := identifierInventoryBaseProblem(entry); err != nil {
+			t.Error(err)
+		}
+		if entry.ID != "r15-post-api-v1-broadcasts-session-ids" && entry.ID != "r15-post-api-v2-broadcasts-session-ids" {
+			continue
+		}
+		based = entry
+		for _, form := range identifierLoneCRForms {
+			spec, err := classifyIdentifierForm(entry, nil, form)
+			if err != nil {
+				t.Fatalf("%s/%s: %v", entry.ID, form, err)
+			}
+			want := form == "interior"
+			if got := spec.Base != nil && *spec.Base == (identifierInventoryAnswer{Status: http.StatusBadRequest, Code: "BROADCAST_INPUT"}); got != want || (spec.Base != nil) != want {
+				t.Errorf("%s/%s: B's answer %+v, want B main's BROADCAST_INPUT refusal only for interior", entry.ID, form, spec.Base)
+			}
+		}
+	}
+	if based.ID == "" {
+		t.Fatal("the inventory holds no broadcast session-ids row")
 	}
 }

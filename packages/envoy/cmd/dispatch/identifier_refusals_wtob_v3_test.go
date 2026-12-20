@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -425,6 +426,205 @@ func wtobWB29Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB29Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-33: a broadcast refuses a session id outside a session route's grammar ----
+
+var identifierWB33Routes = []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
+
+// wtobWB33Tables are the tables W's broadcast wrote and B's refusal left alone, each in every
+// pair census 21 recorded: the broadcast, its message with its blocks and delivery, their events,
+// graph rows, search queue row and text tree.
+var wtobWB33Tables = []string{"broadcasts", "events", "graph_nodes", "graph_tuples", "message_block_state", "message_blocks",
+	"message_deliveries", "messages", "search_term_queue", "text_trees"}
+
+// wtobWB33Refusal is B's answer to a broadcast that names id, a session id that keeps a CR or a
+// line feed inside it once trimmed (1d29d6fc8e, #10868): BROADCAST_INPUT naming id, 158 bytes for
+// the interior and lf forms' ids and 161 for the crlf form's, as census 21 recorded on both routes.
+func wtobWB33Refusal(id string) []byte {
+	text, err := json.Marshal(map[string]string{"code": "BROADCAST_INPUT",
+		"error": fmt.Sprintf("session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", id)})
+	if err != nil {
+		panic(err)
+	}
+	return append(text, '\n')
+}
+
+// wtobWB33RefusedID is the one session id of c's broadcast that keeps a CR or a line feed once
+// trimmed, where each other id it names is, trimmed, empty or of letters, digits, '-' and '_'.
+func wtobWB33RefusedID(c *identifierWToBCase) (string, bool) {
+	var in struct {
+		SessionIDs []string `json:"session_ids"`
+	}
+	if json.Unmarshal(c.Request.Body, &in) != nil {
+		return "", false
+	}
+	const grammar = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+	refused := ""
+	for _, id := range in.SessionIDs {
+		trimmed := strings.TrimSpace(id)
+		switch {
+		case strings.ContainsAny(trimmed, "\r\n") && refused == "":
+			refused = trimmed
+		case strings.Trim(trimmed, grammar) != "":
+			return "", false
+		}
+	}
+	return refused, refused != ""
+}
+
+// wtobWB33Answer permits B's refusal of a broadcast whose session_ids name one id that keeps a CR
+// or a line feed inside it once trimmed, which W sends to its other sessions with that one
+// excluded: W's 201 against B's exact 400 BROADCAST_INPUT naming the id, each answer's own
+// Content-Length, the request_keys row's status, response, commit and recovery point, and, taken
+// out of W's window, every row W's broadcast added to wtobWB33Tables, the copy of its message its
+// listener stored on each target session's agent subject, and its listener calls with its one send,
+// where B's window holds none of them.
+func wtobWB33Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPost, identifierWB33Routes...) || c.W.Status != http.StatusCreated || c.B.Status != http.StatusBadRequest {
+		return nil
+	}
+	id, ok := wtobWB33RefusedID(c)
+	if !ok {
+		return nil
+	}
+	refusal := wtobWB33Refusal(id)
+	rule := wtobRule("WB-33")
+	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: http.StatusCreated, RightStatus: http.StatusBadRequest}
+	rule.WireCheck = func(_, right identifierObservedAnswer, _ *identifierComparisonResult) error {
+		if !bytes.Equal(right.Body, refusal) {
+			return fmt.Errorf("WB-33 requires B's exact %d-byte BROADCAST_INPUT refusal naming the %d-byte session id", len(refusal), len(id))
+		}
+		return nil
+	}
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		created, _ := left.(map[string]any)
+		if wtobFxText(created["id"]) == "" {
+			return nil, nil, false, fmt.Errorf("WB-33 requires W's 201 to be the broadcast it created")
+		}
+		if !jsonEqualExact(right, identifierDecodedBody(identifierObservedAnswer{Body: refusal})) {
+			return nil, nil, false, fmt.Errorf("WB-33 requires B's exact BROADCAST_INPUT refusal")
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-33"})
+		return nil, nil, true, nil
+	}
+	rule.HeaderChecks["Content-Length"] = wtobHeader("WB-33", "Content-Length", []string{strconv.Itoa(len(c.W.Body))}, []string{strconv.Itoa(len(refusal))})
+	out.Answer = append(out.Answer, rule)
+	takeOuts, err := wtobWB33TakeOuts(c)
+	if err != nil {
+		return fmt.Errorf("WB-33 take-out: %w", err)
+	}
+	out.TakeOuts = append(out.TakeOuts, takeOuts...)
+	if key, _, _, ok := wtobKeyRows(c); ok {
+		out.Paths = append(out.Paths, wtobWB33KeyRow(r4TableLocation("request_keys", key, "after").canonicalPath(), refusal))
+	}
+	return nil
+}
+
+// wtobWB33TakeOuts takes out of W's window what W's broadcast wrote and sent and B's refusal did
+// not: each row it added to wtobWB33Tables, each of which it added one at least to, the copy of each
+// message it added that its listener stored on the message's target session's agent subject, keyed
+// agent.<session>.<message id>:<delivery>, and its listener calls, of which one is its message's
+// send.
+func wtobWB33TakeOuts(c *identifierWToBCase) ([]identifierWToBTakeOut, error) {
+	w, b := c.W.RequestEffects, c.B.RequestEffects
+	if !identifierRequestEffectsObserved(w) || !identifierRequestEffectsObserved(b) {
+		return nil, nil
+	}
+	var out []identifierWToBTakeOut
+	var in struct {
+		Delivery string `json:"delivery"`
+	}
+	if err := json.Unmarshal(c.Request.Body, &in); err != nil {
+		return nil, fmt.Errorf("read the broadcast's delivery: %w", err)
+	}
+	copies := map[string]bool{}
+	for _, table := range wtobWB33Tables {
+		if len(b.Tables[table]) != 0 {
+			return nil, fmt.Errorf("B's refusal wrote %d %s rows", len(b.Tables[table]), table)
+		}
+		var rows []string
+		for _, row := range w.Tables[table] {
+			if row.Columns["operation"] != "added" {
+				return nil, fmt.Errorf("W's broadcast %v a %s row it did not add", row.Columns["operation"], table)
+			}
+			rows = append(rows, row.Key)
+			if after, _ := row.Columns["after"].(map[string]any); table == "messages" {
+				if session, targeted := strings.CutPrefix(wtobFxText(after["target"]), "session:"); targeted {
+					copies[contracts.AgentTopicPrefix+session+"\x00agent."+session+"."+wtobFxText(after["id"])+":"+in.Delivery] = true
+				}
+			}
+		}
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("W's broadcast added no %s row", table)
+		}
+		out = append(out, identifierWToBTakeOut{Entry: "WB-33", Source: "WB-33:broadcast-" + table, Side: 0, Table: table, Rows: rows})
+	}
+	if len(b.Calls["nats"]) != 0 || len(b.Calls["listener"]) != 0 {
+		return nil, fmt.Errorf("B's refusal published %d notifications and made %d listener calls", len(b.Calls["nats"]), len(b.Calls["listener"]))
+	}
+	publishes := make([]int, 0, len(w.Calls["nats"]))
+	for i, call := range w.Calls["nats"] {
+		subject, _ := call["subject"].(string)
+		copied := subject + "\x00" + wtobFxText(identifierPublishEnvelope(call)["dedupe_key"])
+		if !copies[copied] {
+			return nil, fmt.Errorf("W's notification %d is no copy of a message its broadcast added on its target's agent subject, or a second copy of one", i)
+		}
+		delete(copies, copied)
+		publishes = append(publishes, i)
+	}
+	out = append(out, wtobFxTakeCalls("WB-33", "WB-33:broadcast-message-copies", 0, "nats", publishes, w, "nats_stream_head"))
+	calls := make([]int, 0, len(w.Calls["listener"]))
+	sends := int64(0)
+	for i, call := range w.Calls["listener"] {
+		calls = append(calls, i)
+		if path, _ := call["path"].(string); call["method"] == http.MethodPost && strings.Contains(path, "/messages") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		return nil, fmt.Errorf("W's broadcast made %d listener sends, where its one message makes one", sends)
+	}
+	listener := wtobFxTakeCalls("WB-33", "WB-33:broadcast-listener-calls", 0, "listener", calls, w, "listener_requests")
+	if _, counted := w.Probes["listener_sends"]; counted {
+		if listener.Probes == nil {
+			listener.Probes = map[string]int64{}
+		}
+		listener.Probes["listener_sends"] = sends
+	}
+	return append(out, listener), nil
+}
+
+// wtobWB33KeyRow is the request_keys row of the refused broadcast: W's 201 committed with its
+// recovery point, B's refusal kept as refusal, not committed, with none.
+func wtobWB33KeyRow(at string, refusal []byte) identifierWToBPathRule {
+	rule := wtobRule("WB-33")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		w, wOK := left.(map[string]any)
+		b, bOK := right.(map[string]any)
+		if !wOK || !bOK {
+			return nil, nil, false, fmt.Errorf("WB-33 requires both key rows")
+		}
+		wStatus, _ := w["status"].(json.Number)
+		bStatus, _ := b["status"].(json.Number)
+		bResponse, _ := b["response"].(map[string]any)
+		bRaw, _ := identifierEffectBytes(bResponse["raw"])
+		switch {
+		case wStatus.String() != "201" || w["committed_at"] == nil || w["recovery"] == nil:
+			return nil, nil, false, fmt.Errorf("WB-33 requires W's row to keep its 201, committed, with its recovery point")
+		case bStatus.String() != "400" || b["committed_at"] != nil || b["recovery"] != nil || !bytes.Equal(bRaw, refusal):
+			return nil, nil, false, fmt.Errorf("WB-33 requires B's row to keep its 400 refusal, not committed, with no recovery point")
+		case !jsonEqualExact(bResponse["json"], identifierDecodedBody(identifierObservedAnswer{Body: refusal})):
+			return nil, nil, false, fmt.Errorf("WB-33 requires B's stored response JSON to hold its refusal's code and error")
+		}
+		normal := maps.Clone(b)
+		normal["status"], normal["response"], normal["committed_at"], normal["recovery"] = w["status"], w["response"], w["committed_at"], w["recovery"]
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: "WB-33"})
+		return w, normal, false, nil
+	}
+	return identifierWToBPathRule{At: at, Rule: rule}
+}
+
+func wtobWB33Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // identifierRedactedKey is key as a failure names it: a key holding a CR by its length alone.
 func identifierRedactedKey(key string) string {

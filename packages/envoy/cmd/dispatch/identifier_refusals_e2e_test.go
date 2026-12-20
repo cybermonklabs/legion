@@ -8891,7 +8891,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
 								}
 
-								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
+								// Every entry (including warningBuild absent/ignores) asserts B's answer, W's warning-only acceptance or its control.base refusal, and B's warning line.
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -8903,27 +8903,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
 										basePairedGET = targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow, baseClocks)
 									}
-									if ansBase.status != spec.WarningStatus {
-										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
+									if problem := identifierBaseAnswerProblem(spec, strings.EqualFold(baseReq.Method, http.MethodHead), ansBase.status, ansBase.body); problem != "" {
+										t.Errorf("B %s %s (%s, class=%s): %s", baseReq.Method, baseReq.Path, form, spec.Class, problem)
+									} else if ansBase.status >= http.StatusBadRequest {
+										t.Logf("observed B/%s/%s refused as %d (not accepted/stored; noControl=%s)", id, form, ansBase.status, entry.NoControl)
 									}
 									identifierCheckBaseLinkBeforeHandler(t, "B "+id+" ("+form+")", headWant, ansBase)
-									if spec.WarningCode != "" {
-										if strings.EqualFold(baseReq.Method, http.MethodHead) {
-											if len(ansBase.body) != 0 {
-												t.Errorf("B %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ansBase.body))
-											}
-										} else {
-											rb, parseErr := parseRefusalBody(ansBase.body)
-											if parseErr != nil {
-												t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
-											} else if rb.Code != spec.WarningCode {
-												t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
-											} else {
-												t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
-													id, form, ansBase.status, rb.Code, entry.NoControl)
-											}
-										}
-									}
 									baseLogs, err := parseDispatchLogOutput([]byte(strings.Join(baseLogsRaw, "\n")))
 									if err != nil {
 										t.Errorf("B %s (%s): parse logs: %v", id, form, err)
