@@ -12,10 +12,10 @@
 // Every number is an int64. Every list is a slice sorted by its key, and no map appears in a state,
 // an event or an effect. The zero value of every field is its empty value: "" no text, 0 no number
 // or no time, false no. Step returns nil for every list it empties. Time (core.Time) is the runner's
-// monotone time in milliseconds, carried by each event and never read; every event's At is above 0,
-// so a Completed time of 0 reads as not completed. An effect's id (core.EffectID) is minted from the
-// state: LastEffect is the id of the last effect minted, the next effect takes LastEffect+1, and 0
-// names no effect.
+// monotone time in milliseconds, carried by each event and never read. A Completed time of 0 reads as
+// not completed, so a report taken completes its row at its event's time, and at 1 where that time is
+// 0 (rule 17). An effect's id (core.EffectID) is minted from the state: LastEffect is the id of the
+// last effect minted, the next effect takes LastEffect+1, and 0 names no effect.
 //
 // The core holds no deadline and no Limits. It tells the composed step of the waits it begins and
 // ends through three effects alone, open, close and moot (core.Open, core.Close, core.Moot); the
@@ -118,8 +118,8 @@
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
-//     applied), FailedTasks, the reviewer's Decision of the round (a ReviewDecision, below), the
-//     review history (below), and the retro's Rating with its Reason.
+//     applied, at least 1), FailedTasks, the reviewer's Decision of the round (a ReviewDecision,
+//     below), the review history (below), and the retro's Rating with its Reason.
 //   - Applied, by Key: each report key applied, with the report body it was applied with. Step
 //     judges no report by it (the runner answers a spent key before the step); Spent reads it.
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
@@ -564,7 +564,8 @@
 //  17. Taken: before row is written, found is the review round of T as r found it, and row's
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
-//     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
+//     and FailedTasks, Completed t (1 where t is 0, so its work stands), and the Rating and Reason
+//     where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
 //     current and Attests, the evidence rule 14c read is kept, each attestation replacing the
 //     step's own of no later attempt or entry, and where r.Read read a head, T's JoinedHead is
@@ -732,24 +733,28 @@
 // asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
-// unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
-// (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
-// decided, or its join is no longer current. The rejoin enters that place, so its role's row there
-// loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
-// FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
-// completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
-// every linked pull request's decision. So a decision from before the rejoin neither passes nor
-// rejects the new join, but for a person's approval on a row that held only a kept completion: it
-// waited for a report on the join the rejoin replaces, and stays held for the new join's. A running
-// task not yet started is not rejoined: its first start reads its inputs. Any other task that waits
-// for attestation at a step whose work stands moves on, carrying its row's report. At reviewing,
-// where its work is not on main and its row holds no approval of its pull request's head that
-// decides the round (a person's approval also needs a Commit or a Record), its wait ends and it
-// enters its review again instead, with the reviewer's start owed or held. The entry clears its row
-// as any entry does, but keeps a person's approval on an unreported row: a reviewer row with nonzero
-// Completed and no Commit or Record. That approval decides the new reviewer's report where it
-// approves the current head. The wait of a task whose work is on main is not held for its review.
+// unblocked join, or where it waits for attestation at a step whose work does not stand, or whose
+// work stands and failed or requested changes, or its reviewer's row holds only the completion a
+// rejoin kept (Completed, no Commit and no Record) and no reviewer's own approval decides it,
+// whatever a person decided, or its join is no longer current. The rejoin enters that place, so its
+// role's row there loses its round as an entry's does (Commit, Summary, Record, Version, Report,
+// Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and
+// of its completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step
+// drops every linked pull request's decision. So a decision from before the rejoin neither passes
+// nor rejects the new join, but for a person's approval on a row that held only a kept completion:
+// it waited for a report on the join the rejoin replaces, and stays held for the new join's. A
+// running task not yet started is not rejoined: its first start reads its inputs. Any other task
+// that waits for attestation at a step whose work stands moves on, carrying its row's report. One
+// that implements and waits at a step whose work does not stand keeps waiting, but at reviewing it
+// is settled as one whose work stands: it moves on where its work is on main, and is entered again
+// as below otherwise. At reviewing, where its work is not on main and its row holds no approval of
+// its pull request's head that decides the round (a person's approval also needs a Commit or a
+// Record), its wait ends and it enters its review again instead, with the reviewer's start owed or
+// held, and no pass counted. The entry clears its row as any entry does, but keeps a person's
+// approval on a reviewer row that holds no report: an unreported row (nonzero Completed and no
+// Commit or Record), or a row with no Completed, no Commit and no Record. That approval decides the
+// new reviewer's report where it approves the current head. The wait of a task whose work is on
+// main is not held for its review.
 // The whole of this, from the first made done, is one pass, and the attestations settle by
 // repeating the pass until a pass emits no effect and makes no task done, at most one pass more
 // than the tasks: a task one pass's moves made finishable, rejoinable or releasable is settled in

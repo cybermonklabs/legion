@@ -1012,18 +1012,21 @@ func (st *stepping) settleAttestations() {
 
 // settlePass is one whole pass of the settle: tasks whose attestation is complete are done
 // (finishAttested); a task that only attests and whose join is no longer current, or that waits for
-// attestation at a step whose work stands and failed or requested changes, reads its inputs again
-// (rejoinAttester), whether or not its own work is on main, as main's settle does (6ad3bb3e
-// workflow/attestation.go:672-677 and :719; LEGION 2026-12-18 20:16Z, which LEGION extended to the
-// wait on 2026-12-19 02:28:59Z): the rejoin sends none of its merged work back, since it implements
-// nothing; and a task that waits for attestation at a step whose work stands passes it, at reviewing
-// on a person's approval only where its reviewer's row holds a report, a Commit or a Record, as the
-// round reads a person's approval (pullRound): the rejoin keeps of the row's report only what this
-// settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing. The wait of
-// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
-// task that has not started (At 0, its first step not yet entered), passed or running, is not
-// rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
-// start back that never ran (the copy's FirstStartRejoin).
+// attestation at a step whose work does not stand, or stands and failed or requested changes, reads
+// its inputs again (rejoinAttester), whether or not its own work is on main, as main's settle does
+// (6ad3bb3e workflow/attestation.go:672-677 and :719; LEGION 2026-12-18 20:16Z, which LEGION extended
+// to the wait on 2026-12-19 02:28:59Z): the rejoin sends none of its merged work back, since it
+// implements nothing; and any other task that waits for attestation at a step whose work stands passes
+// it, at reviewing on a person's approval only where its reviewer's row holds a report, a Commit or a
+// Record, as the round reads a person's approval (pullRound): the rejoin keeps of the row's report only
+// what this settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing. A
+// task that implements and waits at a step whose work does not stand keeps waiting, but at reviewing it
+// is settled as above: where its review holds no such approval it enters that review again
+// (reenterReview), so a person's approval given before its reviewer reported decides that report. The
+// wait of a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z,
+// INFRA-3570). A task that has not started (At 0, its first step not yet entered), passed or running,
+// is not rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and
+// move a start back that never ran (the copy's FirstStartRejoin).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1052,16 +1055,17 @@ func (st *stepping) settlePass() {
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
-			continue
-		}
+		unstood := row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person)
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
-		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && (unstood || rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
+			continue
+		}
+		if unstood && step.Phase != Reviewing {
 			continue
 		}
 		// A merged task moves on; a review without an approval that decides the pull request's
@@ -1195,9 +1199,9 @@ func (st *stepping) returnToJoin(ii int, place int64) {
 		From: from, Reason: movedHeadJoinReason}})
 }
 
-// reenterReview reruns a stale review through the ordinary entry. A person's approval on an
-// unreported row with nonzero completion survives for the new reviewer's report, as on a rejoin;
-// it decides the report where it approves the current head.
+// reenterReview reruns a stale review, or one whose work does not stand, through the ordinary entry.
+// A person's approval on a row that holds no report (keepHeldApproval) survives for the new
+// reviewer's report; it decides the report where it approves the current head.
 func (st *stepping) reenterReview(ti int) {
 	t := st.s.Tasks[ti]
 	step, _ := stepAt(t, t.At)

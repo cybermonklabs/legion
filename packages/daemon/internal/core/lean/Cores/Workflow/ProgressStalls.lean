@@ -24,7 +24,6 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
 | A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
 | `MergeMissingAttestationHead` | `mergeMissingHead_stalls` |
-| A wait for attestation whose work does not stand (`WorkNotStanding`) | `workNotStanding_stalls` |
 | A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
@@ -32,7 +31,8 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
 
 `settleFixpoint_onePass` is the fault the settle's repeated pass removes: one pass of it at a fact's close leaves a
-task passed with its attestation complete, which the copy's settle makes done.
+task passed with its attestation complete, which the copy's settle makes done. `workUnstood_rejoins` is the control of
+the unstood rule (`UnstoodRules.lean`), on the state that was the control of the stall `WorkNotStanding`.
 -/
 
 namespace Workflow
@@ -62,7 +62,6 @@ instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instanc
 instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
 
 instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; infer_instance
-instance (s : State) : Decidable (Kept s) := decidable_of_iff (PassReadHead s) ⟨fun h => ⟨h⟩, fun h => h.1⟩
 
 /-! ## Deciding the stall's configurations (`ProgressClose.lean`) -/
 
@@ -488,7 +487,7 @@ theorem mergeMissingHead_stalls :
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
 
-/-! ## A wait whose work does not stand (row: Review handler, the unstood rejoin) -/
+/-! ## A wait whose work does not stand (row: Review handler, the unstood rejoin), now settled -/
 
 /-- Task `a` implements and is done at `h1`. -/
 def doneImpl : Task :=
@@ -506,22 +505,25 @@ def workUnstood : State :=
 /-- `w` needs `a`. -/
 def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 
-/-- **Stall: a wait for attestation whose work does not stand** (`WorkNotStanding`, its non-implementing, off-main
-part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)";
-after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
-not on main, and waits for its attestation at its test, its input `a` done, while its row there is not completed and
-holds no approval (the engine's review handler writes a decision on a row no report completed). The close changes
-nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-494`). No run of `w` stands, so no
-read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
-settle rejoins it (M5). -/
-theorem workNotStanding_stalls :
-    Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
-      Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
-      onMain unstoodWait = false := by
-  have hc : factOf step workUnstood [] 300 [] [] = workUnstood := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec unstoodRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+/-- **The control of the unstood rejoin** (`UnstoodRules.lean`; the classification's row "Review handler:
+HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"), which was this stall's control on #10082's copy.
+Task `w` implements nothing, is not on main, and waits for its attestation at its test, its input `a` done, while its
+row there is not completed and holds no approval (`WorkUnstood`). #10082's settle skipped it and the fact left `w` with
+no next move. The settle now rejoins it: `w` waits for the join of its next attempt (M5). -/
+theorem workUnstood_rejoins :
+    Inv workUnstood ∧ Kept workUnstood ∧ Close.WorkUnstood workUnstood unstoodWait ∧ implements unstoodWait = false ∧
+      onMain unstoodWait = false ∧ ((factOf step workUnstood [] 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (factOf step workUnstood [] 300 [] []) := by
+  refine ⟨by inv_dec unstoodRank, by decide +kernel, by unfold Close.WorkUnstood; decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  intro _ x ⟨hx, hF⟩
+  have hl : (factOf step workUnstood [] 300 [] []).tasks =
+      [(factOf step workUnstood [] 300 [] []).tasks.getD 0 default,
+        (factOf step workUnstood [] 300 [] []).tasks.getD 1 default] := by decide +kernel
+  rw [hl, List.mem_cons, List.mem_singleton] at hx
+  rcases hx with rfl | rfl
+  · exact absurd hF (by decide +kernel)
+  · exact NextMove.join (by decide +kernel) (by decide +kernel)
 
 /-! ## A pass at no head (row: Review handler, HANDOFF_HEAD_REQUIRED) -/
 
@@ -757,7 +759,8 @@ theorem readmit_start_stalls :
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
   refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
-    kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
+    kept_empty rfl (by decide +kernel), ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR,
+    fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 
 /-! ## A re-admission that ends a wait for an agent (row: p-guarantee-reach PR-9) -/
@@ -876,9 +879,9 @@ info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [pro
 -/
 #guard_msgs in #print axioms mergeMissingHead_stalls
 /--
-info: 'Workflow.Progress.Stalls.workNotStanding_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Stalls.workUnstood_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms workNotStanding_stalls
+#guard_msgs in #print axioms workUnstood_rejoins
 /--
 info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

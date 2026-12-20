@@ -182,17 +182,26 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
 | same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
-| same | `WorkNotStanding` | Review handler… / the unstood rejoin (INFRA-6532 plan task t-g1-rhb) | `Stalls.workNotStanding_stalls`, `Stalls.reviewHandler_stalls` |
+| same | `WorkNotStanding`: a task that implements waits ready for its attestation at a step that is no review, its work not standing | GAP pending R2 (rule 9a, t-report-place): reachable before it, by a report of another place's run in the same phase (`Witnesses.UnstoodSamePhase.samePhase_stalls`, infra-6532/g1-rhb-inv); unreachable after it / the invariant every step and engine write keeps on top of rule 9a (t-g1-rhb) | `Witnesses.UnstoodReentry.nonReview_waits` (the settle leaves it waiting) |
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
-| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
+| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld`, LoadedKept `write_implementerSteps`, `write_completionsCompleted` | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
-`treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
-writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
-`completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
+`treeClear_route_breaks` (`infra-6532/progress-b`) reaches it.
+
+A wait for attestation whose work does not stand (the row "Review handler: ..., the unstood rejoin, completion time
+max(t, 1)") is otherwise no stall and no premise: the settle's pass rejoins such a task that implements nothing, and
+takes one that implements at a review to its review check, which enters its review again where no approval of its pull
+request's head decides it, a person's approval kept for the reviewer's report, or moves it on by its own merge
+(LEGION 2026-12-19 20:38:36Z, as he read it at 2026-12-20 02:06:49Z; his merged-task rule of 2026-12-17 22:52Z;
+[UnstoodRules.lean](UnstoodRules.lean), ClassifyUnstood's cases in
+[Witnesses/UnstoodReentry.lean](Witnesses/UnstoodReentry.lean), the planted faults in
+[Faults/UnstoodWaits.lean](Faults/UnstoodWaits.lean)). At any other step such a task waits on (`WorkNotStanding`, the
+gap above). A report at any time stands its work: its completion is written as at least 1, so a report at time 0 reads
+as completed and takes no premise.
 
 ## The input's contracts
 

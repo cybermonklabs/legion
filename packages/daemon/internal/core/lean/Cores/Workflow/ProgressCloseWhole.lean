@@ -755,9 +755,11 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
-  · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
-    -- After-cutover PR: the unstood rejoin (INFRA-6532 plan task t-g1-rhb). Reached by:
-    -- `Workflow.Progress.Stalls.workNotStanding_stalls`, `Workflow.Progress.Stalls.reviewHandler_stalls`
+  · -- GAP pending R2 (rule 9a, t-report-place): an implementing task waiting at a step that is no review whose work
+    -- does not stand, which the settle leaves waiting (LEGION 2026-12-20 02:06:49Z). Reachable before rule 9a: a
+    -- report of another place's run in the same phase moves the task on (`Witnesses.UnstoodSamePhase.samePhase_stalls`
+    -- on infra-6532/g1-rhb-inv). Unreachable after it. Closed by: the invariant every step and engine write keeps on
+    -- top of rule 9a (t-g1-rhb, `UnstoodInv`).
     sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as

@@ -238,15 +238,31 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A taken report's readings (doc.go rule 17) -/
 
-/-- The row rule 17 writes, before a technical read defers it: `r`'s completion over `row`. -/
+/-- The row rule 17 writes, before a technical read defers it: `r`'s completion over `row`, completed at the report's
+time but at least 1, so a report at any time stands its work. -/
 def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
   let row := Case.row s r
   let row := { row with reviews := reviewHistory s (Case.task s r) row r.role }
   let row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   let row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  let row := { row with completed := t, failedTasks := r.failedTasks }
+  let row := { row with completed := max t 1, failedTasks := r.failedTasks }
   if (Case.current s r && Case.stands s r == Retro) = true then { row with rating := r.rating, reason := r.reason }
   else row
+
+/-- `max t 1` is never 0: a report at any time stands its work. -/
+theorem max_one_ne_zero (t : Core.Time) : max t 1 ≠ 0 := by
+  show (if t ≤ 1 then (1 : Int64) else t) ≠ 0
+  split
+  · decide
+  · rename_i h
+    intro h0
+    subst h0
+    exact h (by decide)
+
+/-- The row rule 17 writes is completed at the report's time, but at least 1. -/
+theorem ratedRow_completed (s : State) (t : Core.Time) (r : Report) : (ratedRow s t r).completed = max t 1 := by
+  unfold ratedRow
+  split <;> rfl
 
 /-- A technical read is owed (rule 17, "Current at reviewing"). -/
 def deferredRead (s : State) (t : Core.Time) (r : Report) : Bool :=

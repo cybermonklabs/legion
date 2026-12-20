@@ -157,8 +157,8 @@ def rank (id : String) : Nat := if id == "c" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence, and its tasks and rows meet the loader's contracts, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the fact `c` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=

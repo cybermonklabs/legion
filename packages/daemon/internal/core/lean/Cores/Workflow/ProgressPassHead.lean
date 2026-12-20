@@ -1300,7 +1300,7 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
     rw [hr.2.2.2.2.1] at ha
     cases ha
   | firstPlan _ hr =>
-    obtain ⟨-, -, he⟩ := hr
+    obtain ⟨-, -, he, -⟩ := hr
     rw [he]
     exact h
   | runStarted _ hr =>

@@ -4262,6 +4262,52 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			name: "unstood_attester_rejoins", start: unstoodAttesterHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.Wait != workflow.WaitJoin || m.At != 1 || m.Pass != 1 || m.JoinAttempt != 1 {
+					t.Fatalf("the settle left m %s, wait %q, at %d, Pass %d, JoinAttempt %d; want it rejoined at its tester: running, wait join, at 1, Pass 1, JoinAttempt 1",
+						m.State, m.Wait, m.At, m.Pass, m.JoinAttempt)
+				}
+			},
+		},
+		{
+			name: "unstood_implementer_reenters_review", start: unstoodGateHead(unstoodPersonsApproval()),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				s := states[0]
+				if z := s.Tasks[0]; z.State != workflow.TaskRunning || z.Wait != "" || z.At != 2 || z.Pass != 0 {
+					t.Fatalf("the settle left z %s, wait %q, at %d, Pass %d; want its review entered again at 2, Pass 0", z.State, z.Wait, z.At, z.Pass)
+				}
+				if row := unstoodReviewerRow(s); row.Completed != 0 || !reflect.DeepEqual(row.Decision, unstoodPersonsApproval()) {
+					t.Fatalf("the settle left z's reviewer row %+v; want no completion and the person's approval %+v", row, unstoodPersonsApproval())
+				}
+			},
+		},
+		{
+			name: "unstood_persons_approval_decides_report", start: unstoodGateHead(unstoodPersonsApproval()),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewReport(400, unstoodReviewerReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if z := states[1].Tasks[0]; z.State != workflow.TaskRunning || z.Wait != "" || z.At != 3 {
+					t.Fatalf("the reviewer's report left z %s, wait %q, at %d; want it past its review at its merge, place 3", z.State, z.Wait, z.At)
+				}
+			},
+		},
+		{
+			name: "unstood_undecided_reentry", start: unstoodGateHead(workflow.ReviewDecision{}),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewReport(400, unstoodReviewerReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if z := states[0].Tasks[0]; z.State != workflow.TaskRunning || z.Wait != "" || z.At != 2 {
+					t.Fatalf("the settle left z %s, wait %q, at %d; want its review entered again at 2", z.State, z.Wait, z.At)
+				}
+				if row := unstoodReviewerRow(states[0]); !reflect.DeepEqual(row.Decision, workflow.ReviewDecision{}) {
+					t.Fatalf("the settle left z's reviewer decision %+v; want none", row.Decision)
+				}
+				if z := states[1].Tasks[0]; z.State != workflow.TaskRunning || z.Wait != "" || z.At != 2 {
+					t.Fatalf("the reviewer's report left z %s, wait %q, at %d; want it at its review, its round undecided", z.State, z.Wait, z.At)
+				}
+			},
+		},
 	}
 }
 
@@ -4318,6 +4364,69 @@ func approvalHeldHead() workflow.State {
 		Runs: []workflow.Run{{Task: "z", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 1, Given: true, Phase: workflow.Reviewing}},
 		Rows: []workflow.Row{{Task: "z", Place: 2, Role: workflow.Reviewer, Completed: 5,
 			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h1", Person: true}}}}
+}
+
+// unstoodAttesterHead is m, which implements nothing and needs d, done at hd: it runs and waits for
+// its attestation at its reviewer (place 2, after its tester; both attest d) for its merge's gate,
+// joined at hd, and its reviewer's row is not written.
+func unstoodAttesterHead() workflow.State {
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r", Attests: true}
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "g"}
+	return workflow.State{Generation: 3, Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "d", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}},
+				At: 1, State: workflow.TaskDone, PassedHead: "hd", JoinedHead: "hd"},
+			{ID: "m", Line: []workflow.LineStep{test, review, merge}, At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+				Needs: []string{"d"}, JoinedHead: "hm", JoinedInputs: []workflow.Input{{Key: "d", Head: "hd"}, {Key: "head:m", Head: "hm"}},
+				ReadComparedKnown: true, ReadCompared: []workflow.Input{{Key: "d", Head: "hd"}}, PullState: workflow.PullRequestOpen, PullHead: "hm"}},
+		Runs: []workflow.Run{
+			{Task: "m", Place: 1, Role: workflow.Tester, Claim: "q", Entry: 1, Given: true, Phase: workflow.Testing},
+			{Task: "m", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 1, Given: true, Phase: workflow.Reviewing}}}
+}
+
+// unstoodGateHead is z, which implements and merges: its implementer passed at h1, and it runs and
+// waits at its reviewer (place 2, attesting z) for its merge's gate. The reviewer's own approval at h1
+// passed z there, and the reviewer's row now holds decision and no completion, no Commit and no
+// Record. Its own pull request is open at h1, clean, and the read of h1 stands.
+func unstoodGateHead(decision workflow.ReviewDecision) workflow.State {
+	return workflow.State{Generation: 3, Attests: true, RunningAgentsKnown: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: "o/r", Number: 12, Task: "z",
+			MergeState: workflow.MergeStateClean},
+		Tasks: []workflow.Task{{ID: "z", Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r", Attests: true},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: "g"}}, At: 2, State: workflow.TaskRunning,
+			Wait: workflow.WaitAttestation, PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:z", Head: "h1"}},
+			ReadComparedKnown: true, PullState: workflow.PullRequestOpen, PullHead: "h1", PullRepo: "o/r", PullNumber: 12}},
+		Runs: []workflow.Run{
+			{Task: "z", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+			{Task: "z", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 1, Given: true, Phase: workflow.Reviewing}},
+		Rows: []workflow.Row{
+			{Task: "z", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "h1", Summary: "implemented", Record: "z-impl",
+				Version: 1, Report: `{"head":"h1"}`, Session: "s-impl", Completed: 3},
+			{Task: "z", Place: 2, Role: workflow.Reviewer, Claim: "r", Decision: decision}},
+		Evidence: []workflow.Attestation{{Task: "z", Attester: "z", Position: 2, Entry: 1, SourceHead: "h1", ReadHead: "h1",
+			Verdict: workflow.VerdictPass}}}
+}
+
+func unstoodPersonsApproval() workflow.ReviewDecision {
+	return workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h1", Person: true}
+}
+
+// unstoodReviewerReport is z's reviewer's report at h1 on the entry the re-entry raises, entry 2.
+func unstoodReviewerReport() workflow.Report {
+	return workflow.Report{Key: "z-review", Claim: "r", Role: workflow.Reviewer, Task: "z", Generation: 3, Serving: 3, Entry: 2,
+		Commit: "h1", Summary: "reviewed", Body: `{"head":"h1"}`, Record: "z-review", Version: 1, Session: "s-rev"}
+}
+
+func unstoodReviewerRow(s workflow.State) workflow.Row {
+	for _, row := range s.Rows {
+		if row.Task == "z" && row.Place == 2 && row.Role == workflow.Reviewer {
+			return row
+		}
+	}
+	return workflow.Row{}
 }
 
 func settleFixpointImpl() workflow.LineStep {

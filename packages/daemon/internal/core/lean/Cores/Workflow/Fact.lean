@@ -1,5 +1,6 @@
 import Cores.Workflow.Step
 import Cores.Workflow.ReviewHandler
+import Cores.Workflow.LoadedPlan
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -242,7 +243,8 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
 - the owes, the open runs of every generation and the roles' entries are kept (`corerun/workflowcore/owed.go`,
   `settle_inputs.go:32-46`, `load.go:116`), and so are the last effect id and when the issue last waited on its
   children; everything else (its tree and what the tree holds of it, its rows, which the generation clear folds,
-  `:2500`, its pull requests, the marks told, the move's time) the copy leaves free.
+  `:2500`, its pull requests, the marks told, the move's time) the copy leaves free. Its task's line and its rows keep
+  the loader's contracts on lines and rows (`ImplementerSteps`, `CompletionsCompleted`, `LoadedPlan.lean`).
 The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
@@ -251,7 +253,7 @@ def ReadmittedFresh (s s' : State) : Prop :=
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
-    s'.runningAgentsKnown = s.runningAgentsKnown
+    s'.runningAgentsKnown = s.runningAgentsKnown ∧ ImplementerSteps s' ∧ CompletionsCompleted s'
 
 /-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
 `takeFirstPlan`, from `planFirstStep` `:115-146`, from `gateOpened` `workflow/engine_phase_start.go:415-418`, at
@@ -260,13 +262,15 @@ def ReadmittedFresh (s s' : State) : Prop :=
 (`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
 (`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
 line and needs the plan's: it has not started. The plan's roles, and the rows and runs read along its lines, are the
-plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
+plan's; its lines and rows keep the loader's contracts (`ImplementerSteps`, `CompletionsCompleted`, `LoadedPlan.lean`);
+nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
 the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
 engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
-    s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
+    s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs } ∧
+    ImplementerSteps s' ∧ CompletionsCompleted s'
 
 /-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
 `record/plan.go:731-741`): the steps, then the merge, the retro before the merge taken off. -/
@@ -390,21 +394,31 @@ def clearedRow (r : Row) : Row :=
 /-- The rows and linked pull requests `clearHandoff` leaves (`workflow/effects_handoffs.go:14-85` at #10082's head
 0d2156a2): each row as it was, or a row of the task `id` with its handoff cleared (`clearedRow`), its review history
 kept or read again (`:43-49`); each linked pull request as it was but its review decision, kept or emptied
-(`clearLinkedDecisions`, `:56-85`, at a reviewer's start). -/
+(`clearLinkedDecisions`, `:56-85`, at a reviewer's start). The cleared rows' task runs at the cleared step and does not
+wait for its attestation: every caller clears the row of a step whose start begins again
+(`workflow/engine_phase_start.go:134` startMove, `join.go:456` startJoinedAgain, `plan_stop.go:547` startAtFirstStep,
+`tasks.go:194` startReady, `awaiting_children.go:954` ReturnFromChildren, `cutover_merger_repair.go:183`
+oweCutoverMerger, at origin/main 3d2dda5d; tested per caller in `workflow/clear_handoff_callers_test.go:212-269`,
+infra-6532/g1-rhb-go-wip 442d2bb3). -/
 def HandoffCleared (s : State) (id : String) (rows : List Row) (linked : List PullRequest) : Prop :=
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = s.rows.getD k default ∨
       ((s.rows.getD k default).task = id ∧
         rows.getD k default = { clearedRow (s.rows.getD k default) with reviews := (rows.getD k default).reviews })) ∧
     linked.length = s.linked.length ∧
-    ∀ k, k < linked.length →
+    (∀ k, k < linked.length →
       linked.getD k default = { s.linked.getD k default with decision := (linked.getD k default).decision } ∧
         ((linked.getD k default).decision = (s.linked.getD k default).decision ∨
-          (linked.getD k default).decision = default)
+          (linked.getD k default).decision = default)) ∧
+    ∀ k, k < rows.length → rows.getD k default ≠ s.rows.getD k default → ∀ t ∈ s.tasks, t.id = id →
+      t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧
+        (1 ≤ (s.rows.getD k default).place → t.«at» = (s.rows.getD k default).place)
 
 instance (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
     Decidable (HandoffCleared s id rows linked) := by
-  unfold HandoffCleared; infer_instance
+  unfold HandoffCleared
+  exact @instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance
+    (@instDecidableAnd _ _ inferInstance inferInstance)))
 
 /-- `s` with the merge forward of the pull request of its task at `i` written as `tm`, and of the issue's own as `pm`
 (`CloseAct.mergeForward`). -/

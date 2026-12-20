@@ -156,11 +156,12 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      continue
+    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
+      continue
+    if unstood && step.phase != Reviewing then
       continue
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
@@ -332,7 +333,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -571,8 +572,8 @@ def rank (id : String) : Nat := if id == "m" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence, and its tasks and rows meet the loader's contracts, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=

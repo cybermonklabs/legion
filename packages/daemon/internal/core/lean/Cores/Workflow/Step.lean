@@ -526,13 +526,14 @@ def returnToJoin (st : Stepping) (ti : Nat) (place : Int64) : Stepping := Id.run
 /-- R13's stale-pass rerun of a review (LEGION's decision of 2026-12-18 08:34Z on #10082): the task at index `ti`,
 waiting for its attestation at a review whose row holds no approval of its pull request's head that decides it, enters
 that review again. Its wait ends, and its place is entered as any entry is (`enter`, not moved back): its row is cleared
-but for the heads its reviewer read, so the review reads what changed, and the reviewer's start is owed or held. An
-approval ends at a push (R13), and only a review of the new head can approve it. One decision stays, as the rejoin keeps
-it (`keepHeldApproval`, `rejoinedRow`): a person's approval on an `unreported` row, whose completion is nonzero and which
-has no report, waits for and decides the report the review entered again gives. Go enters the task it read the
-guard of, found by its key; the copy finds it by its id (`taskIndex`) and enters it only at its id's first index and
-standing at a review, which in Go hold by construction (no state of the loader contract holds two tasks of one id, and
-the pass reads the guard on that task). -/
+but for the heads its reviewer read, so the review reads what changed, and the reviewer's start is owed or held. No pass
+is counted, and its implementer's step is not touched. An approval ends at a push (R13), and only a review of the new
+head can approve it. One decision stays (`keepHeldApproval`): a person's approval that waits for its reviewer's report,
+on an `unreported` row, as the rejoin keeps it (`rejoinedRow`), or on a row with no report at all (`awaitsReport`), the
+row of a task that implements whose work does not stand; it decides the report the review entered again gives. Go
+enters the task it read the guard of, found by its key; the copy finds it by its id (`taskIndex`) and enters it only at
+its id's first index and standing at a review, which in Go hold by construction (no state of the loader contract holds
+two tasks of one id, and the pass reads the guard on that task). -/
 def reenterReview (st : Stepping) (ti : Nat) : Stepping :=
   let t := { st.s.tasks.getD ti default with wait := "" }
   if taskIndex st.s.tasks t.id = (ti, true) ∧ (stepAt t t.«at»).1.phase = Reviewing then
@@ -542,10 +543,11 @@ def reenterReview (st : Stepping) (ti : Nat) : Stepping :=
   else st
 
 /-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
-then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
-on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
-reviewer's row holds no report on this join, or its join is no longer current, or entered at its review again where its
-approval is not of its pull request's head. -/
+then, over the tasks the finish left, each stale join rejoined, and each wait for attestation settled: one that
+implements nothing is rejoined where its work does not stand, was rejected, its reviewer's row holds no report on this
+join, or its join is no longer current; one that implements and whose work does not stand waits on at a step that is no
+review; any other enters its review again where its approval is not of its pull request's head, and else is moved on
+(its merge's gate read on the way). -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -570,23 +572,28 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      continue
+    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
-    -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
-    -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
-    -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
-    -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
-    -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
-    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    -- A waiting task runs no step, so no report will stand work that does not stand: a task that implements nothing
+    -- reads its inputs again instead. So does a rejected or stale wait, whether or not its own work is on main
+    -- (`workflow/attestation.go:719` at 6ad3bb3e): the rejoin runs its attesting step again and sends none of its
+    -- merged work back, since it implements nothing. Moved on instead, such a task passes at its rejected row's head
+    -- ("" where it never passed), which no finish takes. A row that holds only the completion a rejoin kept holds no
+    -- report on this join: the task is joined again, whatever a person decided, unless its reviewer's own approval
+    -- decides it (`unreported`).
+    if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
-    -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
-    -- holds none (`rejoinedRow`; LEGION 2026-12-19 11:30:16Z). A review whose row holds no approval of the pull
-    -- request's head that decides it runs again (R13's stale-pass rerun).
+    -- A task that implements is not rejoined: a rejoin would send its work back to its implementer. Where its work does
+    -- not stand, it goes on only at a review, which is entered again; it is moved past no other step that has not
+    -- reported (LEGION 2026-12-19 20:38:36Z, as he read it at 2026-12-20 02:06:49Z).
+    if unstood && step.phase != Reviewing then
+      continue
+    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge, its
+    -- review reported or not, since the merge is the outcome (LEGION 2026-12-17 22:52Z). A person's approval waits for
+    -- its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared holds none (`rejoinedRow`).
+    -- A review whose row holds no approval of the pull request's head that decides it runs again (R13's stale-pass
+    -- rerun), and a person's approval there stays for its report (`keepHeldApproval`).
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
@@ -835,7 +842,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row

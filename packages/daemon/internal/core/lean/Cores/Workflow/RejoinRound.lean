@@ -210,7 +210,7 @@ theorem unreported_rejoins : UnreportedRejoins settlePass := by
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
-  exact (h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1
+  exact (h.2.1 (Or.inr ⟨hi, hw.ready, Or.inr (Or.inr (Or.inl hu))⟩) hok).1
 
 /-! ## The statement -/
 
@@ -269,9 +269,14 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role := by
     unfold stepRow
     rw [stepAt_line hline, hat, hid]
+  have hiZ : implements (Z.s.tasks.getD j default) = false := (implements_line hline).trans hi
   have hw' := hw
   unfold WaitsSettled at hw'
   obtain ⟨-, -, -, -, hstands⟩ := hw'
+  replace hstands : WorkStandsDoc Z.s (Z.s.tasks.getD j default) := by
+    rcases hstands with h | ⟨h, -⟩
+    · exact h
+    · rw [hiZ] at h; exact absurd h (by decide)
   unfold WorkStandsDoc at hstands
   rw [hrow] at hstands
   have hcomp : (rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
@@ -285,7 +290,6 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
     simp only [beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.not_true, Bool.and_false, Bool.not_false]
     rw [hrole] at hcomp
     exact bne_iff_ne.mpr hcomp
-  have hiZ : implements (Z.s.tasks.getD j default) = false := (implements_line hline).trans hi
   have hokZ : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true := by
     rw [stepAt_line hline, firstAttesting_line hline]
     exact hok

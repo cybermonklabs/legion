@@ -678,7 +678,7 @@ theorem holds_stalls :
     InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
     ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl (by decide +kernel), factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by

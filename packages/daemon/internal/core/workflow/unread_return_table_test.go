@@ -76,6 +76,14 @@ func unreadGateAttesterState(ran bool) State {
 	return s
 }
 
+// unreadGateAttesterTested is unreadGateAttesterState with m's run and its tester's row completed, a
+// pass of a: m's work at its gate stands.
+func unreadGateAttesterTested() State {
+	s := unreadGateAttesterState(true)
+	s.Rows = []Row{{Task: "m", Place: 1, Role: Tester, Claim: "tester-m", Commit: "head-m", Verdict: VerdictPass, Completed: 1}}
+	return s
+}
+
 // unreadTImpl: t implements, needs n, and passed at head-t with no read of it.
 func unreadTImpl() Task {
 	return Task{ID: "t", Line: ownHeadReadStep, At: 1, State: TaskPassed, Needs: []string{"n"}, PassedHead: "head-t",
@@ -135,9 +143,15 @@ func TestUnreadReturnTable(t *testing.T) {
 		// run: the settle joins m again, at its attesting place, waiting for the join of attempt 1.
 		{name: "gate_attester_no_run_rejoins", start: unreadGateAttesterState(false), task: 1,
 			want: gateRejoined, whole: true, kinds: []EffectKind{EffectJoin}, join: &Join{Task: "m", Attempt: 1, Place: 1}},
-		// The control: the same with m's run: no rejoin, nothing emitted.
-		{name: "gate_attester_run_waits", start: unreadGateAttesterState(true), task: 1,
-			want: unreadGateAttester(), whole: true, kinds: []EffectKind{}},
+		// m's run, and no row at its tester: m's work at its gate does not stand, so the settle joins m
+		// again, as with no run.
+		{name: "gate_attester_run_unstood_rejoins", start: unreadGateAttesterState(true), task: 1,
+			want: gateRejoined, whole: true, kinds: []EffectKind{EffectJoin}, join: &Join{Task: "m", Attempt: 1, Place: 1}},
+		// The control: the same with its tester's row completed: m's work stands, so m keeps waiting at
+		// its gate, and the read of its head is asked.
+		{name: "gate_attester_tested_waits", start: unreadGateAttesterTested(), task: 1,
+			want: unreadGateAttester(), whole: true, kinds: []EffectKind{EffectReadInputs},
+			read: &ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}},
 		// Row 8b: t needs n, done, which needs i, which runs again: t's join is not ready, so no read could be
 		// asked yet, and the settle leaves t as it was.
 		{name: "no_run_transitive_input_running_waits", start: unreadThroughAttester(TaskRunning), task: 2,

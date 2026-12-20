@@ -569,6 +569,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnRefused2",
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Faults.ReviewReturnWholeSol",
+        "Cores.Workflow.Faults.ReviewRouteWaits",
         "Cores.Workflow.Faults.RevokeLoop",
         "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
@@ -591,6 +592,7 @@ MODULES = {
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
+        "Cores.Workflow.Faults.UnstoodWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -601,6 +603,8 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
+        "Cores.Workflow.LoadedKept",
+        "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
@@ -644,6 +648,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.UnstoodRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -662,6 +667,9 @@ MODULES = {
         "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
+        "Cores.Workflow.Witnesses.UnstoodPullRow",
+        "Cores.Workflow.Witnesses.UnstoodReentry",
+        "Cores.Workflow.Witnesses.UnstoodSamePhase",
         "Cores.Workflow.Words",
     ],
     "Cores.Workflow.AgentWaitRules": [
@@ -747,6 +755,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
@@ -1072,6 +1081,10 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Rows.ReturnWhole",
     ],
+    "Cores.Workflow.Faults.ReviewRouteWaits": [
+        "Cores.Workflow.Faults.UnstoodWaits",
+        "Cores.Workflow.ProgressStallsReview",
+    ],
     "Cores.Workflow.Faults.RevokeLoop": [
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
@@ -1143,6 +1156,9 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Faults.UnstoodWaits": [
+        "Cores.Workflow.Witnesses.UnstoodReentry",
+    ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
@@ -1190,6 +1206,15 @@ MODULES = {
         "Cores.Workflow.Codec",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.LoadedKept": [
+        "Cores.Workflow.DoneKept",
+        "Cores.Workflow.LoadedPlan",
+        "Cores.Workflow.ProgressPassHead",
+        "Cores.Workflow.ProgressWrites",
+    ],
+    "Cores.Workflow.LoadedPlan": [
+        "Cores.Workflow.Types",
     ],
     "Cores.Workflow.Main9982Rules": [
         "Cores.Workflow.ProofsReturn",
@@ -1364,6 +1389,7 @@ MODULES = {
         "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressKept": [
+        "Cores.Workflow.LoadedKept",
         "Cores.Workflow.ProgressPassHead",
     ],
     "Cores.Workflow.ProgressPassHead": [
@@ -1646,6 +1672,9 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.UnstoodRules": [
+        "Cores.Workflow.SettleFixpoint",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1711,6 +1740,16 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodPullRow": [
+        "Cores.Workflow.ProgressStalls",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodReentry": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.UnstoodRules",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodSamePhase": [
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",

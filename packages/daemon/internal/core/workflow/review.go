@@ -737,10 +737,12 @@ func rejoinedRow(row Row) Row {
 	return out
 }
 
-// keepHeldApproval preserves the person's unreported approval across review re-entry, so the new
-// report can be decided by it. Other decisions stay cleared by the entry.
+// keepHeldApproval preserves across a review's re-entry a person's approval on a reviewer's row that
+// holds no report: one that holds only the completion a rejoin kept (unreported), or one with no
+// completion at all (awaitsReport). The new report can be decided by it. Other decisions stay cleared
+// by the entry.
 func keepHeldApproval(held Row, rows []Row) []Row {
-	if !unreported(held) || held.Decision.State != DecisionApproved {
+	if !(held.Decision.State == DecisionApproved && (unreported(held) || awaitsReport(held))) {
 		return rows
 	}
 	out, cloned := rows, false
@@ -762,6 +764,13 @@ func keepHeldApproval(held Row, rows []Row) []Row {
 func unreported(row Row) bool {
 	return row.Role == Reviewer && row.Completed != 0 && row.Commit == "" && row.Record == "" &&
 		!(row.Decision.State == DecisionApproved && !row.Decision.Person)
+}
+
+// awaitsReport says whether row, a reviewer's row, holds a person's decision and no report: no
+// completion, no Commit and no Record, as a person's review given before the reviewer reported leaves
+// it. A person's approval on it waits for the reviewer's report.
+func awaitsReport(row Row) bool {
+	return row.Role == Reviewer && row.Completed == 0 && row.Commit == "" && row.Record == "" && row.Decision.Person
 }
 
 // withoutLinkedDecisions is linked with no decision held, as the reviewer's start on a new round

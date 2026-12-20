@@ -1977,7 +1977,8 @@ var witnessesMain9982 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witne
 	"Workflow.Witnesses.Main9982.inputs_unchanged_read_stands",
 	"Workflow.Witnesses.Main9982.read_digest_is_no_input",
 	"Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins",
-	"Workflow.Witnesses.Main9982.gate_attester_run_waits",
+	"Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins",
+	"Workflow.Witnesses.Main9982.gate_attester_tested_waits",
 	"Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits",
 	"Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns",
 	"Workflow.Witnesses.Main9982.lacking_start_names_inputs",
@@ -2007,8 +2008,12 @@ func TestLean_Witnesses_Main9982_gate_attester_no_run_rejoins(t *testing.T) {
 	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins")
 }
 
-func TestLean_Witnesses_Main9982_gate_attester_run_waits(t *testing.T) {
-	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_run_waits")
+func TestLean_Witnesses_Main9982_gate_attester_run_unstood_rejoins(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins")
+}
+
+func TestLean_Witnesses_Main9982_gate_attester_tested_waits(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_tested_waits")
 }
 
 func TestLean_Witnesses_Main9982_no_run_transitive_input_running_waits(t *testing.T) {
@@ -2999,4 +3004,231 @@ func TestLean_Faults_ApprovalBehindWaits_control(t *testing.T) {
 
 func TestLean_Faults_ApprovalBehindWaits_refutes(t *testing.T) {
 	faultsApprovalBehindWaits.Check(t, "Workflow.Faults.ApprovalBehindWaits.refutes")
+}
+
+var unstoodRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnstoodRules",
+	"Workflow.UnstoodRules.keepHeldApproval_unreported",
+	"Workflow.UnstoodRules.keepHeldApproval_awaitsReport",
+	"Workflow.UnstoodRules.keepHeldApproval_drops",
+	"Workflow.UnstoodRules.keepHeldApproval_own",
+	"Workflow.UnstoodRules.awaitsReport_unstood",
+	"Workflow.UnstoodRules.pass_rejoins_unstood",
+	"Workflow.UnstoodRules.pass_reenters_unstood",
+	"Workflow.UnstoodRules.settle_leaves_no_unstood")
+
+func TestLean_UnstoodRules_keepHeldApproval_unreported(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.keepHeldApproval_unreported")
+}
+
+func TestLean_UnstoodRules_keepHeldApproval_awaitsReport(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.keepHeldApproval_awaitsReport")
+}
+
+func TestLean_UnstoodRules_keepHeldApproval_drops(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.keepHeldApproval_drops")
+}
+
+func TestLean_UnstoodRules_keepHeldApproval_own(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.keepHeldApproval_own")
+}
+
+func TestLean_UnstoodRules_awaitsReport_unstood(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.awaitsReport_unstood")
+}
+
+func TestLean_UnstoodRules_pass_rejoins_unstood(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.pass_rejoins_unstood")
+}
+
+func TestLean_UnstoodRules_pass_reenters_unstood(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.pass_reenters_unstood")
+}
+
+func TestLean_UnstoodRules_settle_leaves_no_unstood(t *testing.T) {
+	unstoodRules.Check(t, "Workflow.UnstoodRules.settle_leaves_no_unstood")
+}
+
+var witnessesUnstoodReentry = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.UnstoodReentry",
+	"Workflow.Witnesses.UnstoodReentry.route_reached",
+	"Workflow.Witnesses.UnstoodReentry.settle_reenters",
+	"Workflow.Witnesses.UnstoodReentry.reviewer_reports",
+	"Workflow.Witnesses.UnstoodReentry.report_refused_waiting",
+	"Workflow.Witnesses.UnstoodReentry.own_approval_again",
+	"Workflow.Witnesses.UnstoodReentry.merged",
+	"Workflow.Witnesses.UnstoodReentry.control_reported",
+	"Workflow.Witnesses.UnstoodReentry.nonReview_waits",
+	"Workflow.Witnesses.UnstoodReentry.waiting_rejoins",
+	"Workflow.Witnesses.UnstoodReentry.onMain_rejoins")
+
+func TestLean_Witnesses_UnstoodReentry_route_reached(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.route_reached")
+}
+
+func TestLean_Witnesses_UnstoodReentry_settle_reenters(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.settle_reenters")
+}
+
+func TestLean_Witnesses_UnstoodReentry_reviewer_reports(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.reviewer_reports")
+}
+
+func TestLean_Witnesses_UnstoodReentry_report_refused_waiting(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.report_refused_waiting")
+}
+
+func TestLean_Witnesses_UnstoodReentry_own_approval_again(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.own_approval_again")
+}
+
+func TestLean_Witnesses_UnstoodReentry_merged(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.merged")
+}
+
+func TestLean_Witnesses_UnstoodReentry_control_reported(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.control_reported")
+}
+
+func TestLean_Witnesses_UnstoodReentry_nonReview_waits(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.nonReview_waits")
+}
+
+func TestLean_Witnesses_UnstoodReentry_waiting_rejoins(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.waiting_rejoins")
+}
+
+func TestLean_Witnesses_UnstoodReentry_onMain_rejoins(t *testing.T) {
+	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.onMain_rejoins")
+}
+
+var witnessesUnstoodSamePhase = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.UnstoodSamePhase",
+	"Workflow.Witnesses.UnstoodSamePhase.report_reaches",
+	"Workflow.Witnesses.UnstoodSamePhase.qa_reports_control",
+	"Workflow.Witnesses.UnstoodSamePhase.noRunRole_reaches",
+	"Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls")
+
+func TestLean_Witnesses_UnstoodSamePhase_report_reaches(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.report_reaches")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_qa_reports_control(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.qa_reports_control")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_noRunRole_reaches(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.noRunRole_reaches")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_samePhase_stalls(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls")
+}
+
+var witnessesUnstoodPullRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.UnstoodPullRow",
+	"Workflow.Witnesses.UnstoodPullRow.atCommit_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.closed_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.mergedElsewhere_reaches",
+	"Workflow.Witnesses.UnstoodPullRow.ownRow_control")
+
+func TestLean_Witnesses_UnstoodPullRow_atCommit_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.atCommit_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_closed_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.closed_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_mergedElsewhere_reaches(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.mergedElsewhere_reaches")
+}
+
+func TestLean_Witnesses_UnstoodPullRow_ownRow_control(t *testing.T) {
+	witnessesUnstoodPullRow.Check(t, "Workflow.Witnesses.UnstoodPullRow.ownRow_control")
+}
+
+var faultsUnstoodWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.UnstoodWaits",
+	"Workflow.Faults.UnstoodWaits.rule",
+	"Workflow.Faults.UnstoodWaits.controls",
+	"Workflow.Faults.UnstoodWaits.refutes_skip",
+	"Workflow.Faults.UnstoodWaits.refutes_base",
+	"Workflow.Faults.UnstoodWaits.waits_unreported",
+	"Workflow.Faults.UnstoodWaits.refutes_fall",
+	"Workflow.Faults.UnstoodWaits.merged_moves",
+	"Workflow.Faults.UnstoodWaits.refutes_mainWait",
+	"Workflow.Faults.UnstoodWaits.move_controls",
+	"Workflow.Faults.UnstoodWaits.decides",
+	"Workflow.Faults.UnstoodWaits.refutes_keep",
+	"Workflow.Faults.UnstoodWaits.keep_control",
+	"Workflow.Faults.UnstoodWaits.report_stands",
+	"Workflow.Faults.UnstoodWaits.refutes_time")
+
+func TestLean_Faults_UnstoodWaits_rule(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.rule")
+}
+
+func TestLean_Faults_UnstoodWaits_controls(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.controls")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_skip(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_skip")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_base(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_base")
+}
+
+func TestLean_Faults_UnstoodWaits_waits_unreported(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.waits_unreported")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_fall(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_fall")
+}
+
+func TestLean_Faults_UnstoodWaits_merged_moves(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.merged_moves")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_mainWait(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_mainWait")
+}
+
+func TestLean_Faults_UnstoodWaits_move_controls(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.move_controls")
+}
+
+func TestLean_Faults_UnstoodWaits_decides(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.decides")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_keep(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_keep")
+}
+
+func TestLean_Faults_UnstoodWaits_keep_control(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.keep_control")
+}
+
+func TestLean_Faults_UnstoodWaits_report_stands(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.report_stands")
+}
+
+func TestLean_Faults_UnstoodWaits_refutes_time(t *testing.T) {
+	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_time")
+}
+
+var faultsReviewRouteWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewRouteWaits",
+	"Workflow.Faults.ReviewRouteWaits.review_case",
+	"Workflow.Faults.ReviewRouteWaits.review_controls",
+	"Workflow.Faults.ReviewRouteWaits.refutes_review")
+
+func TestLean_Faults_ReviewRouteWaits_review_case(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.review_case")
+}
+
+func TestLean_Faults_ReviewRouteWaits_review_controls(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.review_controls")
+}
+
+func TestLean_Faults_ReviewRouteWaits_refutes_review(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.refutes_review")
 }

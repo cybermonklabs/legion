@@ -284,7 +284,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -490,8 +490,8 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
 
 theorem b1_inv : Inv b1 := by inv_dec rank
 
-/-- `b1` has no evidence, so it keeps `Kept`. -/
-theorem b1_kept : Progress.Kept b1 := Progress.kept_empty rfl
+/-- `b1` has no evidence, and its tasks and rows meet the loader's contracts, so it keeps `Kept`. -/
+theorem b1_kept : Progress.Kept b1 := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the first fact `c` has a next move: its reviewer's report is owed (M3). -/
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=

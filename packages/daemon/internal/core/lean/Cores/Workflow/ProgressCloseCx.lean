@@ -17,16 +17,16 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
   `Stalls.finishedAttester_stalls`).
 - `cx_ownAttestationStale`: one implementing task whose own attestation went stale (the gap `SelfCovered`,
   `OwnAttestationStale`); `ProgressCloseCx3.cx_selfFail` is its other case.
-- `cx_workNotStandingImpl` and `cx_workNotStandingMain`: a wait whose work does not stand, of a task that implements and
-  of one on main (the stall `WorkNotStanding`; its non-implementing off-main case is `Stalls.workNotStanding_stalls`).
 - `gate_cycle`, `gate_no_moves`: the deadlock of `Stalls.gateDeadlock` (the stall `StaleOwnEvidence`).
 - The controls of rules #10082 carries, each read by the kernel: `gate_stale_control` (the settle's stale-join rejoin),
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
   (the gate-unreadable rejoin of the merge task), and `pullMoved_answer_refused` (E1's guard refuses a read answer at a
   head the task's pull request has left).
+- The controls of the unstood rule (`UnstoodRules.lean`), on the states that were `WorkNotStanding`'s counterexamples:
+  `implUnstood_reenters` (a task that implements: its review entered again, M1) and `mainUnstood_rejoins` (a task on
+  main that implements nothing: rejoined, M5).
 
-Dropped from b66fed97, the controls of fixes #10082 lacked: `workUnstood_control`
-(the stall `Stalls.workNotStanding_stalls`) and `gate_rerun_control` (`Stalls.staleEvidence_stalls`).
+Dropped from b66fed97, the control of a fix #10082 lacked: `gate_rerun_control` (`Stalls.staleEvidence_stalls`).
 The pull-moved and approval-behind cases now move by the settle rules rather than stalling.
 `fact_mergeAtClosedPull` is `Stalls.mergeAtClosedPull_stalls`. `closeProgress_false`
 read `ProgressWhole.CloseProgress`, which the close's guarantee no longer is (`ProgressCloseWhole.lean` states it over
@@ -319,20 +319,20 @@ def implUnstood : State :=
     attests := true, owner := "L-1/architect", tasks := [implWaits], runningAgentsKnown := true,
     runs := [ran "a" Reviewer "r" 2 1] }
 
-/-- The close leaves `implUnstood` as it is. -/
-theorem implUnstood_close : closeFact step implUnstood 300 [] [] = implUnstood := by decide +kernel
-
-/-- **Stall `WorkNotStanding`, of a task that implements** (the classification's row "Review handler: ..., the unstood
-rejoin"). Task `a` implements and waits for its attestation at its review, its read standing, while its reviewer's row
-is not completed and holds no approval. The close changes nothing: #10082's settle skips a wait whose work does not
-stand (`Step.lean:493-494`), and `returnLacking` does not return it (its read stands and lacks nothing). Its read is not
-due and it waits for no task. Without the run and the standing read, #10082's `returnLacking` returns `a` as
-unreadable (main's #9982 rule), which b66fed97's state lacked. -/
-theorem cx_workNotStandingImpl : CloseCx implUnstood 300 WorkNotStanding := by
-  refine closeCx_static implUnstood_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) ?_
-  exact not_progressing_of (t := implWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+/-- **The control of the rule for a task that implements, at a review** (`UnstoodRules.lean`, LEGION 2026-12-19
+20:38:36Z; the classification's row "Review handler: ..., the unstood rejoin"). Task `a` implements and waits for its
+attestation at its review, its read standing, while its reviewer's row is not completed and holds no approval: its work
+does not stand (`WorkUnstood`). #10082's settle skipped it and the close left `a` with no next move. The settle now
+takes `a` to its review check and enters its review again: `a` runs at its review waiting for nothing, its pass count
+unchanged, and its reviewer's start is owed there (M1). -/
+theorem implUnstood_reenters :
+    Inv implUnstood ∧ WorkUnstood implUnstood implWaits ∧
+      ((closeFact step implUnstood 300 [] []).tasks.getD 0 default).«at» = 2 ∧
+      ((closeFact step implUnstood 300 [] []).tasks.getD 0 default).pass = 0 ∧
+      ∀ reaches, Progressing reaches (closeFact step implUnstood 300 [] []) := by
+  refine ⟨by inv_dec (fun _ => 0), by unfold WorkUnstood; decide +kernel, by decide +kernel, by decide +kernel,
+    fun reaches => ?_⟩
+  exact progressing_one (by decide +kernel) fun _ => NextMove.owed (by decide +kernel) (by decide +kernel)
 
 /-- The merge task `m` implements nothing; it waits for its attestation at its test, place 1, its own pull request
 merged to main; its tester's row is not written, and no read of its own head stands. -/
@@ -344,18 +344,16 @@ def mainWaits : Task :=
 def mainUnstood : State :=
   { (default : State) with attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
 
-/-- The close leaves `mainUnstood` as it is. -/
-theorem mainUnstood_close : closeFact step mainUnstood 300 [] [] = mainUnstood := by decide +kernel
-
-/-- **Stall `WorkNotStanding`, of a task on main.** The merge task `m` implements nothing, its own pull request merged
-to main, and waits for its attestation at its test, whose row is not completed and holds no approval. The close
-changes nothing: the settle skips a wait whose work does not stand, and `returnLacking` takes no task on main. No run
-stands at its place, so no read is due, and it waits for no task. -/
-theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
-  refine closeCx_static mainUnstood_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) ?_
-  exact not_progressing_of (t := mainWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+/-- **The control of the rule for a task that implements nothing, on main.** The merge task `m` implements nothing, its
+own pull request merged to main, and waits for its attestation at its test, whose row is not completed and holds no
+approval (`WorkUnstood`). #10082's settle skipped it and the close left `m` with no next move. The settle now rejoins
+`m`, whatever its own merge, as it rejoins a rejected wait: `m` waits for the join of its next attempt (M5). -/
+theorem mainUnstood_rejoins :
+    Inv mainUnstood ∧ WorkUnstood mainUnstood mainWaits ∧
+      ((closeFact step mainUnstood 300 [] []).tasks.getD 0 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step mainUnstood 300 [] []) := by
+  refine ⟨by inv_dec (fun _ => 0), by unfold WorkUnstood; decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  exact progressing_one (by decide +kernel) fun _ => NextMove.join (by decide +kernel) (by decide +kernel)
 
 /-! ## The axioms check -/
 
@@ -394,13 +392,13 @@ info: 'Workflow.Progress.Close.Cx.unreadableGate_control' depends on axioms: [pr
 -/
 #guard_msgs in #print axioms unreadableGate_control
 /--
-info: 'Workflow.Progress.Close.Cx.cx_workNotStandingImpl' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Close.Cx.implUnstood_reenters' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms cx_workNotStandingImpl
+#guard_msgs in #print axioms implUnstood_reenters
 /--
-info: 'Workflow.Progress.Close.Cx.cx_workNotStandingMain' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Close.Cx.mainUnstood_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms cx_workNotStandingMain
+#guard_msgs in #print axioms mainUnstood_rejoins
 
 end Cx
 end Close

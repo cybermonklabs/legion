@@ -864,7 +864,11 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
   · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
-  · exact hm.2.1 ⟨h.1, h.2.2⟩
+  · rcases h.2.2 with hu | hr
+    · rcases hm.1.2.2.2.2 with hs | ⟨hi, -⟩
+      · exact hu hs
+      · rw [h.1] at hi; exact absurd hi (by decide)
+    · exact hm.2.1 ⟨h.1, hr⟩
 
 /-- A rejoin at `k` keeps the rows of every task but its own. -/
 theorem rowsKept_rejoin {x c : Stepping} {k : Nat} (h : RowsKept x k c)
@@ -1053,25 +1057,35 @@ theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
     (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id)
     (h : WaitsSettled y.s t) : WaitsSettled x.s t := by
   refine ⟨h.1, h.2.1, ready_back hy h.2.2.1, h.2.2.2.1, ?_⟩
-  have := h.2.2.2.2
-  unfold WorkStandsDoc at this ⊢
-  rw [← stepRow_back hy t hid]
-  exact this
+  rcases h.2.2.2.2 with hs | hi
+  · left
+    unfold WorkStandsDoc at hs ⊢
+    rw [← stepRow_back hy t hid]
+    exact hs
+  · exact Or.inr hi
+
+theorem waitsReady_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsReady y.s t) :
+    WaitsReady x.s t :=
+  ⟨h.1, h.2.1, ready_back hy h.2.2.1, h.2.2.2⟩
 
 theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
     (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id)
     (h : RejoinsWaiting y.s t) : RejoinsWaiting x.s t := by
-  refine ⟨h.1, settled_back hy hid h.2.1, ?_⟩
-  rcases h.2.2 with hw | hw | hw
+  refine ⟨h.1, waitsReady_back hy h.2.1, ?_⟩
+  rcases h.2.2 with hw | hw | hw | hw
   · left
-    unfold WorkRejected at hw ⊢
+    unfold WorkStandsDoc at hw ⊢
     rw [← stepRow_back hy t hid]
     exact hw
   · right; left
+    unfold WorkRejected at hw ⊢
+    rw [← stepRow_back hy t hid]
+    exact hw
+  · right; right; left
     unfold WorkUnreported at hw ⊢
     rw [← stepRow_back hy t hid]
     exact hw
-  · right; right
+  · right; right; right
     rw [← joinedCurrent_back hy t h.2.1.2.2.1]
     exact hw
 
