@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "githubtest.go",
         "gitrepo.go",
+        "lost.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -18,6 +19,7 @@ go_test(
     name = "githubtest_test",
     srcs = [
         "gitrepo_test.go",
+        "lost_test.go",
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
