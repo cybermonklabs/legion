@@ -16,12 +16,16 @@ export function goNamedValues(prefix: string, values: readonly string[]): string
   return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
 }
 
-/** A Go expression compiling `pattern` with regexp.MustCompile, its source a Go string literal. */
+/** A Go expression compiling `pattern` with regexp.MustCompile, its source a Go raw string
+ *  literal where it holds no backquote, so a backslash is written once, as the pattern has it. */
 export function goRegexp(pattern: RegExp): string {
   if (pattern.flags !== "") {
     throw new Error(`${pattern} has flags, which a Go regexp writes another way`);
   }
-  return `regexp.MustCompile(${JSON.stringify(pattern.source)})`;
+  const source = pattern.source.includes("`")
+    ? JSON.stringify(pattern.source)
+    : `\`${pattern.source}\``;
+  return `regexp.MustCompile(${source})`;
 }
 
 // splitAtSentinels is the text a builder puts around the values it interpolates: what comes

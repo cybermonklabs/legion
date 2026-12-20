@@ -748,9 +748,7 @@ function isFollowedSubject(subject: string): boolean {
 export function decodeEnvoyTransferTopic(value: string | Uint8Array, topic: string): string {
   const subject = bodyText("transfer topic", value);
   if (!isFollowedSubject(subject)) {
-    throw new Error(
-      `transfer topic: ${JSON.stringify(subject)} is not a subject under notifications.`
-    );
+    throw new Error(`transfer topic: ${JSON.stringify(subject)} is not a followed subject`);
   }
   if (envoyTopicDigest(subject) !== topic) {
     throw new Error(`transfer topic: the subject's topic digest is not ${JSON.stringify(topic)}`);
