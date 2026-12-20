@@ -113,10 +113,9 @@
 -- share of a table, or a generic plan, which is planned with no value, can read the definition's
 -- rows by a sequential scan of every definition's, so a definition retained with no worker would
 -- cost each pass of a live one every row it retains. Each such read is therefore a function below
--- that sets enable_seqscan = off for its call alone, as the mark functions set plan_cache_mode,
--- so the planner reads the definition's rows through the table's primary key, whose first column
--- is definition_id, or the queue's index on (definition_id, at), whatever the statistics and the
--- plan:
+-- that sets enable_seqscan = off for its call alone, so the planner reads the definition's rows
+-- through the table's primary key, whose first column is definition_id, or the queue's index on
+-- (definition_id, at), whatever the statistics and the plan:
 --
 --   - issue_backlink_queue_take(definition, batch), the take, with its limit, its key order and its
 --     lock inside the call;
@@ -274,21 +273,28 @@ create table public.issue_backlink_count_reports (
 -- Each relation's mark, as refs.backlinkMarkFunction writes it from refs.backlinkMarkedRelations.
 -- Each branch reads the transition tables its trigger names; plpgsql plans a statement only when
 -- it first runs it, so a branch another trigger takes is never planned against tables it lacks.
+-- A statement trigger fires for a statement that changed no row, so each branch first returns
+-- where the statement changed nothing the count reads: an insert or a delete with no transition
+-- row, or an update whose old rows, over the counted columns, leave nothing once its new rows are
+-- taken away (refs.backlinkMarkFunction says why that one direction is enough).
 -- The mark's two lists, the issues and the node pairs, are each read in a pass of their own over
 -- the changed rows. An update's marked rows are the old and the new rows of each value of the
 -- counted columns whose number of rows the update changed, found as `except all` both ways over
 -- those columns, or, for an item's blocks, whose names also read the block's node, by one sort of
 -- the two sides partitioned by them: null-safe either way, and with no join of the two sides,
--- whose `is not distinct from` could not be hashed. The mark insert reads tg_table_name as a
--- parameter. The function sets plan_cache_mode to force_generic_plan so the insert uses a generic
--- plan from its first execution on a connection and reuses it until Postgres invalidates it, as
--- after a schema or statistics change (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
+-- whose `is not distinct from` could not be hashed. The mark insert writes the relation's name as
+-- a literal, so no statement of a function takes a parameter: each is planned as a generic plan
+-- on its first execution on a connection, and that plan is reused until Postgres invalidates it,
+-- as after a schema or statistics change (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
 create function public.issue_backlink_mark_artifacts() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'artifacts', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (r.issue_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -298,12 +304,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.id, o.issue_key, o.ref_key from old_rows o
+        except all select n.id, n.issue_key, n.ref_key from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.id, o.issue_key, o.ref_key from old_rows o
         except all select n.id, n.issue_key, n.ref_key from new_rows n)
       union all (select n.id, n.issue_key, n.ref_key from new_rows n
         except all select o.id, o.issue_key, o.ref_key from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'artifacts', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (r.issue_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -313,8 +323,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'artifacts', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (r.issue_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -331,11 +344,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_ask_block_refs() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'ask_block_refs', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -345,12 +361,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
+        except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
         except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n)
       union all (select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n
         except all select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'ask_block_refs', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -360,8 +380,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'ask_block_refs', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -378,11 +401,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_ask_blocks() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'ask_blocks', 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -390,13 +416,17 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.ask_id, o.block_id, o.position from old_rows o
+        except all select n.ask_id, n.block_id, n.position from new_rows n) then
+      return null;
+    end if;
     with moved as (select s.ask_id, s.block_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.ask_id, w.block_id, w.position) as moved
               from (select 1 as side, o.ask_id, o.block_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.ask_id, n.block_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'ask_blocks', 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -404,8 +434,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'ask_blocks', 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -420,11 +453,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_block_refs() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'block_refs', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -434,12 +470,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
+        except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
         except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n)
       union all (select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n
         except all select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'block_refs', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -449,8 +489,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'block_refs', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -467,11 +510,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_comment_block_refs() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'comment_block_refs', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -481,12 +527,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
+        except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
         except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n)
       union all (select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n
         except all select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'comment_block_refs', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -496,8 +546,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'comment_block_refs', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -514,11 +567,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_comment_blocks() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'comment_blocks', 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -526,13 +582,17 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.block_id, o.comment_id, o.position from old_rows o
+        except all select n.block_id, n.comment_id, n.position from new_rows n) then
+      return null;
+    end if;
     with moved as (select s.block_id, s.comment_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.comment_id, w.position) as moved
               from (select 1 as side, o.block_id, o.comment_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.comment_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'comment_blocks', 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -540,8 +600,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'comment_blocks', 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -556,11 +619,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_document_blocks() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'document_blocks', 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -568,12 +634,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.node_id, o.type from old_rows o
+        except all select n.node_id, n.type from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.node_id, o.type from old_rows o
         except all select n.node_id, n.type from new_rows n)
       union all (select n.node_id, n.type from new_rows n
         except all select o.node_id, o.type from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'document_blocks', 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -581,8 +651,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'document_blocks', 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -597,11 +670,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_graph_nodes() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'graph_nodes', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -611,12 +687,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
+        except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
         except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n)
       union all (select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n
         except all select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'graph_nodes', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -626,8 +706,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'graph_nodes', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -644,11 +727,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_graph_tuples() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'graph_tuples', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -658,12 +744,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
+        except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
         except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n)
       union all (select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n
         except all select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'graph_tuples', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -673,8 +763,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'graph_tuples', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -691,11 +784,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_issue_links() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'issue_links', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -705,12 +801,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.issue_key, o.kind, o.target_key from old_rows o
+        except all select n.issue_key, n.kind, n.target_key from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.issue_key, o.kind, o.target_key from old_rows o
         except all select n.issue_key, n.kind, n.target_key from new_rows n)
       union all (select n.issue_key, n.kind, n.target_key from new_rows n
         except all select o.issue_key, o.kind, o.target_key from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'issue_links', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -720,8 +820,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'issue_links', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -738,11 +841,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_issues() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'issues', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -752,12 +858,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.key, o.parent_key from old_rows o
+        except all select n.key, n.parent_key from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.key, o.parent_key from old_rows o
         except all select n.key, n.parent_key from new_rows n)
       union all (select n.key, n.parent_key from new_rows n
         except all select o.key, o.parent_key from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'issues', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (r.key), (r.parent_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -767,8 +877,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'issues', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -785,11 +898,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_message_block_refs() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'message_block_refs', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -799,12 +915,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
+        except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
         except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n)
       union all (select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n
         except all select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'message_block_refs', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -814,8 +934,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'message_block_refs', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -832,11 +955,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_message_blocks() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'message_blocks', 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -844,13 +970,17 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.block_id, o.message_id, o.position from old_rows o
+        except all select n.block_id, n.message_id, n.position from new_rows n) then
+      return null;
+    end if;
     with moved as (select s.block_id, s.message_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.message_id, w.position) as moved
               from (select 1 as side, o.block_id, o.message_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.message_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'message_blocks', 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -858,8 +988,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'message_blocks', 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
@@ -874,11 +1007,14 @@ begin
 end $$;
 
 create function public.issue_backlink_mark_refs() returns trigger
-language plpgsql set plan_cache_mode = force_generic_plan as $$
+language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
+    if not exists (select from new_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'insert', m.issues, m.nodes
+    select 'refs', 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -888,12 +1024,16 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
+    if not exists (select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
+        except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n) then
+      return null;
+    end if;
     with moved as ((select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
         except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n)
       union all (select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n
         except all select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o))
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'update', m.issues, m.nodes
+    select 'refs', 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
@@ -903,8 +1043,11 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
+    if not exists (select from old_rows) then
+      return null;
+    end if;
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
-    select tg_table_name, 'delete', m.issues, m.nodes
+    select 'refs', 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
                    where n.issue is not null order by 1) as issues,
