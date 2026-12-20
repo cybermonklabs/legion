@@ -965,10 +965,19 @@ func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
 		t.Fatalf("the rebuilt claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.TurnIn(at))
 	}
-	h.dies()
+	h.goneInTheWindow()
 	if view := h.m.View(); view.TurnIn(at) {
 		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
 	}
+}
+
+// goneInTheWindow is the runtime's report that the claim's process is gone, made inside the window
+// after a refused claim write (Machine.writesWaitUntil): the decision stands in memory, and its
+// write waits out the window, which the rule owes (wantWindowAnswer).
+func (h *harness) goneInTheWindow() {
+	h.t.Helper()
+	wantWindowAnswer(h.t, "the runtime's report that the process is gone",
+		h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}))
 }
 
 // implementerIdentity has every send of a phase task mint the implementer's App identity and adopt
@@ -1110,7 +1119,7 @@ func TestARefusedAcknowledgementWriteKeepsTheTakenPromptsCopyHeld(t *testing.T) 
 	if view.SendInFlight || !view.TurnIn(at) {
 		t.Fatalf("the rebuilt claim's send in flight = %v and it holds %s = %v, want it held by the prompt the agent acknowledged", view.SendInFlight, at, view.TurnIn(at))
 	}
-	h.dies()
+	h.goneInTheWindow()
 	if view := h.m.View(); view.TurnIn(at) {
 		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
 	}
