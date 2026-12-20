@@ -5,8 +5,9 @@ description: "Use when you start to plan, build or test a change, before the fir
 
 # Fast feedback
 
-If the change edits only comments or prose, push at once and let CI check it; skip the steps below.
-This excludes directive comments such as `//go:build`, `//go:embed`, `//go:generate`, `# type: ignore`, and shebangs, and any change to code, config, test data, or prose that a build or test reads, such as an embedded prompt or golden file.
+If the change is comment-or-prose-only, run no local build, test, type check or lint for it, and skip the steps below: the pull request's CI tests it.
+A change is comment-or-prose-only when the diff of the commits that your push adds, or the remerge diff (`git show --remerge-diff <merge>`) of a base merge, is not empty and changes only comments or prose.
+It is not when it edits a directive comment, which a compiler, linter, type checker or code generator reads, such as `//go:build`, `//go:embed`, `//go:generate`, `//nolint`, `// biome-ignore`, `// @ts-expect-error`, `# noqa` or `# type: ignore`, or a shebang, or when it changes code, config, test data, or prose that a build or test reads, such as an embedded prompt or a golden file.
 For every other change, get a pass or a fail in minutes, not hours.
 Iterate on the smallest case that shows the change working.
 Run the tests that the change reaches once, at the end, in your pod or box, to confirm.
