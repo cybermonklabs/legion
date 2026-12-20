@@ -237,7 +237,10 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			refuse: issueTopic, fail: roleTopic, failure: errors.New("the server answered with an error"),
 			attempts: map[string]int{},
 		}
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
+		// SQL time stands still, so a batch the scan's wake runs late still reads the event inside
+		// its back-off and must not attempt it (`dueNow` makes it due on the real clock, before it).
+		shifted, _ := frozenDatabaseClock(t, database)
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -285,7 +288,10 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		seedIssue(t, database, "T-1", nil)
 		event := message(t, database, broker)
 		publisher := &refusingPublisher{fail: issueTopic, failure: bus.ErrStreamFull, attempts: map[string]int{}}
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
+		// SQL time stands still, so a batch the scan's wake runs late still reads the event inside
+		// its back-off and must not attempt it (`dueNow` makes it due on the real clock, before it).
+		shifted, _ := frozenDatabaseClock(t, database)
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
