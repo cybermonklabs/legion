@@ -28,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
+import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -893,7 +894,7 @@ export function CommentTurn({
           className={`ml-3 text-sm ${linkText}`}
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
-          View in document
+          {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
       <div className="flex justify-end gap-1">

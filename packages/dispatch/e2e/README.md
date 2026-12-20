@@ -870,7 +870,7 @@ Each viewport starts with `page.goto("/")`, because an in-app route change keeps
 Reaches within a viewport retain in-app route changes to avoid extra page loads.
 Each group keeps descriptor order and state dependencies.
 The List, Board and Inbox pick P3 to P1 to P2 to P0.
-The two Snoozes grow Later to 1 then 2 at 1440 and 3 then 4 at 390.
+The two Snoozes grow Snoozed to 1 then 2 at 1440 and 3 then 4 at 390.
 The assignee, repository, document comparison and saved multi-pick changes stay in their group across both widths.
 Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.

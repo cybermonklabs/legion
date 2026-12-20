@@ -591,6 +591,7 @@ PATCH /delivery/session-groups/{id}
 POST /deploys
 POST /going/requests
 POST /issues/{key}/artifacts/{slug}/premortem-convert
+PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 POST /issues/{key}/claim
 DELETE /issues/{key}/claim
 POST /issues/{key}/constraints
@@ -678,6 +679,7 @@ POST /definitions
 POST /delivery-rank # a read in one read-only transaction; it writes no row
 POST /deploys
 POST /going-requests
+PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 PUT /issues/{key}/claim
 DELETE /issues/{key}/claim
 PUT /issues/{key}/decisions/{block_id}/state

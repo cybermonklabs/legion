@@ -1250,7 +1250,7 @@ GROUPS = [
         "TestTwoIssuesOnOneRecordedRepositoryMakeOneSetOfReads",
         "TestTwoPromptsThatEndTogetherOpenOneWindow",
         "TestWithNoPacingTheDisplacedWaveGoesOutInOneTick",
-        "TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves",
+        "TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain",
         "TestWorkflowBootLogsItsDependencyOrder",
     ],
     [
