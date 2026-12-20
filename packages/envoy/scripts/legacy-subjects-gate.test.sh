@@ -1819,6 +1819,43 @@ expect_status 3
 expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) name no build: omp-ses_custom (server envoy-nats-2, cid 33, user UCUSTOM)"
 done_case
 
+# The event store's reader, Redpanda Connect, connects as the auth callout's user
+# clickhouse/<user key>, which the callout gives no other client, and names no build, which no
+# program but Legion's can. It builds no subject: it reads only its durables, which fact (b)
+# judges. So (a2) judges it by that user, and its name stays out of the builds.
+readonly reader_user=clickhouse/UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+new_case "(a2) the event store's reader, user clickhouse/<user key>, is judged by its user and opens the gate"
+first_reading_secs 200 reading
+replace_row census 0 "$(line census 0 0 "$(clean_census | sed '3d'; census_reply envoy-nats-2 "$(conn 31 "claude-envoy-channel-ses_b @sjawhar/claude-envoy@6.0.0")" "$(conn 34 rp_clickhouse_notifications "$reader_user")" "$(conn 35 rp_clickhouse_ci "$reader_user")")" "")"
+reading --since "$FAKE/earlier.json"
+expect_status 0
+expect_last "GATE OPEN"
+expect_line "PASS: (a2) the running clients: every one of the 5 connection(s) on the 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) names a build at or after $new_form, 4 build(s): @sjawhar/claude-envoy@6.0.0, @sjawhar/pi-envoy@21.0.0, legion@$new_form, legion@$newer; and 2 connection(s) are the event store's reader (user clickhouse/<user key>), which builds no subject"
+expect_no_line "name no build"
+done_case
+
+# The control: the same names under any other user, a user named clickhouse with no user key
+# among them, name no build and stay UNKNOWN.
+for user in UCUSTOM clickhouse/not-a-user-key dispatch/rp_clickhouse; do
+new_case "(a2) the reader's connection name under the user $user is UNKNOWN"
+first_reading_secs 200 reading
+replace_row census 0 "$(line census 0 0 "$(clean_census | sed '3d'; census_reply envoy-nats-2 "$(conn 31 "claude-envoy-channel-ses_b @sjawhar/claude-envoy@6.0.0")" "$(conn 34 rp_clickhouse_notifications "$user")")" "")"
+reading --since "$FAKE/earlier.json"
+expect_status 3
+expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) name no build: rp_clickhouse_notifications (server envoy-nats-2, cid 34, user $user)"
+done_case
+done
+
+# A census whose clients are all the reader's has read no client that writes, so it passes
+# nothing.
+new_case "(a2) a census of the reader's connections alone is UNKNOWN"
+first_reading_secs 200 reading
+replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 13 "@CENSUS_NAME@" UCENSUS)" "$(conn 14 rp_clickhouse_notifications "$reader_user")"; census_reply envoy-nats-1; census_reply envoy-nats-2)" "")"
+reading --since "$FAKE/earlier.json"
+expect_status 3
+expect_line "UNKNOWN: (a2) the running clients: the census of 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) enumerated no connection but its own and 1 of the event store's reader, and a census that read nothing passes nothing"
+done_case
+
 # A listener in required privacy mode keeps natsgrant.PrivacyRequiredSuffix last, its build before
 # it (internal/bus's connectionName), and (a2) reads that build from the word before the suffix.
 new_case "(a2) a required-mode listener's connection is judged by the build before its privacy suffix"

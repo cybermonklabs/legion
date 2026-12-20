@@ -829,7 +829,7 @@ describe("a card sent while the host sets up a prompt", () => {
 
   // A switch to a new or resumed session (`agent-session.ts` `newSession` 17907-17909,
   // `switchSession` 20043-20044, at the pinned tag) and a manual or extension compaction
-  // (`session-maintenance.ts` 1675-1676 at the pinned tag) disconnect the host from the agent
+  // (`session-maintenance.ts` 1676-1677 at the pinned tag) disconnect the host from the agent
   // before they abort a running run, so that run's `agent_end` never reaches an extension, and
   // the abort leaves the host idle at the `session_switch` or `session_compact` after it
   // (`agent-session.ts` 17809-17835 at the pinned tag). A run the host drops with

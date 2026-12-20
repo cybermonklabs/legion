@@ -6,7 +6,7 @@
  *  them would let past the one thing the rule is about.
  *
  * Its name ends `.fixture.ts` and not `.e2e.ts` because e2e/playwright.config.ts says
- * `testDir: "."` and `testMatch: /.*\.e2e\.ts/`: Playwright walks the `e2e` directory
+ * `testDir: "."` and `testMatch: /\.e2e\.ts$/`: Playwright walks the `e2e` directory
  * recursively, so a `.e2e.ts` file here, under `__tests__/fixtures/`, would join the real suite
  * and run. `bun test` collects only `*.test.ts` and its kin, so this file runs nowhere; the test
  * reads its text and parses it.

@@ -648,15 +648,31 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 				if len(rebuilding) > 0 {
 					return 0, true
 				}
+				// pg_stat_activity answers a statement from one snapshot of every backend's state and
+				// query, taken when the statement first reads it, while pg_blocking_pids and the view's
+				// wait_event read the backend live. The rebuild runs short read-only transactions, each
+				// ended by commit, just before its drop, so the statement that finds it waiting can
+				// show it in a statement it has since left (#10021's merge group, run 49996574183, read
+				// "commit"). Its query is read in a statement of its own, while it still waits behind
+				// the claim write: that statement's snapshot is taken after it was seen waiting there,
+				// a wait it cannot leave while the write stands, so the snapshot shows the statement it
+				// waits in.
 				var pid int32
-				var query string
-				err := watch.QueryRow(ctx, `select pid, query from pg_stat_activity
-					where $1::int = any(pg_blocking_pids(pid)) and pid <> $2 order by pid limit 1`, holder, writerBackend).Scan(&pid, &query)
+				err := watch.QueryRow(ctx, `select pid from pg_stat_activity
+					where $1::int = any(pg_blocking_pids(pid)) and pid <> $2 order by pid limit 1`, holder, writerBackend).Scan(&pid)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return 0, false
 				}
 				if err != nil {
 					t.Fatalf("read what waits behind the open claim write: %v", err)
+				}
+				var query string
+				err = watch.QueryRow(ctx, `select query from pg_stat_activity where pid = $1 and $2::int = any(pg_blocking_pids(pid))`, pid, holder).Scan(&query)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return 0, false
+				}
+				if err != nil {
+					t.Fatalf("read the statement backend %d waits in behind the open claim write: %v", pid, err)
 				}
 				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "drop index") {
 					t.Fatalf("the rebuild waits behind the open claim write in %q, want its drop of the leftover", query)
