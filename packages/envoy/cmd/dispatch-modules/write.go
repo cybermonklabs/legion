@@ -22,17 +22,29 @@ type output struct {
 	data []byte
 }
 
-// runWrite is write: it makes every output before it writes any, so a refusal writes nothing, and
-// then writes each output whose bytes differ, naming it.
+// runWrite is write, and write --carry <move map>: it makes every output before it writes any, so a
+// refusal writes nothing, and then writes each output whose bytes differ, naming it.
 func runWrite(dir string, args []string, stdout io.Writer) error {
-	if len(args) > 0 {
-		return fmt.Errorf("%w: write takes no argument, and got %q", errUsage, args)
+	carry := ""
+	switch {
+	case len(args) == 0:
+	case len(args) == 2 && args[0] == "--carry" && args[1] != "":
+		carry = args[1]
+	case len(args) == 1 && strings.HasPrefix(args[0], "--carry=") && args[0] != "--carry=":
+		carry = strings.TrimPrefix(args[0], "--carry=")
+	default:
+		return fmt.Errorf("%w: write takes no argument but --carry <move map>, and got %q", errUsage, args)
 	}
 	repo, err := findRepository(dir)
 	if err != nil {
 		return err
 	}
-	outputs, err := writeOutputs(repo)
+	var outputs []output
+	if carry == "" {
+		outputs, err = writeOutputs(repo)
+	} else {
+		outputs, err = carryOutputs(repo, carry)
+	}
 	if err != nil {
 		return err
 	}

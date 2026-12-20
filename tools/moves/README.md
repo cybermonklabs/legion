@@ -294,6 +294,8 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a module-relative name in `symbols`, with `"symbols_scope": "module"` where another module's text names the same path);
    regenerating it by hand fails the map test when its output differs.
 
+A map that moves a Go file named in `packages/envoy/cmd/dispatch-modules/crossing.txt`, or the directory of a kit that `shared-kits.txt` beside it names, names that list by its own path among its `non_go_targets`, since `check --base` lets a carried map rewrite only a list it names there.
+
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.

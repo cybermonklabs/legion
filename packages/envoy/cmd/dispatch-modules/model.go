@@ -47,7 +47,7 @@ type model struct {
 
 // sections gives the rules and the exclusions that write prints between the markers of the lint
 // file of the list l: the rules whose lines l holds, and the exclusions of l's lines.
-func (m *model) sections(l list) ([]rule, []exclusion) {
+func (m *model) sections(l importList) ([]rule, []exclusion) {
 	var rules []rule
 	for _, r := range m.Rules {
 		if listOf(r.Name) == l {
@@ -60,10 +60,20 @@ func (m *model) sections(l list) ([]rule, []exclusion) {
 	return rules, m.Exclusions
 }
 
-// buildModel reads the repository and makes write's model. It refuses a note set that the reader
-// refuses or that has an order problem, a baseline that its parser refuses, and a set of rules
-// that depguard would not read as written.
+// buildModel reads the repository and makes write's model. It refuses a note set that readNotes
+// refuses, a baseline that its parser refuses, and a set of rules that depguard would not read as
+// written.
 func buildModel(repo repository) (*model, error) {
+	set, err := readNotes(repo)
+	if err != nil {
+		return nil, err
+	}
+	return makeModel(repo, set)
+}
+
+// readNotes reads the module notes, and refuses a note set that the reader refuses or that has an
+// order problem.
+func readNotes(repo repository) (*tables.Set, error) {
 	set, err := tables.ReadModules(os.DirFS(repo.root))
 	if err != nil {
 		return nil, fmt.Errorf("read the module notes: %w", err)
@@ -75,7 +85,7 @@ func buildModel(repo repository) (*model, error) {
 		}
 		return nil, fmt.Errorf("the module notes break the module order:\n%s", strings.Join(messages, "\n"))
 	}
-	return makeModel(repo, set)
+	return set, nil
 }
 
 // makeModel makes write's model from the module notes that set holds, whatever their order
@@ -83,19 +93,30 @@ func buildModel(repo repository) (*model, error) {
 // refuses a list that its parser refuses and a set of rules that depguard would not read as
 // written.
 func makeModel(repo repository, set *tables.Set) (*model, error) {
-	baseline, err := readList(repo.envoy, baselineList, set)
+	baseline, crossing, kits, err := readLists(repo, set)
 	if err != nil {
 		return nil, err
 	}
-	crossing, err := readList(repo.envoy, crossingList, set)
-	if err != nil {
-		return nil, err
+	return modelOf(repo, set, baseline, crossing, kits)
+}
+
+// readLists reads the baseline, the crossing list and the kit list, each sorted, by the module
+// notes that set holds, and refuses a list that its parser refuses.
+func readLists(repo repository, set *tables.Set) (baseline, crossing []baselineLine, kits []string, err error) {
+	if baseline, err = readList(repo.envoy, baselineList, set); err != nil {
+		return nil, nil, nil, err
 	}
+	if crossing, err = readList(repo.envoy, crossingList, set); err != nil {
+		return nil, nil, nil, err
+	}
+	kits, err = readKits(os.DirFS(repo.root))
+	return baseline, crossing, kits, err
+}
+
+// modelOf makes write's model from the module notes that set holds and the lists given. It refuses
+// a set of rules that depguard would not read as written.
+func modelOf(repo repository, set *tables.Set, baseline, crossing []baselineLine, kits []string) (*model, error) {
 	fsys := os.DirFS(repo.root)
-	kits, err := readKits(fsys)
-	if err != nil {
-		return nil, err
-	}
 	g, err := newGenerator(set, fsys, repo.modulePath, kits)
 	if err != nil {
 		return nil, err
@@ -108,8 +129,8 @@ func makeModel(repo repository, set *tables.Set) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model{Rules: rules, Exclusions: g.exclusions(baseline), CrossingExclusions: g.exclusions(crossing),
-		Baseline: baseline, Crossing: crossing, Kits: kits, Patterns: patterns}, nil
+	return &model{Rules: rules, Exclusions: lineExclusions(fsys, repo.modulePath, baseline),
+		CrossingExclusions: lineExclusions(fsys, repo.modulePath, crossing), Baseline: baseline, Crossing: crossing, Kits: kits, Patterns: patterns}, nil
 }
 
 // generator makes the rules from the module notes, the source tree and the kits.
@@ -498,14 +519,15 @@ func (g *generator) allPositiveFiles() []string {
 	return files
 }
 
-// exclusions makes one exclusion from each line of a list, in the lines' order.
-func (g *generator) exclusions(lines []baselineLine) []exclusion {
+// lineExclusions makes one exclusion from each line of a list, in the lines' order, in the
+// repository fsys whose packages/envoy is the Go module modulePath.
+func lineExclusions(fsys fs.FS, modulePath string, lines []baselineLine) []exclusion {
 	exclusions := make([]exclusion, 0, len(lines))
 	for _, line := range lines {
 		path := listOf(line.Rule).exclusionPath(line.Importer)
 		exclusions = append(exclusions, exclusion{
 			Path: path,
-			Text: "^" + regexp.QuoteMeta(depguardMessage(baselineImportPath(g.fsys, g.modulePath, line.Imported), line.Rule)),
+			Text: "^" + regexp.QuoteMeta(depguardMessage(baselineImportPath(fsys, modulePath, line.Imported), line.Rule)),
 		})
 	}
 	return exclusions

@@ -132,8 +132,8 @@ func (c *checker) run(exact bool, base string) {
 	// 2. The files, and their imports: the module rules decide non-test files of the walk, and the
 	// crossing rules every Go file of packages/envoy.
 	files, crossing, imports := c.files(set, pol, committedList)
-	decides := map[list][]string{baselineList: files, crossingList: crossing}
-	written := map[list][]*decided{}
+	decides := map[importList][]string{baselineList: files, crossingList: crossing}
+	written := map[importList][]*decided{}
 	for _, l := range lists {
 		rules, _ := m.sections(l)
 		written[l] = c.decide("write's model", l.lint, rules, decides[l])
@@ -255,7 +255,7 @@ func (c *checker) decide(side, file string, rules []rule, files []string) []*dec
 // what they decide: for each file of the second step that the lint file's rules read, the same
 // rules match it, each with the same list-mode and the same sets of deny and allow entries, and the
 // same exclusions drop the same findings.
-func (c *checker) sections(l list, set *tables.Set, m *model, written []*decided, data []byte, files []string, imports map[string][]string) {
+func (c *checker) sections(l importList, set *tables.Set, m *model, written []*decided, data []byte, files []string, imports map[string][]string) {
 	file := l.lint
 	read, err := readSections(file, data)
 	if err != nil {
@@ -458,29 +458,32 @@ func excluded(list []compiledExclusion, file, message string) bool {
 // rule.
 type refusedPair struct{ importer, imported, rule string }
 
+// refusals gives each import that a rule of rules refuses in a file that the rule matches, as the
+// pair of the importer as a line names it, the import path and the rule, with the files that make
+// it, imports holding each file's import paths.
+func refusals(rules []*decided, imports map[string][]string) map[refusedPair][]string {
+	refused := map[refusedPair][]string{}
+	for _, d := range rules {
+		for _, file := range slices.Sorted(maps.Keys(d.files)) {
+			importer := listOf(d.rule.Name).importer(file)
+			for _, imp := range imports[file] {
+				if !d.compiled.allows(imp) {
+					key := refusedPair{importer, imp, d.rule.Name}
+					refused[key] = append(refused[key], file)
+				}
+			}
+		}
+	}
+	return refused
+}
+
 // baseline compares the refused imports that write's rules make over the files of the second step
 // with the baseline and the crossing list: a refused import with no line fails; a line of the
 // baseline that no import needs is a warning, which names its rule where write makes no such rule;
 // and a line of the crossing list that no import needs fails, so that the list shrinks as its
 // imports go.
 func (c *checker) baseline(m *model, rules []*decided, imports map[string][]string) {
-	refused := map[refusedPair][]string{}
-	var order []refusedPair
-	for _, d := range rules {
-		for _, file := range slices.Sorted(maps.Keys(d.files)) {
-			importer := listOf(d.rule.Name).importer(file)
-			for _, imp := range imports[file] {
-				if d.compiled.allows(imp) {
-					continue
-				}
-				key := refusedPair{importer, imp, d.rule.Name}
-				if _, ok := refused[key]; !ok {
-					order = append(order, key)
-				}
-				refused[key] = append(refused[key], file)
-			}
-		}
-	}
+	refused := refusals(rules, imports)
 	all := slices.Concat(m.Baseline, m.Crossing)
 	pairOf := func(line baselineLine) refusedPair {
 		return refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}
@@ -489,7 +492,7 @@ func (c *checker) baseline(m *model, rules []*decided, imports map[string][]stri
 	for _, line := range all {
 		lines[pairOf(line)] = true
 	}
-	slices.SortFunc(order, func(a, b refusedPair) int {
+	order := slices.SortedFunc(maps.Keys(refused), func(a, b refusedPair) int {
 		return strings.Compare(a.importer+" "+a.imported+" "+a.rule, b.importer+" "+b.imported+" "+b.rule)
 	})
 	for _, key := range order {

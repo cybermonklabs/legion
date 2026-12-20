@@ -2,7 +2,7 @@
 // Dispatch's code and the code that stays in packages/envoy, from the module notes under
 // .dispatch/architecture, and holds the committed lint to them. Run it from packages/envoy:
 //
-//	go run ./cmd/dispatch-modules write
+//	go run ./cmd/dispatch-modules write [--carry <move map>]
 //	go run ./cmd/dispatch-modules check [--exact] [--base <commit>]
 //	go run ./cmd/dispatch-modules patterns
 //	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
@@ -13,6 +13,15 @@
 // .golangci-crossing.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
 // baseline.txt, crossing.txt and cmd/dispatch-modules/shared-kits.txt with their lines sorted. It
 // changes no byte of the two lint files outside the markers.
+//
+// write --carry <move map> runs on the tree after a move map is applied, naming the map by its
+// registry directory, tools/moves/registry/<id>, or its manifest.json, from packages/envoy. Before
+// it makes write's outputs, it rewrites each line of the crossing list whose importing file or
+// imported package the map moves into a line, of the same rule and remover, for each file and
+// import path that holds that import after the map and that the rule refuses, and it renames a kit
+// whose directory a file_rename of the map moves. It reads the map as check --base does, adds no
+// other line or kit, and refuses a rewrite that adds to a list the map does not name among its
+// non_go_targets, so its lists pass check --base against the map's base.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
 // on a non-test Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module
@@ -55,10 +64,13 @@ import (
 const usage = `usage: go run ./cmd/dispatch-modules <command>, from packages/envoy
 
 commands:
-  write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml and
+  write [--carry <move map>]
+                  print the module rules and the baseline's exclusions into .golangci-boundaries.yml and
                   the crossing rules and the crossing list's exclusions into .golangci-crossing.yml, write
                   internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt,
-                  crossing.txt and shared-kits.txt
+                  crossing.txt and shared-kits.txt; --carry, on the tree after a move map
+                  (tools/moves/registry/<id> or its manifest.json) is applied, first rewrites the lines of
+                  crossing.txt and the names of shared-kits.txt that the map moves
   check [--exact] [--base <commit>]
                   compare what the committed outputs decide with what write makes, writing nothing;
                   --exact also compares their bytes, and --base refuses a crossing line or a kit that

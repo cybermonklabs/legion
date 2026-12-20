@@ -14,7 +14,7 @@ import (
 func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	t.Parallel()
 	modules := map[string]bool{"lib": true, "asks": true}
-	listFor := func(crossing bool) list {
+	listFor := func(crossing bool) importList {
 		if crossing {
 			return crossingList
 		}

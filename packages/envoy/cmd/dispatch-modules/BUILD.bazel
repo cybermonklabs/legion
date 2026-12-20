@@ -4,6 +4,7 @@ go_library(
     name = "dispatch-modules_lib",
     srcs = [
         "baseline.go",
+        "carry.go",
         "check.go",
         "crossing.go",
         "depguard.go",
@@ -40,6 +41,7 @@ go_test(
     name = "dispatch-modules_test",
     srcs = [
         "baseline_test.go",
+        "carry_test.go",
         "check_test.go",
         "crossing_test.go",
         "fixture_test.go",

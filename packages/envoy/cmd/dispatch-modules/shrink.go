@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
@@ -22,32 +23,27 @@ const movesRegistry = "tools/moves/registry"
 // non_go_targets by the list's own path (a directory or a glob there names no list here, so such a
 // map exempts nothing). Such maps rewrite a base line to a head line of the same rule and remover
 // whose importer, imported package or both they move (movesFile, movesPackage), and a base kit to
-// the name that a file_rename pair moves it to. Where the base holds no such list, the list is new
-// and refuses nothing. It reads the base and the base's registry with git, and the head's maps from
-// the checkout.
+// the name that a file_rename pair moves it to (movesKit). Where the base holds no such list, the
+// list is new and refuses nothing. It reads the base and the base's registry with git, and the
+// head's maps from the checkout, failing on one that readMoveMap refuses.
 func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 	if _, err := c.git("rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}"); err != nil {
 		c.fail("--base %s names no commit of the checkout: %v", base, err)
 		return
 	}
-	var added []moveMap
-	read := false
-	// carried gives the maps that the head adds and that name list among their non_go_targets.
-	carried := func(list string) []moveMap {
-		if !read {
-			read = true
-			var err error
-			if added, err = c.addedMaps(base); err != nil {
-				c.fail("read the move maps that the head adds to the base %s: %v", base, err)
-			}
-		}
-		var maps []moveMap
-		for _, mm := range added {
-			if slices.Contains(mm.NonGoTargets, tables.EnvoyTree+"/"+list) {
-				maps = append(maps, mm)
-			}
+	// The head's maps are read only where a line or a kit that the base lacks needs one.
+	added := sync.OnceValue(func() []moveMap {
+		maps, err := c.addedMaps(base)
+		if err != nil {
+			c.fail("read the move maps that the head adds to the base %s: %v", base, err)
 		}
 		return maps
+	})
+	// carried gives the maps that the head adds and that name list among their non_go_targets.
+	carried := func(list string) func() []moveMap {
+		return sync.OnceValue(func() []moveMap {
+			return slices.DeleteFunc(slices.Clone(added()), func(mm moveMap) bool { return !mm.names(list) })
+		})
 	}
 
 	if data, ok := c.baseFile(base, kitsFile); ok {
@@ -55,11 +51,10 @@ func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 		if err != nil {
 			c.fail("%v", err)
 		}
+		maps := carried(kitsFile)
 		for _, kit := range m.Kits {
 			if slices.Contains(baseKits, kit) || slices.ContainsFunc(baseKits, func(from string) bool {
-				return slices.ContainsFunc(carried(kitsFile), func(mm moveMap) bool {
-					return mm.Kind == "file_rename" && mm.renames(tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+kit)
-				})
+				return slices.ContainsFunc(maps(), func(mm moveMap) bool { return mm.movesKit(from, kit) })
 			}) {
 				continue
 			}
@@ -67,8 +62,8 @@ func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 		}
 	}
 
-	if data, ok := c.baseFile(base, crossingList.file); ok {
-		baseLines, err := parseList(crossingList.file+" at "+base, data, moduleIDs(set), crossingList)
+	if data, ok := c.baseFile(base, crossingListFile); ok {
+		baseLines, err := parseList(crossingListFile+" at "+base, data, moduleIDs(set), crossingList)
 		if err != nil {
 			c.fail("%v", err)
 		}
@@ -76,9 +71,10 @@ func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 		for _, line := range baseLines {
 			held[refusedPair{line.Importer, line.Imported, line.Rule}] = true
 		}
+		maps := carried(crossingListFile)
 		for _, line := range m.Crossing {
 			if held[refusedPair{line.Importer, line.Imported, line.Rule}] || slices.ContainsFunc(baseLines, func(from baselineLine) bool {
-				return rewrites(carried(crossingListFile), from, line)
+				return rewrites(maps(), from, line)
 			}) {
 				continue
 			}
@@ -89,9 +85,9 @@ func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 
 // rewrites says whether maps rewrite the crossing line from to the line to: the two have the same
 // rule and remover, and to's importer and imported package are each from's or where one of maps
-// moves it, one of them at least moved.
+// moves it.
 func rewrites(maps []moveMap, from, to baselineLine) bool {
-	if from.Rule != to.Rule || from.Key != to.Key || from.Importer == to.Importer && from.Imported == to.Imported {
+	if from.Rule != to.Rule || from.Key != to.Key {
 		return false
 	}
 	file := func(rel string) string { return tables.EnvoyTree + "/" + rel }
@@ -122,13 +118,29 @@ func (c *checker) baseFile(base, name string) ([]byte, bool) {
 	return data, true
 }
 
-// moveMap is what shrinkOnly reads of a move map (tools/moves/README.md): its kind, the sources and
-// destinations that it pairs by index, and the other files whose text it rewrites.
+// moveKind is a move map's kind (tools/moves/README.md, "The map").
+type moveKind string
+
+const (
+	fileRename    moveKind = "file_rename"
+	fileSplit     moveKind = "file_split"
+	goDeclExtract moveKind = "go_decl_extract"
+)
+
+// moveMap is what shrinkOnly and write --carry read of a move map (tools/moves/README.md), as
+// readMoveMap reads it: its kind, the sources and destinations that it pairs by index, and the
+// other files whose text it rewrites.
 type moveMap struct {
-	Kind         string   `json:"kind"`
+	Kind         moveKind `json:"kind"`
 	Sources      []string `json:"sources"`
 	Destinations []string `json:"destinations"`
 	NonGoTargets []string `json:"non_go_targets"`
+}
+
+// names says whether the map names list, a file under packages/envoy, among its non_go_targets by
+// the file's own path: a directory or a glob there names no list here.
+func (mm moveMap) names(list string) bool {
+	return slices.Contains(mm.NonGoTargets, tables.EnvoyTree+"/"+list)
 }
 
 // movesFile says whether the map moves what the Go file from holds to the file to, both repository
@@ -138,17 +150,19 @@ type moveMap struct {
 // file_split's one source file to an entry file under one of its destination directories.
 func (mm moveMap) movesFile(from, to string) bool {
 	switch mm.Kind {
-	case "file_rename":
+	case fileRename:
 		return mm.renames(from, to)
-	case "go_decl_extract":
-		for i := 0; i < len(mm.Sources) && i < len(mm.Destinations); i++ {
-			if i == 0 && path.Dir(from) == mm.Sources[0] && tables.IsNonTestGo(path.Base(from)) && to == mm.Destinations[0] ||
-				i > 0 && from == mm.Sources[i] && to == mm.Destinations[i] {
+	case goDeclExtract:
+		if path.Dir(from) == mm.Sources[0] && tables.IsNonTestGo(path.Base(from)) && to == mm.Destinations[0] {
+			return true
+		}
+		for i := 1; i < len(mm.Sources) && i < len(mm.Destinations); i++ {
+			if from == mm.Sources[i] && to == mm.Destinations[i] {
 				return true
 			}
 		}
-	case "file_split":
-		return len(mm.Sources) == 1 && from == mm.Sources[0] && slices.ContainsFunc(mm.Destinations, func(dir string) bool {
+	case fileSplit:
+		return from == mm.Sources[0] && slices.ContainsFunc(mm.Destinations, func(dir string) bool {
 			return strings.HasPrefix(to, dir+"/")
 		})
 	}
@@ -161,12 +175,18 @@ func (mm moveMap) movesFile(from, to string) bool {
 // first destination.
 func (mm moveMap) movesPackage(from, to string) bool {
 	switch mm.Kind {
-	case "file_rename":
+	case fileRename:
 		return mm.renames(from, to)
-	case "go_decl_extract":
-		return len(mm.Sources) > 0 && len(mm.Destinations) > 0 && from == mm.Sources[0] && to == path.Dir(mm.Destinations[0])
+	case goDeclExtract:
+		return from == mm.Sources[0] && to == path.Dir(mm.Destinations[0])
 	}
 	return false
+}
+
+// movesKit says whether the map moves the kit from, a package path under packages/envoy, to the
+// path to: a file_rename pair moves its directory there.
+func (mm moveMap) movesKit(from, to string) bool {
+	return mm.Kind == fileRename && mm.renames(tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+to)
 }
 
 // renames says whether a pair of the map moves from, its source or a path under it, to the same
@@ -197,17 +217,60 @@ func (c *checker) addedMaps(base string) ([]moveMap, error) {
 		if slices.Contains(atBase, manifest) {
 			continue
 		}
-		data, err := fs.ReadFile(c.fsys, manifest)
+		mm, err := readMoveMap(c.fsys, manifest)
 		if err != nil {
 			return nil, err
-		}
-		var mm moveMap
-		if err := json.Unmarshal(data, &mm); err != nil {
-			return nil, fmt.Errorf("%s: %w", manifest, err)
 		}
 		maps = append(maps, mm)
 	}
 	return maps, nil
+}
+
+// readMoveMap reads the move map of the file manifest in fsys. In the fields that moveMap's
+// methods read, it refuses, naming the manifest and each problem, what the move tool refuses
+// (tools/moves/internal/manifest's Parse, and its file_split transform for the one shared file): a
+// kind of none of the three, an empty sources or destinations, a path that is not clean and
+// repository-relative, a file_rename whose sources and destinations differ in number, and a
+// file_split of other than one file. That package is internal to the tools module, which requires
+// this one, so this module cannot import it.
+func readMoveMap(fsys fs.FS, manifest string) (moveMap, error) {
+	data, err := fs.ReadFile(fsys, manifest)
+	if err != nil {
+		return moveMap{}, err
+	}
+	var mm moveMap
+	if err := json.Unmarshal(data, &mm); err != nil {
+		return moveMap{}, fmt.Errorf("%s: %w", manifest, err)
+	}
+	var problems []string
+	switch mm.Kind {
+	case fileRename, fileSplit, goDeclExtract:
+	default:
+		problems = append(problems, fmt.Sprintf("kind %q is none of %s, %s and %s", mm.Kind, fileRename, fileSplit, goDeclExtract))
+	}
+	for _, field := range []struct {
+		name  string
+		paths []string
+	}{{"sources", mm.Sources}, {"destinations", mm.Destinations}, {"non_go_targets", mm.NonGoTargets}} {
+		if len(field.paths) == 0 && field.name != "non_go_targets" {
+			problems = append(problems, field.name+" is empty")
+		}
+		for _, p := range field.paths {
+			if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+				problems = append(problems, fmt.Sprintf("%s: %q is not a clean repository-relative path", field.name, p))
+			}
+		}
+	}
+	switch {
+	case mm.Kind == fileRename && len(mm.Sources) != len(mm.Destinations):
+		problems = append(problems, fmt.Sprintf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(mm.Sources), len(mm.Destinations)))
+	case mm.Kind == fileSplit && len(mm.Sources) != 1:
+		problems = append(problems, fmt.Sprintf("a file_split splits one shared file, and its sources name %d", len(mm.Sources)))
+	}
+	if len(problems) > 0 {
+		return moveMap{}, fmt.Errorf("%s: %s", manifest, strings.Join(problems, "; "))
+	}
+	return mm, nil
 }
 
 // git runs git with args in the repository's root and returns its standard output, or an error

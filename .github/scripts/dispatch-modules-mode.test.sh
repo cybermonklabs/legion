@@ -305,17 +305,20 @@ check "it prints check --exact" "$(is "$out" 'check --exact')"
 check "it names the change and why" \
   "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $crossing_merge, changes $crossing, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 
-for name in crossing-list kit-list; do
-  merge_of="${name//-/_}_merge"
-  path_of="${name//-/_}"
-  echo "case: a pull_request whose change edits ${!path_of} runs check --exact, so a line it removes leaves no exclusion behind"
-  dir=$(checkout "pr-$name")
+# list_case <path> <branch> <merge>: the case of a pull request whose change edits the list at
+# <path>, on <branch>, whose merge commit is <merge>.
+list_case() {
+  local path=$1 branch=$2 merge=$3
+  echo "case: a pull_request whose change edits $path runs check --exact, so a line it removes leaves no exclusion behind"
+  dir=$(checkout "$branch")
   choose "$dir" pull_request
   check "it answers" "$(is "$status" 0)"
   check "it prints check --exact" "$(is "$out" 'check --exact')"
   check "it names the change and why" \
-    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of ${!merge_of}, changes ${!path_of}, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
-done
+    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $merge, changes $path, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+}
+list_case "$crossing_list" pr-crossing-list "$crossing_list_merge"
+list_case "$kit_list" pr-kit-list "$kit_list_merge"
 
 echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
 dir=$(shallow_checkout main)

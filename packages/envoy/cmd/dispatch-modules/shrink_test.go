@@ -17,7 +17,6 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		return committedBase(t, crossingRepo(map[string]string{tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/dispatch/asks"},
 			map[string]string{fixtureCrossingList: stays}), edit)
 	}
-	against := checkAgainst
 	// addKit names internal/bus a kit, with a Dispatch file that imports it, beside internal/clock.
 	addKit := func(t *testing.T, root string) {
 		putFiles(t, root, map[string]string{
@@ -37,7 +36,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	t.Run("the base's own lists", func(t *testing.T) {
 		t.Parallel()
 		root, commit := base(t, nil)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requirePasses(t, result)
 		}
 	})
@@ -46,7 +45,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		t.Parallel()
 		root, commit := base(t, nil)
 		addKit(t, root)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requireFailure(t, result, kitsFile+": the base "+commit+" does not name the kit internal/bus, and the list only shrinks: "+reachesRule+
 				" allows Dispatch no kit that the base does not name")
 		}
@@ -59,7 +58,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		t.Parallel()
 		root, commit := base(t, nil)
 		addLine(t, root)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requireFailure(t, result, crossingListFile+": the base "+commit+" holds no line cmd/listener/b_test.go internal/dispatch/asks "+stayRule+
 				" rm-cut-listener, and the list only shrinks: "+stayRule+" may let no import stand that the base's list does not")
 		}
@@ -70,7 +69,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		root, commit := base(t, nil)
 		putFiles(t, root, map[string]string{fixtureCrossingList: strings.Replace(stays, "rm-cut-listener", "rm-cut-rest", 1)})
 		mustWrite(t, root)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requirePasses(t, result)
 		}
 	})
@@ -81,7 +80,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		putFiles(t, root, map[string]string{fixtureKits: "internal/clock\n", fixtureCrossingList: stays})
 		addKit(t, root)
 		addLine(t, root)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requirePasses(t, result)
 		}
 	})
@@ -92,8 +91,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		renameMap(t, root, "cmd/listener", "cmd/listen")
 		putFiles(t, root, map[string]string{fixtureCrossingList: strings.Replace(stays, "cmd/listener/", "cmd/listen/", 1)})
 		if mapped {
-			putFiles(t, root, map[string]string{"tools/moves/registry/20261220000000-listen/manifest.json": `{"id": "20261220000000-listen", "kind": "file_rename", ` +
-				`"sources": ["packages/envoy/cmd/listener"], "destinations": ["packages/envoy/cmd/listen"], "non_go_targets": ["` + fixtureCrossingList + `"]}`})
+			putFiles(t, root, moveManifest(fileRename, []string{"cmd/listener"}, []string{"cmd/listen"}, []string{crossingListFile}))
 		}
 		mustWrite(t, root)
 		return root, commit
@@ -101,7 +99,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	t.Run("a line whose importer a map that the head adds renames", func(t *testing.T) {
 		t.Parallel()
 		root, commit := renamed(t, true)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requirePasses(t, result)
 		}
 	})
@@ -109,7 +107,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	t.Run("the same rename with no map", func(t *testing.T) {
 		t.Parallel()
 		root, commit := renamed(t, false)
-		for _, result := range against(t, root, commit) {
+		for _, result := range checkAgainst(t, root, commit) {
 			requireFailure(t, result, crossingListFile+": the base "+commit+" holds no line cmd/listen/main_test.go internal/dispatch/asks "+stayRule)
 		}
 	})
@@ -117,7 +115,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	t.Run("a base that names no commit", func(t *testing.T) {
 		t.Parallel()
 		root, _ := base(t, nil)
-		for _, result := range against(t, root, "0000000000000000000000000000000000000000") {
+		for _, result := range checkAgainst(t, root, "0000000000000000000000000000000000000000") {
 			requireFailure(t, result, "--base 0000000000000000000000000000000000000000 names no commit of the checkout")
 		}
 	})
@@ -150,25 +148,29 @@ func checkAgainst(t *testing.T, root, commit string) []checkResult {
 	return results
 }
 
+// carryMap is the registry directory of the move map that a test's head adds.
+const carryMap = "tools/moves/registry/20261220000000-zzcarry"
+
+// moveManifest is the manifest of a move map of kind that the head's registry adds, in carryMap: it
+// pairs sources with destinations by index and names targets among its non_go_targets, each a path
+// under packages/envoy.
+func moveManifest(kind moveKind, sources, destinations, targets []string) map[string]string {
+	quoted := func(rels []string) string {
+		paths := []string{}
+		for _, rel := range rels {
+			paths = append(paths, `"`+tables.EnvoyTree+"/"+rel+`"`)
+		}
+		return "[" + strings.Join(paths, ", ") + "]"
+	}
+	return map[string]string{carryMap + "/manifest.json": `{"id": "20261220000000-zzcarry", "kind": "` + string(kind) +
+		`", "sources": ` + quoted(sources) + `, "destinations": ` + quoted(destinations) + `, "non_go_targets": ` + quoted(targets) + `}`}
+}
+
 func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 	t.Parallel()
 	listener := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n"
 	importOf := func(rel string) string { return "import _ \"" + fixtureMod + "/" + rel + "\"\n" }
 	envoy := func(rel string) string { return tables.EnvoyTree + "/" + rel }
-	// move is the manifest of a move map of kind that the head's registry adds: it pairs sources
-	// with destinations by index and names targets among its non_go_targets, each a path under
-	// packages/envoy.
-	move := func(kind string, sources, destinations, targets []string) map[string]string {
-		quoted := func(rels []string) string {
-			paths := []string{}
-			for _, rel := range rels {
-				paths = append(paths, `"`+envoy(rel)+`"`)
-			}
-			return "[" + strings.Join(paths, ", ") + "]"
-		}
-		return map[string]string{"tools/moves/registry/20261220000000-zzcarry/manifest.json": `{"id": "20261220000000-zzcarry", "kind": "` + kind +
-			`", "sources": ` + quoted(sources) + `, "destinations": ` + quoted(destinations) + `, "non_go_targets": ` + quoted(targets) + `}`}
-	}
 	crossing, kits := []string{crossingListFile}, []string{kitsFile}
 	// splitListener leaves main_test.go as a file_split of it does: its import in an entry file
 	// under cmd/listener/split, and the crossing line of that entry.
@@ -195,12 +197,12 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 		failure string            // the failure of the head's check, none where empty
 	}{
 		{name: "a line whose importer a file_split writes into an entry file", head: splitListener,
-			move: move("file_split", []string{"cmd/listener/main_test.go"}, []string{"cmd/listener/split"}, crossing)},
+			move: moveManifest(fileSplit, []string{"cmd/listener/main_test.go"}, []string{"cmd/listener/split"}, crossing)},
 		{name: "a line whose imported package a directory file_rename moves", head: renameAsks,
-			move: move("file_rename", []string{"internal/dispatch/asks"}, []string{"internal/dispatch/questions"}, crossing)},
+			move: moveManifest(fileRename, []string{"internal/dispatch/asks"}, []string{"internal/dispatch/questions"}, crossing)},
 		{name: "a line whose importer and imported package one map moves",
 			head: func(t *testing.T, root string) { renameListener(t, root); renameAsks(t, root) },
-			move: move("file_rename", []string{"cmd/listener", "internal/dispatch/asks"}, []string{"cmd/listen", "internal/dispatch/questions"}, crossing)},
+			move: moveManifest(fileRename, []string{"cmd/listener", "internal/dispatch/asks"}, []string{"cmd/listen", "internal/dispatch/questions"}, crossing)},
 		{name: "a line whose importer a go_decl_extract's declarations land in",
 			imports: map[string]string{envoy("internal/weborigin/weborigin.go"): "internal/dispatch/asks"},
 			lines:   "internal/weborigin/weborigin.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n",
@@ -211,7 +213,7 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 					fixtureCrossingList:                        listener + "internal/originwire/originwire.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n",
 				})
 			},
-			move: move("go_decl_extract", []string{"internal/weborigin"}, []string{"internal/originwire/originwire.go"}, crossing)},
+			move: moveManifest(goDeclExtract, []string{"internal/weborigin"}, []string{"internal/originwire/originwire.go"}, crossing)},
 		{name: "a line whose imported package a go_decl_extract's declarations leave",
 			head: func(t *testing.T, root string) {
 				putFiles(t, root, map[string]string{
@@ -220,15 +222,15 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 					fixtureCrossingList:                "cmd/listener/main_test.go internal/dispatch/text " + stayRule + " rm-cut-listener\n",
 				})
 			},
-			move: move("go_decl_extract", []string{"internal/dispatch/asks"}, []string{"internal/dispatch/text/moved.go"}, crossing)},
+			move: moveManifest(goDeclExtract, []string{"internal/dispatch/asks"}, []string{"internal/dispatch/text/moved.go"}, crossing)},
 		{name: "the file_split by a map that does not name crossing.txt", head: splitListener,
-			move:    move("file_split", []string{"cmd/listener/main_test.go"}, []string{"cmd/listener/split"}, kits),
+			move:    moveManifest(fileSplit, []string{"cmd/listener/main_test.go"}, []string{"cmd/listener/split"}, kits),
 			failure: noLine("cmd/listener/split/one_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
 		{name: "the directory file_rename of the imported package by a map that does not name crossing.txt", head: renameAsks,
-			move:    move("file_rename", []string{"internal/dispatch/asks"}, []string{"internal/dispatch/questions"}, nil),
+			move:    moveManifest(fileRename, []string{"internal/dispatch/asks"}, []string{"internal/dispatch/questions"}, nil),
 			failure: noLine("cmd/listener/main_test.go internal/dispatch/questions " + stayRule + " rm-cut-listener")},
 		{name: "a file_rename of the importer by a map that does not name crossing.txt", head: renameListener,
-			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, nil),
+			move:    moveManifest(fileRename, []string{"cmd/listener"}, []string{"cmd/listen"}, nil),
 			failure: noLine("cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
 		{name: "a line rewritten to a path no pair names",
 			head: func(t *testing.T, root string) {
@@ -238,19 +240,19 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 					fixtureCrossingList:             "cmd/other/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n",
 				})
 			},
-			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, crossing),
+			move:    moveManifest(fileRename, []string{"cmd/listener"}, []string{"cmd/listen"}, crossing),
 			failure: noLine("cmd/other/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
 		{name: "a line a map rewrites, with its remover changed",
 			head: func(t *testing.T, root string) {
 				renameListener(t, root)
 				putFiles(t, root, map[string]string{fixtureCrossingList: "cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"})
 			},
-			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, crossing),
+			move:    moveManifest(fileRename, []string{"cmd/listener"}, []string{"cmd/listen"}, crossing),
 			failure: noLine("cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-rest")},
 		{name: "a kit that a file_rename moves", head: renameClock,
-			move: move("file_rename", []string{"internal/clock"}, []string{"internal/timekit"}, kits)},
+			move: moveManifest(fileRename, []string{"internal/clock"}, []string{"internal/timekit"}, kits)},
 		{name: "the kit's rename by a map that does not name shared-kits.txt", head: renameClock,
-			move:    move("file_rename", []string{"internal/clock"}, []string{"internal/timekit"}, crossing),
+			move:    moveManifest(fileRename, []string{"internal/clock"}, []string{"internal/timekit"}, crossing),
 			failure: noKit},
 		{name: "the kit's rename with no map", head: renameClock, failure: noKit},
 	} {
@@ -270,6 +272,45 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 				} else {
 					requireFailure(t, result, tc.failure)
 				}
+			}
+		})
+	}
+}
+
+func TestCheckBaseRefusesAMoveMapThatIsNoMap(t *testing.T) {
+	t.Parallel()
+	listener := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n"
+	manifest := carryMap + "/manifest.json"
+	// mapOf is a manifest that renames cmd/listener with kind, sources and destinations as given,
+	// each JSON, and names the crossing list among its non_go_targets.
+	mapOf := func(kind, sources, destinations string) string {
+		return `{"id": "20261220000000-zzcarry", "kind": ` + kind + `, "sources": ` + sources + `, "destinations": ` + destinations +
+			`, "non_go_targets": ["` + fixtureCrossingList + `"]}`
+	}
+	listenerDir, listenDir := `["`+tables.EnvoyTree+`/cmd/listener"]`, `["`+tables.EnvoyTree+`/cmd/listen"]`
+	for _, tc := range []struct {
+		name, manifest string
+		want           []string // what the failure names beside the manifest
+	}{
+		{"a file_rename with a source that no destination pairs",
+			mapOf(`"file_rename"`, `["`+tables.EnvoyTree+`/cmd/listener", "`+tables.EnvoyTree+`/cmd/other"]`, listenDir), []string{"2 sources and 1 destinations"}},
+		{"a kind that the move tool does not know", mapOf(`"file_move"`, listenerDir, listenDir), []string{`"file_move"`}},
+		{"a source that is no clean path", mapOf(`"file_rename"`, `["`+tables.EnvoyTree+`/cmd/../cmd/listener"]`, listenDir),
+			[]string{`"` + tables.EnvoyTree + `/cmd/../cmd/listener"`}},
+		{"a destination outside the repository", mapOf(`"file_rename"`, listenerDir, `["../cmd/listen"]`), []string{`"../cmd/listen"`}},
+		{"a go_decl_extract with no destination", mapOf(`"go_decl_extract"`, listenerDir, `[]`), []string{"destinations"}},
+		{"a file_split of two files",
+			mapOf(`"file_split"`, `["`+tables.EnvoyTree+`/cmd/listener/main_test.go", "`+tables.EnvoyTree+`/cmd/listener/main.go"]`, listenDir), []string{"file_split"}},
+		{"a manifest that is no JSON object", `["file_rename"]`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, commit := committedBase(t, crossingRepo(map[string]string{tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/dispatch/asks"},
+				map[string]string{fixtureCrossingList: listener}), nil)
+			renameMap(t, root, "cmd/listener", "cmd/listen")
+			putFiles(t, root, map[string]string{manifest: tc.manifest})
+			for _, result := range checkAgainst(t, root, commit) {
+				requireFailure(t, result, append([]string{"read the move maps that the head adds to the base " + commit + ": " + manifest}, tc.want...)...)
 			}
 		})
 	}

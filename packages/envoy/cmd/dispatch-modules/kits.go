@@ -13,7 +13,7 @@ import (
 
 // kitsFile lists the shared kits, under packages/envoy: one package path under packages/envoy on
 // each line, sorted. A kit is a package of packages/envoy with importers in two or more products
-// that no product owns, which the root module's shared-code move takes to the root internal/.
+// that no product owns, so it is on neither side of the crossing.
 // dispatch-reaches-envoy-through-public-packages allows Dispatch each kit by name, and nothing else
 // names one. The list only shrinks: check --base refuses a name that the base's list does not hold.
 const kitsFile = "cmd/dispatch-modules/shared-kits.txt"

@@ -178,7 +178,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 
 	run.Rules = pol.Rules()
 	run.WriteRules = nil
-	exclusions := map[list][]compiledExclusion{}
+	exclusions := map[importList][]compiledExclusion{}
 	for _, l := range lists {
 		data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, l.lint))
 		if err != nil {

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  dispatch-modules write --carry <move map>, run on the tree after a move map is applied, rewrites
+  each line of cmd/dispatch-modules/crossing.txt whose importing file or imported package the map
+  moves (a file_rename, file_split or go_decl_extract) into a line, of the same rule and remover,
+  for each file and import path that holds that import after the map, renames a kit of
+  cmd/dispatch-modules/shared-kits.txt whose directory a file_rename moves, and then writes write's
+  outputs. It adds no other line or kit and reads the map as check --base does, so a map that moves
+  a listed file can carry a rewrite that check --base accepts. check --base now refuses a move map
+  the head adds whose kind, sources, destinations or non_go_targets the move tool would refuse.
+time: 2026-12-20T12:17:23Z
+custom:
+  Issue: crossing-carry
