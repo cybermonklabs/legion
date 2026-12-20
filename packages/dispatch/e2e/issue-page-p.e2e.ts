@@ -872,7 +872,10 @@ for (const [name, offset, overflow, extraCounted] of [
             <header data-issue-header style="display: contents">
               <div style="height: 260px; position: relative">
                 <h1 style="font: inherit; margin: 0">${baseLines[0]}</h1>
-                ${baseLines.slice(1).map((line) => `<div>${line}</div>`).join("")}
+                ${baseLines
+                  .slice(1)
+                  .map((line) => `<div>${line}</div>`)
+                  .join("")}
                 <div data-clip style="height: 20px; left: 0; overflow: hidden; position: absolute; top: 200px; width: 280px">
                   <span data-extra style="left: 0; position: absolute; top: 26px; white-space: nowrap">Extra line</span>
                 </div>
@@ -1031,7 +1034,12 @@ test("the header holds its limits when the typeface does not load @phone", async
                   chips: [...labels.querySelectorAll("[data-header-label]")].map((chip) => {
                     const range = document.createRange();
                     range.selectNodeContents(chip);
-                    const clips = [];
+                    const clips: {
+                      box: DOMRectInit;
+                      element: string;
+                      overflowX: string;
+                      overflowY: string;
+                    }[] = [];
                     for (let at: Element | null = chip; at !== null; at = at.parentElement) {
                       const style = getComputedStyle(at);
                       if (style.overflowX === "visible" && style.overflowY === "visible") continue;
@@ -1042,29 +1050,7 @@ test("the header holds its limits when the typeface does not load @phone", async
                         overflowY: style.overflowY,
                       });
                     }
-                    const rects = [...range.getClientRects()].map((rect) => {
-                      const clipped = {
-                        bottom: rect.bottom,
-                        left: rect.left,
-                        right: rect.right,
-                        top: rect.top,
-                      };
-                      for (const clip of clips) {
-                        if (clip.overflowX !== "visible") {
-                          clipped.left = Math.max(clipped.left, clip.box.left);
-                          clipped.right = Math.min(clipped.right, clip.box.right);
-                        }
-                        if (clip.overflowY !== "visible") {
-                          clipped.top = Math.max(clipped.top, clip.box.top);
-                          clipped.bottom = Math.min(clipped.bottom, clip.box.bottom);
-                        }
-                      }
-                      return {
-                        clipped,
-                        painted: clipped.right > clipped.left && clipped.bottom > clipped.top,
-                        raw: rect.toJSON(),
-                      };
-                    });
+                    const rects = [...range.getClientRects()].map((rect) => rect.toJSON());
                     return {
                       box: chip.getBoundingClientRect().toJSON(),
                       clips,
