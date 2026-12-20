@@ -376,9 +376,9 @@ test("`bun run e2e:bus` names every bus project", () => {
   ).toEqual([...busProjectNames]);
 });
 
-// The verified GitHub specs (UI, ACCOUNT and CACHE) run in the OIDC two-process run's one project
-// and nowhere else: an ordinary listing holds none of their rows, rather than holding them
-// skipped, and the OIDC listing holds rows of each, none of them skipped.
+// The verified GitHub specs (UI, ACCOUNT, CACHE and the Verification CI rows) run in the OIDC
+// two-process run's one project and nowhere else: an ordinary listing holds none of their rows,
+// rather than holding them skipped, and the OIDC listing holds rows of each, none of them skipped.
 test(
   "the verified GitHub specs list only in the OIDC two-process run, with no row skipped",
   async () => {
@@ -396,6 +396,7 @@ test(
         "github-line-snippets.e2e.ts",
         "github-account-link.multiprocess.e2e.ts",
         "github-snippet-cache.multiprocess.e2e.ts",
+        "verification-ci.multiprocess.e2e.ts",
       ])
     );
     expect(

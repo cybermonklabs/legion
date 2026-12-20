@@ -6,8 +6,9 @@
 // case filter and the rig every case shares; check_states_live_github_test.go holds the stand-in
 // of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
-// the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
-// case group ci-results-from-record.
+// the broker, the CI record, Dispatch and the daemon, check_states_live_ci_results_test.go the
+// case group ci-results-from-record, and check_states_live_ci_from_events_test.go the case group
+// ci-from-events.
 //
 // Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
 // listener is the real envoy-listener this checkout builds, with its GitHub webhook route on, its
@@ -104,6 +105,7 @@ type statesCase struct {
 // statesCaseOrder is every case, in the order a run makes them.
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+	{name: statesCIFromEventsGroup, issues: statesCIFromEventsIssues, run: (*statesProof).ciFromEvents},
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.

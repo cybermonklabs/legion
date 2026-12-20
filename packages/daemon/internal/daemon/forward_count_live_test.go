@@ -16,20 +16,27 @@
 // and the architect's sign-off through its own route.
 //
 // What is stood in for lies outside the records: GitHub (doneByChecksGitHub, which Dispatch's App,
-// the daemons and the count program all read), the Apps' tokens, Envoy's listener, and the panes,
-// which the package's fake runtime launches and the driver plays. The DECOY mergers' transcripts
-// are written as files in the form the transcript store imports, and the count reads them with
-// `--transcripts dir:`.
+// the daemons and the count program all read), the Apps' tokens, Envoy's session routes, and the
+// panes, which the package's fake runtime launches and the driver plays. The DECOY mergers'
+// transcripts are written as files in the form the transcript store imports, and the count reads
+// them with `--transcripts dir:`.
+//
+// The check run a CI job writes for ACME-2 reaches Dispatch as GitHub's webhooks deliver it, to the
+// real Envoy listener (startStatesListener), which publishes each CI delivery's copy on the CI lane
+// (ENVOY_GITHUB_CI_COPIES). Dispatch's CI intake applies the copies to Dispatch's own CI record,
+// the one source its results read takes CI from: the stand-in serves no check runs, and a request
+// for them fails the run.
 //
 // FORWARD_COUNT_CONTROL names one of the four controls the script runs (unread is the script's
 // own, since it changes only the readings `resolve` is given):
 //
-//	no-failure  the stand-in reports the check run unit-limits passing at ACME-2's head
+//	no-failure  GitHub's deliveries report the check run unit-limits passing at ACME-2's head
 //	blocked     DECOY-2's timeline holds a removal from the merge queue after its clear answer
 //	captured    DECOY-4's transcript gains the result of a curl to the GraphQL route
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,11 +47,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -63,6 +73,19 @@ const (
 	forwardCountControl = "FORWARD_COUNT_CONTROL"
 )
 
+// ACME-2's CI as GitHub delivers it: the job's check run, of GitHub Actions' App, in its check
+// suite, whose workflow run is the pull_request run of .github/workflows/ci.yaml. Dispatch's CI
+// record holds a suite of GitHub Actions whole only beside its completed check_suite and its
+// workflow_run, so the run's name reads unread without either.
+const (
+	forwardCountActionsApp   = 15368
+	forwardCountRepositoryID = 710000
+	forwardCountRunID        = 9001
+	forwardCountSuiteID      = 9101
+	forwardCountWorkflowRun  = 9201
+	forwardCountWorkflow     = ".github/workflows/ci.yaml"
+)
+
 // The reasons the roles give, word for word, as the daemon's message then carries them.
 const (
 	acmeOneReason = "the change's reader keeps the file open after it answers, so a second read of one path answers the first entry. " +
@@ -76,8 +99,8 @@ const (
 		"entry, so a second read of one key answers the first entry."
 )
 
-// forwardCountLive holds the shared Dispatch and GitHub stand-in, the directory for the DECOY
-// transcripts, and the evidence directory.
+// forwardCountLive holds the shared Dispatch, the GitHub stand-in, the Envoy listener GitHub's CI
+// deliveries reach, the directory for the DECOY transcripts, and the evidence directory.
 type forwardCountLive struct {
 	liveProof
 	control     string
@@ -86,6 +109,7 @@ type forwardCountLive struct {
 	natsURL     string
 	standIn     *doneByChecksGitHub
 	dispatch    *scratchDispatch
+	listener    *statesListener
 	transcripts string
 	// number is the next pull request number the run opens.
 	number int
@@ -102,30 +126,34 @@ func TestForwardCountControlEventsLive(t *testing.T) {
 	l.step("collect-reads-dispatch-github-and-the-transcripts", l.collect)
 }
 
-// newForwardCountLive starts the GitHub stand-in, the Dispatch every project shares, and one
-// daemon for each project.
+// newForwardCountLive starts the GitHub stand-in, the Dispatch every project shares, and the Envoy
+// listener over Dispatch's broker; each project's daemon boots with its project.
 func newForwardCountLive(t *testing.T) *forwardCountLive {
 	t.Helper()
 	fixtureenv.Live(t)
 	natsURL := workflowNATS(t)
 	standIn := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
 		base: forwardCountBase, pullTitle: forwardCountPullTitle, pullLabels: []any{},
-		pullAge: time.Hour, checkRunsAndTimeline: true,
+		pullAge: time.Hour, timeline: true,
 	})
+	// The listener, with the buckets it copies (startStatesListener), goes before Dispatch, as the
+	// check states proof starts the two.
+	evidence := forwardCountEvidence(t)
+	listener := startStatesListener(t, natsURL, evidence)
 	// The driver runs from the directory the script ran in, not the package's, so the scratch
 	// Dispatch is told the checkout it builds and serves from, as handoff-records.sh's driver
 	// tells it (startHandoffDispatch).
 	root := liveCLICheckout(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url, root: root})
 	l := &forwardCountLive{
-		liveProof: liveProof{t: t}, control: os.Getenv(forwardCountControl), root: root, evidence: forwardCountEvidence(t),
-		natsURL: natsURL, standIn: standIn, dispatch: dispatch, number: 7100,
+		liveProof: liveProof{t: t}, control: os.Getenv(forwardCountControl), root: root, evidence: evidence,
+		natsURL: natsURL, standIn: standIn, dispatch: dispatch, listener: listener, number: 7100,
 	}
 	l.transcripts = filepath.Join(l.evidence, "transcripts")
 	if err := os.MkdirAll(l.transcripts, 0o755); err != nil {
 		t.Fatalf("make the transcript directory: %v", err)
 	}
-	t.Logf("the control is %q; Dispatch %s, GitHub %s, evidence %s", l.control, dispatch.base, standIn.url, l.evidence)
+	t.Logf("the control is %q; Dispatch %s, GitHub %s, listener %s, evidence %s", l.control, dispatch.base, standIn.url, l.listener.base, l.evidence)
 	return l
 }
 
@@ -156,15 +184,100 @@ func (l *forwardCountLive) acme() {
 	p.on("ACME-2")
 	l.walk(p, "ACME-2", "implementer", "reviewer", "acceptance:owner")
 	p.retro()
-	l.standIn.setCheckRun(stepRecordsHead, forwardCountJob, l.control == "no-failure")
+	l.feedCheckRun(l.pullOf(p, "ACME-2"), claim.IssueBranch("ACME-2"), stepRecordsHead, forwardCountJob, l.control == "no-failure")
 	l.returns(p, claim.RoleMerger, acmeTwoReason)
-	l.note("ACME-2: the merger returned the task for the required check %s, which the stand-in reports %s at %s",
+	l.note("ACME-2: the merger returned the task for the required check %s, which GitHub's deliveries report %s at %s",
 		forwardCountJob, map[bool]string{true: "passing", false: "failing"}[l.control == "no-failure"], stepRecordsHead)
 
 	p.on("ACME-3")
 	l.walk(p, "ACME-3", "implementer")
 	l.returns(p, claim.RoleImplementer, acmeThreeReason)
 	l.note("ACME-3: the retro of a task that ran the implementer alone returned it for an unmet requirement")
+}
+
+// feedCheckRun delivers ACME-2's CI to the listener as GitHub's webhooks send it, a whole head: the
+// check run name of GitHub Actions at head, the head of pull request number on branch, completed
+// passed or failed; its suite's workflow_run, attempt 1 of the pull_request run of
+// forwardCountWorkflow; and the suite's completed check_suite, which counts that one run. It returns
+// once Dispatch's CI intake has applied each of the three (awaitCIApplied), so the count's results
+// read at head finds the run in Dispatch's record. Without the workflow_run or the check_suite the
+// record holds a gap at the head and c-unit-limits reads unknown for read_failed, which no line of
+// the script's summaries reads.
+func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, passed bool) {
+	l.t.Helper()
+	conclusion := "failure"
+	if passed {
+		conclusion = "success"
+	}
+	started := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	completed := started.Add(time.Minute)
+	owner, short, _ := strings.Cut(liveRepo, "/")
+	repository := map[string]any{"id": forwardCountRepositoryID, "name": short, "full_name": liveRepo, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	pullRequests := []any{map[string]any{
+		"number": number, "url": fmt.Sprintf("https://api.github.com/repos/%s/pulls/%d", liveRepo, number),
+		"head": map[string]any{"ref": branch, "sha": head, "repo": map[string]any{"name": short}},
+		"base": map[string]any{"ref": "main", "sha": forwardCountBase, "repo": map[string]any{"name": short}},
+	}}
+	app := map[string]any{"id": forwardCountActionsApp, "slug": "github-actions"}
+	sender := map[string]any{"login": "github-actions[bot]", "type": "Bot"}
+	deliveries := []struct {
+		event string
+		body  map[string]any
+	}{
+		{"check_run", map[string]any{"action": "completed", "repository": repository, "sender": sender, "check_run": map[string]any{
+			"id": forwardCountRunID, "name": name, "head_sha": head, "status": "completed", "conclusion": conclusion,
+			"started_at": started.Format(time.RFC3339), "completed_at": completed.Format(time.RFC3339),
+			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", liveRepo, forwardCountWorkflowRun, forwardCountRunID),
+			"output":   map[string]any{"title": nil, "summary": nil}, "app": app, "pull_requests": pullRequests,
+			"check_suite": map[string]any{"id": forwardCountSuiteID, "head_branch": branch, "head_sha": head},
+		}}},
+		{"workflow_run", map[string]any{"action": "completed", "repository": repository, "sender": sender, "workflow_run": map[string]any{
+			"id": forwardCountWorkflowRun, "name": filepath.Base(forwardCountWorkflow), "path": forwardCountWorkflow,
+			"head_sha": head, "head_branch": branch, "event": "pull_request", "status": "completed", "conclusion": conclusion,
+			"run_attempt": 1, "run_started_at": started.Add(-time.Minute).Format(time.RFC3339), "check_suite_id": forwardCountSuiteID,
+			"pull_requests": pullRequests, "repository": repository, "head_repository": repository,
+			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", liveRepo, forwardCountWorkflowRun),
+		}}},
+		{"check_suite", map[string]any{"action": "completed", "repository": repository, "sender": sender, "check_suite": map[string]any{
+			"id": forwardCountSuiteID, "head_sha": head, "head_branch": branch, "status": "completed", "conclusion": conclusion,
+			"latest_check_runs_count": 1, "app": app, "pull_requests": pullRequests, "updated_at": completed.Format(time.RFC3339),
+		}}},
+	}
+	ids := make([]string, 0, len(deliveries))
+	for _, delivery := range deliveries {
+		id := fmt.Sprintf("forward-count-%s-%d", delivery.event, time.Now().UnixNano())
+		l.listener.postAs(delivery.event, id, delivery.body)
+		ids = append(ids, id)
+	}
+	l.awaitCIApplied(ids)
+}
+
+// awaitCIApplied waits until Dispatch's CI intake has applied each of deliveries to Dispatch's CI
+// record: applied_deliveries holds the intake's claim of it (an effect named ci_*), which the intake
+// writes in the transaction that writes the record's rows, and no hold of that claim is pending
+// (ci_event_held). A delivery the intake parked (ci_event_parked) never applies, so it fails the run
+// at once, naming it.
+func (l *forwardCountLive) awaitCIApplied(deliveries []string) {
+	t := l.t
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), l.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(context.Background())
+	type applied struct{ applied, parked int }
+	got := testwait.Until(t, "Dispatch's CI intake to apply "+strings.Join(deliveries, ", "), func() (applied, bool) {
+		var read applied
+		err := conn.QueryRow(t.Context(), `select
+			(select count(distinct a.delivery_id) from applied_deliveries a
+				where a.delivery_id = any($1) and a.effect like 'ci\_%'
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)),
+			(select count(*) from ci_event_parked p where p.delivery = any($1))`, deliveries).Scan(&read.applied, &read.parked)
+		return read, err == nil && (read.applied == len(deliveries) || read.parked > 0)
+	})
+	if got.parked > 0 {
+		t.Fatalf("Dispatch's CI intake parked %d of the deliveries %v; see ci_event_parked in its database", got.parked, deliveries)
+	}
 }
 
 // decoy drives the five issues of DECOY, each a merger's return whose reason states a block, and

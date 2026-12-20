@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -182,14 +186,19 @@ func TestACICheckResolvesToItsExactRunWhenTheHeadHasIt(t *testing.T) {
 // new head holds no run of the old name. While the repository's CI checks map names no new name
 // for it, the check reads absent there; once the map in force gives the old name the new one, the
 // new job's run decides the check, through the one result made of that run, and the check's ci
-// still names the old name.
+// still names the old name. So it does at a head whose pull request row spells the repository
+// Acme/Widgets: the map is keyed as the importer keys its row (refs.RepoKey).
 func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	t.Parallel()
-	handler, database, record, _ := resultsGitHubCI(t)
+	handler, database, record, _ := resultsGitHubCIOf(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true})
 	issue := issueInRepository(t, handler, "RESMR", "acme/widgets", "A renamed job")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciMapCheck)
 	writeHead(t, database, "acme/widgets", 8, newHeadCommit, "open", issue.Key)
 	deliverCIRuns(t, record, "acme/widgets", newHeadCommit, []map[string]any{completedRun(51, ciMapUnit, "success"), completedRun(52, "lint", "success")})
+	spelled := issueOfProject(t, handler, "RESMR", "A renamed job at a row spelled in capitals", ciMapCheck)
+	spelledHead := fmt.Sprintf("%040x", 9)
+	writeHead(t, database, "Acme/Widgets", 9, spelledHead, "open", spelled)
+	deliverCIRuns(t, record, "Acme/Widgets", spelledHead, []map[string]any{completedRun(53, ciMapUnit, "success")})
 
 	assertNoMappedResult(t, checkOf(t, readResults(t, handler, issue.Key), "c1"), ciCaseAbsent,
 		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, newHeadCommit))
@@ -200,6 +209,8 @@ func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	if check.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("c1 pass_stands = %+v, want yes through the renamed job's pass", check.PassStands)
 	}
+	assertMappedDerived(t, checkOf(t, readResults(t, handler, spelled), "c1"), model.CIStatePass, "success", spelledHead,
+		ciMappedRun{53, ciMapUnit, "success"})
 }
 
 // TestAnInFlightCheckResolvesTheSameAtAnOldHeadBeforeAndAfterTheMap: a head made before CI split
@@ -365,6 +376,26 @@ func ciMapReads(counter *statementCounter, since int) int {
 	return reads
 }
 
+// requestStatements is a statementCounter that records only the statements sent on a request's
+// context, those the request's access-log line counts (accesslog.TimingOf): the server's own work,
+// a settle or a document's upkeep among it, sends statements beside a request's, which a count of
+// every statement a read sent would take for the read's.
+type requestStatements struct{ statementCounter }
+
+func (c *requestStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.statementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *requestStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.statementCounter.TraceBatchStart(ctx, conn, data)
+}
+
 // TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead: a results read of an issue
 // whose check CI proves is read at two heads, of two repositories, reads the CI checks maps of
 // both in one statement, the one statement of the read that reads ci_check_map_heads or
@@ -374,14 +405,15 @@ func ciMapReads(counter *statementCounter, since int) int {
 // reads keep, the read sends GitHub no request, with the maps stored as with none, though the map
 // then gives the check's name two others, whose runs decide it; and no read asks GitHub for CI.
 // An issue whose check is no check CI proves, and one whose check CI proves has no head, send no
-// statement that reads either table.
+// statement that reads either table. Each count is of the statements the read's request sent
+// (requestStatements).
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	record := newCIRecordRig(t)
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.ciRecord = record
-	statements := &statementCounter{}
+	statements := &requestStatements{}
 	options.tracer = statements
 	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")
@@ -400,9 +432,10 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 
 	read := func(key string) (issueResults, int, int) {
 		t.Helper()
-		since, before := statements.mark(), len(github.Requests())
+		counter := &statements.statementCounter
+		since, before := counter.mark(), len(github.Requests())
 		answer := readResults(t, handler, key)
-		return answer, ciMapReads(statements, since), len(github.Requests()) - before
+		return answer, ciMapReads(counter, since), len(github.Requests()) - before
 	}
 	unmapped, mapReads, unmappedRequests := read(issue.Key)
 	if mapReads != 1 {

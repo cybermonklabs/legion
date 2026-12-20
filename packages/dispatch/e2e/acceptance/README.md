@@ -184,37 +184,52 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   pull request head: the run's name, conclusion, output and URL, and a pull-request body line that
   names the run and no recorder. A failed run prints `fail`, and `check_results` holds no row for
   either block. The head of the merged pull request still answers. Three such checks at one head
-  cost one check-runs read (`GET /__fixture/requests`), an open head is read before an older
-  merged one, an issue with no such check reads no check runs, and a summary of 2,500 runes is cut
-  to 2,000.
-- `k3`: the eleven outcomes of the run, among them the fake GitHub's `500` and a read the fake
-  holds 12 s, past the server's own 10 s deadline, which therefore takes 10 s of the run. Two runs
-  of one name are decided by the higher id, in both orders of their conclusions.
+  ask the fake GitHub for no check runs (`GET /__fixture/requests`), an open head is read before an
+  older merged one, an issue with no such check asks for none either, and a summary of 2,500 runes
+  is cut to 2,000.
+- `k3`: the outcomes of the run, each at a head of its own: success, `neutral`, `skipped`,
+  `cancelled`, a run in progress (its check suite has not completed, a gap of Dispatch's CI record,
+  so the check is unread for `read_failed`), no run of the name, `timed_out`, a conclusion R3 does
+  not name, a head the record holds no row of (unread for `read_failed`), and a re-run in the next
+  attempt of the workflow run, which decides in both orders of the two conclusions.
 - `k4`: a tester's and an implementer's result for a check CI proves are refused `409
   CHECK_PROVED_BY_CI`, naming the block and the run; the same call against an ordinary check is
   recorded and `dispatch results` shows it.
 - `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit
-  stands), then a failed run, a head moved to a commit the run does not cover, and a head the fake
-  GitHub serves that Dispatch's own head record does not hold yet.
+  stands), then a failed re-run, a head moved to a commit no CI delivery reached yet (unread for
+  `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own
+  head record does not hold yet.
+
+Dispatch reads a check CI proves only from its own CI record, which its CI intake fills from the
+copies of GitHub's CI deliveries that the Envoy listener publishes on the CI lane. So the script
+builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
+the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
+the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
+`workflow_run` and, once its runs completed, the suite's completed `check_suite`. A re-run adds the
+next attempt's `workflow_run` and each run's `workflow_job`. It waits until the server's CI intake
+has bound `dispatch-ci` (`ci_event_positions`) before the first post, and after each head until the
+intake has applied each delivery (`applied_deliveries`).
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
-GitHub the server reads), `DATABASE_URL` (the server's own database) and `DEV_SIGNIN_LOGIN` (a
-document socket admits a person alone, so the sockets of `k1` sign that person in). The harness
-runs with NATS disabled, so no `pull_request` event stores a pull request head: the script stages
-each head with `psql` as one `pull_request_heads` row attributed to its issue, and gives the fake
-one repository holding the same pull requests and each head's check runs, replacing every
-repository the fake served. That repository is `PROJECT`'s default where it has one, and
-otherwise one of the run's own, which is no project's default. Before its first result, the run
-gives its own session the tester role of `k1`'s issue, as `verification.sh` does, since `k4` reads
-the tester's pass back by the role Dispatch stores. It writes nine issues in
+GitHub the server reads), `DATABASE_URL` (the server's own database), `DEV_SIGNIN_LOGIN` (a
+document socket admits a person alone, so the sockets of `k1` sign that person in) and
+`DISPATCH_E2E_NATS_URLS` (the bus the server runs with). No `pull_request` delivery reaches the
+server, so the script stages each head with `psql` as one `pull_request_heads` row attributed to
+its issue, and gives the fake one repository holding the same pull requests and each fed head as a
+commit, replacing every repository the fake served. That repository is `PROJECT`'s default where
+it has one, and otherwise one of the run's own, which is no project's default. Before its first
+result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does,
+since `k4` reads the tester's pass back by the role Dispatch stores. It writes nine issues in
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged and empties the fake. Against `bun run dispatch:local`, with the URL, the fake GitHub's
-port and the database it prints:
+staged, empties the fake and stops its listener. Start a JetStream NATS of your own and provision
+`ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
+dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
 
 ```bash
+DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   FAKE_GITHUB_PORT=9022 DATABASE_URL=<the database it prints> DEV_SIGNIN_LOGIN=alice \
-  bash packages/dispatch/e2e/acceptance/ci-check.sh
+  DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,

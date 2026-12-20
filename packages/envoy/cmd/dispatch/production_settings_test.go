@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -181,10 +183,11 @@ func suppliedValues(t *testing.T) map[string]string {
 // both of its settings, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion verification`
 // in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240), so a run of that
 // name by that App is left out and one by App 5341305, Dispatch's own App (DISPATCH_APP_ID, which
-// posts the merge window's runs), is not; legion-verdict is left out by DISPATCH_VERDICT_APP_ID's
-// App. Production alone sets neither approval setting, so no approval run is on its list. Mutant:
-// the approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
-func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testing.T) {
+// posts the merge window's runs), is not, and the results routes' SelectionInput leaves out the
+// first and keeps the second; legion-verdict is left out by DISPATCH_VERDICT_APP_ID's App.
+// Production alone sets neither approval setting, so no approval run is on its list. Mutant: the
+// approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
+func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing.T) {
 	t.Parallel()
 	production := readSettingsFile(t, productionGitHubLoopsFile)
 	checksOf := func(files ...settingsFile) (cievents.DispatchChecks, map[string]string) {
@@ -228,8 +231,47 @@ func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testi
 			t.Errorf("Dispatch's own checks %+v write a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
 		}
 	}
-	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) {
-		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which write a run %q of App %d", alone, approval, approvalApp)
+	input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: []cievidence.CheckRun{
+		{ID: 1, Name: approval, AppID: approvalApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+		{ID: 2, Name: approval, AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+	}}, checks)
+	if len(input.Runs) != 1 || input.Runs[0].ID != 2 {
+		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, approval, dispatchApp)
+	}
+	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) ||
+		alone.Written(cievidence.CheckRun{Name: approval, AppID: dispatchApp}) {
+		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which write a run %q", alone, approval)
+	}
+}
+
+// The approval-check fixture names App 5341240, the one Legion App that writes `Legion
+// verification`, and the merge window takes approval from that App's success at the head and none
+// from a success of App 5341305, the merge window's own App. Mutant: the fixture at 5341305 (fails).
+func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
+	t.Parallel()
+	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))
+	for name, value := range suppliedValues(t) {
+		values[name] = value
+	}
+	boot, err := resolveBootConfig(bootEnvironment(values))
+	if err != nil {
+		t.Fatalf("the server refuses production with the approval check: %v", err)
+	}
+	approval := boot.MergeWindowApprovalCheck
+	if approval.Name != "Legion verification" || approval.AppID != 5341240 {
+		t.Fatalf("the approval check fixture gives %+v; want Legion verification by App 5341240", approval)
+	}
+	const head = "1111111111111111111111111111111111111111"
+	readiness := func(app int64) mergewindow.Readiness {
+		pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head,
+			ApprovalCheck: &mergewindow.ApprovalCheckRun{Head: head, AppID: app, ID: 9, Conclusion: "success", CompletedAt: time.Now()}}
+		return mergewindow.ApprovalReadiness(pr, []string{approval.Name}, approval)
+	}
+	if got := readiness(5341240); !got.Ready {
+		t.Errorf("a Legion verification success of App 5341240 gives %+v; want ready", got)
+	}
+	if got := readiness(5341305); got.Ready {
+		t.Errorf("a Legion verification success of App 5341305 gives %+v; want no approval", got)
 	}
 }
 

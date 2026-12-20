@@ -3716,7 +3716,14 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 // holds the results reads to no CI read of GitHub (requireNoCIReadOfGitHub).
 func resultsGitHubCI(t *testing.T) (http.Handler, *store.Store, *ciRecordRig, *githubtest.Counter) {
 	t.Helper()
-	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	return resultsGitHubCIOf(t, map[string]bool{"acme/widgets": true})
+}
+
+// resultsGitHubCIOf is resultsGitHubCI with the App installed on each repository repos holds, each
+// spelled as GitHub is asked for it.
+func resultsGitHubCIOf(t *testing.T, repos map[string]bool) (http.Handler, *store.Store, *ciRecordRig, *githubtest.Counter) {
+	t.Helper()
+	options, github := resultsGitHubCountedOptions(t, repos, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.ciRecord = newCIRecordRig(t)
 	handler, database, _, served := newRegisteredTestServer(t, options)

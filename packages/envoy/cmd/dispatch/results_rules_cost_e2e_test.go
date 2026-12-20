@@ -2,15 +2,16 @@
 
 package main
 
-// The live proof of INFRA-7388's check c-read-cost-surface, on the harness of
+// The live proof of INFRA-7388's check c-read-cost-surface on this build, on the harness of
 // results_rules_e2e_test.go: the base's envoy-dispatch and listener (rulesBaseBinaries) and this
 // checkout's run in turn, each pair on a database and a NATS server of its own with the same
-// fixture, and the test reads, for each step it runs, the requests that build's loopback GitHub
-// answered while the step ran (costSteps) and the db_calls of each marked results request. The
-// base is the commit this change is made on, whose results read is this checkout's: each build
-// reads CI from Dispatch's CI record, which the CI lane feeds, so a marked read asks GitHub
-// nothing at either. The delivery reconcile, whose pass runs the CI repair step and the CI-results
-// repair, is behind a lease the test holds, so neither makes a read either.
+// fixture. Each head's CI reaches each build as GitHub's webhooks to its listener, whose copies on
+// GitHub's lane this build's CI intake writes into Dispatch's CI record (ENVOY_GITHUB_CI_COPIES=on,
+// startRulesListenerFrom). The test reads, for each step it runs, the requests that build's
+// loopback GitHub answered while the step ran (costSteps) and the db_calls of each marked results
+// request. The base's results read lists each head's check runs at GitHub; this build's reads
+// Dispatch's CI record alone, so the test holds it to no GitHub request at all, and to the base's
+// statements with one read of the record in place of each head's listing.
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and
 // RESULTS_RULES_BASE_DISPATCH_BIN and RESULTS_RULES_BASE_LISTENER_BIN naming the base's builds:
@@ -73,16 +74,20 @@ type costHead struct {
 }
 
 // costProvedHeads are the heads of the four open pull requests of the issue whose checks CI proves,
-// the newest failing costBuildJob; costFifth is the open head whose named suite's workflow_run
-// GitHub delivers late (costBuild.late); costSixth is the final head of a merged pull request,
-// which no delivery recorded; costSettingHeads are the two open heads of one issue whose
-// deliveries carry their named suite alone: GitHub ran their other suite too, which no delivery
-// carries, and Dispatch reads CI from its record alone.
+// the newest failing costBuildJob, each delivered whole; costFifth is the open head whose record
+// lacks the workflow run of its named suite until the test delivers it; costSixth is the final
+// head of a merged pull request, whose record holds no row until the test delivers its webhooks;
+// costSettingHeads are the two open heads of one issue whose records each hold their named suite
+// alone, while GitHub lists the run of their other suite too: the base's read lists both suites'
+// runs at GitHub, and this build's reads the record alone.
 var (
 	costProvedHeads  = []costHead{{701, "success"}, {702, "success"}, {703, "success"}, {704, "failure"}}
 	costFifth        = costHead{705, "success"}
 	costSixth        = costHead{706, "success"}
 	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
+	// costReadAt is the head of the first issue that its marked read at a commit names: not the
+	// newest, which the read that names no commit answers about.
+	costReadAt = costProvedHeads[0]
 )
 
 func (h costHead) commit() string { return costCommit(h.number) }
@@ -106,7 +111,8 @@ func (h costHead) verdict() (answered, stored string) {
 	return "pass", "yes"
 }
 
-// workflowRuns are the head's two workflow runs, each at its first attempt.
+// workflowRuns are the head's two workflow runs, each at its first attempt: the named suite's
+// (namedWorkflowRun), then the other suite's (otherWorkflowRun).
 func (h costHead) workflowRuns() []rulesWorkflowRun {
 	return []rulesWorkflowRun{
 		{ID: h.namedRunID(), CheckSuiteID: h.namedSuite(), Path: costNamedWorkflow, Event: "pull_request", RunAttempt: 1,
@@ -115,6 +121,9 @@ func (h costHead) workflowRuns() []rulesWorkflowRun {
 			RunStartedAt: costStarted, Conclusion: "success"},
 	}
 }
+
+func (h costHead) namedWorkflowRun() rulesWorkflowRun { return h.workflowRuns()[0] }
+func (h costHead) otherWorkflowRun() rulesWorkflowRun { return h.workflowRuns()[1] }
 
 // checkRuns are the head's check runs, the lowest id first.
 func (h costHead) checkRuns() []map[string]any {
@@ -126,6 +135,13 @@ func (h costHead) checkRuns() []map[string]any {
 	}
 }
 
+// runsOf are the head's check runs in suite, the lowest id first.
+func (h costHead) runsOf(suite int64) []map[string]any {
+	return slices.DeleteFunc(h.checkRuns(), func(run map[string]any) bool {
+		return run["check_suite"].(map[string]any)["id"] != suite
+	})
+}
+
 // costDerived is the id of the result the read derives from check run id.
 func costDerived(id int64) string { return "ci-run:" + strconv.FormatInt(id, 10) }
 
@@ -135,24 +151,40 @@ func costCheckBlock(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("ci_check=%q when=\"before_merge\" ", name), "The job passes at the head.")
 }
 
+// costRecordReadStatements is how many statements cievents.Read sends for a head whose record
+// holds check runs and check suites and no commit status: the head's runs, its suites, their
+// workflow-run attempts, its runs' placements, its statuses and its given-up repairs. This build's
+// results read reads the record of each head it reads once (readCIRecordAt), where the base's
+// listed the head's check runs at GitHub.
+const costRecordReadStatements = 6
+
 // The steps whose requests each loopback GitHub records apart. The base's build runs the steps
-// before costStepFifthFirst and costStepMoved; the test reads the steps of the fifth and sixth
-// heads of the head's build alone.
+// before costStepFifthFirst and costStepMoved; the steps of the fifth and sixth heads read what
+// this build serves from Dispatch's CI record alone, where the base's answers from GitHub's
+// listing, so only this build runs them.
 const (
-	costStepFixture         = "the fixture"
-	costStepImport          = "the first dispatch architecture-sync"
-	costStepSettle          = "the listener's webhooks and the settles they cause"
-	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
-	costStepNone            = "the marked read of the issue whose check CI proves nothing"
-	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
-	costStepFifthFirst      = "the first marked read of the fifth head's issue"
-	costStepSixthFirst      = "the first marked read of the sixth head's issue"
-	costStepLate            = "the late workflow_run delivery of the fifth head's named suite"
-	costStepSettleAfterLate = "the settle of the fifth head after the late delivery"
-	costStepFifthSecond     = "the second marked read of the fifth head's issue"
-	costStepSixthSecond     = "the second marked read of the sixth head's issue"
-	costStepMoved           = "the dispatch architecture-sync of the moved head"
+	costStepFixture        = "the fixture"
+	costStepImport         = "the first dispatch architecture-sync"
+	costStepSettle         = "the listener's webhooks and the settles they cause"
+	costStepProved         = "the marked read of the issue whose checks CI proves at four heads"
+	costStepNone           = "the marked read of the issue whose check CI proves nothing"
+	costStepProvedAt       = "the marked read at one of its heads of the issue whose checks CI proves"
+	costStepNoneAt         = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
+	costStepSetting        = "the marked read of the issue of the two setting heads"
+	costStepFifthFirst     = "the first marked read of the fifth head's issue"
+	costStepSixthFirst     = "the first marked read of the sixth head's issue"
+	costStepFifthDelivered = "the fifth head's withheld workflow_run and the settle it causes"
+	costStepSixthDelivered = "the sixth head's webhooks, after its pull request merged"
+	costStepFifthSecond    = "the second marked read of the fifth head's issue"
+	costStepSixthSecond    = "the second marked read of the sixth head's issue"
+	costStepMoved          = "the dispatch architecture-sync of the moved head"
 )
+
+// costHeadReads are the steps of the marked reads this build runs: the base's runs the first five.
+var costHeadReads = []string{
+	costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting,
+	costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond,
+}
 
 // costRequest is one request a loopback GitHub answered (rulesGitHub.served) and the step the test
 // ran as it arrived, "" for none.
@@ -303,7 +335,7 @@ type costRead struct {
 // costBuild is one of the two builds, what it runs, and what the test read of its run.
 type costBuild struct {
 	name string
-	// base says the build is the base's, which runs only the steps the test compares.
+	// base says the build is the base's, which runs only the steps the base has.
 	base bool
 	// dispatch and listener are the build's binaries, "" for this checkout's.
 	dispatch, listener string
@@ -330,22 +362,22 @@ func (b *costBuild) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
-	b.read(t, costStepProved, b.proved)
-	b.read(t, costStepNone, b.none)
-	b.read(t, costStepSetting, b.setting)
+	b.read(t, costStepProved, b.proved, "")
+	b.read(t, costStepNone, b.none, "")
+	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
+	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
+	b.read(t, costStepSetting, b.setting, "")
 	if !b.base {
-		b.read(t, costStepFifthFirst, b.fifth)
-		b.read(t, costStepSixthFirst, b.sixth)
-		b.steps.during(costStepLate, func() { b.late(t) })
-		b.steps.during(costStepSettleAfterLate, func() {
-			b.requireStored(t, b.fifth, costFifth, "c-build", "yes", "success")
-		})
-		b.read(t, costStepFifthSecond, b.fifth)
-		b.read(t, costStepSixthSecond, b.sixth)
+		b.read(t, costStepFifthFirst, b.fifth, "")
+		b.read(t, costStepSixthFirst, b.sixth, "")
+		b.steps.during(costStepFifthDelivered, func() { b.deliverFifth(t) })
+		b.steps.during(costStepSixthDelivered, func() { b.deliverSixth(t) })
+		b.read(t, costStepFifthSecond, b.fifth, "")
+		b.read(t, costStepSixthSecond, b.sixth, "")
 	}
 	b.server.github.setMain(costCommitMoved, costChecksFile)
 	b.steps.during(costStepMoved, func() { b.server.sync(t, costProject, costCommitMoved) })
-	for _, name := range b.server.leased {
+	for _, name := range rulesBackgroundLeases {
 		if held, err := duty.LeaseHeld(testwait.Context(t), b.server.database.Pool, name); err != nil || !held {
 			t.Errorf("the %s's lease %s reads held %t (%v) at the run's end, want held by the test", b.name, name, held, err)
 		}
@@ -353,23 +385,28 @@ func (b *costBuild) run(t *testing.T) {
 	b.ran = true
 }
 
-// fixture stores the build's fixture: rulesRepo's main; the project, which imports rulesRepo's
-// main; the issues; the four open pull requests of the issue whose checks CI proves; the fifth
-// head's open pull request; the sixth head's merged pull request; the two open pull requests of
-// the setting heads' issue; and a pass recorded of the check CI proves nothing of.
+// fixture stores the build's fixture: rulesRepo's main and the check runs and workflow runs GitHub
+// lists at each head, which the base's read lists and this build's never asks for; the project,
+// which imports rulesRepo's main; the issues; the four open pull requests of the issue whose checks
+// CI proves; the fifth head's open pull request; the sixth head's merged pull request; the two open
+// pull requests of the setting heads' issue; and a pass recorded of the check CI proves nothing of.
 func (b *costBuild) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
 	s.github.setMain(costCommitBefore, costChecksFile)
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth}, costSettingHeads) {
+		s.github.setRuns(rulesRepo, head.commit(), head.checkRuns()...)
+		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
+	}
 	s.project(t, costProject, "")
 	s.importFrom(t, costProject)
 	b.proved = s.issue(t, costProject, "Checks CI proves at four heads", rulesRepo,
 		costCheckBlock("c-build", costBuildJob)+costCheckBlock("c-lint", costLintJob))
-	b.fifth = s.issue(t, costProject, "A check whose record lacks a suite", rulesRepo, costCheckBlock("c-build", costBuildJob))
-	b.sixth = s.issue(t, costProject, "Checks at a merged head no delivery recorded", rulesRepo,
+	b.fifth = s.issue(t, costProject, "A check whose record lacks a workflow run", rulesRepo, costCheckBlock("c-build", costBuildJob))
+	b.sixth = s.issue(t, costProject, "Checks at a merged head delivered after the merge", rulesRepo,
 		costCheckBlock("c-build", costBuildJob)+costCheckBlock("c-lint", costLintJob))
 	b.none = s.issue(t, costProject, "A check CI proves nothing of", "", rulesCheckBlock("c-docs", "", "The guide states the rule."))
-	b.setting = s.issue(t, costProject, "A check at two heads whose deliveries carry one of the suites GitHub ran", rulesRepo,
+	b.setting = s.issue(t, costProject, "A check at two heads whose records hold one of the suites GitHub lists", rulesRepo,
 		costCheckBlock("c-build", costBuildJob))
 	for _, head := range costProvedHeads {
 		s.openPullRequest(t, b.proved, rulesRepo, head.number, head.commit())
@@ -426,49 +463,66 @@ func (b *costBuild) restart(t *testing.T) {
 	})
 }
 
-// deliver posts to the build's listener each workflow_run and check_run delivery of the open heads,
-// but the fifth head's workflow_run of its named suite, which GitHub delivers late (late), and each
-// setting head's workflow_run and check_run of its other suite, which the harness withholds, then
-// each completed suite's deliveries (completeSuites), and waits for the settles they cause: the
-// four heads' checks and the setting heads' stored with their verdicts, and the fifth head's check
-// stored unknown (read_failed), since Dispatch's record does not yet hold its named suite.
+// deliver posts to the build's listener the CI webhooks of the open heads, each as GitHub delivers
+// it, and waits for the settles they cause. Each proved head is delivered whole: its check runs,
+// its two workflow runs, then its two suites completed (postWholeHead). The fifth head gets each of
+// those but the workflow_run of its named suite, which deliverFifth posts later, so its record
+// holds a GitHub Actions suite with no workflow run, a gap that touches costBuildJob. Each setting
+// head gets its named suite alone: the suite's three runs, its workflow run and its completion;
+// its other suite, whose run GitHub lists, is never delivered. The settles: the four heads' checks
+// and the setting heads' stored with their verdicts and, at the head's build, with their cases,
+// and the fifth head's check stored unknown (read_failed).
 func (b *costBuild) deliver(t *testing.T) {
 	t.Helper()
 	listener := b.server.listener
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth}, costSettingHeads) {
-		setting := slices.Contains(costSettingHeads, head)
-		for _, run := range head.workflowRuns() {
-			if head == costFifth && run.CheckSuiteID == head.namedSuite() || setting && run.CheckSuiteID == head.otherSuite() {
-				continue
-			}
-			listener.postWorkflowRun(t, rulesRepo, head.commit(), head.number, "completed", run)
-		}
-		for _, run := range head.checkRuns() {
-			if setting && run["id"] == head.otherBuild() {
-				continue
-			}
-			listener.postCheckRun(t, rulesRepo, head.commit(), head.number, "completed", run)
-		}
-		b.server.completeSuites(t, rulesRepo, head.commit())
+	for _, head := range costProvedHeads {
+		listener.postWholeHead(t, rulesRepo, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
+	}
+	fifth := costFifth
+	listener.postCheckRuns(t, rulesRepo, fifth.commit(), fifth.number, fifth.checkRuns()...)
+	listener.postWorkflowRuns(t, rulesRepo, fifth.commit(), fifth.number, fifth.otherWorkflowRun())
+	for _, suite := range rulesSuitesOf(fifth.checkRuns()) {
+		listener.postCheckSuite(t, rulesRepo, fifth.commit(), fifth.number, suite)
+	}
+	for _, at := range costSettingHeads {
+		listener.postWholeHead(t, rulesRepo, at.commit(), at.number, at.runsOf(at.namedSuite()), at.namedWorkflowRun())
 	}
 	for _, head := range costProvedHeads {
 		_, stored := head.verdict()
-		b.requireStored(t, b.proved, head, "c-build", stored, head.named)
-		b.requireStored(t, b.proved, head, "c-lint", "yes", "success")
+		buildCase, lintCase := head.named, "success"
+		if b.base {
+			buildCase, lintCase = "", ""
+		}
+		b.requireStored(t, b.proved, head, "c-build", stored, buildCase)
+		b.requireStored(t, b.proved, head, "c-lint", "yes", lintCase)
+	}
+	settingCase := "success"
+	if b.base {
+		settingCase = ""
 	}
 	for _, at := range costSettingHeads {
-		b.requireStored(t, b.setting, at, "c-build", "yes", "success")
+		b.requireStored(t, b.setting, at, "c-build", "yes", settingCase)
+	}
+	if b.base {
+		return
 	}
 	b.requireStored(t, b.fifth, costFifth, "c-build", "unknown", "read_failed")
 }
 
-// late posts to the build's listener the fifth head's workflow_run delivery of its named suite, as
-// GitHub delivers it late, then the deliveries of the suite it completes (completeSuites).
-func (b *costBuild) late(t *testing.T) {
+// deliverFifth posts the fifth head's withheld webhook, the workflow_run of its named suite, and
+// waits for the settle it causes: the CI intake marks the head's check states owed as it applies
+// the delivery, and the settler stores c-build yes (success).
+func (b *costBuild) deliverFifth(t *testing.T) {
 	t.Helper()
-	named := costFifth.workflowRuns()[0]
-	b.server.listener.postWorkflowRun(t, rulesRepo, costFifth.commit(), costFifth.number, "completed", named)
-	b.server.completeSuites(t, rulesRepo, costFifth.commit())
+	b.server.listener.postWorkflowRuns(t, rulesRepo, costFifth.commit(), costFifth.number, costFifth.namedWorkflowRun())
+	b.requireStored(t, b.fifth, costFifth, "c-build", "yes", "success")
+}
+
+// deliverSixth posts the sixth head's webhooks whole (postWholeHead), after its pull request
+// merged, as GitHub's late or repeated delivery reaches Dispatch after a merge.
+func (b *costBuild) deliverSixth(t *testing.T) {
+	t.Helper()
+	b.server.listener.postWholeHead(t, rulesRepo, costSixth.commit(), costSixth.number, costSixth.checkRuns(), costSixth.workflowRuns()...)
 }
 
 // requireStored waits for the build's stored check state of check of issue at head to read state,
@@ -490,16 +544,21 @@ func (b *costBuild) requireStored(t *testing.T, issue string, head costHead, che
 }
 
 // read sends the build's marked results request of issue as step: GET
-// /api/v1/issues/{issue}/results under a user agent no other request of the process carries, and
-// reads the db_calls of its request line, which the process writes once the handler has returned.
-func (b *costBuild) read(t *testing.T, step, issue string) {
+// /api/v1/issues/{issue}/results, at the commit at where at is not empty (?at=), under a user agent
+// no other request of the process carries, and reads the db_calls of its request line, which the
+// process writes once the handler has returned.
+func (b *costBuild) read(t *testing.T, step, issue, at string) {
 	t.Helper()
 	userAgent := fmt.Sprintf("results-rules-cost/%s/%d", strings.ReplaceAll(b.name, " ", "-"), len(b.reads))
 	header := asUser(dispatchTestLogin)
 	header.Set("User-Agent", userAgent)
+	target := "/api/v1/issues/" + issue + "/results"
+	if at != "" {
+		target += "?at=" + at
+	}
 	var answer httpAnswer
 	b.steps.during(step, func() {
-		answer = b.server.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", header)
+		answer = b.server.process.send(t, http.MethodGet, target, "", header)
 	})
 	if answer.status != http.StatusOK {
 		t.Fatalf("%s of the %s answered %s", step, b.name, answer)
@@ -522,7 +581,14 @@ func requireRan(t *testing.T, builds ...*costBuild) {
 	}
 }
 
-// The check c-read-cost-surface.
+// The check c-read-cost-surface on this build, whose results read and check states settler read
+// CI evidence from Dispatch's CI record alone: each marked read of this build sends GitHub no
+// request, for CI or anything else, and makes the base's statements with one read of the record
+// for each head it reads in place of that head's listing; no settle and no CI delivery's intake
+// asks GitHub anything; each answer carries its checks' verdicts at both builds; a head whose
+// record lacks a workflow run reads unread (read_failed), naming it, until its webhook arrives,
+// and a merged pull request's final head reads unread while its record holds no row and decides
+// once its webhooks are stored; and the architecture import makes the base's requests.
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	baseDispatch, baseListener := rulesBaseBinaries(t)
@@ -531,18 +597,38 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	builds := []*costBuild{base, head}
 
 	for _, b := range builds {
-		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the leases of the loops that call GitHub", b.run)
+		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the six leases", b.run)
 	}
 
-	t.Run("the head's db_calls are at most the base's plus 1 for the issue whose checks CI proves and the base's for the issue with none", func(t *testing.T) {
+	// Each head the head's build reads adds one read of its record, costRecordReadStatements
+	// statements, and the base's read sends none of them. A read at a commit (?at=) reads the
+	// issue's heads as the read that names no commit does, so its bound is the same. The bound is
+	// not an equality: the base's read also sends statements for each head that its build decides,
+	// among them a read of the shared GitHub rate-limit ledger before each GitHub request
+	// (githubapp's heldLimit), so the head's count is the bound less those. The base's whole-read
+	// request of the setting heads (one statement, delivery.RequestCIWholeReads) is code this build
+	// deletes, so the setting read's bound takes it off. Mutants: readCIRecordAt reading each head's
+	// record twice (the proved read sends 24 statements more, past the bound by all but the base's 4
+	// ledger reads; fails); a statement for each name at each head (8 more; fails).
+	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves, also at a commit", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone} {
-			baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls
-			switch {
-			case step == costStepNone && headCalls != baseCalls:
-				t.Errorf("%s: the head's db_calls are %d, want the base's %d", step, headCalls, baseCalls)
-			case step == costStepProved && headCalls > baseCalls+1:
-				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 1", step, headCalls, baseCalls)
+		for _, step := range []string{costStepNone, costStepNoneAt} {
+			if baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls; headCalls > baseCalls {
+				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d", step, headCalls, baseCalls)
+			}
+		}
+		for _, row := range []struct {
+			step                string
+			heads, wholeRequest int
+		}{
+			{costStepProved, len(costProvedHeads), 0},
+			{costStepProvedAt, len(costProvedHeads), 0},
+			{costStepSetting, len(costSettingHeads), 1},
+		} {
+			baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls
+			if bound := baseCalls - row.wholeRequest + row.heads*costRecordReadStatements; headCalls > bound {
+				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d, less its %d whole-read request, plus %d for each of %d heads, %d",
+					row.step, headCalls, baseCalls, row.wholeRequest, costRecordReadStatements, row.heads, bound)
 			}
 		}
 	})
@@ -562,21 +648,38 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 					requireDerived(t, build, costDerived(at.namedBuild()), verdict, rulesActionsAppSlug)
 					requireDerived(t, lint, costDerived(at.laterLint()), "pass", rulesActionsAppSlug)
 				}
-				docs := rulesChecks(t, b.reads[costStepNone].body, "checks", "c-docs")
-				if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
-					t.Errorf("check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", docs.CI, docs.Results)
+				provedAt := b.reads[costStepProvedAt].body
+				buildAt := rulesChecks(t, provedAt, "checks", "c-build")
+				requireCI(t, buildAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.namedBuild()))
+				requireDerived(t, buildAt, costDerived(costReadAt.namedBuild()), "pass", rulesActionsAppSlug)
+				lintAt := rulesChecks(t, provedAt, "checks", "c-lint")
+				requireCI(t, lintAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.laterLint()))
+				requireDerived(t, lintAt, costDerived(costReadAt.laterLint()), "pass", rulesActionsAppSlug)
+				for _, step := range []string{costStepNone, costStepNoneAt} {
+					docs := rulesChecks(t, b.reads[step].body, "checks", "c-docs")
+					if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
+						t.Errorf("%s: check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", step, docs.CI, docs.Results)
+					}
 				}
 			})
 		}
 	})
 
-	t.Run("during each marked read neither build's loopback GitHub is sent a request", func(t *testing.T) {
+	// The results read takes each head's CI from Dispatch's record, so it asks GitHub nothing, at
+	// an open head or a merged one, whole or not, with a record row or none, with a commit named or
+	// none; the base's read asks nothing for the issue with no CI check either. Mutant: the
+	// check-run listing of each head put back in the read (readCIRuns: each read of an issue with a
+	// CI check asks for one listing at each head; fails).
+	t.Run("during each marked read the head's loopback GitHub answers nothing, for CI or anything else, and the base's answers nothing for the issue with no CI check", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
-				if requests := b.steps.of(step); len(requests) != 0 {
-					t.Errorf("%s: the %s's loopback GitHub answered %v, want nothing", step, b.name, requests)
-				}
+		for _, step := range costHeadReads {
+			if requests := head.steps.of(step); len(requests) != 0 {
+				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
+			}
+		}
+		for _, step := range []string{costStepNone, costStepNoneAt} {
+			if requests := base.steps.of(step); len(requests) != 0 {
+				t.Errorf("%s: the base's loopback GitHub answered %v, want nothing", step, requests)
 			}
 		}
 	})
@@ -584,7 +687,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+			for _, step := range costHeadReads {
 				if heads := costWorkflowRunListings(b.steps.of(step)); len(heads) != 0 {
 					t.Errorf("%s: the %s listed the workflow runs of %q", step, b.name, heads)
 				}
@@ -592,39 +695,43 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("the fifth head reads unread (read_failed) in the results read until its late workflow_run delivery lands, then decides, and its reads ask GitHub nothing", func(t *testing.T) {
+	// The record holds the fifth head's named suite completed with no workflow run, a gap of that
+	// suite, which touches costBuildJob, until the withheld workflow_run arrives; the CI intake then
+	// marks the head's check states owed, and the settler stores yes (success) (deliverFifth).
+	// Mutants: the gap left out of the selection (the first read passes; fails); the owed mark left
+	// out of the intake (the stored state stays unknown; the run fails at deliverFifth).
+	t.Run("the fifth head reads unread (read_failed) in the results read, naming the workflow run its record lacks, until that workflow_run is delivered, then decides", func(t *testing.T) {
 		requireRan(t, head)
 		fifth := costFifth
 		first := rulesChecks(t, head.reads[costStepFifthFirst].body, "checks", "c-build")
 		requireCI(t, first, "unread", "read_failed", fifth.commit(), "")
+		requireDetail(t, first, fmt.Sprintf("the record holds no workflow run of check suite %d, a GitHub Actions suite", fifth.namedSuite()))
 		second := rulesChecks(t, head.reads[costStepFifthSecond].body, "checks", "c-build")
 		requireCI(t, second, "pass", "success", fifth.commit(), costDerived(fifth.namedBuild()))
-		for _, step := range []string{costStepFifthFirst, costStepFifthSecond} {
-			if requests := head.steps.of(step); len(requests) != 0 {
-				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
-			}
-		}
 	})
 
-	t.Run("the sixth head, a merged pull request's final head with no record, reads both its checks unread (read_failed), asking GitHub nothing", func(t *testing.T) {
+	// The record keeps every head, open or merged, so a merged pull request's final head is served
+	// from it once its webhooks are stored, and a head with no row reads unread at every name.
+	// Mutants: a GitHub listing where the record holds no row of a head (the first read decides
+	// c-lint, and the marked reads' subtest fails); the record read at open heads alone (the second
+	// read reads unread; fails).
+	t.Run("the sixth head, a merged pull request's final head, reads both its checks unread (read_failed) while its record holds no row, and decides both once its webhooks are stored", func(t *testing.T) {
 		requireRan(t, head)
 		sixth := costSixth
-		for _, step := range []string{costStepSixthFirst, costStepSixthSecond} {
-			body := head.reads[step].body
-			for _, check := range []string{"c-build", "c-lint"} {
-				read := rulesChecks(t, body, "checks", check)
-				requireCI(t, read, "unread", "read_failed", sixth.commit(), "")
-				requireDetail(t, read, "holds no row of the head")
-			}
-			if requests := head.steps.of(step); len(requests) != 0 {
-				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
-			}
+		first := head.reads[costStepSixthFirst].body
+		for _, id := range []string{"c-build", "c-lint"} {
+			check := rulesChecks(t, first, "checks", id)
+			requireCI(t, check, "unread", "read_failed", sixth.commit(), "")
+			requireDetail(t, check, "the record holds no row of the head")
 		}
+		second := head.reads[costStepSixthSecond].body
+		requireCI(t, rulesChecks(t, second, "checks", "c-build"), "pass", "success", sixth.commit(), costDerived(sixth.namedBuild()))
+		requireCI(t, rulesChecks(t, second, "checks", "c-lint"), "pass", "success", sixth.commit(), costDerived(sixth.laterLint()))
 	})
 
-	t.Run("no settle, of the fifth head before its late delivery and after it or of any other head, nor the late delivery itself, makes a GitHub request", func(t *testing.T) {
+	t.Run("no settle, of any head before a late webhook or after it, and no CI intake of a webhook makes a GitHub request", func(t *testing.T) {
 		requireRan(t, head)
-		for _, step := range []string{costStepSettle, costStepLate, costStepSettleAfterLate} {
+		for _, step := range []string{costStepSettle, costStepFifthDelivered, costStepSixthDelivered} {
 			if requests := head.steps.of(step); len(requests) != 0 {
 				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
 			}
@@ -669,7 +776,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {

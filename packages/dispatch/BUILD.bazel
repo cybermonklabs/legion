@@ -1099,10 +1099,12 @@ step_test(
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
 # dispatch-browser.yaml also runs by name. UI and ACCOUNT run in the two-process OIDC profile, then
-# CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
-# JetStream and the Postgres notification relay; each run lists its rows with --list first. Like
-# every browser target here it takes the web app, the server, the issuer and natsd from Bazel, and
-# with them the webhook listener with its fixturebuckets and the test-only IAP server
+# CACHE and the Verification tab's rows of a check CI proves in the same profile with
+# DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's JetStream, the Postgres
+# notification relay and the real webhook listener with the CI copies on; each run lists its rows
+# with --list first. Like every browser target here it takes the web app, the server, the issuer
+# and natsd from Bazel, and with them the webhook listener with its fixturebuckets and the
+# test-only IAP server
 # (_VERIFIED_GITHUB_BUILT). Each run starts its own stack, runs Chromium with one worker, retries
 # no row and writes under its own directory beneath e2e/test-results (--output), so it empties no
 # other target's results when it starts. It carries neither slow nor
@@ -1123,17 +1125,18 @@ step_test(
         "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
         "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
-        "e2e/github-snippet-cache.multiprocess.e2e.ts && " +
+        "e2e/github-snippet-cache.multiprocess.e2e.ts e2e/verification-ci.multiprocess.e2e.ts && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
         "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
         "--output e2e/test-results/e2e_verified_github/cache " +
-        "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/github-snippet-cache.multiprocess.e2e.ts e2e/verification-ci.multiprocess.e2e.ts",
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/verification-ci.multiprocess.e2e.ts",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",

@@ -106,7 +106,10 @@ type fakeSource struct {
 	treeStatus         int
 	blobStatus         int
 	ciChecksBlobStatus int
-	repos              map[string]*fakeRepo
+	// ciChecksSize, when not zero, is the size the .dispatch listing names for the CI checks map in
+	// place of its text's length, so the listing can name one size while the blob holds another.
+	ciChecksSize int
+	repos        map[string]*fakeRepo
 	// defaultBranch is every repository's default branch in the repository object, main where it
 	// is empty, and defaultBranchStatus, when not zero, answers each read of that object with that
 	// status and GitHub's error body instead.
@@ -198,10 +201,12 @@ type fakeRepo struct {
 	// every blob read with that status and GitHub's error body: a 404 subtree
 	// is a commit without the directory (Dir reads it as empty), and a 422 is
 	// an answer the client leaves to its caller. ciChecksBlobStatus, when not
-	// zero, answers the read of the CI checks map's blob alone so.
+	// zero, answers the read of the CI checks map's blob alone so, and
+	// ciChecksSize is fakeSource.ciChecksSize for this repository.
 	treeStatus         int
 	blobStatus         int
 	ciChecksBlobStatus int
+	ciChecksSize       int
 	// holdBlobs holds this repository's blob reads until the test releases
 	// them, so one source can be the slow one while another answers at once.
 	holdBlobs bool
@@ -214,7 +219,7 @@ func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 		return fakeRepo{
 			commit: f.commit, files: f.files, ciChecks: f.ciChecks, branchMissing: f.branchMissing,
 			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
-			ciChecksBlobStatus: f.ciChecksBlobStatus, holdBlobs: f.holdArchBlobs,
+			ciChecksBlobStatus: f.ciChecksBlobStatus, ciChecksSize: f.ciChecksSize, holdBlobs: f.holdArchBlobs,
 		}, true
 	}
 	repo, ok := f.repos[name]
@@ -385,7 +390,7 @@ func (f *fakeSource) handler() http.Handler {
 		if dir == dispatchDir {
 			mapSHA, mapSize := "", 0
 			if repo.ciChecks != nil {
-				mapSHA, mapSize = ciChecksBlobSHA(*repo.ciChecks), len(*repo.ciChecks)
+				mapSHA, mapSize = ciChecksBlobSHA(*repo.ciChecks), cmp.Or(repo.ciChecksSize, len(*repo.ciChecks))
 			}
 			dispatchTree(f.t, w, subSHA, mapSHA, mapSize)
 			return
@@ -900,7 +905,7 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 		t.Fatalf("%d pooled connections are in use while a sync waits on GitHub; want 0, because no fetch may run inside a transaction", use.InUse)
 	}
 
-	infra := waitForSync(t, syncRepoInBackground(importer, infraRepo), "acme/infra's sync, while legion/arch's was held")
+	infra := waitForSync(t, syncProjectInBackground(importer, "CORE", infraRepo), "acme/infra's sync, while legion/arch's was held")
 	if infra.err != nil || infra.source.LastCommit == nil || *infra.source.LastCommit != commitInfraOne {
 		t.Fatalf("acme/infra answered %+v (err %v); want the row at %s with no error", infra.source, infra.err, commitInfraOne)
 	}
@@ -2270,6 +2275,9 @@ type movingBranch struct {
 	repositoryReads      int
 	holdRepository       bool
 	heldRepositoryStatus int
+	// treeStatus, when not zero, answers every tree read with that status and GitHub's error body
+	// for it (failTrees).
+	treeStatus int
 }
 
 func newMovingBranch(t *testing.T, head string, commits map[string]map[string]string) *movingBranch {
@@ -2338,6 +2346,13 @@ func (b *movingBranch) holdBlobs(commit string) {
 	b.holdBlobsOf = commit
 }
 
+// failTrees answers every tree read from now on with status, and 0 ends it.
+func (b *movingBranch) failTrees(status int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.treeStatus = status
+}
+
 // waitHeld returns once a held read has arrived.
 func (b *movingBranch) waitHeld(t *testing.T) {
 	t.Helper()
@@ -2400,7 +2415,12 @@ func (b *movingBranch) handler() http.Handler {
 		b.mu.Lock()
 		files := b.commits[commit]
 		mapYAML, hasMap := b.ciChecks[commit]
+		status := b.treeStatus
 		b.mu.Unlock()
+		if status != 0 {
+			writeStatus(w, status)
+			return
+		}
 		subSHA := archTreeSHA(commit, files, false)
 		if dir == dispatchDir {
 			mapSHA := ""
@@ -2483,6 +2503,16 @@ func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database 
 	return a, b, database
 }
 
+// processOn is one more server process on database, whose GitHub is branch alone: a test that holds
+// a read of two processes at once gives each process a branch of its own, since a movingBranch
+// holds one read at a time. It is closed when the test ends, as twoProcesses' are.
+func processOn(t *testing.T, database *store.Store, branch *movingBranch) *Importer {
+	t.Helper()
+	process := NewImporter(database, newGitHubClient(t, branch.handler()), events.NewBroker())
+	t.Cleanup(process.Close)
+	return process
+}
+
 // syncAnswer is what one Sync returned.
 type syncAnswer struct {
 	source model.ArchitectureSource
@@ -2492,15 +2522,15 @@ type syncAnswer struct {
 // syncInBackground starts process's sync of CORE's source from archRepo and answers it on the
 // channel.
 func syncInBackground(process *Importer) <-chan syncAnswer {
-	return syncRepoInBackground(process, archRepo)
+	return syncProjectInBackground(process, "CORE", archRepo)
 }
 
-// syncRepoInBackground starts process's sync of CORE's source from repo and answers it on the
-// channel.
-func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
+// syncProjectInBackground starts process's sync of project's source from repo and answers it on
+// the channel.
+func syncProjectInBackground(process *Importer, project, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
-		source, err := process.Sync(context.Background(), "CORE", repo)
+		source, err := process.Sync(context.Background(), project, repo)
 		answer <- syncAnswer{source: source, err: err}
 	}()
 	return answer
@@ -2522,7 +2552,7 @@ func countFlightsTaken(process *Importer) *atomic.Int32 {
 // underneath it meanwhile, because the test still holds the read that flight is stopped at.
 func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
 	t.Helper()
-	answer := syncRepoInBackground(process, repo)
+	answer := syncProjectInBackground(process, "CORE", repo)
 	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
 		held := taken.Load()
 		return held, held >= 2

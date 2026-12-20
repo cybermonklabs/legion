@@ -9,14 +9,16 @@ package main
 // that holds the stream ENVOY_NOTIFICATIONS, with a GitHub App whose every call goes to a loopback
 // GitHub that answers only the requests the test plans for, and drives the server with this
 // checkout's dispatch command, which bun runs as an agent session on the shared agent token. The
-// harness posts each check_run and workflow_run webhook, signed, to the listener as GitHub posts
-// it (postCheckRun, postWorkflowRun), and, once a check suite's runs complete, its workflow_job
-// and check_suite deliveries (completeSuites). The listener publishes each delivery's copy on
-// GitHub's lane, which Dispatch's CI intake applies to Dispatch's CI record, the one record the
-// results routes and the check states settler read CI from. A pull request head reaches the server
-// as the Envoy listener hands it a webhook's event, on NATS, and the server's delivery intake
-// writes the head row. Each step is one subtest, named after what it checks, so a result names the
-// subtest it ran, and none is skipped: a missing Postgres or bun fails the test by name.
+// harness posts each check_run, check_suite, workflow_run and workflow_job webhook, signed, to the
+// listener as GitHub posts it (postCheckRun, postCheckSuite, postWorkflowRun, postWorkflowJob). The
+// listener publishes each delivery's copy on GitHub's lane, and the server's CI intake applies the
+// copy to Dispatch's CI record in Postgres, the one source dispatch results, the check states
+// settler and the merge bot's gate read a head's CI from. They ask GitHub nothing for CI
+// (requireAskedNothingForCI), and neither the listener's own record nor the CI reconcile feeds
+// their answers. A pull request head reaches the server as the Envoy listener hands it a webhook's
+// event, on NATS, and the server's delivery intake writes the head row. Each step is one subtest,
+// named after what it checks, so a result names the subtest it ran, and none is skipped: a missing
+// Postgres or bun fails the test by name.
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and this
 // checkout's packages/envoy-client holding its Bun dependencies (`bun install --frozen-lockfile
@@ -56,6 +58,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -103,17 +107,14 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 // commit the loopback GitHub serves, which holds no note, so an import reads no note's blob.
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-// rulesBackgroundLeases are the leases of this checkout's background loops that call GitHub (the
-// architecture import; the delivery reconcile, whose pass runs the CI repair step and the
-// CI-results repair; the merge window reconcile; and the webhook redelivery sweep). Each test
-// holds them from before its first process starts, so the loopback GitHub serves no request a test
-// did not make, and an import runs only where a test runs `dispatch architecture-sync`.
-var rulesBackgroundLeases = []string{"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery"}
-
-// rulesBaseLeases are the leases of the loops that call GitHub which the build of the pull
-// request's base commit (rulesBaseBinaries) runs beside those of rulesBackgroundLeases: its CI
-// reconcile and its CI verify loop. A test holds them too where it runs that build.
-var rulesBaseLeases = []string{"ci-reconcile", "ci-verify"}
+// rulesBackgroundLeases are the leases of the background loops that call GitHub (the architecture
+// import, the CI reconcile and verify loops, the delivery and merge window reconciles and the
+// webhook redelivery sweep). Each test holds them from before its first process starts, so the
+// loopback GitHub serves no request a test did not make, and an import runs only where a test
+// runs `dispatch architecture-sync`.
+var rulesBackgroundLeases = []string{
+	"architecture-import", "ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+}
 
 // rulesInstallations is the installation of the App on each repository the loopback GitHub
 // serves; every other repository, rulesOwnRepo among them, has none.
@@ -132,10 +133,15 @@ var rulesInstallations = map[string]int64{
 // GitHub answers a repository the App is not installed on: the results read of an issue that
 // resolves there asks it for that repository's default branch. It also answers the rate reading's
 // start with the App's own token: the list of the App's installations, which it answers empty, and
-// the App's identity. It answers no read of CI: Dispatch reads CI from its own record, which only
-// the CI lane writes, and each loop that reads CI from GitHub runs behind a lease the test holds,
-// so such a request fails the test (githubtest.Unexpected), as any other request does. It records
-// every request it is sent (served).
+// the App's identity. For the CI reconcile, whose pass a test may let run (reconcileOnce), it
+// answers the check runs, check suites and commit status of each head the test gives it (setRuns)
+// and its workflow runs (/actions/runs?head_sha=), page by page as GitHub links them, and the
+// GraphQL query of the CI rollups a CI reconcile process's first pass sends (serveRollups). The
+// results read and the check states settler ask it for none of those: they read Dispatch's CI
+// record, which the listener's CI copies feed through the server's CI intake, and a test that gives
+// a head runs here gives the results read nothing. Any other request fails the test
+// (githubtest.Unexpected). It records every request it is sent (served), and counts each CI read by
+// kind (counter, requireAskedNothingForCI).
 type rulesGitHub struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -144,15 +150,26 @@ type rulesGitHub struct {
 	// files is the text of .dispatch/ci-checks.yaml at each commit the test gave, by rulesHead,
 	// nil for a commit whose .dispatch holds no such file.
 	files map[string]*string
+	// runs is the check runs GitHub lists at each head, by rulesHead, in the order given.
+	runs map[string][]map[string]any
+	// workflowRuns is the workflow runs GitHub lists at each head, by rulesHead, in the order
+	// given.
+	workflowRuns map[string][]rulesWorkflowRun
 	// requests is each request the fake was sent, in order (record).
 	requests []string
+	// counter is the fake's server, which keeps each request with the kind of CI read it is
+	// (githubtest.NewCounter); startRulesServerOn starts it.
+	counter *githubtest.Counter
 	// hold is the blob read the fake holds until the test releases it, nil for none.
 	hold *rulesHold
 }
 
 // newRulesGitHub is a loopback GitHub that serves nothing yet but the App and its installations.
 func newRulesGitHub(t *testing.T) *rulesGitHub {
-	return &rulesGitHub{t: t, branches: map[string]map[string]string{}, files: map[string]*string{}}
+	return &rulesGitHub{
+		t: t, branches: map[string]map[string]string{}, files: map[string]*string{}, runs: map[string][]map[string]any{},
+		workflowRuns: map[string][]rulesWorkflowRun{},
+	}
 }
 
 // rulesHold is a read of one blob the loopback GitHub answers only once the test closes release:
@@ -195,6 +212,22 @@ func (g *rulesGitHub) setBranchOf(repo, branch, commit string, checksFile *strin
 	g.files[rulesHead(repo, commit)] = checksFile
 }
 
+// setRuns is the check runs GitHub lists at head in repo, in the order given.
+func (g *rulesGitHub) setRuns(repo, head string, runs ...map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs[rulesHead(repo, head)] = runs
+}
+
+// setWorkflowRuns is the workflow runs GitHub lists at head in repo
+// (/repos/{owner}/{repo}/actions/runs?head_sha=<head>), in the order given: each run's newest
+// attempt, as GitHub lists a run.
+func (g *rulesGitHub) setWorkflowRuns(repo, head string, runs ...rulesWorkflowRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.workflowRuns[rulesHead(repo, head)] = runs
+}
+
 // holdBlob holds the first read of the blob of checksFile from now on (rulesHold).
 func (g *rulesGitHub) holdBlob(checksFile string) *rulesHold {
 	g.mu.Lock()
@@ -209,6 +242,35 @@ func (g *rulesGitHub) served() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests)
+}
+
+// rulesCIReads are the kinds of CI read at GitHub (githubtest.Kind) that the results read and the
+// check states settler made before they read Dispatch's CI record alone: a commit's check runs,
+// check suites, statuses and workflow runs, and GraphQL's rollups, check suites and status
+// contexts.
+var rulesCIReads = []githubtest.Kind{
+	githubtest.CheckRuns, githubtest.CheckSuites, githubtest.Statuses, githubtest.WorkflowRuns,
+	githubtest.Rollups, githubtest.GraphQLCheckSuites,
+}
+
+// requireAskedNothingForCI fails the test naming each CI read (rulesCIReads) the loopback GitHub
+// took from any process of the test. It fails as well where the fake took no request at all: a fake
+// that saw nothing can say nothing of what the processes sent, so its count of CI reads would be a
+// zero that proves nothing (githubtest.Counter.Summary answers UNKNOWN for it). Each test that
+// calls it imports the architecture first, whose reads of the repository a fake that sees the
+// processes' requests takes.
+func (g *rulesGitHub) requireAskedNothingForCI(t *testing.T) {
+	t.Helper()
+	requests := g.counter.Requests()
+	t.Logf("the loopback GitHub took %d requests: %s", len(requests), g.counter.Summary())
+	if len(requests) == 0 {
+		t.Fatal("the loopback GitHub took no request, so it cannot show that no process read CI there")
+	}
+	for _, request := range requests {
+		if slices.Contains(rulesCIReads, request.Kind) {
+			t.Errorf("a process read CI at GitHub (%s): %s %s?%s", request.Kind, request.Method, request.Path, request.Query)
+		}
+	}
 }
 
 // record is the fake's githubtest.Spec.Record.
@@ -271,11 +333,11 @@ func rulesSuiteRun(id int64, name, conclusion string, suite int64, startedAt str
 	return run
 }
 
-// rulesWorkflowRun is one attempt of a workflow run at a head, in the fields its workflow_run
-// webhook carries; a line of a fixture of workflow runs (rulesFixture's files) decodes into it.
-// RunStartedAt is RFC 3339, or "" where GitHub gives no start. Status is GitHub's (queued,
-// in_progress, completed), and "" reads as the action of the delivery that carries it gives it
-// (statusOf).
+// rulesWorkflowRun is one attempt of a workflow run at a head, in the fields that GitHub's listing
+// of a head's workflow runs and its workflow_run webhook share; a line of a fixture of workflow
+// runs (rulesFixture's files) decodes into it. RunStartedAt is RFC 3339, or "" where GitHub gives
+// no start. Status is GitHub's (queued, in_progress, completed), and "" reads completed where
+// Conclusion is set and queued where it is not.
 type rulesWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
@@ -287,13 +349,25 @@ type rulesWorkflowRun struct {
 	Conclusion   string `json:"conclusion"`
 }
 
-// statusOf is the run's status in its workflow_run delivery of action: its own where it has one,
-// else queued for requested, and in_progress or completed for those actions.
-func (r rulesWorkflowRun) statusOf(action string) string {
-	if r.Status != "" {
+// status is the run's status as GitHub writes it.
+func (r rulesWorkflowRun) status() string {
+	switch {
+	case r.Status != "":
 		return r.Status
+	case r.Conclusion != "":
+		return "completed"
 	}
-	return map[string]string{"requested": "queued", "in_progress": "in_progress", "completed": "completed"}[action]
+	return "queued"
+}
+
+// listed is the run as GitHub lists it among the workflow runs of head in repo.
+func (r rulesWorkflowRun) listed(repo, head string) map[string]any {
+	return map[string]any{
+		"id": r.ID, "name": path.Base(r.Path), "check_suite_id": r.CheckSuiteID, "path": r.Path, "event": r.Event,
+		"run_attempt": r.RunAttempt, "run_started_at": nullable(r.RunStartedAt), "status": r.status(),
+		"conclusion": nullable(r.Conclusion), "head_sha": head,
+		"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, r.ID),
+	}
 }
 
 // nullable is text as GitHub writes a field it may leave null: null where text is empty.
@@ -350,6 +424,9 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && target == "/app":
 		_, _ = io.WriteString(w, `{"id":4242,"slug":"results-rules"}`)
 		return
+	case r.Method == http.MethodPost && target == "/graphql":
+		g.serveRollups(w, r)
+		return
 	}
 	if installation, ok := strings.CutPrefix(target, "/app/installations/"); ok {
 		g.serveInstallation(w, r, installation)
@@ -374,6 +451,17 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 	case rest == "":
 		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
+		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
+	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):
+		g.serveSuites(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-suites"))
+	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/status"):
+		// No head of these tests holds a commit status.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": "pending", "sha": strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/status"), "total_count": 0, "statuses": []any{},
+		})
+	case rest == "/actions/runs" && r.URL.Query().Get("head_sha") != "":
+		g.serveWorkflowRuns(w, r, repo, r.URL.Query().Get("head_sha"))
 	case len(branches) == 0:
 		githubtest.Unexpected(g.t, w, r)
 	case refAsked && branches[refBranch] != "":
@@ -415,6 +503,68 @@ func (g *rulesGitHub) serveInstallation(w http.ResponseWriter, r *http.Request, 
 	githubtest.Unexpected(g.t, w, r)
 }
 
+// rulesPage is the page of items a listing request names, of per_page items (GitHub's default of
+// 30 where it names none), with the link to the next page set on w where there is one.
+func rulesPage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
+	query := r.URL.Query()
+	perPage, page := 30, 1
+	if asked, err := strconv.Atoi(query.Get("per_page")); err == nil && asked > 0 {
+		perPage = asked
+	}
+	if asked, err := strconv.Atoi(query.Get("page")); err == nil && asked > 0 {
+		page = asked
+	}
+	start := min((page-1)*perPage, len(items))
+	end := min(start+perPage, len(items))
+	if end < len(items) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
+	return items[start:end]
+}
+
+// serveRuns answers the check runs of head in repo (rulesPage), each with its head_sha as GitHub
+// gives it.
+func (g *rulesGitHub) serveRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
+	runs := g.runs[rulesHead(repo, head)]
+	listed := []map[string]any{}
+	for _, run := range rulesPage(w, r, runs) {
+		run = maps.Clone(run)
+		run["head_sha"] = head
+		listed = append(listed, run)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": listed})
+}
+
+// serveSuites answers the check suites of head in repo: one for each check suite of the runs
+// setRuns gave it, in the order of their first runs, by the App of its runs, in progress while one
+// of them is, else completed, failure where one of them failed (rulesFailed) and success where none
+// did.
+func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, head string) {
+	var suites []map[string]any
+	byID := map[string]map[string]any{}
+	for _, run := range g.runs[rulesHead(repo, head)] {
+		listed, ok := run["check_suite"].(map[string]any)
+		if !ok {
+			continue
+		}
+		id := fmt.Sprint(listed["id"])
+		suite, held := byID[id]
+		if !held {
+			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"]}
+			byID[id] = suite
+			suites = append(suites, suite)
+		}
+		switch {
+		case run["status"] != "completed":
+			suite["status"], suite["conclusion"] = "in_progress", nil
+		case suite["status"] == "completed" && rulesFailed(run):
+			suite["conclusion"] = "failure"
+		}
+	}
+	listed := append([]map[string]any{}, rulesPage(w, r, suites)...)
+	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(suites), "check_suites": listed})
+}
+
 // rulesFailed says whether run, a completed check run, concluded other than success, neutral or
 // skipped.
 func rulesFailed(run map[string]any) bool {
@@ -423,6 +573,57 @@ func rulesFailed(run map[string]any) bool {
 		return false
 	}
 	return true
+}
+
+// serveRollups answers GitHub's GraphQL query of commits' CI rollups: field h<i> names its
+// repository's owner, its name and its commit in the variables o<i>, n<i> and s<i>, from h0 on, and
+// answers the commit's statusCheckRollup from the runs setRuns gave it: null where it has none,
+// PENDING where one has not completed, else FAILURE where one failed (rulesFailed), else SUCCESS.
+// Check suites and commit statuses are no part of it: no head of these tests holds a status.
+func (g *rulesGitHub) serveRollups(w http.ResponseWriter, r *http.Request) {
+	var asked struct {
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+		githubtest.Unexpected(g.t, w, r)
+		return
+	}
+	data := map[string]any{}
+	for i := 0; ; i++ {
+		index := strconv.Itoa(i)
+		owner, ownerNamed := asked.Variables["o"+index].(string)
+		name, nameNamed := asked.Variables["n"+index].(string)
+		sha, shaNamed := asked.Variables["s"+index].(string)
+		if !ownerNamed || !nameNamed || !shaNamed {
+			break
+		}
+		var rollup any
+		if runs := g.runs[rulesHead(owner+"/"+name, sha)]; len(runs) > 0 {
+			state := "SUCCESS"
+			for _, run := range runs {
+				if run["status"] != "completed" {
+					state = "PENDING"
+					break
+				}
+				if rulesFailed(run) {
+					state = "FAILURE"
+				}
+			}
+			rollup = map[string]any{"state": state}
+		}
+		data["h"+index] = map[string]any{"object": map[string]any{"statusCheckRollup": rollup}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// serveWorkflowRuns answers the workflow runs of head in repo (rulesPage).
+func (g *rulesGitHub) serveWorkflowRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
+	runs := g.workflowRuns[rulesHead(repo, head)]
+	listed := []map[string]any{}
+	for _, run := range rulesPage(w, r, runs) {
+		listed = append(listed, run.listed(repo, head))
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "workflow_runs": listed})
 }
 
 // serveTree answers the listing of one directory of repo at a commit, named as
@@ -463,9 +664,10 @@ func (g *rulesGitHub) serveBlob(w http.ResponseWriter, r *http.Request, repo, id
 	githubtest.Unexpected(g.t, w, r)
 }
 
-// rulesServer is the envoy-dispatch process of a test, its database, the loopback GitHub its App
-// calls, the listener beside it, and what the test drives it with: a NATS client that publishes as
-// the Envoy listener does, this checkout's dispatch command, and the connection that holds the
+// rulesServer is the envoy-dispatch process of a test, its database, which holds Dispatch's CI
+// record, the loopback GitHub its App calls, the listener beside it, whose CI copies the process's
+// CI intake applies to that record, and what the test drives it with: a NATS client that publishes
+// as the Envoy listener does, this checkout's dispatch command, and the connection that holds the
 // leases of the background loops that call GitHub (holdBackgroundLeases).
 type rulesServer struct {
 	process   *dispatchProcess
@@ -475,8 +677,6 @@ type rulesServer struct {
 	natsURL   string
 	publisher *bus.Client
 	leases    *pgx.Conn
-	// leased is the name of each lease leases holds (holdBackgroundLeases).
-	leased []string
 	// env is the process's GitHub App, which another process of the same database takes too
 	// (startAnother).
 	env      map[string]string
@@ -519,11 +719,14 @@ func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 // Postgres database of its own and listenerBinary, an envoy-listener ("" builds this checkout's),
 // beside it (startRulesListenerFrom), both on a NATS server of their own whose buckets a listener
 // copies are provisioned (bustest.ProvisionURL, as the operator does before a listener starts),
-// with a GitHub App whose calls go to a loopback GitHub (rulesGitHub), once both are healthy and
-// Dispatch's CI intake has made its durable, with the leases of the background loops that call
-// GitHub held (holdBackgroundLeases): rulesBackgroundLeases, and for a build of the base commit
-// (dispatchBinary not "") rulesBaseLeases too. The intake makes its durable at the stream's next
-// message, so a CI copy published before it would never reach Dispatch's record.
+// with a GitHub App whose calls go to a loopback GitHub (rulesGitHub), once both are healthy, with
+// the leases of the background loops that call GitHub held (holdBackgroundLeases). The process's
+// CI intake, which needs NATS and no GitHub App, applies each CI copy the listener publishes to
+// Dispatch's CI record in the database, and marks owed the check states of each head a copy
+// changed: the record is all a results read, the check states settler and the merge bot's gate
+// read of a head's CI, and neither the listener's own record nor the CI reconcile writes it. The
+// CI reconcile loop ticks each second and a pass of it ends at the test's give-up, so a pass that
+// the test lets run (reconcileOnce) starts at once and reads every head it takes up.
 func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -531,17 +734,16 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	}
 	bun, cli := e2eDispatchCLI(t)
 	github := newRulesGitHub(t)
-	githubURL := githubtest.Server(t, githubtest.Spec{Record: github.record, Handle: github.serve})
+	github.counter = githubtest.NewCounter(t, githubtest.Spec{Record: github.record, Handle: github.serve})
+	githubURL := github.counter.URL()
 	database := storetest.Open(t)
-	leased := rulesBackgroundLeases
-	if dispatchBinary != "" {
-		leased = slices.Concat(rulesBackgroundLeases, rulesBaseLeases)
-	}
-	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString(), leased)
+	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
+	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
@@ -551,14 +753,43 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	testwait.Until(t, "Dispatch's CI intake to make its durable", func() (string, bool) {
-		_, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
-		return fmt.Sprint(err), err == nil
-	})
 	return &rulesServer{
 		process: process, database: database, github: github, listener: listener, natsURL: natsURL,
-		publisher: publisher, leases: leases, leased: leased, env: env, bun: bun, cli: cli,
+		publisher: publisher, leases: leases, env: env, bun: bun, cli: cli,
 	}
+}
+
+// reconcileOnce lets the CI reconcile run one pass: it gives back the lease ci-reconcile, waits
+// for the loop's next tick, within the second, to take it, and asks for the lease again at once,
+// which Postgres grants as that pass gives the lease back, so no second pass runs. It answers the
+// pass's `msg="ci reconcile pass"` line, once the process has logged it.
+func (s *rulesServer) reconcileOnce(t *testing.T) string {
+	t.Helper()
+	const passLine = `msg="ci reconcile pass"`
+	before := len(s.process.logLines(passLine))
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+		t.Fatalf("give back the lease ci-reconcile: %v", err)
+	}
+	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
+		var taken bool
+		// pg_locks lists the locks of every database of the server, and a test running beside this
+		// one holds a lease of the same name on a database of its own.
+		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
+			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
+			and database = (select oid from pg_database where datname = current_database()))`,
+			blockIndexLeaseNamespace, "ci-reconcile").Scan(&taken)
+		return err == nil && taken || len(s.process.logLines(passLine)) > before
+	})
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+		t.Fatalf("take the lease ci-reconcile again: %v", err)
+	}
+	var lines []string
+	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
+		lines = s.process.logLines(passLine)
+		return len(lines) > before
+	})
+	t.Logf("the CI reconcile pass: %s", lines[before])
+	return lines[before]
 }
 
 // startAnother starts a second envoy-dispatch on the server's database, with the same GitHub App
@@ -584,26 +815,35 @@ const rulesListenerAPIToken = "results-rules-listener"
 // rulesDeliveries numbers the deliveries the tests post, so each has an id of its own.
 var rulesDeliveries atomic.Int64
 
-// rulesListener is a listener a test started, serving on the loopback port port, and what the test
-// posted to it of each head (rulesPosted), by rulesHead.
+// rulesListener is this checkout's listener a test started, serving on the loopback port port.
+// ci is a client of the test's NATS server that reads Dispatch's CI durable (awaitCIApplied).
 type rulesListener struct {
 	process *cmdtest.Process
 	port    int
-	mu      sync.Mutex
-	heads   map[string]*rulesPosted
+	ci      *bus.Client
 }
 
 // startRulesListenerFrom starts binary, an envoy-listener ("" builds this checkout's), as machine
 // machineID on the NATS server natsURL names, which holds the stream ENVOY_NOTIFICATIONS and the
 // buckets a listener copies (startRulesServerOn provisions them), with GitHub's webhooks served
-// under rulesWebhookSecret and the copy of each CI delivery published on GitHub's lane
-// (ENVOY_GITHUB_CI_COPIES), which Dispatch's CI intake reads, once /healthz answers 200, on a
-// loopback port the test holds.
+// under rulesWebhookSecret and each CI delivery's copy published on GitHub's lane
+// (ENVOY_GITHUB_CI_COPIES=on), once /healthz answers 200, on a loopback port the test holds. Each
+// copy reaches Dispatch's CI record through the server's CI intake, so it waits first for the
+// intake to make its durable, dispatch-ci, which takes no copy published before it is made.
 func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
 	}
+	ci, err := bus.Connect([]string{natsURL}, bus.WithName("results-rules-ci-barrier-"+machineID))
+	if err != nil {
+		t.Fatalf("connect the CI barrier's client: %v", err)
+	}
+	t.Cleanup(ci.Close)
+	testwait.Until(t, "Dispatch's CI intake to make its durable "+bus.DispatchCIDurable, func() (string, bool) {
+		_, err := ci.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		return fmt.Sprint(err), err == nil
+	})
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = t.TempDir()
@@ -614,7 +854,7 @@ func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *ru
 		"ENVOY_GITHUB_CI_COPIES=on",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, heads: map[string]*rulesPosted{}}
+	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -655,8 +895,16 @@ func (l *rulesListener) url(path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(l.port) + path
 }
 
+// rulesCIEvents are the GitHub events whose copies Dispatch's CI intake applies to Dispatch's CI
+// record (contracts.DispatchCIFilterSubjects).
+var rulesCIEvents = []string{
+	contracts.GithubWorkflowJob, contracts.GithubWorkflowRun, contracts.GithubCheckRun, contracts.GithubCheckSuite,
+	contracts.GithubStatusKind,
+}
+
 // postGitHubWebhook posts payload to the listener as GitHub posts a delivery of event (send), and
-// fails the test unless the listener takes it (2xx).
+// fails the test unless the listener takes it (2xx). The post of a delivery of rulesCIEvents returns
+// once Dispatch's record holds it (awaitCIApplied).
 func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload any) {
 	t.Helper()
 	status, answer, err := l.send(testwait.Context(t), event, payload)
@@ -666,6 +914,26 @@ func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload an
 	if status < 200 || status > 299 {
 		t.Fatalf("the listener answered the %s delivery %d %s, want 2xx", event, status, answer)
 	}
+	if slices.Contains(rulesCIEvents, event) {
+		l.awaitCIApplied(t)
+	}
+}
+
+// awaitCIApplied waits until Dispatch's CI intake has applied every CI copy the stream holds: its
+// durable, dispatch-ci, has no copy left to deliver and none awaiting its acknowledgement, which
+// the intake sends only once the batch that applied the copy committed. The listener answers a
+// delivery 2xx once the stream holds its copy, so Dispatch's record then holds each delivery posted
+// before the wait.
+func (l *rulesListener) awaitCIApplied(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "Dispatch's CI intake to apply every CI copy the stream holds", func() (string, bool) {
+		info, err := l.ci.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%s holds %d copies to deliver and %d awaiting acknowledgement", bus.DispatchCIDurable, info.NumPending, info.NumAckPending),
+			info.NumPending == 0 && info.NumAckPending == 0
+	})
 }
 
 // send posts payload to the listener as GitHub posts a delivery of event: as JSON, signed with
@@ -722,7 +990,10 @@ func rulesRepository(repo string) map[string]any {
 // request pullRequest of repo, or none where it is 0. A caller that needs a field GitHub leaves out
 // deletes it from the payload's workflow_run before it posts it (postGitHubWebhook).
 func rulesWorkflowRunWebhook(repo, head string, pullRequest int, action string, run rulesWorkflowRun) map[string]any {
-	status := run.statusOf(action)
+	status := run.Status
+	if status == "" {
+		status = map[string]string{"requested": "queued", "in_progress": "in_progress", "completed": "completed"}[action]
+	}
 	conclusion := ""
 	if status == "completed" {
 		conclusion = run.Conclusion
@@ -745,8 +1016,8 @@ func rulesWorkflowRunWebhook(repo, head string, pullRequest int, action string, 
 }
 
 // rulesCheckRunWebhook is the payload of GitHub's check_run delivery of action (created or
-// completed) for run, a check run as GitHub lists it at head of repo (serveHead's runs, a
-// fixture's lines), naming pull request pullRequest of repo, or none where it is 0.
+// completed) for run, a check run as GitHub lists it at head of repo (setRuns' runs, a fixture's
+// lines), naming pull request pullRequest of repo, or none where it is 0.
 func rulesCheckRunWebhook(repo, head string, pullRequest int, action string, run map[string]any) map[string]any {
 	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
 	checkRun := maps.Clone(run)
@@ -765,21 +1036,17 @@ func rulesCheckRunWebhook(repo, head string, pullRequest int, action string, run
 }
 
 // postCheckRun posts the check_run delivery of action for run to the listener
-// (rulesCheckRunWebhook, postGitHubWebhook), and keeps run as head's latest state of that check run
-// (rulesPosted).
+// (rulesCheckRunWebhook, postGitHubWebhook).
 func (l *rulesListener) postCheckRun(t *testing.T, repo, head string, pullRequest int, action string, run map[string]any) {
 	t.Helper()
 	l.postGitHubWebhook(t, "check_run", rulesCheckRunWebhook(repo, head, pullRequest, action, run))
-	l.noteRun(repo, head, pullRequest, run)
 }
 
 // postWorkflowRun posts the workflow_run delivery of action for run to the listener
-// (rulesWorkflowRunWebhook, postGitHubWebhook), and keeps run, with the status the delivery gave
-// it, as head's latest state of that attempt (rulesPosted).
+// (rulesWorkflowRunWebhook, postGitHubWebhook).
 func (l *rulesListener) postWorkflowRun(t *testing.T, repo, head string, pullRequest int, action string, run rulesWorkflowRun) {
 	t.Helper()
 	l.postGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhook(repo, head, pullRequest, action, run))
-	l.noteAttempt(repo, head, pullRequest, run, run.statusOf(action))
 }
 
 // postCheckRuns posts each of runs to the listener as GitHub's check_run delivery at head of repo
@@ -809,17 +1076,54 @@ func (l *rulesListener) postWorkflowRuns(t *testing.T, repo, head string, number
 	}
 }
 
-// rulesSuiteWebhook is the payload of GitHub's check_suite delivery, completed, of suite at head of
-// repo, of the App app, concluded conclusion and counting count runs of its newest attempt
-// (latest_check_runs_count), updated at updatedAt, naming pull request pullRequest of repo, or none
-// where it is 0.
-func rulesSuiteWebhook(repo, head string, pullRequest int, suite int64, app any, conclusion string, count int, updatedAt string) map[string]any {
+// rulesCheckSuite is a check suite of a head, completed, as GitHub's check_suite delivery names it:
+// its id, its App (the app object of its runs, as GitHub lists them) and the runs of its newest
+// attempt. Dispatch's record holds a suite whole once its completion is current: a GitHub Actions
+// suite's workflow_run delivery comes before it.
+type rulesCheckSuite struct {
+	ID         any
+	App        any
+	Count      int
+	Conclusion string
+}
+
+// rulesSuiteClock is the updated_at, in Unix seconds, of the newest check_suite delivery the tests
+// built of each suite, by its id (rulesSuiteUpdated).
+var rulesSuiteClock = struct {
+	sync.Mutex
+	last map[string]int64
+}{last: map[string]int64{}}
+
+// rulesSuiteUpdated is the updated_at of a new check_suite delivery of suite id: now, to the second,
+// as GitHub writes it, or a second past the newest delivery of that suite built before where now is
+// not later, as GitHub's updated_at of each later state of a suite is later. Dispatch's record keeps
+// the state it holds of a suite against one of the same updated_at and status (cievents'
+// compareUpdates), so a second completion of a suite in the same second, a re-run's with its own
+// count of runs among them, would change nothing.
+func rulesSuiteUpdated(id any) string {
+	rulesSuiteClock.Lock()
+	defer rulesSuiteClock.Unlock()
+	key := fmt.Sprint(id)
+	next := max(time.Now().Unix(), rulesSuiteClock.last[key]+1)
+	rulesSuiteClock.last[key] = next
+	return time.Unix(next, 0).UTC().Format(time.RFC3339)
+}
+
+// rulesCheckSuiteWebhook is the payload of GitHub's check_suite delivery of action for suite at head
+// of repo, naming pull request pullRequest of repo, or none where it is 0, updated later than any
+// delivery of the suite built before it (rulesSuiteUpdated).
+func rulesCheckSuiteWebhook(repo, head string, pullRequest int, action string, suite rulesCheckSuite) map[string]any {
 	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
+	conclusion := suite.Conclusion
+	if conclusion == "" {
+		conclusion = "success"
+	}
 	return map[string]any{
-		"action": "completed",
+		"action": action,
 		"check_suite": map[string]any{
-			"id": suite, "head_sha": head, "head_branch": branch, "status": "completed", "conclusion": conclusion,
-			"app": app, "latest_check_runs_count": count, "pull_requests": pullRequests, "updated_at": updatedAt,
+			"id": suite.ID, "head_sha": head, "head_branch": branch, "status": "completed", "conclusion": conclusion,
+			"latest_check_runs_count": suite.Count, "app": suite.App, "pull_requests": pullRequests,
+			"updated_at": rulesSuiteUpdated(suite.ID),
 		},
 		"repository":   rulesRepository(repo),
 		"installation": map[string]any{"id": rulesInstallations[repo]},
@@ -827,16 +1131,28 @@ func rulesSuiteWebhook(repo, head string, pullRequest int, suite int64, app any,
 	}
 }
 
-// rulesJobWebhook is the payload of GitHub's workflow_job delivery, completed, of the job whose
-// check run is run, a completed check run at head of repo, in attempt, on the head branch of pull
-// request pullRequest of repo.
-func rulesJobWebhook(repo, head string, pullRequest int, run map[string]any, attempt rulesWorkflowRun) map[string]any {
-	branch, _ := rulesPullRequests(repo, head, pullRequest)
+// postCheckSuite posts suite's completed check_suite delivery at head of repo for pull request
+// pullRequest to the listener (rulesCheckSuiteWebhook, postGitHubWebhook).
+func (l *rulesListener) postCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
+	t.Helper()
+	l.postGitHubWebhook(t, "check_suite", rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
+}
+
+// rulesWorkflowJobWebhook is the payload of GitHub's workflow_job delivery of the job whose check
+// run is run, a check run of GitHub Actions at head of repo, in attempt, an attempt of its workflow
+// run: completed where run completed, else in progress. A job's id is its check run's, so
+// Dispatch's record places run in that attempt, as it must each run it counts of a suite whose
+// newest attempt is above 1 (cievents.ShortOf).
+func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRun, run map[string]any) map[string]any {
+	action := "in_progress"
+	if run["status"] == "completed" {
+		action = "completed"
+	}
 	return map[string]any{
-		"action": "completed",
+		"action": action,
 		"workflow_job": map[string]any{
 			"id": run["id"], "run_id": attempt.ID, "run_attempt": attempt.RunAttempt, "name": run["name"],
-			"head_sha": head, "head_branch": branch, "status": "completed", "conclusion": run["conclusion"],
+			"workflow_name": path.Base(attempt.Path), "head_sha": head, "status": run["status"], "conclusion": run["conclusion"],
 			"started_at": run["started_at"], "completed_at": run["completed_at"], "html_url": run["html_url"],
 		},
 		"repository":   rulesRepository(repo),
@@ -845,218 +1161,50 @@ func rulesJobWebhook(repo, head string, pullRequest int, run map[string]any, att
 	}
 }
 
-// rulesPosted is what a test posted to a listener of one head: the pull request its deliveries
-// named, each check run's latest posted state and each workflow-run attempt's, each in the order
-// first posted (an attempt's Status the one its delivery gave it), and what the last check_suite
-// delivery of each suite said (rulesSuiteState), by suite id.
-type rulesPosted struct {
-	number    int
-	runs      []map[string]any
-	attempts  []rulesWorkflowRun
-	completed map[int64]rulesSuiteState
-}
-
-// rulesSuiteState is what a check_suite delivery says of a suite: its newest attempt, its count of
-// that attempt's runs and its conclusion.
-type rulesSuiteState struct {
-	attempt, count int
-	conclusion     string
-}
-
-// posted is what the test posted to the listener of head of repo, made empty where it posted
-// nothing, for a caller that holds l.mu.
-func (l *rulesListener) posted(repo, head string) *rulesPosted {
-	key := rulesHead(repo, head)
-	if l.heads[key] == nil {
-		l.heads[key] = &rulesPosted{completed: map[int64]rulesSuiteState{}}
-	}
-	return l.heads[key]
-}
-
-// noteRun keeps run, posted at head of repo for pull request number, as the head's latest state of
-// that check run.
-func (l *rulesListener) noteRun(repo, head string, number int, run map[string]any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	posted := l.posted(repo, head)
-	posted.number = number
-	if index := slices.IndexFunc(posted.runs, func(held map[string]any) bool { return fmt.Sprint(held["id"]) == fmt.Sprint(run["id"]) }); index >= 0 {
-		posted.runs[index] = run
-		return
-	}
-	posted.runs = append(posted.runs, run)
-}
-
-// noteAttempt keeps attempt, posted at head of repo for pull request number in status status, as
-// the head's latest state of that attempt.
-func (l *rulesListener) noteAttempt(repo, head string, number int, attempt rulesWorkflowRun, status string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	posted := l.posted(repo, head)
-	posted.number = number
-	attempt.Status = status
-	if index := slices.IndexFunc(posted.attempts, func(held rulesWorkflowRun) bool {
-		return held.ID == attempt.ID && held.RunAttempt == attempt.RunAttempt
-	}); index >= 0 {
-		posted.attempts[index] = attempt
-		return
-	}
-	posted.attempts = append(posted.attempts, attempt)
-}
-
-// rulesSuiteOf is the id of the check suite run names, and false where it names none.
-func rulesSuiteOf(run map[string]any) (int64, bool) {
-	suite, ok := run["check_suite"].(map[string]any)
-	if !ok || suite["id"] == nil {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(fmt.Sprint(suite["id"]), 10, 64)
-	return id, err == nil
-}
-
-// rulesPlaced is the attempt of attempts that run is placed in: the latest attempt that started at
-// or before the run did, and 0 where none did or the run gives no start.
-func rulesPlaced(run map[string]any, attempts []rulesWorkflowRun) int {
-	started, _ := run["started_at"].(string)
-	runStart, err := time.Parse(time.RFC3339, started)
-	if err != nil {
-		return 0
-	}
-	placed := 0
-	for _, attempt := range attempts {
-		if start, err := time.Parse(time.RFC3339, attempt.RunStartedAt); err == nil && !start.After(runStart) {
-			placed = max(placed, attempt.RunAttempt)
-		}
-	}
-	return placed
-}
-
-// rulesSuiteUpdates numbers the check_suite deliveries the tests post (rulesSuiteUpdatedAt).
-var rulesSuiteUpdates atomic.Int64
-
-// rulesSuiteUpdatedAt is the updated_at of the next check_suite delivery: a second after the one
-// before it, and after every time a fixture gives a run or an attempt, so a suite's completion is
-// its newest attempt's and a suite's later delivery is its newer state.
-func rulesSuiteUpdatedAt() string {
-	return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(rulesSuiteUpdates.Add(1)) * time.Second).Format(time.RFC3339)
-}
-
-// completeSuites posts to the listener, at head of repo, what GitHub delivers once a check suite
-// completes, for each suite of the check runs and attempts the test posted there (rulesPosted)
-// whose runs have all completed and, for a suite of GitHub Actions, whose newest attempt has too:
-// where that attempt is not the first, the workflow_job delivery of each run placed in it
-// (rulesPlaced), then the suite's check_suite delivery, completed, counting the runs of its newest
-// attempt, as GitHub's latest_check_runs_count does. A suite whose last delivery said the same
-// gets none. Dispatch's CI record holds a GitHub Actions suite only from that delivery, places a
-// run in a later attempt by its job, and reads each name of a suite it lacks, or holds short of its
-// newest attempt's runs, unread.
-func (l *rulesListener) completeSuites(t *testing.T, repo, head string) {
+// postWorkflowJobs posts the workflow_job delivery of each of runs in attempt at head of repo to the
+// listener (rulesWorkflowJobWebhook, postGitHubWebhook).
+func (l *rulesListener) postWorkflowJobs(t *testing.T, repo, head string, attempt rulesWorkflowRun, runs ...map[string]any) {
 	t.Helper()
-	l.mu.Lock()
-	posted := l.posted(repo, head)
-	number, runs, attempts := posted.number, slices.Clone(posted.runs), slices.Clone(posted.attempts)
-	l.mu.Unlock()
-	var suites []int64
 	for _, run := range runs {
-		if id, named := rulesSuiteOf(run); named && !slices.Contains(suites, id) {
-			suites = append(suites, id)
-		}
-	}
-	for _, attempt := range attempts {
-		if !slices.Contains(suites, attempt.CheckSuiteID) {
-			suites = append(suites, attempt.CheckSuiteID)
-		}
-	}
-	for _, suite := range suites {
-		var held []map[string]any
-		for _, run := range runs {
-			if id, named := rulesSuiteOf(run); named && id == suite {
-				held = append(held, run)
-			}
-		}
-		var ofSuite []rulesWorkflowRun
-		for _, attempt := range attempts {
-			if attempt.CheckSuiteID == suite {
-				ofSuite = append(ofSuite, attempt)
-			}
-		}
-		app := any(map[string]any{"id": rulesActionsApp, "slug": rulesActionsAppSlug})
-		if len(held) > 0 && held[0]["app"] != nil {
-			app = held[0]["app"]
-		}
-		appOf, _ := app.(map[string]any)
-		actions := fmt.Sprint(appOf["id"]) == strconv.Itoa(rulesActionsApp)
-		if slices.ContainsFunc(held, func(run map[string]any) bool { return run["status"] != "completed" }) {
-			continue
-		}
-		var newest *rulesWorkflowRun
-		for index := range ofSuite {
-			if newest == nil || ofSuite[index].RunAttempt > newest.RunAttempt {
-				newest = &ofSuite[index]
-			}
-		}
-		if actions && (newest == nil || newest.Status != "completed") {
-			continue
-		}
-		state := rulesSuiteState{attempt: 1, count: len(held), conclusion: "success"}
-		placed := held
-		if newest != nil && newest.RunAttempt > 1 {
-			placed = slices.DeleteFunc(slices.Clone(held), func(run map[string]any) bool { return rulesPlaced(run, ofSuite) != newest.RunAttempt })
-			state.attempt, state.count = newest.RunAttempt, len(placed)
-		}
-		switch {
-		case newest != nil && newest.Conclusion != "":
-			state.conclusion = newest.Conclusion
-		case slices.ContainsFunc(placed, rulesFailed):
-			state.conclusion = "failure"
-		}
-		l.mu.Lock()
-		said, sent := posted.completed[suite]
-		l.mu.Unlock()
-		if sent && said == state {
-			continue
-		}
-		if state.attempt > 1 {
-			for _, run := range placed {
-				l.postGitHubWebhook(t, "workflow_job", rulesJobWebhook(repo, head, number, run, *newest))
-			}
-		}
-		l.postGitHubWebhook(t, "check_suite", rulesSuiteWebhook(repo, head, number, suite, app, state.conclusion, state.count, rulesSuiteUpdatedAt()))
-		l.mu.Lock()
-		posted.completed[suite] = state
-		l.mu.Unlock()
+		l.postGitHubWebhook(t, contracts.GithubWorkflowJob, rulesWorkflowJobWebhook(repo, head, attempt, run))
 	}
 }
 
-// completeSuites is rulesListener.completeSuites of head of repo, once it returns, then ciApplied.
-func (s *rulesServer) completeSuites(t *testing.T, repo, head string) {
-	t.Helper()
-	s.listener.completeSuites(t, repo, head)
-	s.ciApplied(t)
-}
-
-// ciApplied waits until Dispatch's CI intake has applied and acknowledged every message its durable
-// holds: the listener publishes a delivery's copy before it answers the delivery, so each copy of a
-// delivery the test posted before is then in Dispatch's CI record.
-func (s *rulesServer) ciApplied(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "Dispatch's CI intake to apply every CI copy", func() (string, bool) {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
+// rulesSuitesOf is each check suite runs name, in the order they first name it, with its App and the
+// count of runs that name it; a run that names no suite is in none.
+func rulesSuitesOf(runs []map[string]any) []rulesCheckSuite {
+	var suites []rulesCheckSuite
+	index := map[string]int{}
+	for _, run := range runs {
+		listed, ok := run["check_suite"].(map[string]any)
+		if !ok || listed["id"] == nil {
+			continue
 		}
-		return fmt.Sprintf("%d pending, %d unacknowledged", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
-	})
+		key := fmt.Sprint(listed["id"])
+		at, seen := index[key]
+		if !seen {
+			at = len(suites)
+			index[key] = at
+			suites = append(suites, rulesCheckSuite{ID: listed["id"], App: run["app"]})
+		}
+		suites[at].Count++
+		if rulesFailed(run) {
+			suites[at].Conclusion = "failure"
+		}
+	}
+	return suites
 }
 
-// requireNoGitHubRequest runs read, a read of what Dispatch holds, and fails the test, naming what,
-// where the loopback GitHub was sent any request while it ran.
-func (s *rulesServer) requireNoGitHubRequest(t *testing.T, what string, read func()) {
+// postWholeHead posts runs at head of repo for pull request number (postCheckRuns), each of
+// attempts (postWorkflowRuns), and then each suite the runs name completed (postCheckSuite), so
+// Dispatch's record holds the head with no gap, where each GitHub Actions suite the runs name has
+// its workflow run among attempts. It returns once the record holds every delivery.
+func (l *rulesListener) postWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRun) {
 	t.Helper()
-	before := len(s.github.served())
-	read()
-	if sent := s.github.served()[before:]; len(sent) > 0 {
-		t.Errorf("%s sent GitHub %q, want nothing", what, sent)
+	l.postCheckRuns(t, repo, head, number, runs...)
+	l.postWorkflowRuns(t, repo, head, number, attempts...)
+	for _, suite := range rulesSuitesOf(runs) {
+		l.postCheckSuite(t, repo, head, number, suite)
 	}
 }
 
@@ -1070,30 +1218,84 @@ func rulesCountedSuite(number int) rulesWorkflowRun {
 	}
 }
 
-// serveHead is runs, the check runs GitHub lists at head of repo, the head of pull request number,
-// fed to the listener as GitHub's webhooks feed it: each run of GitHub Actions that names no check
-// suite stands in the head's counted suite (rulesCountedSuite), started a minute after it, the
-// suite's run is posted as its workflow_run delivery, which says GitHub counts its runs for the
-// pull request, each run as its check_run delivery, and then each completed suite's deliveries
-// (completeSuites). It answers the runs as GitHub lists them.
+// rulesAppSuite is the check suite of App app, another App than GitHub Actions whose id is below
+// 100,000, at the head of pull request number: it holds each run of that App a test gives no suite
+// of its own (serveHead), as GitHub makes one suite for each App that writes checks at a commit.
+func rulesAppSuite(number int, app int64) int64 { return 131900000000 + int64(number)*100000 + app }
+
+// serveHead feeds runs, the check runs of head of repo, the head of pull request number, to
+// Dispatch's CI record whole, as GitHub's webhooks deliver them (postWholeHead): each run of GitHub
+// Actions that names no check suite stands in the head's counted suite (rulesCountedSuite), started
+// a minute after it, and each run of another App that names none in that App's suite of the head
+// (rulesAppSuite); each run is posted as its check_run delivery, the counted suite's run as its
+// workflow_run delivery, which says GitHub counts its runs for the pull request, and each suite then
+// as its completed check_suite delivery, which counts the runs of it among runs. A later call for
+// the same head gives every run of each suite again. It answers the runs as GitHub lists them. The
+// loopback GitHub is given none of them: the results read and the check states settler read the
+// record alone.
 func (s *rulesServer) serveHead(t *testing.T, repo, head string, number int, runs ...map[string]any) []map[string]any {
 	t.Helper()
 	suite := rulesCountedSuite(number)
 	listed := make([]map[string]any, len(runs))
 	for index, run := range runs {
 		listed[index] = run
-		app, _ := run["app"].(map[string]any)
-		if _, named := run["check_suite"]; named || fmt.Sprint(app["id"]) != strconv.Itoa(rulesActionsApp) {
+		if _, named := run["check_suite"]; named {
 			continue
 		}
+		app, _ := run["app"].(map[string]any)
+		appID, err := strconv.ParseInt(fmt.Sprint(app["id"]), 10, 64)
+		if err != nil {
+			t.Fatalf("check run %v names no App id: %v", run["id"], err)
+		}
 		listed[index] = maps.Clone(run)
+		if appID != rulesActionsApp {
+			listed[index]["check_suite"] = map[string]any{"id": rulesAppSuite(number, appID)}
+			continue
+		}
 		listed[index]["check_suite"] = map[string]any{"id": suite.CheckSuiteID}
 		listed[index]["started_at"] = "2026-12-03T09:01:00Z"
 	}
-	s.listener.postWorkflowRuns(t, repo, head, number, suite)
-	s.listener.postCheckRuns(t, repo, head, number, listed...)
-	s.completeSuites(t, repo, head)
+	s.listener.postWholeHead(t, repo, head, number, listed, suite)
 	return listed
+}
+
+// ciSettled waits until each settle the CI of pull request number of rulesRepo at head has asked
+// for so far has stored its states, so that a stored state that moves after it has a later cause:
+// the listener has published its checks settlement of the head from its own record (the record in
+// the listener's CI bucket reads settled_emitted), Dispatch's delivery intake has taken every
+// envelope, the settlement's among them, for which it marks issue owed (handleChecksEnvelope),
+// Dispatch's CI intake has applied every CI copy, each batch with its marks (awaitCIApplied), and
+// issue holds no check states mark, which the settler deletes once it has stored the states it
+// read.
+func (s *rulesServer) ciSettled(t *testing.T, issue string, number int, head string) {
+	t.Helper()
+	records := ciStateBucket(t, s.natsURL)
+	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
+	testwait.Until(t, fmt.Sprintf("the listener to publish its settlement of #%d at %s", number, head), func() (string, bool) {
+		entry, err := records.Get(key)
+		if err != nil {
+			return fmt.Sprintf("read %s: %v", key, err), false
+		}
+		var state cistore.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			return fmt.Sprintf("decode %s: %v", key, err), false
+		}
+		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
+	})
+	testwait.Until(t, "Dispatch's delivery intake to take every envelope", func() (string, bool) {
+		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%s holds %d envelopes to deliver and %d awaiting acknowledgement", bus.DispatchDeliveryDurable, info.NumPending, info.NumAckPending),
+			info.NumPending == 0 && info.NumAckPending == 0
+	})
+	s.listener.awaitCIApplied(t)
+	testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
+		var marks int
+		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+		return fmt.Sprintf("check_states_owed holds %d marks of %s (%v)", marks, issue, err), err == nil && marks == 0
+	})
 }
 
 // rulesFixture is the lines of name, a file of the results read's testdata
@@ -1131,17 +1333,18 @@ func logOutputOnFailure(t *testing.T, label string, process *dispatchProcess) {
 	})
 }
 
-// holdBackgroundLeases takes each of names on a connection of its own to the database databaseURL
-// names, until the test ends, and answers that connection. duty.Exclusive skips a pass whose lease
-// another session holds, and a session-level advisory lock is given back when its session closes.
-func holdBackgroundLeases(t *testing.T, databaseURL string, names []string) *pgx.Conn {
+// holdBackgroundLeases takes each of rulesBackgroundLeases on a connection of its own to the
+// database databaseURL names, until the test ends, and answers that connection. duty.Exclusive
+// skips a pass whose lease another session holds, and a session-level advisory lock is given back
+// when its session closes.
+func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("connect to hold the background loops' leases: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	for _, name := range names {
+	for _, name := range rulesBackgroundLeases {
 		var taken bool
 		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&taken); err != nil || !taken {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
@@ -1307,15 +1510,10 @@ type rulesStateWant struct {
 	Want                     rulesCheckState
 }
 
-// rulesStoredStatesBound is how long requireStoredStates waits for the settler: each settle a
-// write of a record or a row asks for runs within seconds.
-const rulesStoredStatesBound = 2 * time.Minute
-
-// requireStoredStates waits, up to rulesStoredStatesBound, until the settler has stored each of
-// wants, and fails the test naming each it has not, with what it stored.
+// requireStoredStates waits, until testwait's give-up at the test binary's deadline, for the
+// settler to store each of wants, and fails the test naming each it has not, with what it stored.
 func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant) {
 	t.Helper()
-	end := time.Now().Add(rulesStoredStatesBound)
 	unmet := testwait.Until(t, "the check states settler to store each state the test wants", func() ([]string, bool) {
 		var unmet []string
 		for _, want := range wants {
@@ -1324,7 +1522,7 @@ func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant)
 				unmet = append(unmet, fmt.Sprintf("%s of %s at %s: stored %+v (found %t), want %+v", want.Check, want.Issue, want.Head, stored, found, want.Want))
 			}
 		}
-		return unmet, len(unmet) == 0 || time.Now().After(end)
+		return unmet, len(unmet) == 0
 	})
 	for _, line := range unmet {
 		t.Errorf("the stored state of %s", line)
@@ -1372,10 +1570,9 @@ func rulesChecks(t *testing.T, body, list, id string) rulesCheck {
 }
 
 // results is check id of issue as `dispatch results --issue <issue> --json` reads it, with --at
-// at where at is not empty, once Dispatch's CI intake has applied every CI copy (ciApplied).
+// at where at is not empty.
 func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 	t.Helper()
-	s.ciApplied(t)
 	args := []string{"results", "--issue", issue, "--json"}
 	if at != "" {
 		args = append(args, "--at", at)
@@ -1388,11 +1585,9 @@ func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 }
 
 // storedResults is check id of issue as GET /api/v1/issues/{issue}/results answers the test's
-// person, for a step that reads what a write stored, once Dispatch's CI intake has applied every
-// CI copy (ciApplied).
+// person, for a step that reads what a write stored.
 func (s *rulesServer) storedResults(t *testing.T, issue, id string) rulesCheck {
 	t.Helper()
-	s.ciApplied(t)
 	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), "checks", id)
 }
 
@@ -1452,7 +1647,8 @@ func (s *rulesServer) openPullRequest(t *testing.T, issue, repo string, number i
 // (publishGitHubEvent), once Dispatch's delivery intake holds its durable, and waits for the head
 // row the intake writes from it, attributed to issue, whose event_at is updatedAt to the second.
 // Dispatch serves no webhook route of its own: a pull request's head reaches it as this event,
-// through NATS.
+// through NATS. A test whose CI reconcile pass takes the head up dates it back past
+// cireconcile.UnreadGrace.
 func (s *rulesServer) openPullRequestAt(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time) {
 	t.Helper()
 	s.publishPullRequest(t, issue, repo, number, head, updatedAt, map[string]string{"action": "opened", "merged": "false", "state": "open"})
@@ -1615,6 +1811,8 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 		name    string
 		control *string
 	}{{"absent", nil}, {"empty", &empty}, {"spaces alone", &spaces}}
+	// A dry run stores nothing whatever it answers, so only a refusal by a route or a command that
+	// stores can show that the refused pass left no result.
 	requireNoResults := func(t *testing.T, issue, id string) {
 		t.Helper()
 		if check := server.storedResults(t, issue, id); len(check.Results) != 0 {
@@ -1627,7 +1825,9 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 			for _, missing := range noControls {
 				t.Run(fmt.Sprintf("%s refuses a pass of the %s check whose negative_control is %s with 400 NEGATIVE_CONTROL_REQUIRED", route.name, check.when, missing.name), func(t *testing.T) {
 					requireRefusal(t, server.postResult(t, route, open, check.id, "pass", commit, missing.control), http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED")
-					requireNoResults(t, open, check.id)
+					if route.took == http.StatusCreated {
+						requireNoResults(t, open, check.id)
+					}
 				})
 			}
 		}
@@ -1664,7 +1864,9 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 				if run.code == 0 || !strings.Contains(run.said(), "NEGATIVE_CONTROL_REQUIRED") {
 					t.Errorf("dispatch %s exited %d, want a refusal naming NEGATIVE_CONTROL_REQUIRED:\n%s", strings.Join(args, " "), run.code, run.said())
 				}
-				requireNoResults(t, open, check.id)
+				if !dryRun {
+					requireNoResults(t, open, check.id)
+				}
 			})
 		}
 	}
@@ -1722,10 +1924,13 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 // repository's CI checks map names App 57789 for CodeQL in apps, that App's run proves the check
 // of CodeQL and GitHub Actions' run of the name does not; once the map names another App in
 // app_id, that App's run decides each other name. Each head is the head of the one pull request of
-// an issue of its own, and its runs reach Dispatch's CI record through the CI lane as GitHub's
-// webhooks deliver them (serveHead), so the stored check state of each row reads as dispatch
-// results reads it. The branch first points at a commit whose map names no App, so an import at
-// any moment before the first sync changes no step's answer.
+// an issue of its own, and its runs reach Dispatch's CI record whole, through the listener's CI
+// copies, as GitHub's webhooks deliver them (serveHead), so the stored check state of each row
+// reads as dispatch results reads it. The branch first points at a commit whose map names no App,
+// so an import at any moment before the first sync changes no step's answer. The loopback GitHub
+// is given no run: every answer comes from the record, and the last step fails where a results read
+// or a settle reads CI at GitHub (a check-runs, check-suites, status or workflow-runs request, or a
+// GraphQL rollup), as the read before Dispatch's record did.
 func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -1746,14 +1951,6 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	codeQLRun := rulesCheckRun(2103, codeQL, "success", rulesOtherApp, rulesOtherAppSlug)
 	actionsCodeQL := rulesCheckRun(2104, codeQL, "failure", rulesActionsApp, rulesActionsAppSlug)
 	ownCIBuild := rulesCheckRun(2105, job, "failure", rulesOwnCIApp, rulesOwnCIAppSlug)
-	// at is run as a run of its own at the head of pull request number, under an id of its own:
-	// GitHub gives each check run its own id, and Dispatch's CI record keys a run by it.
-	at := func(number int, run map[string]any) map[string]any {
-		copied := maps.Clone(run)
-		id := int64(number)*1000 + run["id"].(int64)%1000
-		copied["id"], copied["html_url"] = id, fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepo, id)
-		return copied
-	}
 	// open makes an issue titled title holding both checks, opens its pull request number at a head
 	// of its own, and feeds that head runs (serveHead); it answers the issue and the head.
 	open := func(t *testing.T, number int, title string, runs ...map[string]any) (string, string) {
@@ -1809,7 +2006,7 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	})
 
 	t.Run("dispatch results and the stored state read CodeQL's check absent, naming GitHub Actions, where only GitHub Actions' run carries its name", func(t *testing.T) {
-		issue, actionsOnly := open(t, 22, "Only GitHub Actions' run of CodeQL", at(22, actionsBuild), at(22, actionsCodeQL))
+		issue, actionsOnly := open(t, 22, "Only GitHub Actions' run of CodeQL", actionsBuild, actionsCodeQL)
 		check := read(t, issue, actionsOnly, "c-codeql")
 		requireCI(t, check, "no_result", "absent", actionsOnly, "")
 		requireDetail(t, check, fmt.Sprintf("App %d (%s)", rulesActionsApp, rulesActionsAppSlug))
@@ -1821,17 +2018,21 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	})
 
 	t.Run("dispatch results and the stored state read the build check from App 99999's run, not GitHub Actions'", func(t *testing.T) {
-		issue, ownCI := open(t, 23, "A run of the CI App app_id names", at(23, actionsBuild), ownCIBuild)
+		issue, ownCI := open(t, 23, "A run of the CI App app_id names", actionsBuild, ownCIBuild)
 		check := read(t, issue, ownCI, "c-build")
 		requireCI(t, check, "fail", "failure", ownCI, "ci-run:2105")
 		requireDerived(t, check, "ci-run:2105", "fail", rulesOwnCIAppSlug)
 	})
 
 	t.Run("dispatch results and the stored state read the build check absent, naming GitHub Actions, where only GitHub Actions' run carries its name", func(t *testing.T) {
-		issue, actionsOnly := open(t, 24, "Only GitHub Actions' run of the build", at(24, actionsBuild))
+		issue, actionsOnly := open(t, 24, "Only GitHub Actions' run of the build", actionsBuild)
 		check := read(t, issue, actionsOnly, "c-build")
 		requireCI(t, check, "no_result", "absent", actionsOnly, "")
 		requireDetail(t, check, fmt.Sprintf("App %d (%s)", rulesActionsApp, rulesActionsAppSlug))
+	})
+
+	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
+		server.github.requireAskedNothingForCI(t)
 	})
 }
 
@@ -1843,12 +2044,18 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 // Dispatch holds names no new job for it; after dispatch architecture-sync imports the commit whose
 // file names them, it reads a pass through the map, and a fail once a re-run of one mapped job
 // fails. At a head where only one new name has a run, it reads absent, naming the missing name, and
-// at a head with a run of neither, naming both. Each head's runs reach Dispatch's CI record through
-// the CI lane as GitHub's webhooks deliver them (serveHead), so the stored check state of each row
-// reads as dispatch results reads it, and the import of the map, which brings no new CI, moves the
-// new head's stored state to the map's answer. The branch first points at a commit whose file
-// names no new job, so an import at any moment before the sync reads that commit and changes no
-// step's answer.
+// at a head with a run of neither, naming both; those heads read absent with or without the map.
+// At a head whose one run of a new name failed, the check reads absent before the import and a fail
+// through the map after it. Each head's runs reach Dispatch's CI record whole, through the
+// listener's CI copies, as GitHub's webhooks deliver them (serveHead), so the stored check state of
+// each row reads as dispatch results reads it, and the import of the map, which brings no new CI,
+// moves the stored state of the new head and of the failed head to the map's answer: before the
+// import, the listener's settlement of each head and each settle a CI delivery asked for have
+// landed (ciSettled). The re-run's suite counts the one run of its newest attempt, which its
+// workflow_job delivery places there (cievents.ShortOf). The branch first points at a commit whose
+// file names no new job, so an import at any moment before the sync reads that commit and changes
+// no step's answer. The loopback GitHub is given no run, and the last step fails where a results
+// read or a settle reads CI at GitHub.
 func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -1862,6 +2069,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		newHead  = "7388000000000000000000000000000000000032"
 		bare     = "7388000000000000000000000000000000000033"
 		unitHead = "7388000000000000000000000000000000000034"
+		failHead = "7388000000000000000000000000000000000035"
 	)
 	server.github.setMain(before, "app_id: 15368\n")
 	server.project(t, "RRM", rulesRepo)
@@ -1872,13 +2080,15 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	server.openPullRequest(t, key, rulesRepo, 32, newHead)
 	server.openPullRequest(t, key, rulesRepo, 33, bare)
 	server.openPullRequest(t, key, rulesRepo, 34, unitHead)
+	server.openPullRequest(t, key, rulesRepo, 35, failHead)
 	server.serveHead(t, rulesRepo, oldHead, 31, rulesCheckRun(3101, oldJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(3102, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(3103, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
-	newRuns := server.serveHead(t, rulesRepo, newHead, 32, rulesCheckRun(3201, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
+	server.serveHead(t, rulesRepo, newHead, 32, rulesCheckRun(3201, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(3202, raceJob, "success", rulesActionsApp, rulesActionsAppSlug))
 	server.serveHead(t, rulesRepo, bare, 33, rulesCheckRun(3301, "lint / lint", "success", rulesActionsApp, rulesActionsAppSlug))
 	server.serveHead(t, rulesRepo, unitHead, 34, rulesCheckRun(3401, unitJob, "success", rulesActionsApp, rulesActionsAppSlug))
+	server.serveHead(t, rulesRepo, failHead, 35, rulesCheckRun(3501, unitJob, "failure", rulesActionsApp, rulesActionsAppSlug))
 
 	t.Run("dispatch results --at the old head reads the old job's run there before the map, as the stored state does", func(t *testing.T) {
 		requireCI(t, server.results(t, key, "c-test", oldHead), "pass", "success", oldHead, "ci-run:3101")
@@ -1890,11 +2100,17 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		server.requireStoredAsRead(t, key, rulesRepo, newHead, "c-test")
 	})
 
-	// The listener's settlement of each head's check runs must land before the import: a settle it
-	// asks for after the import would move the stored state with no mark from the map's change.
-	records := ciStateBucket(t, server.natsURL)
-	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead} {
-		server.attemptsSettled(t, records, key, number, head)
+	t.Run("dispatch results --at the head whose one run of a new name failed reads the check absent while the map names no new job, as the stored state does", func(t *testing.T) {
+		requireCI(t, server.results(t, key, "c-test", failHead), "no_result", "absent", failHead, "")
+		server.requireStoredStates(t, rulesStateWant{Issue: key, Repo: rulesRepo, Head: failHead, Check: "c-test",
+			Want: rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}})
+	})
+
+	// The listener's settlement of each head's check runs, and each settle a CI delivery asked for,
+	// must land before the import: a settle asked for after it would move the stored state with no
+	// mark from the map's change.
+	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead, 35: failHead} {
+		server.ciSettled(t, key, number, head)
 	}
 
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
@@ -1905,6 +2121,13 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}
+	})
+
+	t.Run("dispatch results --at the head whose one run of a new name failed reads the check a fail through the map, and the stored state moves to it with no new CI", func(t *testing.T) {
+		check := server.results(t, key, "c-test", failHead)
+		requireCI(t, check, "fail", "failure", failHead, "ci-run:3501")
+		requireDerived(t, check, "ci-run:3501", "fail", rulesActionsAppSlug)
+		server.requireStoredAsRead(t, key, rulesRepo, failHead, "c-test")
 	})
 
 	t.Run("dispatch results --at the new head reads the renamed job's check a pass through the map, and the stored state moves to it with no new CI", func(t *testing.T) {
@@ -1928,8 +2151,12 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		failed := rulesCheckRun(3203, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug)
 		failed["check_suite"] = map[string]any{"id": rerun.CheckSuiteID}
 		failed["started_at"], failed["completed_at"] = "2026-12-03T10:31:00Z", "2026-12-03T10:40:00Z"
+		// GitHub's latest_check_runs_count counts the check runs of a suite's newest attempt alone,
+		// and Dispatch's record counts those its workflow_job deliveries place in that attempt.
 		server.listener.postWorkflowRuns(t, rulesRepo, newHead, 32, rerun)
-		server.serveHead(t, rulesRepo, newHead, 32, append(newRuns, failed)...)
+		server.listener.postCheckRuns(t, rulesRepo, newHead, 32, failed)
+		server.listener.postWorkflowJobs(t, rulesRepo, newHead, rerun, failed)
+		server.listener.postCheckSuite(t, rulesRepo, newHead, 32, rulesSuitesOf([]map[string]any{failed})[0])
 		check := server.results(t, key, "c-test", newHead)
 		requireCI(t, check, "fail", "failure", newHead, "ci-run:3201+3203")
 		requireDerived(t, check, "ci-run:3201+3203", "fail", rulesActionsAppSlug)
@@ -1948,6 +2175,10 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		requireCI(t, check, "no_result", "absent", bare, "")
 		requireDetail(t, check, unitJob, raceJob)
 		server.requireStoredAsRead(t, key, rulesRepo, bare, "c-test")
+	})
+
+	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
+		server.github.requireAskedNothingForCI(t)
 	})
 }
 

@@ -471,7 +471,8 @@ export const CHECK_CI_CASES_ENDED = [
  *  CI record cannot decide the name, since a gap of the record touches it or the record holds no
  *  row of the head, or a result of the job named no repository that could be resolved
  *  (read_failed); the read had not started when its batch's bound ended (not_started); or the runs
- *  of its name at the head disagree in a way no rule of Dispatch's selection decides (ambiguous).
+ *  of its name at the head are of two or more workflow files, or stand in one suite where no
+ *  recorded attempt tells them apart, so no rule of Dispatch's selection decides (ambiguous).
  *  No read answers github_unreadable, a read of GitHub that did not answer: it stays in the list
  *  because stored check.state_changed events hold it. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */

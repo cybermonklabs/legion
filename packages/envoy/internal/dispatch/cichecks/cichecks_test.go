@@ -115,63 +115,67 @@ func TestParseAllowsExactLimits(t *testing.T) {
 
 	var appsBuf bytes.Buffer
 	appsBuf.WriteString("apps:\n")
-	for idx := range MaxApps {
+	for idx := range 100 {
 		fmt.Fprintf(&appsBuf, "  app-%03d: %d\n", idx, idx+1)
 	}
 	parsedApps, err := Parse(appsBuf.Bytes())
 	if err != nil {
-		t.Fatalf("Parse with %d apps failed: %v", MaxApps, err)
+		t.Fatalf("Parse with %d apps failed: %v", 100, err)
 	}
-	if len(parsedApps.Apps) != MaxApps {
-		t.Fatalf("len(Apps) = %d, want %d", len(parsedApps.Apps), MaxApps)
+	if len(parsedApps.Apps) != 100 {
+		t.Fatalf("len(Apps) = %d, want %d", len(parsedApps.Apps), 100)
 	}
 
 	var checksBuf bytes.Buffer
 	checksBuf.WriteString("checks:\n")
-	for idx := range MaxChecks {
+	for idx := range 1000 {
 		fmt.Fprintf(&checksBuf, "  old-%04d:\n    - new-%04d\n", idx, idx)
 	}
 	parsedChecks, err := Parse(checksBuf.Bytes())
 	if err != nil {
-		t.Fatalf("Parse with %d checks failed: %v", MaxChecks, err)
+		t.Fatalf("Parse with %d checks failed: %v", 1000, err)
 	}
-	if len(parsedChecks.Checks) != MaxChecks {
-		t.Fatalf("len(Checks) = %d, want %d", len(parsedChecks.Checks), MaxChecks)
+	if len(parsedChecks.Checks) != 1000 {
+		t.Fatalf("len(Checks) = %d, want %d", len(parsedChecks.Checks), 1000)
 	}
 
 	var targetsBuf bytes.Buffer
 	targetsBuf.WriteString("checks:\n  fanout:\n")
-	for idx := range MaxMappedNames {
+	for idx := range 100 {
 		fmt.Fprintf(&targetsBuf, "    - target-%03d\n", idx)
 	}
 	parsedTargets, err := Parse(targetsBuf.Bytes())
 	if err != nil {
-		t.Fatalf("Parse with %d mapped names failed: %v", MaxMappedNames, err)
+		t.Fatalf("Parse with %d mapped names failed: %v", 100, err)
 	}
-	if len(parsedTargets.Checks["fanout"]) != MaxMappedNames {
-		t.Fatalf("len(Checks[fanout]) = %d, want %d", len(parsedTargets.Checks["fanout"]), MaxMappedNames)
+	if len(parsedTargets.Checks["fanout"]) != 100 {
+		t.Fatalf("len(Checks[fanout]) = %d, want %d", len(parsedTargets.Checks["fanout"]), 100)
 	}
 
 	var workflowsBuf bytes.Buffer
 	workflowsBuf.WriteString("workflows:\n")
-	for idx := range MaxWorkflows {
+	for idx := range 1000 {
 		fmt.Fprintf(&workflowsBuf, "  job-%04d: .github/workflows/ci.yaml\n", idx)
 	}
 	parsedWorkflows, err := Parse(workflowsBuf.Bytes())
 	if err != nil {
-		t.Fatalf("Parse with %d workflows failed: %v", MaxWorkflows, err)
+		t.Fatalf("Parse with %d workflows failed: %v", 1000, err)
 	}
-	if len(parsedWorkflows.Workflows) != MaxWorkflows {
-		t.Fatalf("len(Workflows) = %d, want %d", len(parsedWorkflows.Workflows), MaxWorkflows)
+	if len(parsedWorkflows.Workflows) != 1000 {
+		t.Fatalf("len(Workflows) = %d, want %d", len(parsedWorkflows.Workflows), 1000)
 	}
 
-	longestPath := strings.Repeat("w", MaxWorkflowPathBytes)
+	longestPath := strings.Repeat("w", 1000)
 	parsedPath, err := Parse([]byte("workflows:\n  job: " + longestPath + "\n"))
 	if err != nil {
-		t.Fatalf("Parse with a workflow file of %d bytes failed: %v", MaxWorkflowPathBytes, err)
+		t.Fatalf("Parse with a workflow file of %d bytes failed: %v", 1000, err)
 	}
 	if parsedPath.Workflows["job"] != longestPath {
-		t.Fatalf("Workflows[job] holds %d bytes, want %d", len(parsedPath.Workflows["job"]), MaxWorkflowPathBytes)
+		t.Fatalf("Workflows[job] holds %d bytes, want %d", len(parsedPath.Workflows["job"]), 1000)
+	}
+
+	if _, err := Parse([]byte("app_id: 1\napps:\n  test: 1\nstatus_creator:\n  login: ci-bot\n  id: 1\n")); err != nil {
+		t.Fatalf("Parse with ids of 1 failed: %v", err)
 	}
 
 	// Exact MaxFileSize (1 MiB) padded with spaces/comment fits.
@@ -191,7 +195,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 	tooManyApps := func() []byte {
 		var buf bytes.Buffer
 		buf.WriteString("apps:\n")
-		for idx := range MaxApps + 1 {
+		for idx := range 101 {
 			fmt.Fprintf(&buf, "  app-%03d: %d\n", idx, idx+1)
 		}
 		return buf.Bytes()
@@ -199,7 +203,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 	tooManyChecks := func() []byte {
 		var buf bytes.Buffer
 		buf.WriteString("checks:\n")
-		for idx := range MaxChecks + 1 {
+		for idx := range 1001 {
 			fmt.Fprintf(&buf, "  old-%04d:\n    - new-%04d\n", idx, idx)
 		}
 		return buf.Bytes()
@@ -207,7 +211,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 	tooManyTargets := func() []byte {
 		var buf bytes.Buffer
 		buf.WriteString("checks:\n  huge-old:\n")
-		for idx := range MaxMappedNames + 1 {
+		for idx := range 101 {
 			fmt.Fprintf(&buf, "    - target-%03d\n", idx)
 		}
 		return buf.Bytes()
@@ -215,7 +219,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 	tooManyWorkflows := func() []byte {
 		var buf bytes.Buffer
 		buf.WriteString("workflows:\n")
-		for idx := range MaxWorkflows + 1 {
+		for idx := range 1001 {
 			fmt.Fprintf(&buf, "  job-%04d: .github/workflows/ci.yaml\n", idx)
 		}
 		return buf.Bytes()
@@ -291,12 +295,12 @@ func TestParseRefusesEachRule(t *testing.T) {
 		{
 			name:    "rule 3: apps over limit",
 			content: tooManyApps(),
-			wantAll: []string{"apps", fmt.Sprintf("%d", MaxApps)},
+			wantAll: []string{"apps", "100"},
 		},
 		{
 			name:    "rule 4: checks over limit",
 			content: tooManyChecks(),
-			wantAll: []string{"checks", fmt.Sprintf("%d", MaxChecks)},
+			wantAll: []string{"checks", "1000"},
 		},
 		{
 			name:    "rule 4: old name maps to zero names",
@@ -306,7 +310,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 		{
 			name:    "rule 4: old name maps to over 100 names",
 			content: tooManyTargets(),
-			wantAll: []string{"huge-old", fmt.Sprintf("%d", MaxMappedNames)},
+			wantAll: []string{"huge-old", "100"},
 		},
 		{
 			name:    "rule 5: empty name in apps",
@@ -341,7 +345,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 		{
 			name:    "rule 5: invalid UTF-8 bytes",
 			content: []byte("app_id: 15368\n# \xff\xfe\n"),
-			wantAll: []string{"UTF-8"},
+			wantAll: []string{"must be valid UTF-8 text"},
 		},
 		{
 			name:    "rule 6: old name maps to itself",
@@ -371,7 +375,7 @@ func TestParseRefusesEachRule(t *testing.T) {
 		{
 			name:    "rule 7: workflows over limit",
 			content: tooManyWorkflows(),
-			wantAll: []string{"workflows", fmt.Sprintf("%d", MaxWorkflows)},
+			wantAll: []string{"workflows", "1000"},
 		},
 		{
 			name:    "rule 7: empty workflow file",
@@ -380,8 +384,8 @@ func TestParseRefusesEachRule(t *testing.T) {
 		},
 		{
 			name:    "rule 7: workflow file over 1,000 bytes",
-			content: []byte("workflows:\n  job: " + strings.Repeat("w", MaxWorkflowPathBytes+1) + "\n"),
-			wantAll: []string{"workflows[\"job\"]", fmt.Sprintf("%d", MaxWorkflowPathBytes), fmt.Sprintf("%d", MaxWorkflowPathBytes+1)},
+			content: []byte("workflows:\n  job: " + strings.Repeat("w", 1001) + "\n"),
+			wantAll: []string{"workflows[\"job\"]", "1000", "1001"},
 		},
 		{
 			name:    "rule 7: control char in workflow file",
