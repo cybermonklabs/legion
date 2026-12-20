@@ -7,16 +7,16 @@ import (
 	"strings"
 )
 
-// Verdict is a group run's verdict and the reasons it is not green.
-type Verdict struct {
+// GroupVerdict is a GitHub group run's verdict and the reasons it is not green.
+type GroupVerdict struct {
 	Green   bool
 	Reasons []string
 }
 
 // Comparison is a runner run held against a GitHub group run of the same staging.
 type Comparison struct {
-	Native Verdict
-	Runner string
+	Native GroupVerdict
+	Runner Verdict
 	// Checks has one row for each RequiredChecks ID, in the table's order.
 	Checks []CheckComparison
 	// Targets has one row for each (label, architecture) of either side, the check labels
@@ -238,8 +238,8 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 // succeeded. A job's result is read from its steps, not from its recorded conclusion alone: a leg
 // whose owed check failed or left no result (the canary of a docker leg, its verdict step, the
 // graph checks) is failed.
-func NativeVerdict(n NativeEvidence) Verdict {
-	var v Verdict
+func NativeVerdict(n NativeEvidence) GroupVerdict {
+	var v GroupVerdict
 	results := map[string]string{}
 	failsGroup := map[string]bool{}
 	for _, check := range RequiredChecks {
@@ -344,7 +344,8 @@ func runnerCIStep(r RunnerEvidence) Outcome {
 	return out
 }
 
-// runnerServiceSettings: the Postgres contract test, owed where a host leg has work.
+// runnerServiceSettings: the Postgres contract test, owed on each architecture whose host leg has
+// work, as each host leg reads its own service's settings back.
 func runnerServiceSettings(r RunnerEvidence) Outcome {
 	out := NotOwed
 	for _, t := range r.Targets {
@@ -352,8 +353,10 @@ func runnerServiceSettings(r RunnerEvidence) Outcome {
 			out = worse(out, statusOutcome(t.Status))
 		}
 	}
-	if out == NotOwed && r.Selection.hostWork() {
-		return Missing
+	for _, arch := range r.Selection.hostArches() {
+		if targetOutcome(r.Targets, PostgresContract, arch) == Missing {
+			out = worse(out, Missing)
+		}
 	}
 	return out
 }
@@ -388,9 +391,9 @@ func runnerVerdict(r RunnerEvidence) Outcome {
 
 func runnerJudge(r RunnerEvidence) Outcome {
 	switch r.Verdict {
-	case "green":
+	case Green:
 		return Passed
-	case "red":
+	case Red:
 		return Failed
 	default:
 		return Missing

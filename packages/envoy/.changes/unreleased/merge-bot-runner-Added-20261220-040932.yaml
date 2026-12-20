@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `merge-bot-runner`, one architecture's runner of the merge bot: it tests a staging push with
+  Bazel on the executor service an operator's file names, from a warm partial clone of the whole
+  history and one warm Bazel server, runs each check a GitHub group run requires of that
+  architecture in the inventory's order, and answers the bot over `POST /v1/runs`,
+  `GET /v1/runs/{run}`, `POST /v1/runs/{run}/cancel` and `GET /v1/health` with a verdict that is
+  green only when every owed check passed.
+time: 2026-12-20T04:09:32Z
+custom:
+  Issue: INFRA-6469
