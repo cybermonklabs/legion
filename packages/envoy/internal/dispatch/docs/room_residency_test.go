@@ -1249,12 +1249,7 @@ func parkedCommitTrial() (int, bool) {
 // requires the child to print the case's own --- FAIL line inside a deadline of its own.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
-			t.Fatal(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	storetest.SkipWithoutDatabase(t)
 	if _, parked := parkedCommitTrial(); parked {
 		t.Skip("the child process runs the case, not this test")
 	}

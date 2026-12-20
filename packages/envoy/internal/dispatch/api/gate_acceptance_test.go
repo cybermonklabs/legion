@@ -93,6 +93,41 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
+// On a Legion issue the gate counts the daemon's run of the owner's acceptance alone: the issue's
+// assignee's own acceptance at the plan's acceptance step, passed at the head with a later start
+// than any daemon run, does not ready it; the daemon's pass then does, and a later failed
+// acceptance of the assignee's does not take that away.
+func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	head := h.Origin.SHA("p11")
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+		t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
+	}
+	hers := func(started time.Time, result string) {
+		t.Helper()
+		id := uuid.NewString()
+		written := dispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id, map[string]any{
+			"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+			"started_at": started, "result": result, "ended_at": started.Add(time.Minute),
+		}, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+		}
+		commits := dispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id+"/commit-set",
+			map[string]any{"end_commit": head}, "alice")
+		if commits.Code != http.StatusOK {
+			t.Fatalf("alice's accepted head: status=%d body=%s, want 200", commits.Code, commits.Body.String())
+		}
+	}
+	hers(at(20), "passed")
+	requireAcceptanceReadiness(t, r, head, false)
+	passOwnerAcceptance(t, r, head)
+	requireAcceptanceReadiness(t, r, head, true)
+	hers(at(30), "failed")
+	requireAcceptanceReadiness(t, r, head, true)
+}
+
 func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)

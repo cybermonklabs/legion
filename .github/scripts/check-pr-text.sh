@@ -21,7 +21,7 @@
 # commit subject, the release workflows version from conventional subjects, and GitHub starts no
 # push run of a commit whose message holds `[skip ci]` or its kin; this repository's squash merges
 # write an empty body, so the title is the only text they read. That failure prints no title text
-# either.
+# either. A list-only run applies no title rule (THE MODES below).
 #
 # It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
 # which the runner prints in the job log. A pull_request payload carries
@@ -55,24 +55,62 @@
 #   .github/scripts/check-pr-text.sh
 # GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
 # <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when a git read is UNKNOWN or check-private-names.sh exits 2.
+# and 2 when its mode is refused, a git read is UNKNOWN or check-private-names.sh exits 2.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the one event ci.yaml does not run on, so an edit of the text is checked with
-# no run of CI; its tests are in check-private-names.test.sh, and those of the term list in
+# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when an
+# edit changes a pull request's title or body, the one event ci.yaml does not run on, so an edit
+# of the text is checked with no run of CI; its tests are in check-private-names.test.sh, and
+# those of the term list in
 # check-private-names-terms.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
-# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
-# a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
+# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment, and
+# PRIVATE_NAME_RULES from this script's mode. Those two jobs run a pull request's own workflow
+# files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
+# pull request's events, under the check name private-names, and list-only on an edit of the
+# title or the body that changes no base, where private-names-text-rules.sh finds that the pull
+# request changes neither pr-title.yaml nor this check's scripts against its merge base with main
+# and that GitHub runs pr-title.yaml for the edit; without the list there, a pull_request_target
+# run, the script exits 2, and so does a list-only run on any event.
+#
+# THE MODES. With the list, a run applies the title rule and check-private-names.sh's four rules;
+# public-only (PRIVATE_NAME_PUBLIC_ONLY=yes), the title rule and the first three, which that script
+# spells; list-only (PR_TEXT_LIST_ONLY=yes), the fourth alone, the deployment's list, over the same
+# text, through PRIVATE_NAME_RULES=terms. A list-only run beside PRIVATE_NAME_PUBLIC_ONLY=yes would
+# apply no rule, so it is refused with exit 2, as a PR_TEXT_LIST_ONLY other than yes or no is,
+# before anything is read.
+#
+# THE RECEIPT. Once it has read the pull request, each run prints one line, `PR_TEXT_RECEIPT`
+# and a JSON object: `mode` (with-list, public-only or list-only); `rules`, the rules the mode
+# applies, `title` for the title rule and check-private-names.sh's numbers for its rules
+# (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]); `pull_request` (its number);
+# `head_sha` (the event's head); and `updated_at`, the pull request's updatedAt from the answer the
+# run read its text from. It holds no text, no hash, no term and no key; a reading of the runs
+# tells which edits a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+list_only=${PR_TEXT_LIST_ONLY:-no}
+case $list_only in
+  yes) mode=list-only name_rules=terms rules='["4"]' ;;
+  no) mode=with-list name_rules=all rules='["title","1","2","3","4"]' ;;
+  *)
+    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
+    exit 2
+    ;;
+esac
+if [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
+  if [ "$list_only" = yes ]; then
+    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY=yes and PRIVATE_NAME_PUBLIC_ONLY=yes: a" \
+      "list-only run applies the deployment's list alone and a public-only run holds none, so the" \
+      "two together apply no rule" >&2
+    exit 2
+  fi
+  mode=public-only rules='["title","1","2","3"]'
+fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
@@ -122,6 +160,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $fu
       body @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
+      updatedAt @include(if: $full)
       baseRef {
         compare(headRef: $head) @include(if: $commits) {
           commits(first: 100, after: $commitsAfter) {
@@ -285,8 +324,11 @@ jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
+echo "PR_TEXT_RECEIPT $(jq -c --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
+  --arg head "$head" '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head,
+    updated_at: (.updatedAt // null)}' "$live")"
 title_status=0
-if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
+if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
   title_status=1
 fi
@@ -294,7 +336,7 @@ fi
 # sends no commit_title, takes the title as main's commit subject, and GitHub starts no push run of
 # a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
 # push starts.
-if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
+if [ "$list_only" = no ] && grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
   echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
   title_status=1
 fi
@@ -475,7 +517,7 @@ done
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || status=$?
 cat "$work/report"

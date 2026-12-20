@@ -9,10 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// BootTokenStore finds the claim whose current launch minted a boot token, by the token's hash —
-// the store's ClaimByBootTokenHash.
+// Both current and prior hashes are required so a store wrapper cannot silently make an older
+// shim's token unknown after a restart.
 type BootTokenStore interface {
 	ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, bool, error)
+	ClaimByPriorBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, uint64, bool, error)
 }
 
 // BootToken is what a boot token resolves to: the claim its launch was minted for and that
@@ -27,11 +28,9 @@ type BootToken struct {
 // BootTokens resolves the boot token a pane presents — the shim's hello on every connection, the
 // agent's registration once — to the launch it was minted for.
 //
-// The claim row carries only its current launch's hash, and that is durable: a daemon restarted
-// under a live pane resolves the pane's token from the store, which is how the shim's reconnect
-// hello is accepted after a restart. A token of a launch the claim has since replaced is no longer
-// on the row; this process still recognises it as stale when it saw that launch persisted (an
-// in-memory mint record beside the persisted hash). After a restart such a token is simply unknown.
+// A restarted daemon must distinguish a replaced launch from an unknown token so the worker
+// stream can stop an older shim. The store keeps replaced hashes until the claim is deleted; the
+// mint record still knows a token this process minted after that deletion.
 type BootTokens struct {
 	store BootTokenStore
 
@@ -39,7 +38,6 @@ type BootTokens struct {
 	minted map[string]BootToken
 }
 
-// NewBootTokens resolves against store.
 func NewBootTokens(store BootTokenStore) *BootTokens {
 	return &BootTokens{store: store, minted: map[string]BootToken{}}
 }
@@ -56,13 +54,17 @@ func (b *BootTokens) Resolve(ctx context.Context, token string) (BootToken, bool
 		return BootToken{Claim: c.Token, Generation: c.Generation}, true, nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	launch, ok := b.minted[hex.EncodeToString(hash)]
-	if !ok {
-		return BootToken{}, false, nil
+	b.mu.Unlock()
+	if ok {
+		launch.Stale = true
+		return launch, true, nil
 	}
-	launch.Stale = true
-	return launch, true, nil
+	c, generation, found, err := b.store.ClaimByPriorBootTokenHash(ctx, hash)
+	if err != nil || !found {
+		return BootToken{}, false, err
+	}
+	return BootToken{Claim: c.Token, Generation: generation, Stale: true}, true, nil
 }
 
 // Recording is store with every launch it persists remembered: a claim written with a boot token

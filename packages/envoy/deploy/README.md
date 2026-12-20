@@ -433,6 +433,19 @@ A process is given a NATS nkey seed only after its NATS server has nkey users (t
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
 
+### Delegated broker tokens
+
+A listener configured to verify broker access tokens accepts a registered-session delegation only for `POST /v1/messages/send`.
+The send must name the token's subject session exactly in a nonempty `source_session`, supply a nonempty `target_session`, and carry no `role` target or mark.
+The listener refuses every other authenticated `/v1` request with that delegation, including reads, publishes, role lookups, registrations, subscriptions, deletes, relay WebSockets and other methods on the send path.
+These narrowing refusals are `403` with `code: "DELEGATION_ONLY_TOKEN"` and an error naming delegation.
+Authentication failures keep their existing responses.
+
+An admitted direct send keeps the ordinary source validation, target visibility, project checks and delivery options.
+Ordinary tokens may still omit `source_session` and use their existing role operations.
+Read-only and results tokens remain refused by the listener's verifier.
+An older verifying listener refuses the delegated token rather than treating it as ordinary, and the new verifier refuses delegated introspection that omits its subject or acting daemon.
+
 ## Capturing the absence census
 
 Before enabling the setting, make and record the census's fit read in production, and verify that both listener Deployments run a token-writing build.
