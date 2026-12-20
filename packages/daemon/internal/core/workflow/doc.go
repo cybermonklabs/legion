@@ -59,9 +59,7 @@
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
 //     (each merge forward of the same stretch of work that landed before it, oldest first) and
-//     Withdrawn. A MergeForward whose Head is "" is no ask. Where the configured repository renames
-//     name PullRequest and a pull request event's pull request one pull request, the loader spells
-//     PullRequest's Repo as the event's pull request spells it.
+//     Withdrawn. A MergeForward whose Head is "" is no ask.
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
@@ -259,14 +257,16 @@
 //     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
 //     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
-//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request of the
-//     task, wherever the task stands (workflow's pullRequestOpened and pullRequestSynchronized:
-//     the core alone judges where it stands), applied after that handler's write of the record.
-//     Task, the task whose branch it is on (workflow's pullRequestScope); PullRequest, the pull
-//     request as that write left it, every field as State's; Tells, whether a pull request open at
-//     another head than a held completion's commit is told: true for an opened or a reopen other
-//     than the one the completion route applies for its own read
-//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - PullRequest (NewPullRequest): an opened, a reopen, a synchronize, a merge or a close of a pull
+//     request of the task, wherever the task stands (workflow's pullRequestOpened,
+//     pullRequestSynchronized, merged and closed: the core alone judges where it stands), applied
+//     after that handler's write of the record. Task, the task whose branch it is on (workflow's
+//     pullRequestScope); PullRequest, the row the record holds for the pull request
+//     (workflowcore's Events.PullRequest), every field as State's; Tells, whether a pull request
+//     open at another head than a held completion's commit is told: true for an opened or a reopen
+//     other than the one the completion route applies for its own read
+//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
+//     for a merge and a close.
 //
 // # Effects
 //
@@ -750,9 +750,9 @@
 //
 // A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
-// request has its Repo and its Number). Otherwise PullRequest becomes p's, the write its handler
-// made, and T, the task p.Task names, is judged where it stands in implementing, its steps not passed
-// or its work not on main (a passed task whose work is on main stands there, and its event moves
+// request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
+// after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
+// its steps not passed (a passed task holds no completion, on main or not, and its event moves
 // nothing), and row, the implementer's row at rolePlace(T, implementer), holds a completion (a
 // Commit or a Record): where PullRequest is closed without merging (a reopen is a new pull request),
 // or merged (into any branch) at another head than row's Commit, and the tree does not linger, the

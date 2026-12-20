@@ -94,8 +94,8 @@ type Engine interface {
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
-	// RepositoryRenames is the deployment's repository equivalence, under which the loader spells the
-	// task's own pull request as a pull request event spells it (Core.spelledAs).
+	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
+	// finds the stored row of an event's pull request (storedPullRequest).
 	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error

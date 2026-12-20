@@ -405,8 +405,8 @@ func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
 // lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
 // moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner;
 // and now and then another pull request (another number), which changes nothing. The state holds the
-// task's own pull request, as the loader reads it at the event: the row its handler wrote. The copy
-// derives Own from it (INFRA-6532 S1); the Go core still reads the event's Own, set to that derivation.
+// task's own pull request, as the loader reads it at the event: the row its handler wrote. The core
+// derives from it whether an event's pull request is the task's own (State.OwnsPullRequest).
 func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6538))
 	s := caseAt(2, false)
@@ -433,13 +433,6 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 		at += core.Time(1 + r.IntN(50))
 	}
 	return s, events
-}
-
-// ownPullRequest is the core's derivation of a pull request event's Own (`ownPullRequest`, Held.lean
-// and held.go; INFRA-6532 S1): pr is the task's own pull request, the one s.PullRequest holds, by
-// Repo and Number. The classifiers read it on the state before the event.
-func ownPullRequest(s workflow.State, pr workflow.PullRequest) bool {
-	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
 // generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
@@ -1847,8 +1840,8 @@ func (g *stepGen) workPoint() workflow.Event {
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
 // whose implementer completed and is held at implementing, at the commit that completion reported;
-// now and then of another pull request (another number). Its Own is the copy's derivation
-// (ownPullRequest).
+// now and then of another pull request (another number). Whether it is the task's own is the core's
+// judgement (State.OwnsPullRequest).
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
@@ -2622,7 +2615,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		case workflow.EventPullRequest:
 			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
 			// the held completion's commit that would let the implementation move moves nothing.
-			if p, pr := e.PullRequest, e.PullRequest.PullRequest; ownPullRequest(before, pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
+			if p, pr := e.PullRequest, e.PullRequest.PullRequest; before.OwnsPullRequest(pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
 				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
 				t, ok := genTask(before.Tasks, p.Task)
 				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
@@ -2635,7 +2628,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 			switch {
-			case !ownPullRequest(before, e.PullRequest.PullRequest):
+			case !before.OwnsPullRequest(e.PullRequest.PullRequest):
 				seen["pull request event of another pull request"] = true
 			case slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectEndStep }):
 				seen["pull request event moves a held completion on"] = true

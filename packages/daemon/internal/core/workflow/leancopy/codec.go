@@ -750,8 +750,8 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
-// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Neither carries whether the
-// pull request is the task's own: both derive it from State.PullRequest (INFRA-6532 S1).
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Whether the
+// pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
