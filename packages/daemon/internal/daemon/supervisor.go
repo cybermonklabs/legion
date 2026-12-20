@@ -151,25 +151,55 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 // a phase task's adoption of the working copy the adoption is of (supervise's Deps.IssueInTurn,
 // supervise.CopyLease): each copy its agent may be in from the moment its machine decided to send
 // into one, or saw a turn it did not send begin, until a fact ends the lease. It counts only where
-// that lease covers the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several
-// each work a copy of their own and run at one time.
+// that lease covers the adopted copy (supervise.ClaimView.HeldIn): the tasks of a plan of several
+// each work a copy of their own and run at one time. A lease whose agent's placement its machine
+// cannot know (supervise.InUnknownCopy: a process a daemon start found running with no read mark
+// of its own) holds the copies the record says its agent may have been sent to (inCopiesOf).
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
 // publishing takes a machine's own lock, OnDurableState takes s.mu and then every machine's, and a
 // reader here holding s.mu while a machine decides would be those two locks taken in both orders.
 // View never waits on the decision a machine is making either, so answering this can never be
-// held up by another claim's launch or stop.
+// held up by another claim's launch or stop. Only a holder whose placement is unknown costs a read
+// of the store, bounded by claimCopiesBound, and a read that fails holds the adoption.
 func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, bool) {
 	if adoption.Issue == "" {
 		return "", false
 	}
 	for _, machine := range s.supervised() {
-		if token, held := machine.AdoptionTurn(adoption); held {
+		token, in := machine.AdoptionHold(adoption)
+		if s.inCopiesOf(pg.Worker(s.ctx, pg.ClassSupervise), adoption.Issue, token, in, adoption.Branch) {
 			return token, true
 		}
 	}
 	return "", false
+}
+
+// claimCopiesBound bounds the record's read of a claim's copies (claimCopies), which a machine
+// deciding its adoption waits on under its own lock.
+const claimCopiesBound = 10 * time.Second
+
+// inCopiesOf is whether the lease or the jobs of token's claim on issue, which its machine read as
+// in, are in the working copy whose branch is branch: yes for InKnownCopy, no for NotInCopy, and
+// for InUnknownCopy whether branch is among the copies the record says the claim's agent may have
+// been sent to (claimCopies), read on ctx within claimCopiesBound. Where the daemon has no such
+// reader, the record cannot say, or the read fails, the claim may be in every copy of its issue.
+func (s *supervisor) inCopiesOf(ctx context.Context, issue string, token claim.Token, in supervise.InCopy, branch string) bool {
+	if in != supervise.InUnknownCopy {
+		return in == supervise.InKnownCopy
+	}
+	if s.claimCopies == nil {
+		return true
+	}
+	reading, cancel := context.WithTimeout(ctx, claimCopiesBound)
+	defer cancel()
+	copies, known, err := s.claimCopies(reading, issue, token)
+	if err != nil {
+		s.log.Warn("supervise: the record did not answer which working copies a claim may work in; it holds the copy", "claim", token, "branch", branch, "error", err)
+		return true
+	}
+	return !known || slices.Contains(copies, branch)
 }
 
 // copyReservations is each working copy a claim's phase task reserved at its last hold check
@@ -227,12 +257,13 @@ func (s *supervisor) releaseCopy(token claim.Token) {
 // store keeps its report until its relaunch is written.
 //
 // Another claim holds only where a job of its agent may run in the adopted working copy
-// (supervise.ClaimView.JobsMayRunIn): the copy of the last phase task it took, any other copy
-// whose phase task it took in the launch it runs, since its jobs go on there after it moves, or
-// any copy where its machine does not know which it works in. Its report is not read otherwise.
-// The adopting claim's own report holds nothing (supervise.Machine.AdoptionClaim): its jobs are its
-// own agent's, which the task goes to, and the copy it leaves stays among the copies its jobs may
-// run in, for the next claim that adopts that copy.
+// (supervise.ClaimView.JobsIn): a copy its agent may be in now, any other copy whose phase task it
+// took in the launch it runs, since its jobs go on there after it moves, or, where its machine
+// does not know its placement, each copy the record says its agent may have been sent to
+// (inCopiesOf). Its report is not read otherwise. The adopting claim's own report holds nothing
+// (supervise.Machine.AdoptionClaim): its jobs are its own agent's, which the task goes to, and the
+// copy it leaves stays among the copies its jobs may run in, for the next claim that adopts that
+// copy.
 //
 // Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
 // the architect always, and a worker while it works an open step of that run that is not its
@@ -255,8 +286,8 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 	}
 	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
-		c, relevant := machine.AdoptionClaim(adoption)
-		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+		c, in := machine.AdoptionClaim(adoption)
+		if in == supervise.NotInCopy || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
 			continue
 		}
 		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
@@ -276,6 +307,9 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 			if !works {
 				continue
 			}
+		}
+		if !s.inCopiesOf(ctx, adoption.Issue, c.Token, in, adoption.Branch) {
+			continue
 		}
 		if running {
 			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil

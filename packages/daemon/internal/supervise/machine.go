@@ -1360,6 +1360,10 @@ type ClaimView struct {
 	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
 	// the machine, which never writes to a slice it has published.
 	WorkedCopies []string
+	// Fresh is whether the claim's process is one this machine's launch started (Machine.fresh):
+	// its agent started in its issue's own copy, so that copy is among those its jobs may run in
+	// (JobsIn). It is memory only.
+	Fresh bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -2978,14 +2982,14 @@ type Machine struct {
 	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
 	// never waits on mu.
 	turnsEnded atomic.Uint64
-	// releasedHold is whether a publish of the decision in flight found the claim holding less than
-	// the view it replaced (ClaimView.releases), for unlock to tell the daemon once mu is let go
-	// (Deps.HoldReleased). It is set and cleared under mu, within one decision.
+	// releasedHold is whether a decision in flight ended the claim's lease (endLease), for unlock
+	// to tell the daemon once mu is let go (Deps.HoldReleased). It is set and cleared under mu,
+	// within one decision.
 	releasedHold bool
-	// reserved is whether a check of this decision reserved a copy for the claim at the daemon
-	// (Deps.ReserveCopy, issueInTurn), which unlock lets go of once the decision has published the
-	// claim with the lease that covers it (releaseCopy). It is set and cleared under mu, within one
-	// decision.
+	// reserved is whether a check of a decision reserved a copy for the claim at the daemon
+	// (Deps.ReserveCopy, issueInTurn), which unlock lets go of once a decision has published the
+	// claim with the lease that covers it (releaseCopy): that decision's own, or the next that
+	// publishes where a reread owed kept it from publishing. It is set and cleared under mu.
 	reserved bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
@@ -4440,7 +4444,7 @@ func StoredClaim(c Claim) Claim {
 // holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy,
-		WorkedCopies: m.workedCopies},
+		WorkedCopies: m.workedCopies, Fresh: m.fresh},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if m.send != nil {
 		view.SendCopy = m.send.copy
@@ -4449,9 +4453,6 @@ func (m *Machine) publish() {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
-	}
-	if prev := m.view.Load(); prev != nil && view.releases(prev.ClaimView) {
-		m.releasedHold = true
 	}
 	m.view.Store(view)
 }
@@ -4549,10 +4550,11 @@ func (m *Machine) unlock() {
 	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()
+		// The claim is published with the lease that covers a copy this decision reserved, or with
+		// none where its task waits again, so the reservation can go (Deps.ReserveCopy). Where no
+		// publish is made, the reservation stands until the decision that publishes.
+		m.releaseCopy()
 	}
-	// The claim is published with the lease that covers a copy this decision reserved, or with none
-	// where its task waits again, so the reservation can go (Deps.ReserveCopy).
-	m.releaseCopy()
 	m.decide(nil)
 	m.section = ""
 	released, token := m.releasedHold, m.claim.Token

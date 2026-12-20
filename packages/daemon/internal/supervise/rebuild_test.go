@@ -390,7 +390,7 @@ var rebuildFields = map[string]string{
 	"leasePromptWritten":     "kept: with leasePrompt",
 	"leasePromptAcked":       "kept: with leasePrompt",
 	"leaseSends":             "kept: sends whose goroutine still runs report to it (fenceOutcome)",
-	"reserved":               "kept: true only inside the decision whose check reserved a copy, which its unlock lets go of",
+	"reserved":               "kept: a copy a check reserved at the daemon, which the next unlock that publishes lets go of",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",

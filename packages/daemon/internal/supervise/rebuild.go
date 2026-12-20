@@ -323,8 +323,8 @@ func (m *Machine) giveBackHeld() {
 //     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
-//   - reserved: true only inside the decision whose check reserved a copy at the daemon, which that
-//     decision's unlock lets go of (releaseCopy).
+//   - reserved: a copy a check reserved at the daemon, which the next unlock that publishes lets go
+//     of (releaseCopy): a rebuild that forgot it would leave the daemon's reservation standing.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - releasedHold: a lease the refused decision ended, which that decision's unlock tells the
 //     daemon (Deps.HoldReleased).

@@ -79,6 +79,21 @@ func (d Delivery) phaseCopy(issue string) (string, bool) {
 	return d.BranchOf(issue), true
 }
 
+// InCopy is whether something of a claim, its lease or its jobs, may be in a working copy an
+// adoption is of, on what its machine knows. NotInCopy: it is not there. InKnownCopy: its machine
+// knows it may be there. InUnknownCopy: its machine does not know where the agent is (a process a
+// daemon start found running with no read mark of its own, Machine.placement), so it may be there.
+// Only the daemon, which reads the record, can tell an InUnknownCopy claim from one that is there:
+// it holds an adoption only of the copies the record says the claim's agent may have been sent to
+// (internal/daemon's claimCopies).
+type InCopy uint8
+
+const (
+	NotInCopy InCopy = iota
+	InKnownCopy
+	InUnknownCopy
+)
+
 // MayWorkIn is whether the claim's agent may work in the working copy whose branch is branch:
 // the copy it works in (AgentCopy), or any copy of its issue where its machine does not know
 // which.
@@ -86,67 +101,79 @@ func (v ClaimView) MayWorkIn(branch string) bool {
 	return v.AgentCopy == "" || v.AgentCopy == branch
 }
 
+// JobsIn is whether a job of the claim's agent may run in the working copy whose branch is branch:
+// a copy the agent may be in now, as the claim's lease reads its placement (Machine.placement) — an
+// architect's issue's own copy, the copy it works in (AgentCopy), the issue's own copy of a process
+// this daemon launched (Fresh) — or one whose phase task it took earlier in the launch it runs
+// (WorkedCopies), since a job goes on in the copy its turn started it in after the agent moves on.
+// A claim whose machine knows none of these is InUnknownCopy.
+func (v ClaimView) JobsIn(branch string) InCopy {
+	own := claim.IssueBranch(v.Issue)
+	switch {
+	case v.Role == claim.RoleArchitect:
+		if branch == own {
+			return InKnownCopy
+		}
+		return NotInCopy
+	case v.AgentCopy == branch, slices.Contains(v.WorkedCopies, branch), v.Fresh && branch == own:
+		return InKnownCopy
+	case v.AgentCopy == "" && !v.Fresh && len(v.WorkedCopies) == 0:
+		return InUnknownCopy
+	}
+	return NotInCopy
+}
+
 // JobsMayRunIn is whether a job of the claim's agent may run in the working copy whose branch is
-// branch: any copy the agent may work in now (MayWorkIn), or one whose phase task it took earlier
-// in the launch it runs (WorkedCopies). A job goes on in the copy its turn started it in after the
-// agent moves to another copy, so that copy stays one its jobs may run in until the launch ends.
+// branch, or may where its machine does not know (JobsIn).
 func (v ClaimView) JobsMayRunIn(branch string) bool {
-	return v.MayWorkIn(branch) || slices.Contains(v.WorkedCopies, branch)
+	return v.JobsIn(branch) != NotInCopy
 }
 
 // TurnIn is whether the claim holds the working copy whose branch is branch against another
-// claim's adoption of it (Deps.IssueInTurn): its lease covers that copy (heldCopies).
+// claim's adoption of it, or may where its placement is unknown (HeldIn).
 func (v ClaimView) TurnIn(branch string) bool {
-	all, copies := v.heldCopies()
-	return all || slices.Contains(copies, branch)
+	return v.HeldIn(branch) != NotInCopy
 }
 
-// heldCopies is every working copy the claim holds against another claim's adoption: all of its
-// issue's copies, or the ones named. It is the claim's lease (CopyLease): each copy its agent may
-// be in from the moment the daemon decided to send into one, or saw a turn it did not send begin,
-// until a fact ends the lease; and all of them where the agent's placement was unknown during it.
-func (v ClaimView) heldCopies() (all bool, copies []string) {
+// HeldIn is whether the claim's lease (CopyLease) holds the working copy whose branch is branch
+// against another claim's adoption of it: InKnownCopy where the lease names it, InUnknownCopy where
+// the agent's placement was unknown during the lease, which holds every copy the record says its
+// agent may have been sent to (internal/daemon's claimCopies), and NotInCopy otherwise.
+func (v ClaimView) HeldIn(branch string) InCopy {
 	l := v.CopyLease
-	if !l.Held() {
-		return false, nil
+	switch {
+	case !l.Held():
+		return NotInCopy
+	case slices.Contains(l.Copies, branch):
+		return InKnownCopy
+	case l.Unplaced:
+		return InUnknownCopy
 	}
-	return l.Unplaced, l.Copies
+	return NotInCopy
 }
 
-// releases is whether v, the claim as a decision leaves it, holds less than prev, the claim as the
-// decision before published it (heldCopies): a copy prev held and v does not is let go, and a task
-// another claim of the issue held for it may go now (Deps.HoldReleased).
-func (v ClaimView) releases(prev ClaimView) bool {
-	all, copies := v.heldCopies()
-	if all {
-		return false
-	}
-	prevAll, prevCopies := prev.heldCopies()
-	if prevAll {
-		return true
-	}
-	for _, at := range prevCopies {
-		if !slices.Contains(copies, at) {
-			return true
-		}
-	}
-	return false
-}
-
-// AdoptionTurn reads this machine's published turn/send hold without copying its claim or
-// waiting for its decision. Only another claim of the issue may hold the adoption this way.
+// AdoptionTurn reads this machine's published lease without copying its claim or waiting for its
+// decision: the claim's token, and whether its lease holds the adopted copy or may (TurnIn). Only
+// another claim of the issue may hold the adoption this way.
 func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
+	token, in := m.AdoptionHold(adoption)
+	return token, in != NotInCopy
+}
+
+// AdoptionHold is AdoptionTurn's reading, as the daemon weighs it (HeldIn): the claim's token, and
+// NotInCopy for the adopting claim itself and for a claim of another issue.
+func (m *Machine) AdoptionHold(adoption AdoptionCopy) (claim.Token, InCopy) {
 	v := m.view.Load().ClaimView
-	if v.Issue != adoption.Issue || v.Token == adoption.Claim || !v.TurnIn(adoption.Branch) {
-		return "", false
+	if v.Issue != adoption.Issue || v.Token == adoption.Claim {
+		return v.Token, NotInCopy
 	}
-	return v.Token, true
+	return v.Token, v.HeldIn(adoption.Branch)
 }
 
 // AdoptionClaim reads the published claim whose background work may hold adoption, sharing its
 // slices and maps as Published does. It takes the claim and its copies from one snapshot, copies
 // neither, and never waits for a decision. Another claim of the issue holds where a job of its may
-// run in the adopted copy (JobsMayRunIn).
+// run in the adopted copy (JobsIn); it answers NotInCopy for a claim of another issue.
 //
 // The adopting claim's own work never holds its own task, whatever copy the task adopts: its jobs
 // are its own agent's, and that agent is the one the task goes to. Held behind them, the task would
@@ -154,9 +181,12 @@ func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
 // its next turn each time it reports. A task that moves the agent to another copy leaves the copy
 // it worked in among its WorkedCopies, so a job of its still running there holds other claims'
 // adoption of that copy, which is what counting the claim's own work would protect.
-func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
+func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, InCopy) {
 	v := m.view.Load().ClaimView
-	return v.Claim, v.Issue == adoption.Issue && v.Token != adoption.Claim && v.JobsMayRunIn(adoption.Branch)
+	if v.Issue != adoption.Issue || v.Token == adoption.Claim {
+		return v.Claim, NotInCopy
+	}
+	return v.Claim, v.JobsIn(adoption.Branch)
 }
 
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in
@@ -198,7 +228,7 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	}
 	held, err := m.adoptionHeldByTurn(ctx, delivery, adoption, true)
 	if err == nil && !held {
-		m.growLease(adoption.Branch)
+		m.leaseOn(adoption.Branch)
 	}
 	return held, err
 }

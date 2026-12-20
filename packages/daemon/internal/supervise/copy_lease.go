@@ -86,10 +86,26 @@ func (m *Machine) placement() (copies []string, unplaced bool) {
 	return copies, len(copies) == 0
 }
 
-// growLease starts the claim's lease, or grows the one it holds, by the agent's placement now and
-// each copy in sends (a phase task's copy the send adopts; "" adds nothing). A claim that records no
-// process holds none: no agent of it can work. The caller holds mu.
-func (m *Machine) growLease(sends ...string) {
+// growLease starts the claim's lease, or grows the one it holds, by the agent's placement now: the
+// lease of a turn, seen to start or named by the agent's answer, and of a prompt of no phase, which
+// runs where the agent works. The caller holds mu.
+func (m *Machine) growLease() {
+	copies, unplaced := m.placement()
+	m.extendLease(copies, unplaced)
+}
+
+// leaseOn starts the claim's lease, or grows the one it holds, by the working copy a phase task's
+// send adopts, whose branch is at: that prompt runs in that copy alone, since the shim adopts the
+// copy before it writes the prompt, and a turn the agent starts on its own anywhere else starts its
+// own lease (growLease). The caller holds mu.
+func (m *Machine) leaseOn(at string) {
+	m.extendLease([]string{at}, false)
+}
+
+// extendLease adds copies to the claim's lease, and every copy where unplaced, starting the lease
+// over the claim's process where it holds none. The set only grows, until endLease. A claim that
+// records no process holds none: no agent of it can work. The caller holds mu.
+func (m *Machine) extendLease(copies []string, unplaced bool) {
 	loc := m.claim.Locator
 	if loc == nil {
 		return
@@ -98,9 +114,8 @@ func (m *Machine) growLease(sends ...string) {
 	if !l.Held() {
 		l = CopyLease{Since: m.deps.Clock.Now(), Process: *loc}
 	}
-	copies, unplaced := m.placement()
 	grown := slices.Clone(l.Copies)
-	for _, at := range append(copies, sends...) {
+	for _, at := range copies {
 		if at != "" && !slices.Contains(grown, at) {
 			grown = append(grown, at)
 		}

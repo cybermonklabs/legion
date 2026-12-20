@@ -48,8 +48,8 @@ func newCopyRig(t *testing.T) *copyRig {
 }
 
 func (r *copyRig) background(_ context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error) {
-	c, relevant := r.implementer.m.AdoptionClaim(adoption)
-	if !r.running || !relevant {
+	c, in := r.implementer.m.AdoptionClaim(adoption)
+	if !r.running || in == NotInCopy {
 		return AdoptionBackgroundHold{}, nil
 	}
 	return AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: []string{"async-job"}}, nil

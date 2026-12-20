@@ -2585,12 +2585,18 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	// A phase task's prompt puts the agent to work in its task's working copy, which its send
-	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy, and
-	// the claim's lease covers both from here: the copy the agent works in now and the one the send
-	// adopts (growLease), until a fact ends it (CopyLease).
-	at, _ := d.phaseCopy(m.claim.Issue)
-	m.growLease(at)
+	// A phase task's prompt puts the agent to work in its task's working copy, which its send adopts
+	// before it writes the prompt (adopting), so the claim's lease covers that copy from here
+	// (leaseOn). A prompt the send does not adopt for — one of no phase, or of a role that commits
+	// nothing in the phase — runs where the agent works, so its lease covers the agent's placement
+	// too (growLease). Either holds until a fact ends the lease (CopyLease).
+	at, phase := d.phaseCopy(m.claim.Issue)
+	if phase {
+		m.leaseOn(at)
+	}
+	if !phase || !adopting {
+		m.growLease()
+	}
 	// The lease reaches the claim's row before the send's goroutine starts, so a daemon start and a
 	// rebuild after a refused claim write read it from there. A write the store refuses sends
 	// nothing: the decision ends by building the machine again over the row (settleRefusal). One
