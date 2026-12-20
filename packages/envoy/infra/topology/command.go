@@ -27,12 +27,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
     consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit. While a run's only failure is a create, or an update that
-    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
-    code 10005), as a hub answers after a member's route pool registers again until that
-    member's next statistics reach the meta leader, apply runs again after each pause of 1
-    second, a chosen length, until a run is taken, --placement-wait passes, or the command is
-    stopped. It logs each such answer with the time.
+    anything or lowering a limit. While every failure of a run is either a create, or an update
+    that raises a stream's replicas, answered "no suitable peers for placement, peer offline"
+    (error code 10005), as a hub answers after a member's route pool registers again until that
+    member's next statistics reach the meta leader and while a member is down, or a request
+    answered "JetStream system temporarily unavailable" (error code 10008), as a hub answers while
+    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
+    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
+    each such answer with the time.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
@@ -46,10 +48,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     holds a static topology user's nkey seed. Exactly one credential file is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
-  --placement-wait bounds apply's wait on a peer offline, from its first such answer; past it
-    apply exits 1 with the last answer. It defaults to 0, no bound of its own: the wait then ends
-    only when a run is taken or the command gets SIGINT or SIGTERM, as a Job's deadline sends it.
-    apply alone takes it.
+  --placement-wait bounds apply's wait on those answers, from its first such answer; past it
+    apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
+    --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
+    apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
+    it.
   --help prints this help.
   ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
     each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
@@ -155,7 +158,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := applyWhilePeerOffline(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
 		for _, change := range changes {
@@ -247,38 +250,40 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 	}
 }
 
-// peerOfflinePause is the pause between two applies while a run's only error is
-// reconcile.IsPeerOffline. Its length is a choice: it only spaces the reads. The meta leader takes
-// the member back at that member's next STATSZ, which the topology user can neither read nor cause:
-// its grant names no $SYS subject, and no account but the system account imports nats-server's
-// STATSZ ping (addSystemAccountExports and the imports of registerSystemImports,
-// server/events.go:1702-1748 and :2512-2519 of v2.15.4). So a request's own answer is the one fact
-// of that record it can read, and applying again is the wait.
-const peerOfflinePause = time.Second
+// momentaryPause is the pause between two applies while a run's only error is
+// reconcile.IsMomentary. Its length is a choice: it only spaces the runs. The meta leader takes a
+// member back at that member's next STATSZ, which the topology user can neither read nor cause: its
+// grant names no $SYS subject, and no account but the system account imports nats-server's STATSZ
+// ping (addSystemAccountExports and the imports of registerSystemImports,
+// server/events.go:1702-1748 and :2512-2519 of v2.15.4). Nor can it read the hub's election. So a
+// request's own answer is the one fact of either that it can read, and applying again is the wait.
+const momentaryPause = time.Second
 
-// waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
+// waitClock is the part of clock.Clock that applyWhileMomentary reads.
 type waitClock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
-// applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
-// answer with the time on stderr and runs apply again after peerOfflinePause on c, until a run
-// ends otherwise or ctx ends. A positive bound also ends it once bound has passed on c since the
-// first such end, a last pause ending where the bound does; 0 sets no bound, since a span of its
-// own would let a loaded machine, which delays the member's STATSZ, decide the result. It returns
-// the changes of every run, each once, in the order they were first made, and the last run's
-// error, its refusals among them; a ctx that ends during a pause, or as it ends, adds ctx's error
-// to that one.
+// applyWhileMomentary runs apply, and while a run ends on reconcile.IsMomentary it logs the answer
+// with the time on stderr and runs apply again after momentaryPause on c, until a run ends
+// otherwise or ctx ends. A positive bound also ends it once bound has passed on c since the first
+// such end, a last pause ending where the bound does; 0 sets no bound, since a span of its own
+// would let a loaded machine, which delays a member's STATSZ, decide the result. It returns the
+// changes of every run, each once, in the order they were first made, and the last run's error,
+// its refusals among them. A ctx that ends during a pause, or as it ends, adds ctx's error to that
+// one; a ctx that ends during a later run, which then fails, adds the last such answer to that
+// run's error, so an answer that lasts until the caller's signal is named either way.
 //
 // Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
 // so a store one run made the next compares as one the hub held, and sends it nothing where it
 // matches. A store that a lagging member still answers as missing it creates again, which
 // nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
 // server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
-func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
+func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
 	var changes []reconcile.Change
 	var end time.Time
+	var momentary error
 	for {
 		made, err := apply(ctx)
 		for _, change := range made {
@@ -286,14 +291,18 @@ func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, b
 				changes = append(changes, change)
 			}
 		}
-		if !reconcile.IsPeerOffline(err) {
+		if !reconcile.IsMomentary(err) {
+			if err != nil && momentary != nil && ctx.Err() != nil {
+				return changes, errors.Join(momentary, err)
+			}
 			return changes, err
 		}
+		momentary = err
 		now := c.Now()
 		if bound > 0 && end.IsZero() {
 			end = now.Add(bound)
 		}
-		pause, until := peerOfflinePause, "a run is taken or the command is stopped"
+		pause, until := momentaryPause, "a run is taken or the command is stopped"
 		if !end.IsZero() {
 			if !now.Before(end) {
 				return changes, err
