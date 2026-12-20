@@ -2,15 +2,9 @@
  * Going is the answer Dispatch's own server writes: a question is answered from what Dispatch
  * holds, and the answer is streamed to the browser as server-sent events. Every name, code and
  * bound of that stream is declared here once, and generated into Go (`contracts.Going*`), so the
- * server that writes a frame and the page that reads it cannot drift apart.
- *
- * The block frame's shape (`GoingBlockData` and its specs) is written by hand here and in Go
- * (`going/blocks.go`), since a frame union is no OpenAPI response. `fixtures/going/` holds the two
- * together: the server's own Go test writes each block's data there from the server's types and
- * fails where a fixture differs from them (`go test ./internal/dispatch/api -run
- * TestTheGoingFrameFixturesAreWhatTheServerWrites -update` in `packages/envoy` rewrites them),
- * and `going.test.ts` holds every fixture to the types below key for key, so a field one side
- * gains or loses fails a test.
+ * server that writes a frame and the page that reads it cannot drift apart. The block frame's
+ * shape (`GoingBlockData` and its specs) is written by hand, since a frame union is no OpenAPI
+ * response.
  */
 
 /** The frame carrying the next piece of the answer's text, in the order the model wrote it.

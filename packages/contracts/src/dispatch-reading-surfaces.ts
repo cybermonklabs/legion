@@ -130,7 +130,6 @@ export type DispatchReadingSurface =
   | "document-page-title"
   | "agent-artifact-page-title"
   | "write-label"
-  | "going-write-quote"
   | "delivery-production-jobs"
   | "delivery-population-authors"
   | "delivery-excluded-repos";
@@ -327,15 +326,14 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "agents-row-message",
   },
-  // A session's live conversation, which Dispatch stores nothing of and indexes nothing from.
+  // A session's live conversation, or the command bar's short answer, which arrive as frames.
   {
     cannotCarry: NO_QUESTION_ID,
     files: [
       "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
-      "packages/dispatch/web/src/features/going/ConversationView.tsx",
-      "packages/dispatch/web/src/features/search/AnswerPanel.tsx",
+      "packages/dispatch/web/src/features/going/card/AnswerPanel.tsx",
     ],
-    reach: "A live agent turn, or a model's short or full answer in the command bar",
+    reach: "A live agent turn, or a model's short answer in the command bar",
     reason:
       "These model turns are not addressable records in the reference graph. The text arrives as a stream of frames, and a question id in it has no source document.",
     record: false,
@@ -1365,14 +1363,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "search-result",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/going/PlanRows.tsx"],
-    reach: "A command-bar plan's post or message row, before or after approval",
-    reason: "The quote shows the exact characters of a proposed tool argument, as a diff does.",
-    record: false,
-    rendered: false,
-    surface: "going-write-quote",
   },
   // A row of the reference picker, in every box that carries it.
   {

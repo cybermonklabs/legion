@@ -15,7 +15,6 @@ export function TimelineBlock({ block }: { readonly block: BlockOf<"timeline"> }
           <li
             className={`flex items-baseline gap-2 border-b py-1 last:border-b-0 ${borderDefault}`}
             data-testid="going-block-timeline-event"
-            // biome-ignore lint/suspicious/noArrayIndexKey: a block's rows never reorder.
             key={index}
           >
             <time className={`shrink-0 tabular-nums ${textMutedOnSurface}`} dateTime={at}>

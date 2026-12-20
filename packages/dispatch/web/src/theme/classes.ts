@@ -184,9 +184,6 @@ export const SURFACE_MUTED_STRONG = THEME_COLORS["surface-muted-strong"];
 export const SURFACE_RECESSED = THEME_COLORS["surface-recessed"];
 
 export const surfaceMutedHoverBg = "hover:bg-surface-muted";
-/** `surfaceMutedHoverBg` for the row the keyboard's focus is on (a menu's focused item), so the
- *  key and the pointer fill a row alike. */
-export const surfaceMutedFocusBg = "focus:bg-surface-muted";
 export const surfaceMutedStrongBg = "bg-surface-muted-strong";
 export const surfaceRecessedBg = "bg-surface-recessed";
 
@@ -247,9 +244,7 @@ export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
  * e.g. an inline title showing its editability on hover without a persistent outline. */
 export const borderStrongHover = "hover:border-line-strong";
 export const focusBorder = "focus:border-focus";
-/** `focusBorder` for a wrapper that paints the field of the control focused inside it: the
- *  control bar's search field, and the side panel's box (`BoxFrame`), whose frame holds its chip
- *  beside the words and takes the focus accent while the input inside it holds the focus. */
+/** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 /** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
@@ -1434,14 +1429,6 @@ registerText(
  */
 export const scrollFadeTrailing =
   "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
-
-/**
- * A 24 px fade at the top edge of a scroll while something is scrolled out of view above it (the
- * command bar's conversation, `ConversationView.tsx`): what is above fades out rather than stops
- * at a hard line under the header. A mask, like `scrollFadeTrailing`: its colours give alpha only,
- * so it carries no palette role and stays correct in both schemes.
- */
-export const scrollFadeTop = "[mask-image:linear-gradient(to_bottom,transparent,black_24px)]";
 
 // ---------------------------------------------------------------------------------------------
 // Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written

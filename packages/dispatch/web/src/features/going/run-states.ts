@@ -1,8 +1,6 @@
 /**
- * Where one run of the command bar stands for the person, and what each event does to it: the
- * state table `run-states.test.ts` holds row by row. The run's own frames (`run-frames.ts`) and
- * the person's presses are the events; the table answers the next state and the one request the
- * press sends, if any. Nothing here sends anything.
+ * Where one run of the command bar stands for the person, and how its end reads: the words a
+ * stopped or failed run, and a failed short answer, say. Nothing here sends anything.
  */
 
 import {
@@ -10,7 +8,7 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
-} from "@legion/contracts/going";
+} from "@legion/contracts";
 
 import { clockWords } from "../search/blocks/block-cells";
 
@@ -28,103 +26,6 @@ export type RunState =
   | "stopped_bound"
   | "stopped_person"
   | "failed";
-
-/** What can happen to a run: its person starts it (Enter), one of its steps arrives (a tool call
- *  or a model reply), it proposes a plan, the person approves that plan, presses Stop, presses Esc
- *  in the empty box, a bound of its level stops it, the person presses Continue, the bar closes, or
- *  its end arrives done or failed. */
-export type RunEvent =
-  | "start"
-  | "step"
-  | "propose_plan"
-  | "approve"
-  | "stop"
-  | "esc"
-  | "bound"
-  | "continue"
-  | "bar_closed"
-  | "end_done"
-  | "end_failed"
-  | "end_stopped";
-
-/** The request a press sends: Stop's, the approval's, or the follow-up run Continue starts. */
-export type RunRequest = "start" | "stop" | "approve" | "continue";
-
-/** A transition: the next state, and the request the event sends where it sends one. */
-export interface RunTransition {
-  readonly state: RunState;
-  readonly send?: RunRequest;
-}
-
-/** Whether a run in `state` has ended for good: nothing more of it comes, and a follow-up may
- *  continue its conversation. */
-export function runEnded(state: RunState): boolean {
-  return (
-    state === "done" ||
-    state === "stopped_bound" ||
-    state === "stopped_person" ||
-    state === "failed"
-  );
-}
-
-/** The next state of a run that works or waits on an event both take alike: a bound stops it,
- *  its end ends it done, failed or stopped, and any other event leaves it in `state`. */
-function liveNext(state: "working" | "waiting", event: RunEvent): RunTransition {
-  switch (event) {
-    case "bound":
-      return { state: "stopped_bound" };
-    case "end_done":
-      return { state: "done" };
-    case "end_failed":
-      return { state: "failed" };
-    case "end_stopped":
-      return { state: "stopped_person" };
-    default:
-      return { state };
-  }
-}
-
-/**
- * The next state of a run in `state` on `event`. A working run stops at once on Stop or on Esc in
- * the empty box, and sends its stop; one that waits for its plan stops on Stop alone, since Esc
- * there only closes the bar. Approval runs a waiting plan. Continue starts the follow-up of a run
- * a bound or a stop stopped; whether its end offers Continue is its end's to say (`endWords`).
- * Closing the bar changes nothing: the run goes on in the server, and a plan that waits shows in
- * the Inbox. An ended run stays as it ended.
- */
-export function runNext(state: RunState, event: RunEvent): RunTransition {
-  switch (state) {
-    case "idle":
-      return event === "start" ? { send: "start", state: "working" } : { state };
-    case "working":
-      switch (event) {
-        case "propose_plan":
-          return { state: "waiting" };
-        case "stop":
-        case "esc":
-          return { send: "stop", state: "stopped_person" };
-        default:
-          return liveNext(state, event);
-      }
-    case "waiting":
-      switch (event) {
-        case "step":
-          // The run took up its plan again: approved here, in the Inbox or in another tab.
-          return { state: "working" };
-        case "approve":
-          return { send: "approve", state: "working" };
-        case "stop":
-          return { send: "stop", state: "stopped_person" };
-        default:
-          return liveNext(state, event);
-      }
-    case "stopped_bound":
-    case "stopped_person":
-      return event === "continue" ? { send: "continue", state: "working" } : { state };
-    default:
-      return { state };
-  }
-}
 
 /** The one action a run's end offers (design v2, state 9, rule 7): Continue on a stop that offers
  *  it, Try again on a failure, a new conversation where this one grew too long to go on, or

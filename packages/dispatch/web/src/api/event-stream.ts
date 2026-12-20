@@ -1,12 +1,21 @@
+import { ApiError, api } from "./client";
+
 /**
- * A reader of a `text/event-stream` body, as the HTML standard frames one: lines ending in LF,
- * CR or CRLF, each `field: value` (one space after the colon dropped, a line starting `:` a
- * comment), and a blank line dispatching the event the lines before it built. `data:` lines join
- * with a newline; `id:` sets the id every later event carries until another replaces it; an event
- * with no `event:` field is named `message`. The page reads Dispatch's answer stream
- * (`GET /api/v1/going/requests/{id}/stream`) through it rather than through `EventSource`, which
- * sends no header of the page's own and cannot be aborted as one request of the client.
+ * The page's one reader of a `text/event-stream` body, as the HTML standard frames one: lines
+ * ending in LF, CR or CRLF, each `field: value` (one space after the colon dropped, a line
+ * starting `:` a comment), and a blank line dispatching the event the lines before it built.
+ * `data:` lines join with a newline; `id:` sets the id every later event carries until another
+ * replaces it; an event with no `event:` field is named `message`. The page reads Dispatch's
+ * streams through it rather than through `EventSource`, which sends no header of the page's own
+ * and cannot be aborted as one request of the client.
  */
+
+/** One event of a stream: its id, the newest `id:` before it; its name; and its data. */
+export interface StreamEvent {
+  readonly id: string | undefined;
+  readonly name: string;
+  readonly data: string;
+}
 
 /**
  * A decoder fed the stream's text piece by piece, in whatever pieces the network delivers: a
@@ -16,11 +25,7 @@
  * makes a CR held at the very end the line break it was.
  */
 export function eventStreamDecoder(
-  onEvent: (event: {
-    readonly id: string | undefined;
-    readonly name: string;
-    readonly data: string;
-  }) => void
+  onEvent: (event: StreamEvent) => void
 ): (text: string, done?: boolean) => void {
   let buffer = "";
   let id: string | undefined;
@@ -69,41 +74,57 @@ export function eventStreamDecoder(
 }
 
 /**
- * Reads `body` to its end, handing each event to `onEvent` as its blank line arrives; `onEvent`
- * answers `true` to stop reading there, which releases the body. Resolves `true` when it was
- * stopped and `false` when the body ended first; a body that fails rejects with its failure, and
- * an `onEvent` that throws rejects with its throw. A body left before its end - stopped, failed or
- * thrown out of - is cancelled, so its connection closes rather than staying open behind the next.
+ * Reads the stream at `path` (`api.eventStream`, with the headers every read carries), from the
+ * event after `lastEventId` where one is given, handing each event to `onEvent` as its blank line
+ * arrives. Resolves `"end"` once the body ends, and `"gone"` where Dispatch no longer serves the
+ * stream (404) or the body drops before its end; any other refusal is thrown, as is a throw of
+ * `onEvent`. `signal` stops the read: it rejects with the abort, and no event after it is handed
+ * on. A body left before its end - aborted, dropped or thrown out of - is cancelled, so its
+ * connection closes rather than staying open behind the next.
  */
 export async function readEventStream(
-  body: ReadableStream<Uint8Array>,
-  onEvent: (event: {
-    readonly id: string | undefined;
-    readonly name: string;
-    readonly data: string;
-  }) => boolean
-): Promise<boolean> {
-  const reader = body.getReader();
-  const text = new TextDecoder();
-  let stopped = false;
-  let ended = false;
-  const decode = eventStreamDecoder((event) => {
-    if (!stopped && onEvent(event)) {
-      stopped = true;
-    }
-  });
+  path: string,
+  onEvent: (event: StreamEvent) => void,
+  signal: AbortSignal,
+  lastEventId?: string
+): Promise<"end" | "gone"> {
+  let response: Response;
   try {
-    while (!stopped) {
-      const piece = await reader.read();
+    response = await api.eventStream(path, signal, lastEventId);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return "gone";
+    throw error;
+  }
+  if (response.body === null) return "end";
+  const reader = response.body.getReader();
+  const text = new TextDecoder();
+  const decode = eventStreamDecoder((event) => {
+    if (!signal.aborted) onEvent(event);
+  });
+  // Cancelled with no reason: the reason is the caller's, and the read throws it below.
+  const abort = () => {
+    reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  let ended = false;
+  try {
+    for (;;) {
+      const piece = await reader.read().catch((error: unknown) => {
+        signal.throwIfAborted();
+        if (error instanceof TypeError) return "gone" as const;
+        throw error;
+      });
+      signal.throwIfAborted();
+      if (piece === "gone") return "gone";
       if (piece.done) {
         ended = true;
         decode(text.decode(), true);
-        return stopped;
+        return "end";
       }
       decode(text.decode(piece.value, { stream: true }));
     }
-    return true;
   } finally {
+    signal.removeEventListener("abort", abort);
     if (!ended) {
       await reader.cancel().catch(() => undefined);
     }

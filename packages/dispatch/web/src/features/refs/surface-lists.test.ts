@@ -2230,29 +2230,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "submitReason",
   },
   {
-    file: `${FEATURES}/going/ConversationView.tsx`,
-    holds: "the dashboard's own status message for the run's ending",
-    written: "words.text",
-  },
-  {
-    file: `${FEATURES}/going/Notice.tsx`,
-    holds: "the dashboard's notification for the command that just ended",
-    written: "notice.text",
-  },
-  {
-    file: `${FEATURES}/going/PlanRows.tsx`,
-    holds: "the dashboard's status message for the proposed step's outcome",
-    written: "outcome.text",
-  },
-  {
-    file: `${FEATURES}/search/AnswerPanel.tsx`,
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
     holds: "the dashboard's error explanation for a short answer",
-    written: "errorText(answer.error)",
+    written: "errorText(answer.error, offered)",
   },
   {
-    file: `${FEATURES}/search/AnswerPanel.tsx`,
-    holds: "the dashboard's status message for the run's ending",
-    written: "words?.text",
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
+    holds: "the dashboard's status message for a short answer's failure",
+    written: "text",
   },
   {
     file: `${FEATURES}/search/blocks/AgentStatusBlock.tsx`,

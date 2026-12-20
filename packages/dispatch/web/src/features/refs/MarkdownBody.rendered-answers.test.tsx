@@ -8,6 +8,7 @@ import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { flushTasks } from "./parse-worker-fixture";
+import { WHOLE_TEXT } from "./task-comments";
 
 // packages/contracts/fixtures/rendered-answers.json holds answers of the command bar's agent with
 // the issues and project documents they link and the text the bar draws of each. The eval's judge
@@ -184,6 +185,7 @@ for (const answer of renderedAnswers.answers) {
     const view = render(
       <MarkdownBody
         chips
+        taskComments={WHOLE_TEXT}
         markdown={answer.markdown}
         referenceText=""
         softBreaks="line"

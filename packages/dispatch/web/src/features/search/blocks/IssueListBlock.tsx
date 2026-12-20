@@ -15,7 +15,6 @@ export function IssueListBlock({ block }: { readonly block: BlockOf<"issue_list"
         <li
           className={`flex items-baseline gap-2 border-b py-1 last:border-b-0 ${borderDefault}`}
           data-testid="going-block-issue"
-          // biome-ignore lint/suspicious/noArrayIndexKey: a block's rows never reorder.
           key={index}
         >
           <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>
