@@ -977,9 +977,11 @@ its last implementation step (`returnInput`), carrying `carried`, where it can g
 def returnFailedInput (st : Stepping) (task : String) (f : GroupFailure) (carried : Handoff) : Stepping :=
   let input := st.s.tasks.getD (taskIndex st.s.tasks f.input).1 default
   let at_ := lastImplementation input
+  let why : FailedInput := { (default : FailedInput) with
+    task := task, place := f.place, input := f.input, head := input.passedHead, reviewHead := f.row.decision.head,
+    reviewBody := f.row.decision.body }
   if !revocable input || at_ == 0 then st
-  else returnInput st f.input at_ { (default : FailedInput) with task, place := f.place, input := f.input,
-    head := input.passedHead, reviewHead := f.row.decision.head, reviewBody := f.row.decision.body } carried
+  else returnInput st f.input at_ why carried
 
 /-- Go's `returnGroupAttested` loop over the members once the task is held: each member's run ends, passed, or failed
 returning nowhere. -/

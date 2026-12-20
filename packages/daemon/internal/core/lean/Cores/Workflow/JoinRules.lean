@@ -253,7 +253,7 @@ theorem memberWait_valid (s : State) (w : AgentWaiter) (step : LineStep) {j : Na
 
 /-- Rule 1, the wait's validity: where `t` is found running at a group of more than one step, waiting for nothing, with
 `place` an active member of that group whose step and claim the start names, the wait `waitMember` opens is valid in
-the state it leaves with any queue, so in the one the loader rebuilds. -/
+the state it leaves with any queue beside it, as the state a reload taken right after the wait holds. -/
 theorem waitMember_valid (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) (ws : List AgentWaiter) {j : Nat} (hti : taskIndex st.s.tasks t.id = (j, true))
     (hrun : (st.s.tasks.getD j default).state = TaskRunning) (hwait : (st.s.tasks.getD j default).wait = "")
