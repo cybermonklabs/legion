@@ -140,7 +140,15 @@ test("refuses a head that origin does not have, with git's words and nothing on 
 /** Calls fetch_base_commit the way hnsw-freeze.sh's seed does. */
 function fetchBase(home: string, root: string, sha: string) {
   const run = Bun.spawnSync(
-    ["bash", "-c", 'set -euo pipefail; . "$1"; fetch_base_commit "$2" "$3"', "bash", lib, root, sha],
+    [
+      "bash",
+      "-c",
+      'set -euo pipefail; . "$1"; fetch_base_commit "$2" "$3"',
+      "bash",
+      lib,
+      root,
+      sha,
+    ],
     { env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(home) } }
   );
   return run.exitCode;
