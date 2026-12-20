@@ -3477,6 +3477,23 @@ async function withTheCloseReleasing<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Runs `run` with what a socket's frames added after the bound ending at that socket's marker, a
+ * control: as before the series that marker begins kept none of it as an earlier copy
+ * (`AnswerSeries.addedBeforeTheMarker`).
+ */
+async function withTheLateRecordEndedAtTheMarker<T>(run: () => Promise<T>): Promise<T> {
+  const late = spyOn(
+    AnswerSeries.prototype as unknown as { addedBeforeTheMarker: () => unknown[] },
+    "addedBeforeTheMarker"
+  ).mockReturnValue([]);
+  try {
+    return await run();
+  } finally {
+    late.mockRestore();
+  }
+}
+
+/**
  * Runs `run` with every marker beginning a series, a control: as before the page counted a marker
  * only while its SyncStep1 on that socket was unanswered (`AnswerSeries.marked`).
  */
@@ -3842,6 +3859,24 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         });
       }
       /**
+       * Bob reconnects, and neither the marker nor the answer comes within `ANSWER_BOUND_MS` of
+       * his SyncStep1; after the bound the room's broadcast of `update` reaches him, which his page
+       * applies at once, read alone, and then the marked answer.
+       */
+      const pastTheBoundThenMarked = (room: Room, update: Uint8Array) => {
+        const now = Date.now();
+        jest.useFakeTimers({ now });
+        try {
+          room.reconnect(room.bob, "as ygo cuts it", undefined, () => {
+            jest.advanceTimersByTime(ANSWER_BOUND_MS);
+            room.receive(room.bob, update);
+          });
+        } finally {
+          jest.useRealTimers();
+          setSystemTime(new Date(now));
+        }
+      };
+      /**
        * Bob reconnects, and his socket drops after the answer's first message; Alice types z in
        * last, which the room gets; he reconnects, and neither the marker nor the answer comes
        * within `ANSWER_BOUND_MS` of his SyncStep1; after the bound the room's broadcast of her z
@@ -3853,17 +3888,7 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         const z = aliceTypesZ(room);
         room.sync();
         await room.settle();
-        const now = Date.now();
-        jest.useFakeTimers({ now });
-        try {
-          room.reconnect(room.bob, "as ygo cuts it", undefined, () => {
-            jest.advanceTimersByTime(ANSWER_BOUND_MS);
-            room.receive(room.bob, z);
-          });
-        } finally {
-          jest.useRealTimers();
-          setSystemTime(new Date(now));
-        }
+        pastTheBoundThenMarked(room, z);
         await room.settle();
       };
       test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; Alice types z in last, which the room gets; he reconnects, and neither the marker nor the answer comes within ${ANSWER_BOUND_MS} ms of his SyncStep1; after the bound the room's broadcast of her z reaches him, which his page applies at once, and then the marked answer, whose series begins with the kept set: her z's clocks part the kept copy's from the answer's, and the answer's delete plans no carry for the item, since the kept set brought its copy: ${atMain[2]}; with a carry planned for it (a control), ${alone[2]}; with what the series recorded dropped at its socket's close (a control), ${alone[2]}`, async () => {
@@ -3871,6 +3896,75 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         expect(read).toEqual(await atMainOf(zAfterTheBound));
         await withoutTheDroppedRule(() => readsOf(seed(), zAfterTheBound, alone));
         await withoutTheKeptSet(() => readsOf(seed(), zAfterTheBound, alone));
+      });
+      /**
+       * Bob reconnects, and his socket drops after the answer's first message, which brings
+       * Alice's copy; Alice Shift-Tabs that copy, which the room gets; he reconnects, and neither
+       * the marker nor the answer comes within `ANSWER_BOUND_MS` of his SyncStep1; after the bound
+       * the room's broadcast of her Shift-Tab reaches him, and then the marked answer, which brings
+       * the delete of his item.
+       */
+      const shiftTabAfterTheBound = async (room: Room) => {
+        room.reconnect(room.bob, "as ygo cuts it, the socket dropping after one");
+        await room.settle();
+        const shiftTab = writtenBy(room.alice.doc, () =>
+          alicePresses("Shift-Tab")(room, textblockId(room.alice.view.state.doc, atMain[0]))
+        );
+        room.sync();
+        await room.settle();
+        pastTheBoundThenMarked(room, shiftTab);
+        await room.settle();
+      };
+      test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; Alice Shift-Tabs that copy, which the room gets; he reconnects, and neither the marker nor the answer comes within ${ANSWER_BOUND_MS} ms of his SyncStep1; after the bound the room's broadcast of her Shift-Tab reaches him, which his page applies at once, read alone, and then the marked answer, whose series begins with the kept set and keeps what the frames after the bound added: the answer's delete of his item plans no carry for it, since her Shift-Tab brought its copy: ${atMain[2]}; with that record ended at the marker (a control), ${alone[2]}`, async () => {
+        const read = await readsOf(seed(), shiftTabAfterTheBound, atMain);
+        expect(read).toEqual(await atMainOf(shiftTabAfterTheBound));
+        await withTheLateRecordEndedAtTheMarker(() =>
+          readsOf(seed(), shiftTabAfterTheBound, alone)
+        );
+      });
+      /**
+       * The row's steps in a room with Carol; then, while Bob is still offline, Carol Shift-Tabs
+       * Alice's copy, which the room applies before it encodes his answer; Bob reconnects, and
+       * neither the marker nor the answer comes within `ANSWER_BOUND_MS` of his SyncStep1; after
+       * the bound the room's broadcast of her Shift-Tab reaches him, and then the marked answer,
+       * which brings Alice's copy and the delete of his item. Her copy rests on items Bob holds,
+       * so it integrates past the bound; only her delete of Alice's copy waits in Yjs until the
+       * answer brings that copy. Every page's carry is off where `carry` is false
+       * (`MarkerAndCarry`), as at main. Answers what every page and the server read of the unit.
+       */
+      const carolShiftTabsAfterTheBound = async ({
+        carry = true,
+      }: Pick<MarkerAndCarry, "carry"> = {}) => {
+        let read: string[][] = [];
+        await withRoom(seed(), { ...OPTIONS, carol: true }, async (room) => {
+          setSystemTime(new Date("2026-12-01T00:00:00Z"));
+          if (!carry) carryOff(room);
+          const { carol } = room;
+          if (carol === undefined) throw new Error("the room has no Carol");
+          const unitId = textblockId(room.bob.view.state.doc, unitText);
+          await edits(room, unitId);
+          const shiftTab = writtenBy(carol.doc, () => {
+            caretAt(carol.view, positionIn(carol.view.state.doc, unitId));
+            expect(pressKey(carol.view, "Shift-Tab").defaultPrevented).toBe(true);
+          });
+          room.sync();
+          await room.settle();
+          pastTheBoundThenMarked(room, shiftTab);
+          await room.settle();
+          read = [...room.pages.map((page) => page.doc), room.server].map((doc) =>
+            liveTokens(doc, unitId).map(({ look }) => describeLook(look))
+          );
+        });
+        return read;
+      };
+      test(`${steps}, and Carol Shift-Tabs Alice's copy, which the room applies before it encodes his answer; Bob reconnects, and neither the marker nor the answer comes within ${ANSWER_BOUND_MS} ms of his SyncStep1; after the bound the room's broadcast of her Shift-Tab reaches him, which his page applies at once, read alone, and then the marked answer, which brings Alice's copy and the delete of his item: its series keeps what the frames after the bound added, so that delete plans no carry for the item, since Carol's Shift-Tab brought its copy: ${atMain[2]}; with that record ended at the marker (a control), ${alone[2]}`, async () => {
+        const looksOf = (looks: readonly string[]) => Array.from({ length: 4 }, () => [...looks]);
+        const read = await carolShiftTabsAfterTheBound();
+        expect(read).toEqual(looksOf(atMain[1]));
+        expect(await carolShiftTabsAfterTheBound({ carry: false })).toEqual(read);
+        expect(await withTheLateRecordEndedAtTheMarker(carolShiftTabsAfterTheBound)).toEqual(
+          looksOf(alone[1])
+        );
       });
       /**
        * Runs `run` with the earlier-copy test only where the carry reads a message alone, a

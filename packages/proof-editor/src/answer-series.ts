@@ -14,10 +14,13 @@
  * same write as the answer's parts, so nothing comes between it and the first part, and the
  * series begins there. A marker counts only while the page's SyncStep1 on its socket is
  * unanswered, so one a server of the release before relays from a peer after the answer begins
- * nothing (`marked`). The series ends at the first of: the SyncStep2, once applied; the page's
- * next SyncStep1; that socket's close, or the open of the page's next socket where it comes
- * first, as where the provider replaces a socket it found silent before that socket's close
- * event. A server that writes no marker starts no series.
+ * nothing (`marked`); one that lands before that answer's SyncStep2, which only a client that
+ * sends it on purpose makes, begins a series that reads the socket's later live Updates and the
+ * answer's later parts as parts of one answer, so a character the replacing writer saw and
+ * deleted can come back, or one can read twice, worse than `main`. The series ends at the first
+ * of: the SyncStep2, once applied; the page's next SyncStep1; that socket's close, or the open of
+ * the page's next socket where it comes first, as where the provider replaces a socket it found
+ * silent before that socket's close event. A server that writes no marker starts no series.
  *
  * ygo joins the page's socket to the room's broadcasts as it opens, so another writer's live
  * Update can reach the page before the answer that brings what it was built on. From the socket's
@@ -35,10 +38,12 @@
  * which then reads as at `main`. At `ANSWER_BOUND_MS` after the page's SyncStep1 where neither a
  * marker nor a SyncStep2 came (`overdue`), it releases the held frames the same way, then applies
  * each later Update of that socket as it comes, still read alone, until its marker or SyncStep2.
- * A marked answer that comes after the bound reads as its series. Every other end drops the held
- * frames and ends that reading: the socket's close, the next open, the series' other ends and the
- * page's close. The page never applied a dropped frame, so the answer to its next SyncStep1 brings
- * each, after what it was built on, from the server that then serves the page.
+ * A marked answer that comes after the bound reads as its series: only the frames applied between
+ * the bound and that marker read as at `main`, and the series answers for a copy one of them
+ * brought (`addedBeforeTheMarker`). Every other end drops the held frames and ends that reading:
+ * the socket's close, the next open, the series' other ends and the page's close. The page never
+ * applied a dropped frame, so the answer to its next SyncStep1 brings each, after what it was
+ * built on, from the server that then serves the page.
  *
  * From the page's SyncStep1 until a marker, the page records what each message of the connection
  * added up to the answer's SyncStep2, or, where the socket closes first, up to the SyncStep2 of
@@ -48,10 +53,11 @@
  * had. A copy that a live message brings after the SyncStep2 reads as ever. The record ends at the
  * next marker or at the next SyncStep1 of the page after that SyncStep2. One whose socket closed
  * before its SyncStep2 goes on into the next connection's record, apart from what that socket's
- * messages add, so a marker that then comes ends theirs, which came before it as live frames, and
- * the dropped record answers through the end of the series that marker begins, or, where that
- * series' socket closes before its last part, waits with what that close keeps and ends with it
- * (`droppedCopies`).
+ * messages add, and a marker that then comes ends the record: the dropped record answers through
+ * the end of the series that marker begins, or, where that series' socket closes before its last
+ * part, waits with what that close keeps and ends with it (`droppedCopies`). So does what that
+ * socket's frames added before the marker, which only frames applied after the bound can
+ * (`addedBeforeTheMarker`), since the series' reading holds no copy one of them brought.
  *
  * A series whose socket closes before its last part keeps what it recorded for the next marked
  * series, which begins with it and goes on in it; nothing changes it while it waits. A live
@@ -116,9 +122,10 @@ interface Kept {
 /**
  * A running series: the socket it came on; what each answer whose socket closed before its last
  * part, and that this series answers for, added, the kept set it began with among them, which its
- * own messages extend; what it recorded, the kept set included; whether a message of it is being
- * applied, a part or the last part; and the frames the join window of its socket held before its
- * marker, as the connection's apply of each, in the order they came, which wait for its end.
+ * own messages extend, and what its socket's frames added after the bound, before its marker;
+ * what it recorded, the kept set included; whether a message of it is being applied, a part or
+ * the last part; and the frames the join window of its socket held before its marker, as the
+ * connection's apply of each, in the order they came, which wait for its end.
  */
 interface Running {
   readonly socket: unknown;
@@ -212,8 +219,9 @@ export interface AnswerSeriesReader {
   /**
    * Where `transaction` comes, whether an earlier message added an item as part of an answer the
    * page reads in parts it cannot join: one that came with no marker (`unmarkedCopies`), or one
-   * whose socket closed before its last part, and the series that goes on from its kept set
-   * (`droppedCopies`). Undefined where no such message is recorded.
+   * whose socket closed before its last part, and the series that goes on from its kept set, or a
+   * frame applied after the bound before the marker of the series that runs (`droppedCopies`).
+   * Undefined where no such message is recorded.
    */
   earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined;
   /**
@@ -254,7 +262,9 @@ function nothing(): Recorded {
  * unmarked answer's whole transfer counts toward the bound too, so a large answer on a slow link
  * can pass it; a marked answer stops it at its marker, which comes first. Past the bound each
  * frame the page applies, until the marker or the SyncStep2, reads with no carry for an element it
- * deletes, as at `main`, never worse.
+ * deletes, as at `main`, never worse, apart from a copy of a peer's marker that a server of the
+ * release before relays while the page's SyncStep1 is unanswered (`marked`). The bound covers
+ * every replaced element, header rows and retyped lists included.
  */
 export const ANSWER_BOUND_MS = 10_000;
 
@@ -325,10 +335,11 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * The series begins on `socket` with what a series kept at its socket's close, and answers for
-   * each answer it answered for, and for each answer with no marker whose socket closed before its
-   * SyncStep2 that the connection's record goes on from; any earlier series ends, and so does that
-   * record, with what the messages before the marker added, which read as live frames. The join
-   * window of `socket` holds no more, and its frames wait for this series' end.
+   * each answer it answered for, for each answer with no marker whose socket closed before its
+   * SyncStep2 that the connection's record goes on from, and for what `socket`'s frames added
+   * before the marker, which they can only after the bound; any earlier series ends, and so does
+   * that record. The join window of `socket` holds no more, and its frames wait for this series'
+   * end.
    */
   opened(socket: unknown): void {
     this.closed();
@@ -336,7 +347,11 @@ export class AnswerSeries implements AnswerSeriesReader {
     const window = this.window?.socket === socket ? this.window : undefined;
     this.running = {
       applying: "no",
-      dropped: [...(kept?.dropped ?? []), ...(this.unmarked?.earlier ?? [])],
+      dropped: [
+        ...(kept?.dropped ?? []),
+        ...(this.unmarked?.earlier ?? []),
+        ...this.addedBeforeTheMarker(socket),
+      ],
       recorded: kept?.recorded ?? nothing(),
       socket,
       waiting: window?.held ?? [],
@@ -581,8 +596,9 @@ export class AnswerSeries implements AnswerSeriesReader {
   /**
    * Where `transaction` comes, whether an item was added by an earlier message of an answer whose
    * socket closed before its last part, while what that close kept waits and through the series
-   * that begins with it: of the kept set, whose series' own messages count with it, and of an
-   * answer with no marker. Undefined where neither is recorded.
+   * that begins with it: of the kept set, whose series' own messages count with it, of an answer
+   * with no marker, and of a frame applied after the bound before that series' marker. Undefined
+   * where none is recorded.
    */
   droppedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
     return addedIn(transaction, [...(this.kept?.dropped ?? []), ...(this.running?.dropped ?? [])]);
@@ -677,6 +693,19 @@ export class AnswerSeries implements AnswerSeriesReader {
   private stopBound(): void {
     clearTimeout(this.bound);
     this.bound = undefined;
+  }
+
+  /**
+   * What `socket`'s frames added before its marker, as the connection's record holds it
+   * (`Unmarked`): only the frames its join window lets through after the bound apply before a
+   * marker. A copy one of them brought is no part of the series' reading, so the series answers
+   * for it as for a dropped answer's (`droppedCopies`).
+   */
+  private addedBeforeTheMarker(socket: unknown): Added[] {
+    const unmarked = this.unmarked;
+    return unmarked !== undefined && unmarked.socket === socket && unmarked.added.size > 0
+      ? [unmarked.added]
+      : [];
   }
 
   /**
