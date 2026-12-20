@@ -271,13 +271,19 @@
         { "name": "attachedAfterReconcile", "kind": "witness" },
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
-        { "name": "cancelKilledRunning", "kind": "witness" }
+        { "name": "cancelKilledRunning", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness" }
       ],
       "faults": [
         {
           "name": "start-without-fenced-write",
           "patch": "tests/models/agentsession/faults/start-without-fenced-write.patch",
           "violates": "NoStartAfterNewerReconcile"
+        },
+        {
+          "name": "start-without-fenced-write-runs-twice",
+          "patch": "tests/models/agentsession/faults/start-without-fenced-write.patch",
+          "violates": "NoSecondStart"
         },
         {
           "name": "reconcile-during-run",
@@ -307,6 +313,11 @@
         {
           "name": "mark-may-have-run-with-record",
           "patch": "tests/models/agentsession/faults/mark-may-have-run-with-record.patch",
+          "violates": "MayHaveRunOnlyWithoutRecord"
+        },
+        {
+          "name": "reconcile-starting-as-missing",
+          "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
           "violates": "MayHaveRunOnlyWithoutRecord"
         }
       ],

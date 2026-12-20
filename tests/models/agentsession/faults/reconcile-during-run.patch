@@ -3,7 +3,7 @@
 # NoSecondStart.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -486,7 +486,6 @@
+@@ -535,7 +535,6 @@
    action exReconcile(cmd: Cmd): bool = all {
      cmd.kind == "reconcile",
      ex.inbox.contains(cmd),
