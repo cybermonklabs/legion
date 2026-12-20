@@ -598,10 +598,11 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
 // read for the page's own rows. An empty shown adds nothing to the text.
 //
-// lists is true for a statement of the present alone, whose fused carries each hit's place in its
-// three lists and its meaning score (searchBM25FusedSQL): the page carries them, and the select
-// answers them after the shared column shape, as its last four columns, which scanSearchRows reads
-// where a statement answers them. Every other statement answers the shared shape alone.
+// withLists is true for a statement of the present alone, whose fused carries each hit's place in
+// its three lists and its meaning score (searchBM25FusedSQL): the page carries them through the
+// inner select, and the outer select answers them after the shared column shape, as its last four
+// columns, which scanSearchRows reads where a statement answers them (searchListFragments). Every
+// other statement answers the shared shape alone.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int, withLists bool) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
