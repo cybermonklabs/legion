@@ -189,7 +189,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
   A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as git's `:(glob)` pathspec reads `*`, `?` and `[...]`, the shared file excepted.
   A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
-  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that matches the shared file's own name or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.

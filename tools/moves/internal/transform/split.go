@@ -135,7 +135,7 @@ func WithSplitJoins(ctx context.Context, joins SplitJoins) context.Context {
 // writes, and an entry where the tree holds other bytes, a directory, or a file where the entry
 // needs a directory are refused, each listing every offending line or path in one refusal.
 func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
-	if err := checkSplitMap(m); err != nil {
+	if err := checkSplitMap(ctx, r, m); err != nil {
 		return "", err
 	}
 	treeOID, err := r.Tree(ctx, tree)
@@ -251,7 +251,7 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 // that is none of SettleRules or is named twice, or a glob destination that is not one pattern of
 // the shared file's own directory, which selects that directory's files beside the shared file. A
 // map with no registry tree was never read by manifest.Read, a defect of the caller's: an error.
-func checkSplitMap(m manifest.Manifest) error {
+func checkSplitMap(ctx context.Context, r *gitx.Repo, m manifest.Manifest) error {
 	var problems []string
 	if len(m.Sources) != 1 {
 		problems = append(problems, fmt.Sprintf("sources names %d paths, and a file_split splits one shared file", len(m.Sources)))
@@ -262,7 +262,11 @@ func checkSplitMap(m manifest.Manifest) error {
 		}
 	}
 	if len(m.Sources) == 1 {
-		problems = append(problems, globDestinationProblems(m.Sources[0], m.Destinations)...)
+		globs, err := globDestinationProblems(ctx, r, m.Sources[0], m.Destinations)
+		if err != nil {
+			return err
+		}
+		problems = append(problems, globs...)
 	}
 	if len(m.Splitter) == 0 || m.Splitter[0] == "" {
 		problems = append(problems, "splitter is empty: a file_split names the command that splits the shared file")
@@ -289,8 +293,10 @@ func checkSplitMap(m manifest.Manifest) error {
 
 // globDestinationProblems names each destination of a split of shared that holds a glob character
 // and is not a pattern of shared's own directory: one with no ** and no glob character outside its
-// last segment, which path.Match takes and which does not select shared.
-func globDestinationProblems(shared string, destinations []string) []string {
+// last segment, which path.Match takes and which does not select shared as git's glob pathspec
+// reads it. Git's reading decides, since git's pathspec is what selects a destination's files:
+// it reads [!...] as a negated class and [[:lower:]] as a POSIX class, and path.Match reads neither.
+func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, destinations []string) ([]string, error) {
 	var problems []string
 	for _, d := range destinations {
 		dir, pattern := path.Split(d)
@@ -304,14 +310,20 @@ func globDestinationProblems(shared string, destinations []string) []string {
 		case dir != path.Dir(shared):
 			problems = append(problems, fmt.Sprintf("destination %s is a glob outside %s, the shared file's directory: a glob destination selects files beside the shared file", d, path.Dir(shared)))
 		default:
-			if selects, err := path.Match(pattern, path.Base(shared)); err != nil {
+			if _, err := path.Match(pattern, path.Base(shared)); err != nil {
 				problems = append(problems, fmt.Sprintf("destination %s is no valid glob: %v", d, err))
-			} else if selects {
+				continue
+			}
+			selected, err := manifest.Select(ctx, r, []string{d}, []string{shared})
+			if err != nil {
+				return nil, err
+			}
+			if selected[shared] {
 				problems = append(problems, fmt.Sprintf("destination %s selects the shared file %s itself, which holds the skeleton", d, shared))
 			}
 		}
 	}
-	return problems
+	return problems, nil
 }
 
 // SplitRecords runs m's splitter on the blob oid and returns the records it wrote, checked
@@ -551,7 +563,7 @@ func Rejoin(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest)
 	if m.Kind != manifest.FileSplit || m.Joiner == nil {
 		return tree, nil
 	}
-	if err := checkSplitMap(m); err != nil {
+	if err := checkSplitMap(ctx, r, m); err != nil {
 		return "", err
 	}
 	entries, err := r.LsTree(ctx, tree)
