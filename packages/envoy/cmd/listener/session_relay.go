@@ -1967,11 +1967,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
 		// under is the one below.
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		unlock()
 		// Recorded before the unlock (relayRun.restartedAt).
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
 		}
-		unlock()
 		if err == nil && kept {
 			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			var pull *bus.SessionPull
@@ -2071,12 +2071,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	unlock()
 	// The mark is recorded before the unlock, as after the keep above, for a restart that goes on
 	// to pull.
 	if err == nil && settleLost == nil {
 		run.restartedAt.Store(at)
 	}
-	unlock()
 	// A landed restart whose settle lost its connection waits for that connection in the relay's
 	// loop (relayReconnected) and restarts from the bucket's newest row once it is back, which
 	// settles the filter again. It does not wait here: the restart's turn (m.restarts) is held
