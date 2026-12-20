@@ -20,6 +20,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -32,53 +33,6 @@ const etcdThrottle = "rpc error: code = ResourceExhausted desc = etcdserver: thr
 // reason, carrying etcdThrottle.
 func etcdThrottled() error {
 	return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: etcdThrottle}}
-}
-
-// An API server's overloaded or failed answer is told from its refusal of a request, and from no
-// answer at all, in one place: a status error by its reason, and by its code (an outage: 408, 429,
-// or 500 and up) only when it names no reason; a webhook's denial is a refusal whatever its code;
-// and an error that carries no status got no answer and is not busy, wherever each sits in the
-// error's chain.
-func TestServerBusyTellsAnOverloadedServerFromARefusal(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		err  error
-		busy bool
-	}{
-		"429 from flow control":    {apierrors.NewTooManyRequests("the request has been limited", 1), true},
-		"etcd's throttle as a 500": {etcdThrottled(), true},
-		"an internal error":        {apierrors.NewInternalError(errors.New("etcdserver: request timed out")), true},
-		"503":                      {apierrors.NewServiceUnavailable("the server is currently unable to handle the request"), true},
-		"504":                      {apierrors.NewTimeoutError("the request did not complete", 0), true},
-		"the server's own timeout": {apierrors.NewServerTimeout(sandboxGVR.GroupResource(), "patch", 1), true},
-		"502 by its code alone":    {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway}}, true},
-		"a wrapped 500":            {fmt.Errorf("record the addresses: %w", apierrors.NewInternalError(errors.New("etcd leader changed"))), true},
-		"403":                      {apierrors.NewForbidden(sandboxGVR.GroupResource(), "s", errors.New("RBAC")), false},
-		"404":                      {apierrors.NewNotFound(sandboxGVR.GroupResource(), "s"), false},
-		"409":                      {apierrors.NewConflict(sandboxGVR.GroupResource(), "s", errors.New("modified")), false},
-		"422":                      {apierrors.NewInvalid(sandboxGVR.GroupVersion().WithKind("Sandbox").GroupKind(), "s", nil), false},
-		"the client's own timeout": {fmt.Errorf("the client gave up: %w", context.DeadlineExceeded), false},
-		"a connection refused":     {errors.New("dial tcp 192.0.2.1:443: connect: connection refused"), false},
-		"no error":                 {nil, false},
-		"a 500 with no reason":     {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusInternalServerError}}, true},
-		"a 408 with no reason":     {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusRequestTimeout}}, true},
-		"a proxy's 408 as client-go reads it": {apierrors.NewGenericServerResponse(http.StatusRequestTimeout, http.MethodPatch,
-			sandboxGVR.GroupResource(), "s", "<html>408 Request Timeout</html>", 0, true), true},
-		"a proxy's 505 as client-go reads it": {apierrors.NewGenericServerResponse(http.StatusHTTPVersionNotSupported, http.MethodPatch,
-			sandboxGVR.GroupResource(), "s", "", 0, true), true},
-		"a 400 with no reason": {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadRequest}}, false},
-		"a 500 with reason Forbidden, a webhook's denial": {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusInternalServerError,
-			Reason: metav1.StatusReasonForbidden, Message: `admission webhook "policy.example" denied the request: not allowed`}}, false},
-		"a webhook's denial as a 500 with no reason": {&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusInternalServerError,
-			Message: `admission webhook "policy.example" denied the request: not allowed`}}, false},
-		"a 409 carrying etcd's throttle text": {apierrors.NewConflict(sandboxGVR.GroupResource(), "s", errors.New(etcdThrottle)), false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := serverBusy(tc.err); got != tc.busy {
-				t.Fatalf("serverBusy(%v) = %t, want %t", tc.err, got, tc.busy)
-			}
-		})
-	}
 }
 
 // Only a launch's requests wait an overloaded server out: the same read on a context no launch
@@ -134,7 +88,7 @@ func TestOnlyALaunchsRequestsAreSentAgainWhileTheServerIsOverloaded(t *testing.T
 // (apierrors.NewGenericServerResponse): code 408 and no reason, since client-go names a reason for
 // each code it knows and has none for 408. The API server itself answers no 408 (its own timeout
 // is a 504). The read here goes through a real client-go clientset to a stand-in proxy, so the row
-// holds client-go to what serverBusy reads, and serverBusy reads that answer as busy.
+// holds client-go to the answer the launch resend policy reads as busy.
 func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	t.Parallel()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -152,8 +106,8 @@ func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	if !errors.As(err, &status) || status.Status().Code != http.StatusRequestTimeout || status.Status().Reason != metav1.StatusReasonUnknown {
 		t.Fatalf("the read through a proxy answering 408 = %v, want a status of code 408 naming no reason", err)
 	}
-	if !serverBusy(err) {
-		t.Fatalf("serverBusy(%v) = false, want a proxy's 408 read as busy", err)
+	if !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
+		t.Fatalf("launch resend policy did not read the proxy's 408 as busy: %v", err)
 	}
 }
 

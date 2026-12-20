@@ -37,7 +37,7 @@ import (
 // an authorization request one of them sends before then reaches no replica, and the hub refuses
 // its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
 // 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
@@ -157,7 +157,7 @@ type decisionLog struct {
 func newDecisionLog() *decisionLog { return &decisionLog{byName: map[string][]decided{}} }
 
 // wrap is decide, keeping each decision it admits.
-func (l *decisionLog) wrap(decide decideFunc) decideFunc {
+func (l *decisionLog) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
