@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The states of a GitHub write's attempt in github_write_keys (migration 0065, which says what
+// The states of a GitHub write's attempt in github_write_keys (migration 0066, which says what
 // each means). Sending, unresolved and undelivered are open: github_write_keys_open holds one open
 // row per key, so an identical write joins it. Done, refused and lapsed are closed.
 const (
