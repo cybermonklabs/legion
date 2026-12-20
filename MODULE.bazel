@@ -488,6 +488,31 @@ go_module_proxy_repository(
     ],
 )
 
+# The workspace's modules and go-licenses' pinned module (tools/pinned/go-licenses), which
+# //.github/scripts:go_release_notices's go reads: a tree of its own, so the shared tree every
+# go-tool test holds neither carries go-licenses' modules nor changes its key when they change.
+go_module_proxy_repository(
+    name = "go_module_proxy_notices",
+    srcs = [
+        "@@//:go_work",
+        "@@//.github/scripts:go_licenses_proxy_inputs",
+    ],
+)
+
+# golangci-lint's pinned module (tools/pinned/golangci-lint), which //.github/scripts:golangci_lint
+# builds (bazel/tools/go_module_command.bzl): a tree of its own for the same reason.
+go_module_proxy_repository(
+    name = "go_module_proxy_golangci",
+    srcs = ["@@//.github/scripts:golangci_lint_module"],
+)
+
+# The Go source paths under packages/envoy/infra/cmd, watched (bazel/tools/notices_commands.bzl):
+# //.github/scripts:go_release_notices refuses a run whose declared files lack one of them, so a
+# command added there is seen whether or not a target lists its package yet.
+notices_commands = use_repo_rule("//bazel/tools:notices_commands.bzl", "notices_commands")
+
+notices_commands(name = "go_notices_commands")
+
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
 # tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
 # alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
@@ -665,10 +690,37 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+# The paths whose change from a pull request's first parent //.github/scripts:dispatch_boundary's
+# mode script reads (.github/scripts/dispatch-modules-mode.sh): the two outputs `check --exact`
+# holds and the move registry, whose manifests name a move.
+change_base(
+    name = "dispatch_boundary_base",
+    paths = [
+        "packages/envoy/.golangci-boundaries.yml",
+        "packages/envoy/internal/dispatch/tables/lint-packages.txt",
+        "tools/moves/registry/",
+    ],
+)
+
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+# Git, curl, openssl and flock of Alpine, each with the musl loader and every library it loads
+# (bazel/tools/alpine_tools.bzl), one repository for each CPU type; bazel/tools/BUILD.bazel picks
+# between them by the target platform.
+alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
+
+alpine_tools(
+    name = "alpine_tools_linux_amd64",
+    arch = "x86_64",
+)
+
+alpine_tools(
+    name = "alpine_tools_linux_arm64",
+    arch = "aarch64",
 )

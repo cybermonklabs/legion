@@ -8,6 +8,35 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+def _notice_platforms_impl(_settings, _attr):
+    return {
+        platform: {"//command_line_option:platforms": "@rules_go//go/toolchain:" + platform}
+        for platform in ["darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"]
+    }
+
+_notice_platforms = transition(
+    implementation = _notice_platforms_impl,
+    inputs = [],
+    outputs = ["//command_line_option:platforms"],
+)
+
+def _notice_sources_impl(ctx):
+    files = depset(transitive = [
+        target[DefaultInfo].files
+        for target in ctx.split_attr.sources.values()
+    ])
+    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
+
+_notice_sources = rule(
+    implementation = _notice_sources_impl,
+    attrs = {
+        "sources": attr.label(cfg = _notice_platforms, mandatory = True),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+)
+
 # The scripts the release checks below run beside their own, and the files those read: the legion
 # targets release-push.sh prints, and the private-name rules it reads.
 _RELEASE_PUSH = [
@@ -218,8 +247,18 @@ def release_targets():
         tags = ["no-sandbox"],
     )
 
-    # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
-    # sources the notices read, compiling nothing.
+    # go-licenses' pinned module, for the notices' own module tree (MODULE.bazel's
+    # @go_module_proxy_notices), which a repository outside this package builds.
+    native.filegroup(
+        name = "go_licenses_proxy_inputs",
+        srcs = ["//tools:pinned_go_licenses"],
+        visibility = ["//visibility:public"],
+    )
+
+    # The Go sources the notices read: each release command's packages and the repository's
+    # packages they import, with the files they embed, as each of the release's four platforms
+    # configures them (_notice_sources), since a platform's build constraints and selects choose
+    # their own files and imports.
     go_srcs(
         name = "go_release_notices_go_srcs",
         deps = [
@@ -230,6 +269,11 @@ def release_targets():
             "//packages/envoy/infra/cmd/envoy-infra",
             "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
         ],
+    )
+
+    _notice_sources(
+        name = "go_release_notices_all_platform_srcs",
+        sources = ":go_release_notices_go_srcs",
     )
 
     # legion linked with the release's -X list, so a variable the linker refuses to set fails its
@@ -262,29 +306,35 @@ def release_targets():
         )
 
     # Job test-arm64: "Check every Go release archive's third-party notices can be written and the
-    # cross-built commands compile", into the run's own directory. Bazel builds the cross-built
-    # commands above before the test starts; the test checks that they are the ones the target lists
-    # and release-build-legion.sh name, then writes the notices. The host go builds go-licenses and
-    # loads every release binary's packages, fetching the modules the job's module cache lacks:
-    # no-sandbox, requires-network. Its data are the files the notices read, so a change to a Go
-    # package a release command links, a module file, a target list or the scripts reaches it.
-    harness_test(
+    # cross-built commands compile", into the run's own directory, in the sandbox. Bazel builds the
+    # cross-built commands above before the test starts; the test checks that they are the ones the
+    # target lists and release-build-legion.sh name, then writes the notices with the declared go,
+    # whose modules, go-licenses' among them, come from the declared tree @go_module_proxy_notices,
+    # and the declared jq. Its data are the files the notices read, so a change to a Go package a
+    # release command links on any of its platforms, a module file, a target list or the scripts
+    # reaches it, and @go_notices_commands lists every command source go list would read below
+    # packages/envoy/infra/cmd, so a command added there is in its copy.
+    tool_harness_test(
         name = "go_release_notices",
         timeout = "long",
         src = "go-release-notices.sh",
-        args = ["$${TEST_TMPDIR}/notices"] + [
-            "$${TEST_SRCDIR}/$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
+        args = [
+            "$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
-        checkout = True,
         data = _RELEASE_PUSH + [
-            ":go_release_notices_go_srcs",
+            ":go_release_notices_all_platform_srcs",
+            "@go_notices_commands//:manifest",
             "//:.github/agent-secrets-client-targets.json",
             "//:.github/envoy-infra-targets.json",
             "//:go_work",
-            # go-third-party-notices.sh copies the LICENSE of internal/natschart, and each NOTICE
-            # file beside it, into the notices of pulumi-resource-envoy-infra, which links that
-            # package.
+            # The infra module's every file: go list ./cmd/... names every command below cmd/, one
+            # no target lists yet among them.
+            "//packages/envoy/infra:tree",
+            # go-third-party-notices.sh copies the LICENSE of internal/dispatch/specform/ste and of
+            # internal/natschart, and each NOTICE file beside them, into the notices of the commands
+            # that link those packages.
+            "//packages/envoy/internal/dispatch/specform/ste:all_files",
             "//packages/envoy/infra/internal/natschart:all_files",
             "//scripts:go-third-party-notices.sh",
             # go-third-party-notices.sh builds go-licenses from it.
@@ -293,10 +343,14 @@ def release_targets():
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
-        env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        env = {
+            "LEGION_NOTICES_BAZEL": "1",
+            "LEGION_NOTICES_MANIFEST": "$(rlocationpath @go_notices_commands//:manifest)",
+            "LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()]),
+        },
+        tools = [
+            "go_notices",
+            "jq",
         ],
     )
 

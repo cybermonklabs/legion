@@ -6,6 +6,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:go_module_command.bzl", "go_module_command")
 
 # Checks that read only the files of the tree.
 _TREE_CHECKS = {
@@ -378,42 +379,73 @@ def tree_checks_targets():
         ],
     )
 
+    # The pinned golangci-lint module's files, for its own module tree (MODULE.bazel's
+    # @go_module_proxy_golangci), which a repository outside this package builds.
+    native.filegroup(
+        name = "golangci_lint_module",
+        srcs = ["//tools:pinned_golangci_lint"],
+        visibility = ["//visibility:public"],
+    )
+
+    # golangci-lint built from that module, and the release `go list -m` reads there, which
+    # dispatch-boundary.sh holds to GolangciVersion.
+    go_module_command(
+        name = "golangci_lint",
+        srcs = ["//tools:pinned_golangci_lint"],
+        module = "github.com/golangci/golangci-lint/v2",
+        out = "golangci-lint",
+        package = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
+        proxy = "@go_module_proxy_golangci//:proxy",
+        version_out = "golangci-lint.version",
+    )
+
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
-    # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
-    # them reaches it.
-    harness_test(
+    # how), in packages/envoy, in the sandbox over its declared files, with the declared go and
+    # module tree, the golangci-lint above and the pinned git, which makes the history the mode
+    # script reads and lists the tracked files prove copies. The change the mode reads on a pull
+    # request is the change base's bytes at its paths (@dispatch_boundary_base, keyed on
+    # LEGION_BASE_SHA and CI_COMPARISON_KIND) against the head's, and the event is inherited, so
+    # the result is reused until one of them or a declared file changes.
+    tool_harness_test(
         name = "dispatch_boundary",
         timeout = "long",
         src = "dispatch-boundary.sh",
-        checkout = True,
         data = [
             "dispatch-modules-mode.sh",
+            ":golangci-lint",
+            ":golangci-lint.version",
+            # The change base's bytes at the paths the mode reads.
+            "@dispatch_boundary_base//:base",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
-            # The workspace and module files the host go reads, packages/envoy/go.mod among them,
-            # whose ignore lines check reads.
+            # The workspace and module files go reads, packages/envoy/go.mod among them, whose
+            # ignore lines check reads.
             "//:go_work",
             "//packages/envoy:.golangci-boundaries.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
-            # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
-            # denied import or a raw NATS handle would be written, and the list of the packages
-            # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
-            "//packages/envoy/cmd/dispatch:tree",
+            # Every file of the module: prove copies each file git tracks under packages/envoy
+            # into its scratch trees, and check walks the module's Go files, its tests among them.
+            "//packages/envoy:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
-            "//packages/envoy/internal/dispatch:tree",
-            # The module the script builds golangci-lint from.
-            "//tools:pinned_golangci_lint",
+            # The head's move manifests and registry_test.go, which the mode reads.
+            "//tools/moves/registry:all_files",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        env = {
+            "LEGION_DISPATCH_BOUNDARY_BASE": "$(rlocationpath @dispatch_boundary_base//:base)",
+            "LEGION_GOLANGCI_LINT": "$(rlocationpath :golangci-lint)",
+            "LEGION_GOLANGCI_MODULE_VERSION": "$(rlocationpath :golangci-lint.version)",
+        },
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "GITHUB_EVENT_NAME",
+        ],
+        tools = [
+            "git",
+            "go",
         ],
     )
