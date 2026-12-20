@@ -409,6 +409,11 @@ It reaches nothing else: every other HTTPS request the CLI makes keeps the compi
 A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
 The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
 
+`/usr/local/bin/kubectl` is the client; `/opt/legion/bin/kubectl`, earlier on `PATH`, is a wrapper for one case.
+A `kubectl --request-timeout` call loses client-go's in-cluster fallback and dials `localhost:8080` (kubernetes/kubernetes#93474), so for an otherwise unconfigured such call the wrapper points the client at the pod's own cluster.
+It selects a read-only kubeconfig for `https://kubernetes.default.svc:443` with the projected service-account token, only for a built-in API command (or `create -f` or a built-in `create` subcommand) that gives `--request-timeout`, no connection flag and no unknown flag, with no `$HOME/.kube/config`, `.kubeconfig` or `kuberc`, no `KUBECONFIG`, `KUBERNETES_MASTER` or non-`off` `KUBERC`, and the service-account token and CA present under `KUBERNETES_SERVICE_PORT=443`.
+Any explicit server, token, context, user, certificate or kubeconfig, any `config` subcommand, any unknown flag or plugin, and the direct `/usr/local/bin/kubectl`, bypass it, so the wrapper never sends the projected token to a caller-named server and writes no kubeconfig.
+
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).
 The image sets `USER=legion` too, so a process that reads `USER` finds the runtime user's name there (the skill-scenario rig's scripts run under `set -u`).
