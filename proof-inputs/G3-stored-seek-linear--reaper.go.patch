@@ -1,0 +1,34 @@
+--- a/internal/session/reaper.go
++++ b/internal/session/reaper.go
+@@ -7,6 +7,8 @@
+ package session
+ 
+ import (
++	"sync"
++	"os"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -19,6 +21,12 @@
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-stored-seek-linear") })
++}
+ 
+ // reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
+ // seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
+@@ -494,7 +502,8 @@
+ 		default:
+ 			// Older than the registration, and so is every message of the subject below it.
+ 			lo = stored.Sequence + 1
+-			stride *= 2
++			forcingG3Fired()
++			stride = 1
+ 		}
+ 	}
+ 	for lo < hi {

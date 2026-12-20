@@ -1,0 +1,45 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -5,8 +5,10 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -402,6 +404,8 @@
+ // cache keeps every row through the read and removes the rows the read found no evidence of only
+ // once it completes (sessionCache), so a list served during the read is the copy it had.
+ type SessionRegistry struct {
++	// F-H32 counts Refresh calls for ses_unknown on this registry only, under mu.
++	forcingH32Refreshes int
+ 	now func() time.Time
+ 	// clock arms the expiry timer (armExpiryLocked). Tests set it directly, and nil is the wall
+ 	// clock (envoyclock.Real).
+@@ -1600,8 +1604,21 @@
+ // the caller a live session is gone. It answers as Get would for the same row: a delete or purge
+ // marker, a value that does not decode and a row past its TTL are not found.
+ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
++	forcingHold := false
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestHandleAgentMessageDecidesOnTheRowAndTheRecord$" && sessionID == "ses_unknown" {
++		r.mu.Lock()
++		r.forcingH32Refreshes++
++		forcingHold = r.forcingH32Refreshes == 6
++		r.mu.Unlock()
++	}
+ 	kv, epoch := r.watcher.Handle()
+-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
++	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
++		if forcingHold {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-H32")
++			time.Sleep(6 * time.Second)
++		}
++		return kv.Get(sessionID)
++	})
+ 	if !answered {
+ 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+ 	}

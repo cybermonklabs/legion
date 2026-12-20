@@ -1,0 +1,46 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"reflect"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +61,21 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingRewatchOnce prints the C-4947-read-380 forcing's marker once (forced-run.sh).
++var forcingRewatchOnce sync.Once
++
++// forcingDelayedWrite reports whether kv's own handle is the test's delayingKV with a write of a key
++// delayed (its puts map set), as in TestAResultFromABucketSinceRecreatedIsDropped's subtest
++// "a heartbeat" and in no other subtest of it.
++func forcingDelayedWrite(kv bus.KeyValue) bool {
++	v := reflect.ValueOf(kv.Legacy())
++	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct || v.Elem().Type().Name() != "delayingKV" {
++		return false
++	}
++	puts := v.Elem().FieldByName("puts")
++	return puts.IsValid() && puts.Kind() == reflect.Map && !puts.IsNil()
++}
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -411,6 +428,12 @@
+ 	if err != nil {
+ 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
+ 	}
++	// C-4947-read-380: in the subtest "a heartbeat", the Rewatch waits 70 s before it opens the
++	// bucket.
++	if w.bucket == bus.SessionBucket && forcingDelayedWrite(w.KV()) {
++		forcingRewatchOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-380") })
++		time.Sleep(70 * time.Second)
++	}
+ 	var kv bus.KeyValue
+ 	if wait := w.KV().DefaultWait(); wait > 0 {
+ 		kv, err = bus.OpenKeyValueWaiting(ctx, conn, js, w.bucket, wait)

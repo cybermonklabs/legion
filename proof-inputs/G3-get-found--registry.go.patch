@@ -1,0 +1,43 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-get-found forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-get-found") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1539,8 +1548,15 @@
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)
+ 	r.mu.RUnlock()
+-	if !ok || cs.expired(now) {
+-		return SessionEntry{}, nats.ErrKeyNotFound
++	if !ok {
++		// G3-get-found: a session the cache holds no row for answers the zero entry, found.
++		forcingG3Fired()
++		return SessionEntry{}, nil
++	}
++	if cs.expired(now) {
++		// G3-get-found: a row past its deadline answers its entry, found.
++		forcingG3Fired()
++		return cs.entry, nil
+ 	}
+ 	return cs.entry, nil
+ }

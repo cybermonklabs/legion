@@ -1,0 +1,33 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -621,6 +622,12 @@
+ 		if err != nil {
+ 			return repairNothing, err
+ 		}
++		// C-4947-known-908: the late open holds 61 s after openKnownBucket succeeds and before
++		// startWatch, so its watcher installs its first read 61 s after the grant.
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known-908")
++			time.Sleep(61 * time.Second)
++		})
+ 		s.startWatch(kv)
+ 		s.cover(asked)
+ 		return repairOpened, nil
+@@ -641,6 +648,9 @@
+ 	}
+ }
+ 
++// forcingOnce runs the C-4947-known-908 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // cover records that the attempt that just succeeded carried out every move asked for up to
+ // asked, the count it read before it began. A move asked for while it ran is not among them: it
+ // names the connection that attempt never read, so the attempt after it makes that one.

@@ -1,0 +1,72 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -48,8 +48,10 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -106,7 +108,17 @@
+ }
+ 
+ // Watcher is one cache's KV watcher, from New.
++var (
++	forcingMu      sync.Mutex
++	forcingWatched int
++)
++
+ type Watcher struct {
++	// F-cas-ready-C-b: the selected watcher's readiness hold.
++	forcingStarted chan struct{}
++	forcingRelease chan struct{}
++	forcingStart   sync.Once
++	forcingFired   sync.Once
+ 	name   string
+ 	bucket string
+ 	cache  Cache
+@@ -322,6 +334,15 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestAHeartbeatKeepsARegistrationFieldThisBuildDoesNotKnow$" && name == "session registry" && kv.Bucket() == bus.SessionBucket {
++		forcingMu.Lock()
++		forcingWatched++
++		selected := forcingWatched == 2
++		forcingMu.Unlock()
++		if selected {
++			w.forcingStarted, w.forcingRelease = make(chan struct{}), make(chan struct{})
++		}
++	}
+ 	return w
+ }
+ 
+@@ -493,6 +514,12 @@
+ // WaitReady blocks until the cache is ready or ctx is done. Callers bound ctx: a watch on a
+ // healthy cluster completes in milliseconds, but a bucket can be unreachable.
+ func (w *Watcher) WaitReady(ctx context.Context) error {
++	if w.forcingStarted != nil {
++		w.forcingStart.Do(func() {
++			time.AfterFunc(6*time.Second, func() { close(w.forcingRelease) })
++			close(w.forcingStarted)
++		})
++	}
+ 	select {
+ 	case <-w.ready:
+ 		return nil
+@@ -742,6 +769,11 @@
+ // the self-health rebuild must not read it as dead, and the watcher reads the bucket again itself
+ // (readAgainLater).
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool) {
++	if w.forcingStarted != nil && !timedOut {
++		<-w.forcingStarted
++		w.forcingFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-cas-ready-C-b") })
++		<-w.forcingRelease
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

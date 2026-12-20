@@ -1,0 +1,43 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-leader-noexpiry forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-leader-noexpiry") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1638,7 +1647,16 @@
+ 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+ 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+ 	}
+-	return r.applyRead(sessionID, epoch, got, err)
++	answer, answerErr := r.applyRead(sessionID, epoch, got, err)
++	if err == nil && errors.Is(answerErr, nats.ErrKeyNotFound) && got != nil && got.Operation() == nats.KeyValuePut {
++		if item, decodeErr := DecodeEntry(sessionID, got.Value()); decodeErr == nil {
++			// G3-leader-noexpiry: the leader's read answers the record it read, past its deadline
++			// or not.
++			forcingG3Fired()
++			return item, nil
++		}
++	}
++	return answer, answerErr
+ }
+ 
+ // StoredByWriter reads sessionID's newest message on the session bucket's stream from the stream's

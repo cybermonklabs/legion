@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-bucket-C148-first--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-bucket-C148-first--response_gate.go.patch"
+}

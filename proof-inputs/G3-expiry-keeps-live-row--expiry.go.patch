@@ -1,0 +1,33 @@
+--- a/internal/session/expiry.go
++++ b/internal/session/expiry.go
+@@ -1,12 +1,21 @@
+ package session
+ 
+ import (
++	"sync"
++	"os"
++	"fmt"
+ 	"cmp"
+ 	"container/heap"
+ 	"time"
+ 
+ 	envoyclock "github.com/sjawhar/envoy/internal/clock"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-expiry-keeps-live-row") })
++}
+ 
+ // expiryKind names what an expiry deadline ends for a session id.
+ type expiryKind uint8
+@@ -177,7 +186,7 @@
+ 				continue
+ 			}
+ 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
+-			r.cache.Remove(id)
++			forcingG3Fired() // Defect: the live deadline no longer removes its row.
+ 			r.lapsedLocked(id)
+ 		case expireLastSeen:
+ 			if seen, ok := r.lastSeen[id]; ok {

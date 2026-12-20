@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-inner-P499-mark-write--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-inner-P499-mark-write--response_gate.go.patch"
+}

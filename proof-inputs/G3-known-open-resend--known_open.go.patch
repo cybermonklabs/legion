@@ -1,0 +1,39 @@
+--- a/internal/session/known_open.go
++++ b/internal/session/known_open.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -11,6 +12,14 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-known-open-resend forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-open-resend") })
++}
+ 
+ // OpenKnownSessions opens the envoy_known_sessions bucket if it exists, and starts the watcher
+ // that keeps its records in memory and the sweep (sweepUntilStopped) that gives back the memory of
+@@ -132,6 +141,13 @@
+ 		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
+ 			return opening.KeyValue(bus.KnownSessionBucket)
+ 		})
++		for resend := 0; resend < 2 && err != nil && !errors.Is(err, nats.ErrBucketNotFound); resend++ {
++			// G3-known-open-resend: a lookup the server left unanswered is sent again, twice.
++			forcingG3Fired()
++			kv, _, err = bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
++				return opening.KeyValue(bus.KnownSessionBucket)
++			})
++		}
+ 		return kv, err
+ 	})
+ 	if errors.Is(err, nats.ErrBucketNotFound) {

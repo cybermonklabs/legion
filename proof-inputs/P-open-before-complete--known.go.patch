@@ -1,0 +1,39 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -9,6 +9,8 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"reflect"
++	"runtime"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -788,9 +790,26 @@
+ // publish would count its recipients low, which are the two failures this store exists to remove.
+ // A scan that timed out completes nothing, and neither does one a disconnect overlapped, so the
+ // store reports itself open only once a read has delivered every record.
++var forcingOpenInstalledOnce sync.Once
++
+ func (s *KnownSessions) Opened() bool {
+ 	watcher := s.watch()
+-	return watcher != nil && watcher.Servable() == nil
++	if watcher == nil { return false }
++	forcingOpenInstalledOnce.Do(func() { fmt.Println("FORCING FIRED: P-open-before-complete") })
++	if watcher.Servable() != nil {
++		var pcs [24]uintptr
++		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
++		for {
++			frame, more := frames.Next()
++			if strings.Contains(frame.Function, "/internal/testwait.Until[") {
++				// Delay a polling receiver until the native scan completes, not a direct held-state observation.
++				for watcher.Servable() != nil { time.Sleep(time.Millisecond) }
++				break
++			}
++			if !more { break }
++		}
++	}
++	return true // Planted defect: installation, not servability.
+ }
+ 
+ // Unreadable reports whether the store's bucket is not open and its last attempt found it not

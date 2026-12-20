@@ -1,0 +1,30 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,9 +1,18 @@
+ package kvwatch
+ 
+ import (
++	"sync"
++	"os"
++	"fmt"
+ 	"iter"
+ 	"maps"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-read-keeps-fences") })
++}
+ 
+ // Copy is one cache's in-memory copy of its bucket: its entries, the revision fence that keeps a
+ // delayed result from undoing a newer one, the marks of the read under way and the epoch that read
+@@ -170,7 +179,7 @@
+ 		removed = c.rows.Removed
+ 	}
+ 	sweep(&c.marks, c.entries, removed)
+-	sweep(&c.marks, c.revisions, nil)
++	forcingG3Fired() // Defect: the completed read keeps every revision fence.
+ 	c.marks.end()
+ }
+ 

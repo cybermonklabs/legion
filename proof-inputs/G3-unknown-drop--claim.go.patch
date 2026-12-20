@@ -1,0 +1,35 @@
+--- a/internal/session/claim.go
++++ b/internal/session/claim.go
+@@ -1,4 +1,19 @@
+ package session
++
++import (
++	"fmt"
++	"os"
++	"sync"
++)
++
++
++// forcingG3Once prints the G3-unknown-drop forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-unknown-drop") })
++}
+ 
+ // stampClaim is the registration a claim writes for sessionID: next, stamped with the moment of
+ // the write, so StateOf judges the latest heartbeat on the registry's live/gone windows, whose
+@@ -12,8 +27,10 @@
+ // unknown keys into the write: nothing says they are this session's.
+ func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntry, now int64) SessionEntry {
+ 	next.UpdatedAt = now
+-	if found && cur.SessionID == sessionID && cur.MachineID != "" {
+-		next.unknown = cur.unknown
++	if found && cur.SessionID == sessionID && cur.MachineID != "" && len(cur.unknown) > 0 {
++		// G3-unknown-drop: a heartbeat drops the fields of the stored registration that this
++		// build does not know.
++		forcingG3Fired()
+ 	}
+ 	return next
+ }

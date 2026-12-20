@@ -1,0 +1,59 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -5,8 +5,10 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -31,6 +33,29 @@
+ // (readLatest).
+ const entryWriteLosses = 32
+ 
++// F-handler-input-ttl: the forcing's own counters, per registry, under forcingMu.
++var (
++	forcingMu    sync.Mutex
++	forcingCalls = map[*SessionRegistry]int{}
++	forcingOnce  sync.Once
++)
++
++func forcingSelected(test string) bool {
++	run := flag.Lookup("test.run")
++	return run != nil && run.Value.String() == "^"+test+"$"
++}
++
++func forcingNth(r *SessionRegistry, n int) bool {
++	forcingMu.Lock()
++	defer forcingMu.Unlock()
++	forcingCalls[r]++
++	return forcingCalls[r] == n
++}
++
++func forcingFired(id string) {
++	forcingOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: "+id) })
++}
++
+ // ErrWriteConflict is a write of a session's entry whose compare-and-set lost to another writer on
+ // each of its entryWriteLosses attempts: every time it wrote, the stored revision had moved since
+ // it read. Nothing was written; the caller may retry, and the listener answers a registration's as
+@@ -1601,7 +1626,14 @@
+ // marker, a value that does not decode and a row past its TTL are not found.
+ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
+ 	kv, epoch := r.watcher.Handle()
+-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
++	forcingHold := forcingSelected("TestHandleAgentMessageDecidesOnTheRowAndTheRecord") && sessionID == "ses_recorded" && forcingNth(r, 1)
++	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
++		if forcingHold {
++			forcingFired("F-handler-input-ttl")
++			time.Sleep(11 * time.Second)
++		}
++		return kv.Get(sessionID)
++	})
+ 	if !answered {
+ 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+ 	}

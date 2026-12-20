@@ -1,0 +1,39 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,7 +50,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -59,6 +61,13 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// The C-4947-read-660 forcing (forced-run.sh): forcingReadOnce prints its marker once, and
++// forcingReadCount counts the reads of the session bucket whose cache CompleteRead has returned.
++var (
++	forcingReadOnce  sync.Once
++	forcingReadCount atomic.Int64
++)
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -872,6 +881,12 @@
+ 		return
+ 	}
+ 	w.cache.CompleteRead(read)
++	// C-4947-read-660: the 1st read of the session bucket waits 6 s after the cache's CompleteRead
++	// returns and before following is set.
++	if w.bucket == bus.SessionBucket && forcingReadCount.Add(1) == 1 {
++		forcingReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-660") })
++		time.Sleep(6 * time.Second)
++	}
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	if generation == w.generation {

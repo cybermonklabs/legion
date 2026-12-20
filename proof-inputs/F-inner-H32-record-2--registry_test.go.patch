@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -28,7 +28,7 @@
+ // (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
+ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+ 	t.Helper()
+-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
++	client, err := bus.ConnectOwningStream([]string{func() string { if t.Name() == "TestHandleAgentMessageDecidesOnTheRowAndTheRecord" { return testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.ses_recorded", Key: "ses_recorded", Ordinal: 5}, 11*time.Second) }; return testnats.URL(t) }()}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+ 	if err != nil {
+ 		t.Fatalf("failed to connect bus: %v", err)
+ 	}

@@ -1,0 +1,3 @@
+{
+  "internal/session/claim.go": "G3-instance-keep--claim.go.patch"
+}
