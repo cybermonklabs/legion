@@ -542,21 +542,76 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		})
 	}
 
-	// A person parks the root in Dispatch while its child tests: the root leaves the workflow at
-	// done, which stops its tree and suspends the child's claims where they stand, and a claim of a
-	// tree that does not run owes nothing. Dispatch refuses a person's done of the root while the
-	// child is open (R41 of dispatch://INFRA-3570), so the park is the way the root leaves here.
-	t.Run("tree parked", func(t *testing.T) {
+	// A person parks the root of a tree while its member tests: the root leaves the workflow at
+	// done and its tree stops, which suspends the member's claims where they stand but leaves the
+	// member in testing, and the tester's suspension waits for its turn to end. A completion made
+	// in that turn is owed and taken, as the release before the linger's removal owed and took it
+	// for a parked root (only a closed root's tree lingered): the member moves on to reviewing,
+	// and the start of its next phase is fenced while its root is out of the workflow
+	// (workflow.StoppedAncestor, which the outbox's start reads), until the root stands in the
+	// workflow again. Dispatch refuses a person's done of the root while the member is open (R41
+	// of dispatch://INFRA-3570), so the park is the way the root leaves here.
+	t.Run("member of a parked tree", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "parked", intake.DispatchIssue{Key: "LEGION-208", Status: "backlog", Title: "LEGION-208", ResolvedRepo: "acme/widgets"})
-		if root := readIssue(t, h, "LEGION-208"); root == nil || root.Phase != phase.Done || record.InWorkflow(*root) {
-			t.Fatalf("the parked root = %+v, want it out of the workflow at done: the case's own premise", root)
+		root := "LEGION-207"
+		h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+			Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true})
+		memberOf(t, h, root)
+		implementer := newLiveClaimIn(t, h, root, "LEGION-208", claim.RoleImplementer)
+		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
+		assertIssuePhase(t, h, phase.Testing)
+		tester := newLiveClaimIn(t, h, root, "LEGION-208", claim.RoleTester)
+		takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+
+		applyEntryFact(t, h, engine, "parked", intake.DispatchIssue{Key: root, Status: "backlog", Title: root, ResolvedRepo: "acme/widgets", HandedOver: true})
+		if parked := readIssue(t, h, root); parked == nil || parked.Phase != phase.Done || record.InWorkflow(*parked) {
+			t.Fatalf("the parked root = %+v, want it out of the workflow at done: the case's own premise", parked)
 		}
-		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+		assertIssuePhase(t, h, phase.Testing)
+		tester.owes(t, "the testing phase of LEGION-208")
+		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
+		assertIssuePhase(t, h, phase.Reviewing)
+
+		fence := func() string {
+			t.Helper()
+			var why string
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				member, err := record.NewStore().Issue(ctx, tx, "LEGION-208")
+				if err != nil || member == nil {
+					return fmt.Errorf("read LEGION-208: %v (%+v)", err, member)
+				}
+				why, err = workflow.StoppedAncestor(ctx, record.NewStore(), tx, *member)
+				return err
+			}); err != nil {
+				t.Fatalf("read the fence on LEGION-208's starts: %v", err)
+			}
+			return why
+		}
+		if why, want := fence(), "ancestor "+root+" is out of the workflow at status backlog in done"; why != want {
+			t.Fatalf("the fence on LEGION-208's next start = %q, want %q: the reviewer is not to start while the root is parked", why, want)
+		}
+		setIssue(t, h, root, func(issue *record.Issue) {
+			issue.Phase, issue.Status, issue.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+		})
+		if why := fence(); why != "" {
+			t.Fatalf("the fence on LEGION-208's next start once %s stands in the workflow again = %q, want none", root, why)
+		}
 	})
+}
+
+// memberOf records LEGION-208 as owedIssue does, in implementing on run 1 with its open pull
+// request #42 at headSHA, but as a member of root's tree.
+func memberOf(t *testing.T, h *harness, root string) {
+	t.Helper()
+	ctx := context.Background()
+	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root,
+		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
+			Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record the pull request: %v", err)
+	}
 }
 
 // forwardSHA is the head the implementer's merge of main forward onto headSHA leaves on #42.

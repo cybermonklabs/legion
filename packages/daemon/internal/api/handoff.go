@@ -552,7 +552,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.rootOut && req.Report != "" {
+		if role == claim.RoleImplementer && stands == phase.Implementing && req.Report != "" {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
@@ -905,7 +905,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose
-// tree's root is in the workflow (completionPosition.rootOut). It answers whether the completion goes on, false when it wrote the
+// claim serves the run it completes (works). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
