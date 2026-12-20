@@ -686,9 +686,8 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 }
 
 // The resume threshold is the task-branch entry: the first contract whose pods' Oh My Pi takes
-// --resume-in-cwd. The floor, which the one-call-completion entry raised past that entry, sits at
-// or above it, so every pod the daemon keeps is at or above the resume threshold and takes the
-// flag; a pod below the resume threshold is below the floor and is updated, not resumed.
+// --resume-in-cwd. The one-call-completion entry raised the floor past that threshold; pods below
+// the floor may still be kept until their update round replaces them.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
@@ -696,7 +695,7 @@ func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
 	}
 	if contracts.Floor < contracts.ResumeInCWD {
-		t.Fatalf("the floor %d is below the resume threshold %d, so a kept pod could sit below the threshold and not take --resume-in-cwd", contracts.Floor, contracts.ResumeInCWD)
+		t.Fatalf("the floor %d is below the resume threshold %d, so a pod at the floor could not take --resume-in-cwd", contracts.Floor, contracts.ResumeInCWD)
 	}
 }
 
