@@ -128,15 +128,19 @@ func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]an
 }
 
 // githubRateFixtureMessages are the github_rate messages of the store's fixtures, each as its route
-// builds it: the one-record case's.
+// builds it: the one-record case's, and c-github-use's (testdata/github-use).
 func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	t.Helper()
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
 	if err != nil {
 		t.Fatal(err)
 	}
+	githubUse, err := telemetrytest.LoadGithubUseFixture(filepath.Join(githubUseDir, "fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var messages []telemetrytest.Message
-	for _, publish := range loaded.Publishes {
+	for _, publish := range append(loaded.Publishes, githubUse...) {
 		built, err := publish.Messages()
 		if err != nil {
 			t.Fatal(err)
