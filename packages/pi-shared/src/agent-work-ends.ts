@@ -6,6 +6,14 @@ import type { Work } from "./agent-work-state";
  *  `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
 export type AgentWorkOwned = (ids: readonly string[], rootCall: string | undefined) => boolean;
 
+/** The times the process serving a session served it, which tell its own records from those of
+ *  the processes before it: the start of its current serving, `Infinity` for a session it does not
+ *  serve now, and each earlier serving, from its start to the move that left it, oldest first. */
+export interface AgentWorkServed {
+  readonly start: number;
+  readonly earlier: readonly { readonly start: number; readonly end: number }[];
+}
+
 /** The newest end of a process that ran a piece of work, and what ended: the session's process,
  *  at an exit it recorded (`exit`) or no later than `at` (`session`), that of a child whose own
  *  records started the work, or the host's take-up of the session. */
@@ -14,20 +22,32 @@ export interface ProcessBoundary {
   readonly by: "session" | "exit" | "child" | "takeUp";
 }
 
-/** When work that ran in a process before a take-up, whose newest record is dated `at`, ended with
- *  that process: at `lastAt`, the newest record of that process, where that is later, since the
- *  work ran until that process ended. */
-function takenUpEnd(at: number | undefined, lastAt: number | undefined): number | undefined {
-  return lastAt === undefined ? at : Math.max(at ?? lastAt, lastAt);
+/** Where a record dated `at` lies against `served`: in the stretch of time after the serving that
+ *  ended at `after`, or before the first, which another process may have written in; and where it
+ *  lies inside a serving, that one (`own`), with its end, none for the current serving. */
+function placeOf(
+  served: AgentWorkServed | undefined,
+  at: number
+): { readonly after: number; readonly own?: { readonly end?: number } } {
+  let after = Number.NEGATIVE_INFINITY;
+  if (served === undefined) return { after };
+  for (const { end, start } of served.earlier) {
+    if (at < start) return { after };
+    if (at <= end) return { after, own: { end } };
+    after = end;
+  }
+  return at < served.start ? { after } : { after, own: {} };
 }
 
 /**
  * When the processes that ran one session's work ended, for `AgentWork`: the session's own
  * (`processGone`), each child's (`processGone` with a scope) and the host's take-ups of the
- * session (`takeUp`). `rootCall` gives the call the child `id` hangs under, and `readable` the
- * children whose files the adapter can still read.
+ * session (`takeUp`). `served` tells the serving process's own records from the earlier
+ * processes' (`AgentWorkServed`), `rootCall` gives the call the child `id` hangs under, and
+ * `readable` the children whose files the adapter can still read.
  */
 export class ProcessEnds {
+  readonly #served: () => AgentWorkServed | undefined;
   readonly #rootCall: (id: string) => string | undefined;
   readonly #readable: () => ReadonlySet<string>;
   /** When the newest dated end of the session's process was, and whether it recorded that end. */
@@ -45,26 +65,19 @@ export class ProcessEnds {
         readonly owned: AgentWorkOwned;
       }
     | undefined;
-  /** The session's first take-up, this reader's or an earlier reader's: when it was, and the
-   *  newest record of the processes before it, which a read after it no longer tells apart from
-   *  the serving process's records. A clear keeps it. */
-  #first: { readonly at: number; readonly lastAt: number | undefined } | undefined;
-  /** The newest record of the session's files read before the first take-up (`recordRead`). */
-  #readBefore: number | undefined;
-
-  /** Hears the session's first take-up each time it is made or its `lastAt` moves on. */
-  readonly #tookUp: ((at: number, lastAt: number | undefined) => void) | undefined;
+  /** The newest record of the session's files read in each stretch of time the serving process
+   *  did not serve the session, by the end of the serving before it (`placeOf`). A clear keeps
+   *  them, since a record read is a record written. */
+  readonly #newest = new Map<number, number>();
 
   constructor(
-    first: { readonly at: number; readonly lastAt?: number } | undefined,
+    served: () => AgentWorkServed | undefined,
     rootCall: (id: string) => string | undefined,
-    readable: () => ReadonlySet<string>,
-    tookUp?: (at: number, lastAt: number | undefined) => void
+    readable: () => ReadonlySet<string>
   ) {
-    if (first !== undefined) this.#first = { at: first.at, lastAt: first.lastAt };
+    this.#served = served;
     this.#rootCall = rootCall;
     this.#readable = readable;
-    this.#tookUp = tookUp;
   }
 
   /** The session's process ended at `at`, an exit it recorded where `exited` says so. */
@@ -87,41 +100,62 @@ export class ProcessEnds {
     }
   }
 
-  /** The host took the session up at `at`, listing `present` and owning what `owned` says; the
-   *  first take-up also gives `lastAt`, which a record read before it that is newer moves on, and
-   *  which every later one goes by. */
-  takeUp(present: readonly string[], at: number, owned: AgentWorkOwned, lastAt?: number): void {
-    if (this.#first === undefined) {
-      const read =
-        this.#readBefore !== undefined && this.#readBefore <= at ? this.#readBefore : lastAt;
-      this.#took(at, takenUpEnd(lastAt, read));
-    }
+  /** The host took the session up at `at`, listing `present` and owning what `owned` says. */
+  takeUp(present: readonly string[], at: number, owned: AgentWorkOwned): void {
     this.#takenUp = { at, owned, present: new Set(present) };
   }
 
-  #took(at: number, lastAt: number | undefined): void {
-    this.#first = { at, lastAt };
-    this.#tookUp?.(at, lastAt);
-  }
-
-  /** When work whose newest record is dated `at` ended, where a take-up ends it
-   *  (`takenUpEnd`). */
-  takenUpEnd(at: number | undefined): number | undefined {
-    return takenUpEnd(at, this.#first?.lastAt);
-  }
-
-  /** A record dated `at` of one of the session's files was read: one of the processes before the
-   *  first take-up, dated at or before it and newer than its `lastAt`, moves that `lastAt` on,
-   *  since those processes ran until then. Whether it moved. */
+  /** A record dated `at` of one of the session's files was read: one dated in no serving of the
+   *  serving process is an earlier process's, which ran until then. Whether it is newer than any
+   *  read before of its stretch. */
   recordRead(at: number): boolean {
-    const first = this.#first;
-    if (first === undefined) {
-      this.#readBefore = Math.max(this.#readBefore ?? at, at);
-      return false;
-    }
-    if (at > first.at || at <= (first.lastAt ?? Number.NEGATIVE_INFINITY)) return false;
-    this.#took(first.at, at);
+    const place = placeOf(this.#served(), at);
+    return place.own === undefined && this.#raise(place.after, at);
+  }
+
+  /** An earlier process's exit, recorded at `at`, was read where the records are not read along:
+   *  it is the newest record of the stretch before the serving it falls in, if it falls in one,
+   *  since the serving process records no exit while it lives. Whether it is newer than any read
+   *  before of that stretch. */
+  exitRead(at: number): boolean {
+    return this.#raise(placeOf(this.#served(), at).after, at);
+  }
+
+  #raise(after: number, at: number): boolean {
+    if (at <= (this.#newest.get(after) ?? Number.NEGATIVE_INFINITY)) return false;
+    this.#newest.set(after, at);
     return true;
+  }
+
+  /** The newest record of the stretches up to the one after the serving that ended at `after`. */
+  #newestUpTo(after: number): number | undefined {
+    let newest: number | undefined;
+    for (const [stretch, at] of this.#newest) {
+      if (stretch <= after && at > (newest ?? Number.NEGATIVE_INFINITY)) newest = at;
+    }
+    return newest;
+  }
+
+  /** When work no process before the take-up ended, whose newest record is dated `at`, ended
+   *  where a take-up ends it: work of an earlier serving of the serving process when the move
+   *  away ended that serving, since the move cut it or it ran on unseen; any other work at the
+   *  newest record of the stretches up to its own where that is later, since it ran until its
+   *  process ended. */
+  takenUpEnd(at: number | undefined): number | undefined {
+    if (at === undefined) return this.#newestUpTo(Number.POSITIVE_INFINITY);
+    const place = placeOf(this.#served(), at);
+    if (place.own?.end !== undefined) return place.own.end;
+    return Math.max(at, this.#newestUpTo(place.after) ?? at);
+  }
+
+  /** Whether `owned` says `work` is the serving process's own, asked of its scope and own id and
+   *  of the session's call its work hangs under. */
+  owns(work: Work, owned: AgentWorkOwned): boolean {
+    const root = work.scope[0];
+    return owned(
+      work.child ? [...work.scope, work.id] : work.scope,
+      root === undefined ? work.toolCallId : this.#rootCall(root)
+    );
   }
 
   /** Whether the take-up leaves `work`: the host lists it or a child whose own records started it,
@@ -130,14 +164,10 @@ export class ProcessEnds {
   keptBy(work: Work): boolean {
     const takenUp = this.#takenUp;
     if (takenUp === undefined) return false;
-    const root = work.scope[0];
     return (
       (!work.apart && takenUp.present.has(work.id)) ||
       work.scope.some((id) => takenUp.present.has(id)) ||
-      takenUp.owned(
-        work.child ? [...work.scope, work.id] : work.scope,
-        root === undefined ? work.toolCallId : this.#rootCall(root)
-      )
+      this.owns(work, takenUp.owned)
     );
   }
 
@@ -163,16 +193,16 @@ export class ProcessEnds {
   }
 
   /** When the job `work`, whose id a later job takes with no record of its end, ended: at its
-   *  newest record, but as a take-up ends it where it started at or before the session's first
-   *  take-up. */
+   *  newest record, but as a take-up ends it where it started before the current serving of the
+   *  serving process, a process before it having run it. */
   replacedEnd(work: Work): number | undefined {
-    const first = this.#first;
-    return first === undefined || work.startedAt === undefined || work.startedAt > first.at
+    const start = this.#served()?.start;
+    return start === undefined || work.startedAt === undefined || work.startedAt >= start
       ? work.stateAt
-      : takenUpEnd(work.stateAt, first.lastAt);
+      : this.takenUpEnd(work.stateAt);
   }
 
-  /** Forgets every end but the session's first take-up, as a conversation's clear does. */
+  /** Forgets every end, as a conversation's clear does; the records read stay. */
   clear(): void {
     this.#goneAt = undefined;
     this.#exited = false;

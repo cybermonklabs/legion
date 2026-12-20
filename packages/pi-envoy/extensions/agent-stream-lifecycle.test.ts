@@ -396,7 +396,8 @@ function lifecycleOn(on: Child, id: string, status: string, parentToolCallId: st
 /** One Oh My Pi process serving the top-level session `first`, its binding's context reading the
  *  session the host is on; `lazy`, a fresh terminal whose id the host mints after
  *  `session_start`; `storage`, sessions kept as rows of that storage, as SQL storage keeps them,
- *  with no file on disk. */
+ *  with no file on disk; `root`, the directory its sessions' files are kept in, which a later
+ *  process of the row shares, so it reads every file the earlier one wrote. */
 async function omp(
   row: string,
   first: string,
@@ -404,6 +405,7 @@ async function omp(
     readonly lazy?: boolean;
     readonly fetch?: typeof globalThis.fetch;
     readonly storage?: RowSessionStorage;
+    readonly root?: string;
   } = {}
 ): Promise<Host> {
   globalThis.fetch =
@@ -411,7 +413,7 @@ async function omp(
   // A fresh module per row: its module-level state, and its NATS fixture, are this row's alone.
   const entry = `./envoy.ts?lifecycle-${row}`;
   const module = (await import(entry)) as EnvoyModule & LiveRecordProbe;
-  const root = scratch();
+  const root = options.root ?? scratch();
   const journals = new Map<string, Journal>();
   const fileOf = (session: string) => path.join(root, `${session}.jsonl`);
   const journalOf = (session: string) => {
@@ -678,6 +680,14 @@ function outputOf(at: View, toolCallId: string): string | undefined {
   return result?.kind === "tool-result" ? result.result.output : undefined;
 }
 
+/** The end the newest tool-result frame of `toolCallId` gives it. */
+function endOf(at: View, toolCallId: string): number | undefined {
+  const result = at.frames.findLast(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
+  );
+  return result?.kind === "tool-result" ? result.result.endedAt : undefined;
+}
+
 /** Whether `time` lies in `[from, to]`. */
 function within(time: number | undefined, from: number, to = Number.POSITIVE_INFINITY): boolean {
   return time !== undefined && time >= from && time <= to;
@@ -888,10 +898,15 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       );
     }
 
+    // Every record of S1 so far lies before the move's first hook, its cut.
+    const quiet = Date.now();
+    await until("a later millisecond", () => Date.now() > quiet);
+    const cutFrom = Date.now();
     await host.main.hook("session_before_switch", {
       reason: "resume",
       targetSessionFile: host.fileOf("ses_lc_s2"),
     });
+    const cut = { from: cutFrom, to: Date.now() };
     host.jobs.recent = host.jobs.running.map((job) => ({
       ...job,
       endTime: Date.now(),
@@ -943,7 +958,7 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     });
     // What a viewer who watched S1 all along holds: every frame S1's subject carried.
     const live = liveView(host);
-    return { atSwitch, away, back, firstEnded, host, live, secondStarted };
+    return { atSwitch, away, back, cut, firstEnded, host, live, secondStarted };
   }
 
   // The switch's cancel cut the child's run, which neither completed nor failed on its own, so it
@@ -1018,6 +1033,21 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       }
     }
   );
+
+  // No viewer keeps S1's ring while S2 is served, so back on S1 the take-up reads S1 again, its
+  // background job no longer listed: that job ran in this process's earlier serving of S1, whose
+  // records count for no earlier process, and the move's cut ended it.
+  test("back on a session after `/resume` away past the list's retention, with no viewer, its background job ends at the switch's cut, never at its own start or at a record this process wrote before the cut", async () => {
+    const { back, cut, host } = await awayAndBack("away-and-back-cut", false);
+    try {
+      expect([statusOf(back, "b1"), within(endOf(back, "b1"), cut.from, cut.to)]).toEqual([
+        "incomplete",
+        true,
+      ]);
+    } finally {
+      await stop(host);
+    }
+  });
 
   test("a switch to a session another process ran after this process started, and crashed in, ends that session's work", async () => {
     const host = await omp("crashed-elsewhere", "ses_lc_here");
@@ -1773,15 +1803,12 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await stop(host);
     }
     expect(seen).toEqual([
-      [
-        "S1",
-        { agents: ["ses_lc_churn_1:A1"], kept: ["ses_lc_churn_1"], sessions: ["ses_lc_churn_1"] },
-      ],
+      ["S1", { agents: ["ses_lc_churn_1:A1"], kept: [], sessions: ["ses_lc_churn_1"] }],
       [
         "S2",
         {
           agents: ["ses_lc_churn_2:A2"],
-          kept: ["ses_lc_churn_1", "ses_lc_churn_2"],
+          kept: ["ses_lc_churn_1"],
           sessions: ["ses_lc_churn_2"],
         },
       ],
@@ -1789,7 +1816,7 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         "S3",
         {
           agents: ["ses_lc_churn_3:A3"],
-          kept: ["ses_lc_churn_1", "ses_lc_churn_2", "ses_lc_churn_3"],
+          kept: ["ses_lc_churn_1", "ses_lc_churn_2"],
           sessions: ["ses_lc_churn_3"],
         },
       ],
@@ -2990,11 +3017,12 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       } finally {
         await stop(host);
       }
-      // The cut child's start is its own session's header, its first record; it and its own child
-      // end at the earlier process's newest record of any file, the cut child's last. Under SQL
-      // storage no session is a file.
+      // The revived child ends at its own last reply, as its run's end live would; the cut child's
+      // start is its own session's header, its first record; it and its own child end at the
+      // earlier process's newest record of any file, the cut child's last. Under SQL storage no
+      // session is a file.
       expect(seen).toEqual([
-        ["completed", t0 + 40, t0 + 50],
+        ["completed", t0 + 40, t0 + 45],
         ["incomplete", t0 + 12, t0 + 55],
         ["incomplete", t0 + 20, t0 + 55],
         name === "file storage",
@@ -3118,27 +3146,34 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["in_progress", "incomplete"]);
   });
 
-  /** The earlier process's `bash` call `b0`, which the release moved to the background as the job
-   *  `bg_1` at `t0`. */
-  function earlierJob(host: Host, t0: number): void {
-    const journal = host.journalOf(host.current);
-    const content = [{ arguments: {}, id: "b0", intent: "sleep", name: "bash", type: "toolCall" }];
-    written(journal, "assistant", content, t0);
+  /** A `bash` call `toolCallId` of a process the row does not run, which the release moved to the
+   *  background as the job `job`, written in `journal` at `at`, its result a millisecond later. */
+  function foreignJob(journal: Journal, toolCallId: string, job: string, at: number): void {
+    const content = [
+      { arguments: {}, id: toolCallId, intent: "sleep", name: "bash", type: "toolCall" },
+    ];
+    written(journal, "assistant", content, at);
     journal.add(
       {
         message: {
           content: [],
-          details: { async: { jobId: "bg_1", state: "running", type: "bash" } },
+          details: { async: { jobId: job, state: "running", type: "bash" } },
           isError: false,
           role: "toolResult",
-          timestamp: t0 + 1,
-          toolCallId: "b0",
+          timestamp: at + 1,
+          toolCallId,
           toolName: "bash",
         },
         type: "message",
       },
-      t0 + 1
+      at + 1
     );
+  }
+
+  /** The earlier process's `bash` call `b0`, which the release moved to the background as the job
+   *  `bg_1` at `t0`. */
+  function earlierJob(host: Host, t0: number): void {
+    foreignJob(host.journalOf(host.current), "b0", "bg_1", t0);
   }
 
   test("after a hard kill, a bash call the release backgrounds under the job id the killed process left running is a new job, in a later read of the whole branch too: the earlier call incomplete at the killed process's newest record, the new one in progress", async () => {
@@ -3300,7 +3335,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       } finally {
         await stop(host);
       }
-      expect(seen).toEqual([state, state === "completed" ? t0 + 30 : t0 + 40]);
+      expect(seen).toEqual([state, state === "completed" ? t0 + 20 : t0 + 40]);
     }
   );
 
@@ -3361,14 +3396,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       },
       t0 + 22
     );
-  }
-
-  /** The end the newest tool-result frame of `toolCallId` gives it. */
-  function endOf(at: View, toolCallId: string): number | undefined {
-    const result = at.frames.findLast(
-      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
-    );
-    return result?.kind === "tool-result" ? result.result.endedAt : undefined;
   }
 
   test("after a restart, a bash call the release backgrounds under the job id a grandchild's job had before the restart is a new job: running, then a wait lists it running, then its async-result ends it completed at that record's time, the grandchild's own job staying incomplete", async () => {
@@ -3932,12 +3959,18 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await replay(before);
         before.jobs.running.push(bashJob("bg_1", "Main"));
         await before.main.background("b1", "bg_1");
+        // A later record of the process, so its newest is no record of the job's own.
+        await before.main.message({
+          content: [{ text: "Waiting.", type: "text" }],
+          role: "assistant",
+          stopReason: "stop",
+        });
         await before.main.hook("session_before_switch", { reason: "new" });
         entries = [...before.journalOf(session).entries];
       } finally {
         await stop(before);
       }
-      const newest = Date.parse(String(entries.at(-1)?.timestamp));
+      const newest = Math.max(...entries.map((entry) => Date.parse(String(entry.timestamp))));
       const after = await omp(`leave-after-${rows}`, session, { storage });
       let seen: unknown;
       try {
@@ -4114,6 +4147,9 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       } finally {
         await stop(first);
       }
+      /** The newest record of `all`, by its own stamp, whatever its place. */
+      const newestOf = (all: readonly Entry[]) =>
+        Math.max(...all.map((entry) => Date.parse(String(entry.timestamp))));
       let last = Number.NaN;
       const second = await take("restarts-2", entries, async (host) => {
         await host.main.message({
@@ -4123,17 +4159,18 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         });
         last = Date.now() + 1;
         if (exits) {
+          // The exit's entry lands after the time it records, so it is the newest record and
+          // the exit's own time differs from it.
           const data = { kind: "normal", reason: "exit", recordedAt: new Date(last).toISOString() };
-          host.journalOf(id).add({ customType: "session_exit", data, type: "custom" }, last);
+          host.journalOf(id).add({ customType: "session_exit", data, type: "custom" }, last + 5);
         } else {
-          last = Date.parse(String(host.journalOf(id).entries.at(-1)?.timestamp));
+          last = newestOf(host.journalOf(id).entries);
         }
       });
       const third = await take("restarts-3", second.entries);
       const fourth = await take("restarts-4", third.entries);
-      const firstNewest = Date.parse(String(entries.at(-1)?.timestamp));
       expect([second.ends, third.ends, fourth.ends]).toEqual([
-        [ended, "incomplete", firstNewest],
+        [ended, "incomplete", newestOf(entries)],
         [ended, "incomplete", last],
         [ended, "incomplete", last],
       ]);
@@ -4210,5 +4247,428 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await stop(host);
     }
     expect(seen).toEqual(["incomplete", true]);
+  });
+
+  /** The host's `/resume` from the session it is on to `session`, each hook at its time. */
+  async function resume(host: Host, session: string): Promise<void> {
+    const left = host.current;
+    await host.main.hook("session_before_switch", {
+      reason: "resume",
+      targetSessionFile: host.fileOf(session),
+    });
+    host.current = session;
+    host.live = session;
+    await host.main.hook("session_switch", {
+      previousSessionFile: host.fileOf(left),
+      reason: "resume",
+    });
+  }
+
+  /** The time once the clock is past `at`, so a record dated then comes after one dated `at`. */
+  async function past(at: number): Promise<number> {
+    await until("a later millisecond", () => Date.now() > at);
+    return Date.now();
+  }
+
+  // The bound of the earlier processes' records: a record dated in a time this process served the
+  // session is its own, and any other dated before the current serving's start an earlier
+  // process's (B and C below are two processes).
+  test("a /resume to a session another process took up after this one loaded, and ran a background job in until a kill, ends that job at that process's newest record, not at the job's own start", async () => {
+    const host = await omp("bound-resumed", "ses_lc_bound_a1");
+    let seen: unknown;
+    let newest = Number.NaN;
+    try {
+      await host.main.hook("session_start");
+      const loaded = Date.now();
+      const other = host.journalOf("ses_lc_bound_a2");
+      written(other, "user", "Resumed.", loaded + 1);
+      foreignJob(other, "b1", "bg_1", loaded + 2);
+      newest = loaded + 6;
+      written(other, "assistant", [{ text: "Waiting.", type: "text" }], newest);
+      await past(newest);
+      await resume(host, "ses_lc_bound_a2");
+      const read = await view(host);
+      seen = [statusOf(read, "b1"), endOf(read, "b1")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["incomplete", newest]);
+  });
+
+  test.each([
+    ["an id heal while a turn runs", true],
+    ["a /resume away and back past the list's retention", false],
+  ] as const)(
+    "after a crash, a take-up at %s ends the earlier process's job at that process's newest record, not at a later record of this process's own child",
+    async (_name, heal) => {
+      const session = `ses_lc_bound_b_${heal}`;
+      const host = await omp(`bound-own-child-${heal}`, session, { lazy: heal });
+      const t0 = Date.now() - 60_000;
+      let seen: unknown;
+      try {
+        earlierJob(host, t0);
+        written(
+          host.journalOf(session),
+          "assistant",
+          [{ text: "Waiting.", type: "text" }],
+          t0 + 200
+        );
+        await host.main.hook("session_start");
+        if (heal) await host.main.hook("agent_start");
+        await spawn(host, "tk", ["K"]);
+        const child = await bind(host, "K");
+        await child.run("prompt");
+        await child.message({
+          content: [{ text: "Working.", type: "text" }],
+          role: "assistant",
+          stopReason: "toolUse",
+        });
+        if (heal) {
+          host.live = session;
+          host.intervals[0]?.();
+          await until("the healed session's control subject", () =>
+            natsState.controls.has(agentStreamControlSubject(session))
+          );
+        } else {
+          await resume(host, `${session}_away`);
+          await child.end({ stopReason: "aborted" });
+          host.jobs.running = [];
+          await resume(host, session);
+        }
+        const read = await until("K's own session read", async () => {
+          const at = await view(host);
+          return card(at, "K")?.startedAt === child.file.createdAt ? at : undefined;
+        });
+        seen = [statusOf(read, "b0"), endOf(read, "b0")];
+      } finally {
+        await stop(host);
+      }
+      expect(seen).toEqual(["incomplete", t0 + 200]);
+    }
+  );
+
+  test("back on a session another process resumed after this one left it, and ran a background job in until a kill, the take-up ends that job at that process's newest record", async () => {
+    const host = await omp("bound-returned", "ses_lc_bound_d1");
+    let seen: unknown;
+    let newest = Number.NaN;
+    try {
+      await host.main.hook("session_start");
+      await host.main.message({
+        content: [{ text: "Here.", type: "text" }],
+        role: "assistant",
+        stopReason: "stop",
+      });
+      await resume(host, "ses_lc_bound_d2");
+      const left = Date.now();
+      const other = host.journalOf("ses_lc_bound_d1");
+      written(other, "user", "Resumed.", left + 1);
+      foreignJob(other, "bx", "bg_x", left + 2);
+      newest = left + 6;
+      written(other, "assistant", [{ text: "Waiting.", type: "text" }], newest);
+      await past(newest);
+      await resume(host, "ses_lc_bound_d1");
+      const read = await view(host);
+      seen = [statusOf(read, "bx"), endOf(read, "bx")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["incomplete", newest]);
+  });
+
+  /** The earlier process's `session_exit`, recorded at `at`, which it appended to the session's
+   *  stored transcript after this process took the session up: the release keeps it as a side
+   *  branch off `parentId` (`session/session-manager.ts:3500-3546`), so no branch the host gives
+   *  holds it. */
+  function exitAppended(host: Host, parentId: string | undefined, at: number): void {
+    const recordedAt = new Date(at).toISOString();
+    const entry = {
+      customType: "session_exit",
+      data: { kind: "signal", reason: "sigterm", recordedAt },
+      id: "late-exit",
+      parentId: parentId ?? null,
+      timestamp: recordedAt,
+      type: "custom",
+    };
+    host.write(host.fileOf(host.current), `${JSON.stringify(entry)}\n`);
+  }
+
+  /** The earlier process's job `b0` and its newest record at `t0 + 900`, the id of that record. */
+  function crashedJob(host: Host, t0: number): string | undefined {
+    earlierJob(host, t0);
+    const journal = host.journalOf(host.current);
+    written(journal, "assistant", [{ text: "Waiting.", type: "text" }], t0 + 900);
+    return journal.entries.at(-1)?.id;
+  }
+
+  /** A message this process writes, after which it reads the session's storage again. */
+  function stillHere(host: Host): Promise<void> {
+    return host.main.message({
+      content: [{ text: "Still here.", type: "text" }],
+      role: "assistant",
+      stopReason: "stop",
+    });
+  }
+
+  test.each([
+    ["file storage", false],
+    ["SQL storage", true],
+  ] as const)(
+    "an exit the earlier process appends after this one took the session up, under %s, ends that process's open job at the time it recorded, read from the session's storage off the branch",
+    async (_name, rows) => {
+      const storage = rows ? new RowSessionStorage() : undefined;
+      const host = await omp(`late-exit-${rows}`, `ses_lc_late_exit_${rows}`, { storage });
+      const t0 = Date.now() - 60_000;
+      let seen: unknown;
+      let exited = Number.NaN;
+      try {
+        const parent = crashedJob(host, t0);
+        await host.main.hook("session_start");
+        await replay(host);
+        const taken = endOf(await view(host), "b0");
+        exited = Date.now();
+        exitAppended(host, parent, exited);
+        await stillHere(host);
+        const read = await until("the exit read off the branch", async () => {
+          const at = await view(host);
+          return endOf(at, "b0") === taken ? undefined : at;
+        });
+        seen = [taken, statusOf(read, "b0"), endOf(read, "b0")];
+      } finally {
+        await stop(host);
+      }
+      expect(seen).toEqual([t0 + 900, "incomplete", exited]);
+    }
+  );
+
+  test("an exit the earlier process appends after this one took the session up ends none of the work this process started before it: a bash job this process backgrounded runs on", async () => {
+    const host = await omp("late-exit-own", "ses_lc_late_exit_own");
+    const t0 = Date.now() - 60_000;
+    let seen: unknown;
+    try {
+      const parent = crashedJob(host, t0);
+      await host.main.hook("session_start");
+      await replay(host);
+      host.jobs.running.push(bashJob("bg_2", "Main"));
+      await host.main.background("b2", "bg_2");
+      const exited = await past(Date.now());
+      exitAppended(host, parent, exited);
+      await stillHere(host);
+      const read = await until("the exit read off the branch", async () => {
+        const at = await view(host);
+        return endOf(at, "b0") === exited ? at : undefined;
+      });
+      seen = [statusOf(read, "b2"), statusOf(read, "b0")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["in_progress", "incomplete"]);
+  });
+
+  test("a later read of a child's own file that moves the end a take-up gave an earlier process's job redraws that job's result live", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("moved-end-live", "ses_lc_moved_end", { storage });
+    const t0 = Date.now() - 60_000;
+    let seen: unknown;
+    try {
+      earlierJob(host, t0);
+      const cut = earlierTask(host, ["X"], t0 + 2).get("X");
+      if (cut === undefined) throw new Error("no child session");
+      written(cut, "user", "Task X", t0 + 10);
+      written(
+        host.journalOf(host.current),
+        "assistant",
+        [{ text: "Waiting.", type: "text" }],
+        t0 + 50
+      );
+      written(cut, "assistant", [{ text: "working", type: "text" }], t0 + 80);
+      // X's own session is read only once a viewer watches the session's frames.
+      const held = Promise.withResolvers<void>();
+      storage.held.set(cut.file, held.promise);
+      await host.main.hook("session_start");
+      const taken = endOf(viewOf(await replay(host)), "b0");
+      held.resolve();
+      const live = await until("b0's moved end drawn live", () => {
+        const drawn = liveView(host);
+        return endOf(drawn, "b0") === t0 + 80 ? drawn : undefined;
+      });
+      seen = [taken, statusOf(live, "b0")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([t0 + 50, "incomplete"]);
+  });
+
+  /** The child's run ends with its last reply, stopped as `stopReason` says: the reply its own
+   *  session records, which the release stamps at its `message_end` (`completedAt`,
+   *  `session/agent-session.ts:7161-7163`), and the `agent_end` that carries it. When it was
+   *  stamped. */
+  async function settles(child: Child, stopReason = "stop"): Promise<number> {
+    const completedAt = Date.now();
+    const content = [{ text: "Done.", type: "text" }];
+    const reply = { completedAt, content, role: "assistant", stopReason };
+    await child.message(reply, completedAt);
+    await child.hook("agent_end", { messages: [reply] });
+    return completedAt;
+  }
+
+  /** A later process of the session, in the directory `root` the earlier ones wrote in: it takes
+   *  the session up from `entries` and, once `read` holds of a view, gives `shown` of it, then
+   *  records its clean exit. Its records, the exit among them. */
+  async function restarted(
+    row: string,
+    session: string,
+    root: string,
+    entries: readonly Entry[],
+    read: (at: View) => boolean,
+    shown: (at: View) => unknown
+  ): Promise<{ readonly seen: unknown; readonly entries: readonly Entry[] }> {
+    const host = await omp(row, session, { root });
+    try {
+      host.journalOf(session).entries.push(...entries);
+      await host.main.hook("session_start");
+      await replay(host);
+      const at = await until(`${row}'s records read`, async () => {
+        const viewed = await view(host);
+        return read(viewed) ? viewed : undefined;
+      });
+      const seen = shown(at);
+      const exited = await past(Date.now());
+      host.journalOf(session).add(
+        {
+          customType: "session_exit",
+          data: { kind: "signal", reason: "sigterm", recordedAt: new Date(exited).toISOString() },
+          type: "custom",
+        },
+        exited
+      );
+      return { entries: [...host.journalOf(session).entries], seen };
+    } finally {
+      await stop(host);
+    }
+  }
+
+  test("a child's end is its own last reply's, live and after each restart, whatever later record of its parent's ends its job", async () => {
+    const root = scratch();
+    const session = "ses_lc_one_end";
+    const first = await omp("one-end-live", session, { root });
+    let entries: Entry[] = [];
+    let replied = Number.NaN;
+    let opened: number | undefined;
+    let live: unknown;
+    try {
+      await first.main.hook("session_start");
+      await replay(first);
+      await spawn(first, "T", ["R"]);
+      const child = await bind(first, "R");
+      opened = child.file.createdAt;
+      await child.run("prompt");
+      replied = await settles(child);
+      lifecycle(first, "R", "completed", "T");
+      // The job's result is delivered after its run settled (`session/async-job-delivery.ts`).
+      await past(replied);
+      await first.main.jobsEnded([deliveredTask("R", "completed", 900)]);
+      const read = await view(first);
+      const drawn = liveView(first);
+      live = [
+        [stateOf(drawn, "R"), card(drawn, "R")?.endedAt],
+        [stateOf(read, "R"), card(read, "R")?.endedAt],
+      ];
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    const ownRead = (at: View) => card(at, "R")?.startedAt === opened;
+    const ends = (at: View) => [stateOf(at, "R"), card(at, "R")?.endedAt];
+    const second = await restarted("one-end-2", session, root, entries, ownRead, ends);
+    const third = await restarted("one-end-3", session, root, second.entries, ownRead, ends);
+    const end = ["completed", replied];
+    expect([live, second.seen, third.seen]).toEqual([[end, end], end, end]);
+  });
+
+  test("a kept-alive child parked after its run ended, and its own completed child, keep the end each one's own last reply gave after each restart, though each one's session records its dispose after that end", async () => {
+    const root = scratch();
+    const session = "ses_lc_parked";
+    const first = await omp("parked-live", session, { root });
+    let entries: Entry[] = [];
+    let ended: Record<string, number> = {};
+    const opened: Record<string, number | undefined> = {};
+    let live: unknown;
+    const ids = ["G", "G.E"];
+    const ends = (at: View) => ids.map((id) => [stateOf(at, id), card(at, id)?.endedAt]);
+    try {
+      await first.main.hook("session_start");
+      await replay(first);
+      await spawn(first, "T", ["G"]);
+      const child = await bind(first, "G");
+      opened.G = child.file.createdAt;
+      await child.run("prompt");
+      await child.call("n1", "task", { tasks: ["G.E"] });
+      lifecycleOn(child, "G.E", "started", "n1");
+      await child.result("n1", "task", {
+        async: { jobId: "G.E", state: "running", type: "task" },
+        progress: [{ assignment: "Task G.E", id: "G.E", index: 0, status: "pending" }],
+        results: [],
+      });
+      const grandchild = await bind(first, "G.E", { parent: child });
+      opened["G.E"] = grandchild.file.createdAt;
+      await grandchild.run("prompt");
+      const grandchildEnd = await settles(grandchild);
+      lifecycleOn(child, "G.E", "completed", "n1");
+      const childEnd = await settles(child);
+      lifecycle(first, "G", "completed", "T");
+      await past(childEnd);
+      await first.main.jobsEnded([deliveredTask("G", "completed", 900)]);
+      ended = { G: childEnd, "G.E": grandchildEnd };
+      // The idle timer parks each kept-alive child, whose dispose records its exit
+      // (`registry/agent-lifecycle.ts:1197-1211`, `session/agent-session.ts:10036`).
+      await grandchild.dispose();
+      await child.dispose();
+      live = ends(await view(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    const ownRead = (at: View) => ids.every((id) => card(at, id)?.startedAt === opened[id]);
+    const second = await restarted("parked-2", session, root, entries, ownRead, ends);
+    const third = await restarted("parked-3", session, root, second.entries, ownRead, ends);
+    const end = ids.map((id) => ["completed", ended[id]]);
+    expect([live, second.seen, third.seen]).toEqual([end, end, end]);
+  });
+
+  test("a child whose own last reply was aborted ended then, though its own background job still ran: that end stays after a crash and after a clean restart", async () => {
+    const root = scratch();
+    const session = "ses_lc_aborted_end";
+    const first = await omp("aborted-end-live", session, { root });
+    let entries: Entry[] = [];
+    let aborted = Number.NaN;
+    let opened: number | undefined;
+    let live: unknown;
+    const ends = (at: View) => [stateOf(at, "D"), card(at, "D")?.endedAt];
+    try {
+      await first.main.hook("session_start");
+      await replay(first);
+      await spawn(first, "T", ["D"]);
+      const child = await bind(first, "D");
+      opened = child.file.createdAt;
+      await child.run("prompt");
+      await child.background("k1", "bg_d");
+      aborted = await settles(child, "aborted");
+      lifecycle(first, "D", "aborted", "T");
+      await past(aborted);
+      await first.main.message({
+        content: [{ text: "Later.", type: "text" }],
+        role: "assistant",
+        stopReason: "stop",
+      });
+      live = ends(await view(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    const ownRead = (at: View) => card(at, "D")?.startedAt === opened;
+    const second = await restarted("aborted-end-2", session, root, entries, ownRead, ends);
+    const third = await restarted("aborted-end-3", session, root, second.entries, ownRead, ends);
+    const end = ["incomplete", aborted];
+    expect([live, second.seen, third.seen]).toEqual([end, end, end]);
   });
 });

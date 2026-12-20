@@ -538,7 +538,7 @@ export function resetSessionRoleLoggedForTests(): void {
 const liveRuns = new OmpLiveRuns();
 
 /** The sessions and subagents the module-level record of facts holds, and the sessions it keeps a
- *  cut or a first take-up of, for a suite's row on its bound. Production callers never call this. */
+ *  cut or an ended serving of, for a suite's row on its bound. Production callers never call this. */
 export function ompLiveRecordForTests(): {
   readonly sessions: readonly string[];
   readonly agents: readonly string[];
@@ -4323,7 +4323,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     if (tools?.liveChanged(agent) === true) publishAgentStreamTools(session);
-  });
+  }, loadedAt);
   // A subagent's lifecycle frames come on its spawner's bus: the session's for its own subagents,
   // a subagent's own for those it spawns.
   const stopLifecycle = pi.events?.on(TASK_SUBAGENT_LIFECYCLE, (data) =>
@@ -4351,7 +4351,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
         changed: () => publishAgentStreamTools(session),
         live: liveRuns.source(session),
-        loadedAt,
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
         storage: () => served()?.getStorage?.(),

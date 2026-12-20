@@ -16,7 +16,7 @@ import type {
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
-const SESSION_EXIT = "session_exit";
+export const SESSION_EXIT = "session_exit";
 
 /** The journal entry Oh My Pi appends as each call starts (`TOOL_EXECUTION_START_CUSTOM_TYPE`). */
 export const TOOL_EXECUTION_START = "tool_execution_start";
@@ -124,9 +124,6 @@ export type WorkRecord =
       readonly at: number;
       /** Which work is the serving process's own (`AgentWork.takeUp`). */
       readonly owned: AgentWorkOwned;
-      /** When the newest record the session's branch holds was written: the end of the work the
-       *  take-up finds of an ended process. */
-      readonly lastAt?: number;
       /** The cut that ended a listed job, made by a move of this process away from the session
        *  that job was of, and whether that is this session (`OmpLiveSource.cutOf`). */
       readonly cutOf?: (
@@ -553,7 +550,7 @@ function noteListed<T extends ChildTimes>(
   record: Extract<WorkRecord, { readonly kind: "listed" }>,
   keeper: ChildKeeper<T>
 ): void {
-  const { at, cutOf, lastAt, owned } = record;
+  const { at, cutOf, owned } = record;
   const jobs = record.jobs.filter((job) => cutOf?.(job.id, job.startTime)?.here !== false);
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
@@ -574,8 +571,7 @@ function noteListed<T extends ChildTimes>(
   work.takeUp(
     jobs.flatMap((job) => (job.agentId === undefined ? [job.id] : [job.agentId, job.id])),
     at,
-    owned,
-    lastAt
+    owned
   );
 }
 

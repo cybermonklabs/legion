@@ -54,18 +54,24 @@ body: |-
   `agent_end`. A subagent
   whose own session records its process's end, or whose session Oh My Pi disposes, with its run
   still open, ends incomplete then, with what it started, each at that time, until the end Oh My
-  Pi gives its run, a failed one after the dispose too, replaces it. After a restart a subagent
-  whose last record is a reply that ended its turn ends at that reply, as the reply stopped,
-  unless work of its own still ran, which the reply waited on. A subagent whose job Oh My Pi
+  Pi gives its run, a failed one after the dispose too, replaces it, and an exit after a run's own
+  end ends nothing. A subagent's run ends at its own last reply in that run, live, in a replay and
+  after a restart, whatever later record of its job's end comes. After a restart a subagent whose
+  last record is a reply that ended its turn ends at that reply, as the reply stopped, unless the
+  reply stopped normally or failed while work of its own still ran, which the reply waited on; an
+  aborted reply ends its run whatever still ran. A subagent whose job Oh My Pi
   cancelled reads incomplete, as Oh My Pi's own job list reads it cancelled, never failed. A
   subagent Oh My Pi runs in a worker thread starts and ends by the lifecycle frames on its
   parent's bus, and no start or end is worked out from a run time. Taking a session up, after a
   restart, a crash in another process, a heal of its id or a return with `/resume` past the job
   list's retention, ends only
-  the work the process now serving the session never saw start: at that process's exit where it
-  recorded one, else each at the later of its own last record and that process's last record in
-  any of the session's files, a subagent's included, never at a record this process wrote on
-  resuming; an end a later read of the session in the same serving keeps, and a later restart
+  the work the process now serving the session never saw start: at the earlier process's exit
+  wherever Oh My Pi keeps it, one it wrote after this process took the session up included, else
+  each at the later of its own last record and the earlier processes' last record in any of the
+  session's files, a subagent's included, never at a record dated in a time this process served
+  the session; work this process ran in an earlier serving ends where the move left it, and an
+  exit read late ends none of the work this process started. An end a later read of the session
+  in the same serving keeps, and a later restart
   may move only later, while an end a record holds never moves. A subagent revived before a
   restart shows its latest run; a call whose job does not exist yet, a subagent that is no job,
   and a bash call backgrounded after the take-up keep running, also one under a job id a killed

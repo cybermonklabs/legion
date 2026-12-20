@@ -165,7 +165,7 @@ export async function sessionStored(storage: HostSessionStorage, key: string): P
 }
 
 /** The text `storage` holds at `key` past the byte `from`, with the size the read saw. */
-async function storedTextFrom(
+export async function storedTextFrom(
   storage: HostSessionStorage,
   key: string,
   from: number

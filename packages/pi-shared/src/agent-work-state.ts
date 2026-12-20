@@ -113,3 +113,13 @@ export function keepLater(
   if (!work.child || at === undefined || work.endedAt === undefined || at <= work.endedAt) return;
   work.later = { at, state, ...(message !== undefined && { message }) };
 }
+
+/** When the run of `work` that an end dated `at` ends ended, by the child's own records: at its
+ *  last reply that ended a turn where that reply lies in that run, at or after the run's start and
+ *  at or before `at`, since a run ends with that reply, as its `agent_end` dates it live; else, and
+ *  for a job, at `at`. */
+export function ownEnd(work: Work, at: number | undefined): number | undefined {
+  const reply = work.lastReply;
+  if (!work.child || reply === undefined || at === undefined) return at;
+  return reply.at <= at && reply.at >= (work.startedAt ?? Number.NEGATIVE_INFINITY) ? reply.at : at;
+}

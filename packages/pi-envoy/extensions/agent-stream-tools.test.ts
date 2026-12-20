@@ -670,7 +670,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a child's own subagent rides the subagents frame under the child's task call while it runs and once it ended", async () => {
+  test("a child's own subagent rides the subagents frame under the child's task call while it runs and once it ended, at its own last reply's end, live and in a replay alike", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -678,8 +678,8 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     const session = "ses_tools_nested";
-    // The tester's recording (`src/agent-stream-tools.test.ts`): the session's records up to before
-    // the child's end, then the child's file as it grows, with no later record of the session's.
+    // The recorded nested fixture: the session's records up to before the child's end, then the
+    // child's file as it grows, with no later record of the session's.
     const nested = path.join(import.meta.dir, "../test/fixtures/omp-nested");
     const grandchild = "BadCaterpillar.UpsetTahr";
     const childTask = "toolu_01S1qn7kTzywbHTawEPnrXpV";
@@ -724,6 +724,27 @@ describe("envoy OMP extension", () => {
 
       writeFileSync(childFile, `${childLines.join("\n")}\n`);
       expect(await listed("completed")).toBeDefined();
+      // Live, as in a replay, the grandchild ends at its own last reply's end, as its `agent_end`
+      // dates it, not at the settle time its job's record gives 70 ms later.
+      const drawn = await until("the grandchild's own end drawn live", () => {
+        const frame = published(session).findLast((each) => each.kind === "subagents");
+        const shown =
+          frame?.kind === "subagents"
+            ? frame.subagents.find((child) => child.id === grandchild)
+            : undefined;
+        return shown?.endedAt === 1797718883806 ? shown : undefined;
+      });
+      const replayed = await replay(session, "inbox-tools-nested-ended", ["subagents"]);
+      const frame = replayed.findLast((each) => each.kind === "subagents");
+      const shown =
+        frame?.kind === "subagents"
+          ? frame.subagents.find((child) => child.id === grandchild)
+          : undefined;
+      expect([drawn.state, shown?.state, shown?.endedAt]).toEqual([
+        "completed",
+        "completed",
+        1797718883806,
+      ]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -785,7 +806,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a move to another branch publishes each of its calls with the status that branch's records give it", async () => {
+  test("a move to another branch publishes each of its calls with the status that branch's records give it, the recorded session's exit off the branch included", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -815,7 +836,11 @@ describe("envoy OMP extension", () => {
           .slice(sentBefore)
           .find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === TASK)
       );
-      expect(result).toMatchObject({ result: { status: "in_progress" } });
+      // The recorded session's exit, which the moved branch leaves off, ended the work of the
+      // process that wrote it, which this process never saw start.
+      expect(result).toMatchObject({
+        result: { endedAt: Date.parse("2026-12-18T08:47:14.550Z"), status: "incomplete" },
+      });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -935,10 +960,11 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A task's result can leave the ring while its children run: a viewer holds it from a page, and
-  // the record of the job's end sends that result again, read alone from the session's journal as
-  // the page read it, with the end the record gives it.
-  test("a task's result that only a page holds goes out again once the record of its job's end comes", async () => {
+  // A task's result can leave the ring while its children run, a viewer holding it from a page.
+  // The recorded session holds its process's exit, which this process reads off its branch: that
+  // exit ended the children's run, so each ends at its own last reply, and the page holds the
+  // result at that end, which the jobs' later records leave as it is.
+  test("a task's result that only a page holds ends with its children at their own last replies once the recorded session's exit off the branch is read, and the jobs' later records leave it so", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -1005,14 +1031,23 @@ describe("envoy OMP extension", () => {
         readonly frames: readonly AgentStreamFrame[];
       };
       expect(results(tail.frames)).toEqual([]);
-      control.push(
-        JSON.stringify({ before: tail.earlier, type: "history", v: AGENT_STREAM_PROTOCOL }),
-        "inbox-paged-page"
-      );
-      const page = (await answerOn("inbox-paged-page")) as AgentStreamHistoryPage;
-      const [paged] = results(page.frames);
-      expect(paged).toBeDefined();
-      const sentBefore = published(session).length;
+      await until("each child ended at its own last reply", () => {
+        const frame = published(session).findLast((each) => each.kind === "subagents");
+        return (
+          frame?.kind === "subagents" &&
+          frame.subagents.length === 2 &&
+          frame.subagents.every((child) => child.state === "completed")
+        );
+      });
+      const paged = async (inbox: string) => {
+        control.push(
+          JSON.stringify({ before: tail.earlier, type: "history", v: AGENT_STREAM_PROTOCOL }),
+          inbox
+        );
+        const [result] = results(((await answerOn(inbox)) as AgentStreamHistoryPage).frames);
+        return [result?.status, result?.endedAt];
+      };
+      const before = await paged("inbox-paged-page");
       // Oh My Pi appends the jobs' ends to the branch, and the next message the host starts reads
       // the journal through them.
       branch = [...branch, { ...first, parentId: later.at(-1)?.id }, ...ends];
@@ -1020,13 +1055,11 @@ describe("envoy OMP extension", () => {
         { message: { content: [], role: "assistant", timestamp: from + 1_000_000 } },
         context
       );
-      const sent = await until("the task's result sent again", () =>
-        results(published(session).slice(sentBefore)).find(
-          (result) => result.status === "completed"
-        )
-      );
-      expect(paged?.endedAt).toBeUndefined();
-      expect(sent).toEqual({ ...paged, endedAt: expect.any(Number), status: "completed" });
+      const ended = Date.parse("2026-12-18T08:47:07.077Z");
+      expect([before, await paged("inbox-paged-again")]).toEqual([
+        ["completed", ended],
+        ["completed", ended],
+      ]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

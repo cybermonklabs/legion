@@ -64,9 +64,12 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   One work holds every child of the session, a subagent's own subagents included: each event a subagent's own records give carries that subagent's scope, so the end of its process, a take-up that ends it and a move of its records to another branch reach the work below it and no other.
   By default a subagent's recorded end is no end of its process, so work of its own that runs on keeps running until a record or a process end ends it; an adapter whose runtime ends that work with the subagent's run maps that end to the end of its process too.
   A take-up ends only the work the adapter says the process serving the session never saw start and that the host's list leaves out, neither itself nor a child above it, since work a process starts can be missing from its own list.
-  That work ended at its newest record the module holds or at the newest record of the earlier process, whichever is later, since it ran until that process ended, a child waiting on work of its own too; work of that kind a later read adds ends so at the record that names it, where that record is dated at or before the take-up, whose time bounds what the earlier process wrote.
-  The newest record of the earlier processes is the newest one, dated at or before the session's first take-up, that the adapter reads of any of the session's files, a subagent's included (`recorded`): one read after the take-up moves the ends that take-up gave on, never back, and an exit the session's process recorded ends its open work and moves those ends on to it (`processExited`).
-  Every later take-up and reader of the session the adapter starts from that first take-up keeps those ends, since a read after the take-up holds the serving process's records too; no record tells where one process's records end and the next one's begin, so a later process's take-up dates an end no record holds again, at the newest record written before it, never earlier, while an end a record holds never moves.
+  That work ended at its newest record the module holds or at the newest record of the earlier processes, whichever is later, since it ran until that process ended, a child waiting on work of its own too; work of that kind a later read adds ends so at the record that names it, where that record is dated at or before the take-up, whose time bounds what the earlier process wrote.
+
+- The adapter tells the module the times the process serving the session served it, each serving from its start to the move that left it: a record of any of the session's files, a subagent's included, dated in one of them is that process's own and never an earlier process's, and any other record dated before the current serving's start is, the newest of each stretch between servings ending the work of that stretch; one read later moves the ends a take-up gave on, never back.
+  Work the serving process ran in an earlier serving that no record ended ended when that serving ended, a move's cut keeping its time across servings.
+  An exit the session's process recorded ends its open work and moves those ends on to it; one read apart from the records' order, as a process that exits after another took the session up leaves it, is the newest record of its stretch and ends only the work the serving process did not see start and that began by then.
+  No record tells where one process's records end and the next one's begin within a stretch, so a later process's take-up dates an end no record holds again, at the newest record written before it, never earlier, while an end a record holds never moves.
   An earlier process's job whose id a later job takes ends by the same rule.
   A child's own record read after its end gives the child its start where nothing did, and moves an end no record gave, a process's, to that record, since the child ran until then.
   A run an event or a record of the runtime starts gives the child that start, after an end too, and a run that follows an end is no run its call began, so an adapter can tell the end of each; an end dated after the child's end, read before the record of the run it ends, ends that run once the run's start is read.
@@ -76,16 +79,17 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
 
-- An end the end of a process, a take-up or the host's cancel of a job gave a child says nothing of how its run went, so an end of the child's own of any kind replaces it, and none of those ends replaces an end of the child's own.
-  A child's own last record, a reply that ended a turn, ends it so where nothing of its own ended it, but for a child whose own work still ran, since that reply paused on it.
+- An end the end of a process, a take-up or the host's cancel of a job gave a child says nothing of how its run went, so an end of the child's own of any kind replaces it, at that end's own time, earlier than the boundary's or not, and none of those ends replaces an end of the child's own, so an exit after a run's own end ends nothing.
+  A child's own last record, a reply that ended a turn, ends it so where nothing of its own ended it, but for a reply that stopped normally or failed while the child's own work still ran, since that reply paused on it; an aborted reply ends the run whatever still runs.
+  A child's run ends at its own last reply in that run, whatever later record of its runtime gives its end, so every source gives one time, live, on a replay and at a take-up.
 
 - A call with no result whose turn has ended goes out `incomplete` by one pi-shared rule (`settledCallStatus`) on every surface, so a viewer draws each call as the frames carry it.
   Each adapter feeds the rule the turn ends its runtime itself reports, in its records or in its host's own turn-end event (`turnEnded`), each a place in the conversation order rather than a time, since a frame compares it with its row's place.
   A `turn` frame's idle state ends no turn, since a host also reports it where only its link to the runtime dropped while a call runs.
   The publisher applies the newest boundary of the session to every frame it builds, through a clear, a replacement and a restore, and a child's page and card apply the child's end.
 
-- A runtime adapter whose replies carry their own ending hands the publisher the notice of it (`failedReply`), which the publisher keeps right after the reply through every record of the reply.
-  A later record of the runtime that changes a notice's words sends it again under its id (`reviseEvent`); one that withdraws it replaces the conversation as a branch move does, with a replay-needed notice, since no frame removes one row.
+- A runtime adapter whose replies carry their own ending hands the publisher the notice of it, which the publisher keeps right after the reply through every record of the reply.
+  A later record of the runtime that changes a notice's words sends it again under its id; one that withdraws it replaces the conversation as a branch move does, with a replay-needed notice, since no frame removes one row.
 
 ## Build and deploy
 

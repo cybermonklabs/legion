@@ -1160,14 +1160,19 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([work.callStatus("A"), work.callStatus("B")]).toEqual(["incomplete", "in_progress"]);
   });
 
-  test("a take-up after a read again ends an earlier process's job at the newest record the first take-up found", () => {
-    const work = new AgentWork<Facts>();
+  /** The process serving the session began its serving at 100, and served it in none before. */
+  const SERVING_AT_100 = { served: () => ({ earlier: [], start: 100 }) };
+
+  test("a take-up after a read again ends an earlier process's job at the newest record before the serving's start, a record of the serving's own counting for neither", () => {
+    const work = new AgentWork<Facts>(SERVING_AT_100);
     work.jobStarted("bg_1", "b0", { at: 1 });
-    work.takeUp([], 100, () => false, 50);
+    work.recorded(50);
+    work.takeUp([], 100, () => false);
     const first = work.state("bg_1");
     work.clear();
     work.jobStarted("bg_1", "b0", { at: 1 });
-    work.takeUp([], 200, () => false, 150);
+    work.recorded(150);
+    work.takeUp([], 200, () => false);
     expect([first, work.state("bg_1")]).toEqual([
       { endedAt: 50, startedAt: 1, state: "incomplete" },
       { endedAt: 50, startedAt: 1, state: "incomplete" },
@@ -1175,11 +1180,12 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("an earlier process's record read before or after the take-up, newer than the newest it had, moves the ends it gave on, never back, and a record of this process moves none, also after a read again", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(SERVING_AT_100);
     work.jobStarted("bg", "B", { at: 1 });
     work.child("kid", "K", () => ({ title: "kid" }), { at: 2 });
     work.recorded(12);
-    work.takeUp([], 100, () => false, 10);
+    work.recorded(10);
+    work.takeUp([], 100, () => false);
     const ends = () => [work.state("bg")?.endedAt, work.state("kid")?.endedAt];
     const taken = ends();
     work.recorded(30);
@@ -1188,22 +1194,25 @@ describe("the state of a session's work, from its lifecycle events", () => {
     const moved = ends();
     work.clear();
     work.jobStarted("bg", "B", { at: 1 });
-    work.takeUp([], 200, () => false, 160);
+    work.recorded(160);
+    work.takeUp([], 200, () => false);
     expect([taken, moved, work.state("bg")?.endedAt]).toEqual([[12, 12], [30, 30], 30]);
   });
 
-  test("an earlier process's open job whose id a later job takes ends at the newest record the first take-up found, live and in a read again", () => {
-    const work = new AgentWork<Facts>();
+  test("an earlier process's open job whose id a later job takes ends at the newest record before the serving's start, live and in a read again", () => {
+    const work = new AgentWork<Facts>(SERVING_AT_100);
     const served = (_ids: readonly string[], rootCall: string | undefined) => rootCall === "b1";
     const calls = () => [work.result("b0", { status: "completed" }), work.callStatus("b1")];
     work.jobStarted("bg_1", "b0", { at: 1 });
-    work.takeUp([], 100, served, 50);
+    work.recorded(50);
+    work.takeUp([], 100, served);
     work.jobStarted("bg_1", "b1", { at: 110 });
     const live = calls();
     work.clear();
     work.jobStarted("bg_1", "b0", { at: 1 });
     work.jobStarted("bg_1", "b1", { at: 110 });
-    work.takeUp(["bg_1"], 200, served, 150);
+    work.recorded(150);
+    work.takeUp(["bg_1"], 200, served);
     expect([live, calls()]).toEqual([
       [{ endedAt: 50, status: "incomplete" }, "in_progress"],
       [{ endedAt: 50, status: "incomplete" }, "in_progress"],
@@ -1211,18 +1220,21 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a job of an earlier process read late from its child's file ends at that process's newest record, not at its own start", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(SERVING_AT_100);
     work.child("p1", "T", () => ({ title: "p1" }), { at: 1 });
-    work.takeUp([], 100, () => false, 50);
+    work.recorded(50);
+    work.takeUp([], 100, () => false);
     work.jobStarted("bg_1", "c1", { at: 10, scope: ["p1"] });
     expect(work.state("bg_1")).toEqual({ endedAt: 50, startedAt: 10, state: "incomplete" });
   });
 
-  test("a reader that starts from an earlier reader's take-up ends a replaced job and a job read late at that take-up's newest record", () => {
-    const work = new AgentWork<Facts>({ takenUp: { at: 100, lastAt: 50 } });
+  test("a reader made later in the serving, from the same records, ends a replaced job and a job read late at the newest record before the serving's start", () => {
+    const work = new AgentWork<Facts>(SERVING_AT_100);
+    work.recorded(50);
+    work.recorded(150);
     work.jobStarted("bg_1", "b0", { at: 1 });
     work.jobStarted("bg_1", "b1", { at: 110 });
-    work.takeUp(["bg_1"], 200, (_ids, rootCall) => rootCall === "b1", 150);
+    work.takeUp(["bg_1"], 200, (_ids, rootCall) => rootCall === "b1");
     work.jobStarted("bg_2", "b2", { at: 20 });
     expect([work.callEndedAt("b0"), work.state("bg_2")]).toEqual([
       50,
@@ -1233,7 +1245,8 @@ describe("the state of a session's work, from its lifecycle events", () => {
   test("a child waiting on its running grandchild when the earlier process was killed ends with it at the newest record of any of the session's files, not at its own pause", () => {
     const work = new AgentWork<Facts>();
     work.child("p1", "T", () => ({ title: "p1" }), { at: 0 });
-    work.takeUp([], 200, () => false, 0);
+    work.recorded(0);
+    work.takeUp([], 200, () => false);
     work.child("g1", "U", () => ({ title: "g1" }), { at: 5, scope: ["p1"] });
     work.recorded(10);
     work.dated("p1", 10);
@@ -1249,7 +1262,8 @@ describe("the state of a session's work, from its lifecycle events", () => {
     work.jobStarted("late", "L", { at: 5 });
     const later = new AgentWork<Facts>();
     later.jobStarted("b", "B", { at: 1 });
-    later.takeUp([], 100, () => false, 10);
+    later.recorded(10);
+    later.takeUp([], 100, () => false);
     later.processExited(30);
     expect([work.state("a"), work.state("late"), later.state("b")?.endedAt]).toEqual([
       { endedAt: 20, startedAt: 1, state: "incomplete" },
@@ -1261,7 +1275,8 @@ describe("the state of a session's work, from its lifecycle events", () => {
   test("work a process end ends takes no take-up's end where a take-up at that time leaves it", () => {
     const work = new AgentWork<Facts>();
     work.processGone(20);
-    work.takeUp(["late"], 20, () => false, 15);
+    work.recorded(15);
+    work.takeUp(["late"], 20, () => false);
     work.jobStarted("late", "L", { at: 5 });
     expect(work.state("late")).toEqual({ startedAt: 5, state: "incomplete" });
   });
@@ -1274,7 +1289,8 @@ describe("the state of a session's work, from its lifecycle events", () => {
     const cut = [work.state("kid"), work.state("job")];
     work.ended("kid", { at: 12, state: "incomplete" });
     work.jobsCancelled(20);
-    work.takeUp([], 30, () => false, 25);
+    work.recorded(25);
+    work.takeUp([], 30, () => false);
     work.processExited(40);
     expect([cut, work.state("kid"), work.state("job")]).toEqual([
       [
@@ -1297,7 +1313,8 @@ describe("the state of a session's work, from its lifecycle events", () => {
         work.replied("done", { at: 6, state: "completed" });
       };
       if (replyFirst) replies();
-      work.takeUp([], 100, () => false, 50);
+      work.recorded(50);
+      work.takeUp([], 100, () => false);
       if (!replyFirst) replies();
       return ["paused", "job", "done"].map((id) => work.state(id));
     };
@@ -1307,6 +1324,86 @@ describe("the state of a session's work, from its lifecycle events", () => {
       { endedAt: 6, startedAt: 1, state: "completed" },
     ];
     expect([reads(true), reads(false)]).toEqual([ended, ended]);
+  });
+
+  test("a record of an earlier serving of the serving process is no earlier process's, its work no record ended ends as the move left that serving, and each stretch between servings keeps its own newest record", () => {
+    const served = { earlier: [{ end: 200, start: 100 }], start: 500 };
+    const work = new AgentWork<Facts>({ served: () => served });
+    work.jobStarted("bg_0", "b0", { at: 40 });
+    work.recorded(50);
+    work.jobStarted("bg_c", "bc", { at: 150 });
+    work.recorded(190);
+    work.jobStarted("bg_x", "bx", { at: 300 });
+    work.recorded(400);
+    work.takeUp([], 500, () => false);
+    expect(["bg_0", "bg_c", "bg_x"].map((id) => work.state(id)?.endedAt)).toEqual([50, 200, 400]);
+  });
+
+  test("a pending child a record of an earlier serving named, with no record of its own yet, ends as the move left that serving, not at an earlier process's newest record", () => {
+    const served = { earlier: [{ end: 200, start: 100 }], start: 500 };
+    const work = new AgentWork<Facts>({ served: () => served });
+    work.recorded(50);
+    work.child("kid", "K", () => ({ title: "kid" }), {
+      at: 150,
+      startKnown: false,
+      state: "pending",
+    });
+    work.takeUp([], 500, () => false);
+    expect(work.state("kid")).toEqual({ endedAt: 200, state: "incomplete" });
+  });
+
+  test("an exit read off the order of the records ends the open work the serving process did not see start at that exit and moves a take-up's end on to it, while work the serving process saw start runs on", () => {
+    const served = { earlier: [], start: 100 };
+    const work = new AgentWork<Facts>({ served: () => served });
+    work.jobStarted("bg_1", "b1", { at: 50 });
+    work.recorded(90);
+    work.jobStarted("bg_2", "b2", { at: 102 });
+    work.lateExit(105, (_ids, rootCall) => rootCall === "b2");
+    const later = new AgentWork<Facts>({ served: () => served });
+    later.jobStarted("bg_1", "b1", { at: 50 });
+    later.recorded(90);
+    later.takeUp([], 101, () => false);
+    const taken = later.state("bg_1")?.endedAt;
+    later.lateExit(105, () => false);
+    expect([work.state("bg_1"), work.state("bg_2"), taken, later.state("bg_1")?.endedAt]).toEqual([
+      { endedAt: 105, startedAt: 50, state: "incomplete" },
+      { startedAt: 102, state: "running" },
+      90,
+      105,
+    ]);
+  });
+
+  test("a child whose last record is an aborted reply ended then though work of its own ran, so a take-up's end gives way to it, and the work below it ends with it", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.jobStarted("job", "J", { at: 2, scope: ["kid"] });
+    work.recorded(50);
+    work.takeUp([], 100, () => false);
+    work.replied("kid", { at: 10, state: "incomplete" });
+    expect([work.state("kid"), work.state("job")]).toEqual([
+      { endedAt: 10, startedAt: 1, state: "incomplete" },
+      { endedAt: 10, startedAt: 2, state: "incomplete" },
+    ]);
+  });
+
+  test("a child's end a later record gives takes the time of the child's own last reply in that run, read before or after it, and a reply of an earlier run gives a later run's end nothing", () => {
+    const reads = (replyFirst: boolean) => {
+      const work = new AgentWork<Facts>();
+      work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+      const reply = () => work.replied("kid", { at: 10, state: "completed" });
+      if (replyFirst) reply();
+      work.ended("kid", { at: 30, state: "failed" });
+      if (!replyFirst) reply();
+      const first = work.state("kid");
+      work.restarted("kid", 40);
+      work.ended("kid", { at: 50, state: "completed" });
+      return [first, work.state("kid")];
+    };
+    const ends: AgentWorkState[] = [
+      { endedAt: 10, startedAt: 1, state: "failed" },
+      { endedAt: 50, startedAt: 40, state: "completed" },
+    ];
+    expect([reads(true), reads(false)]).toEqual([ends, ends]);
   });
 });
 

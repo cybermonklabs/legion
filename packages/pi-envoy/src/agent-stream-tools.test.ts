@@ -115,11 +115,9 @@ function session(
       reported: () => false,
       results: () => [],
       runs: () => undefined,
-      takenUp: () => undefined,
-      tookUp: () => undefined,
+      served: () => ({ earlier: [], start: Number.POSITIVE_INFINITY }),
       ...live,
     },
-    loadedAt: Number.POSITIVE_INFINITY,
     mint: (body) => publisher.mintCursor(body),
     sessionFile: () => sessionFile,
     storage: () => fileSessionStorage,
@@ -707,6 +705,34 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(settled([], [{ endTime: 2_000, id: "bg_1", status: "completed" }])).toBe("completed");
   });
 
+  test("a take-up ends an earlier process's job at that process's newest record, not at the branch's newest, a record this process wrote since its serving began", () => {
+    const running = { async: { jobId: "bg_1", state: "running", type: "bash" } };
+    const said = (role: string, words: string, timestamp: number) =>
+      journal({ content: [{ text: words, type: "text" }], role, timestamp });
+    const branch = [
+      journal(assistantCall("b1", "bash", "Sleeping", 1_000)),
+      journal(toolResult("b1", "bash", 1_001, running)),
+      said("assistant", "Waiting.", 1_200),
+      said("user", "Resumed.", 1_600),
+      said("assistant", "Here.", 1_700),
+    ];
+    // A file no storage holds, so no exit of the session's own file is read.
+    const { publisher, tools } = session(
+      branch,
+      path.join(scratch(), "session.jsonl"),
+      undefined,
+      undefined,
+      { served: () => ({ earlier: [], start: 1_500 }) }
+    );
+    tools.restore(branch, 0, []);
+    publisher.restore(transcriptMessages(branch, branch).messages);
+    publisher.noteViewer();
+    expect(results(publisher.replay("s1").frames).get("b1")).toMatchObject({
+      endedAt: 1_200,
+      status: "incomplete",
+    });
+  });
+
   test("a child whose run exited 0 but whose merge failed reads failed with its error, as Oh My Pi's own rule reads it, whichever record of its end comes first", () => {
     const { tools } = session([]);
     tools.restore([], 0);
@@ -1117,7 +1143,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
     writeFileSync(childFile, `${childLines.join("\n")}\n`);
     await until("the grandchild ended", () => grandchild()?.state === "completed");
-    expect(grandchild()).toMatchObject({ endedAt: 1797718883876, toolCallId: CHILD_TASK });
+    // Its own last reply's end, as its `agent_end` dates it live, not the settle time its job's
+    // record gives 70 ms later.
+    expect(grandchild()).toMatchObject({ endedAt: 1797718883806, toolCallId: CHILD_TASK });
 
     const page = async (id: string) => {
       const cursor = publisher.mintCursor(JSON.stringify(["c", id]));
@@ -2319,8 +2347,8 @@ describe("a subagent's call results its own binding heard end", () => {
    *  through that record, as the session's view reads it. */
   const served = (branch: unknown[]) => {
     const live = new OmpLiveRuns();
-    live.bind(() => undefined).sessionStarted(undefined, "S", false);
-    const sub = live.bind(() => undefined);
+    live.bind(() => undefined, 0).sessionStarted(undefined, "S", false);
+    const sub = live.bind(() => undefined, 0);
     sub.sessionStarted(SUB, "S-C", true, () => branch);
     const source = live.source("S");
     const reader = new SessionFileCalls(
@@ -2407,12 +2435,12 @@ describe("a subagent's call results its own binding heard end", () => {
 describe("what this process's events say of a session's subagents", () => {
   test("a subagent the session's work forgets goes with every subagent below it, at every depth", () => {
     const live = new OmpLiveRuns();
-    live.bind(() => undefined).sessionStarted(undefined, "S", false);
+    live.bind(() => undefined, 0).sessionStarted(undefined, "S", false);
     /** The subagent `id`, spawned by `parentId`, bound, its `task` call `call` starting `next`
      *  by the start frame on its own bus. */
     const spawned = (id: string, parentId: string, call: string, next: string) => {
       const agent = { id, kind: "sub", parentId } as const;
-      const binding = live.bind(() => undefined);
+      const binding = live.bind(() => undefined, 0);
       binding.sessionStarted(agent, `${id}-session`, true, () => []);
       binding.toolStarted(agent, `${id}-session`, { toolCallId: call });
       binding.frame({ id: next, parentToolCallId: call, status: "started" }, 1_000);

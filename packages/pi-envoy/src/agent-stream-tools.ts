@@ -18,8 +18,8 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream";
 import { AgentWork, type AgentWorkResult } from "@legion/pi-shared/agent-work";
-import { cardCallStatus } from "@legion/pi-shared/call-status";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
+import { activityOf, cardCall, recentCallsOf, recentKey } from "./omp-child-cards";
 import {
   type BranchCall,
   type ChildKeeper,
@@ -40,6 +40,7 @@ import {
   workEnded,
 } from "./omp-jobs";
 import type { OmpLiveSource } from "./omp-live-runs";
+import { StoredExits } from "./omp-session-exits";
 import {
   childSessionKey,
   readSessionRecords,
@@ -87,75 +88,6 @@ function inlineImage(
   return data === undefined || mimeType === undefined || data.startsWith(BLOB_REFERENCE)
     ? undefined
     : { data, mimeType };
-}
-
-/** What a child does now, in one line: the call it runs, else its newest words, else its last
- *  call. Oh My Pi lists both its recent output and its recent calls newest first. */
-function activityOf(progress: Record<string, unknown>): string | undefined {
-  const output = Array.isArray(progress.recentOutput) ? text(progress.recentOutput[0]) : undefined;
-  const last = fields(Array.isArray(progress.recentTools) ? progress.recentTools[0] : undefined);
-  const said =
-    text(progress.currentToolIntent) ??
-    text(progress.currentTool) ??
-    output ??
-    text(last?.intent) ??
-    text(last?.tool);
-  return said === undefined
-    ? undefined
-    : capAgentStreamText(agentStreamFirstLine(said), AGENT_STREAM_TOOL_LIMITS.activityChars);
-}
-
-/** A child's last calls, oldest first, from Oh My Pi's newest-first list of its finished calls,
- *  which keeps only whether each failed (`recentTools`): what a child's card shows until the
- *  child's own session file is read (`SessionFileCalls`). */
-function recentCallsOf(recentTools: unknown): AgentStreamSubagentCall[] | undefined {
-  if (!Array.isArray(recentTools)) return undefined;
-  return recentTools
-    .slice(0, AGENT_STREAM_TOOL_LIMITS.recentCalls)
-    .flatMap((raw): AgentStreamSubagentCall[] => {
-      const call = fields(raw);
-      const toolName = text(call?.tool);
-      if (call === undefined || toolName === undefined) return [];
-      const intent = text(call.intent);
-      return [
-        {
-          kind: ompToolKind(toolName),
-          status: call.isError === true ? "failed" : "completed",
-          toolName: capAgentStreamLine(toolName),
-          ...(intent && { title: capAgentStreamLine(agentStreamFirstLine(intent)) }),
-        },
-      ];
-    })
-    .reverse();
-}
-
-/** What a list of finished calls holds of the calls Oh My Pi reports in `recentTools`, as a key
- *  that changes when one more finishes. */
-function recentKey(recentTools: unknown): string | undefined {
-  if (!Array.isArray(recentTools)) return undefined;
-  return JSON.stringify(recentTools.map((raw) => [fields(raw)?.tool, fields(raw)?.endMs]));
-}
-
-/** A call of a child's own file as its card lists it, as on the child's page (`cardCallStatus`):
- *  `work` is what the file says of the work its calls started. */
-function cardCall<T extends ChildTimes>(
-  call: BranchCall,
-  work: AgentWork<T>,
-  childEnded: boolean
-): AgentStreamSubagentCall {
-  const status = cardCallStatus(
-    work,
-    call.toolCallId,
-    call.status,
-    call.result !== undefined,
-    childEnded
-  );
-  return {
-    kind: ompToolKind(call.toolName),
-    toolName: capAgentStreamLine(call.toolName),
-    ...(status && { status }),
-    ...(call.intent && { title: capAgentStreamLine(agentStreamFirstLine(call.intent)) }),
-  };
 }
 
 interface CallRecord {
@@ -218,11 +150,6 @@ export interface OmpAgentStreamHost {
   readonly watch: (path: string, changed: () => void) => () => void;
   /** What this process's own events say of the session's subagents and calls. */
   readonly live: OmpLiveSource;
-  /** When this binding of the extension loaded: a record dated later is this process's own,
-   *  among them those the release writes on a resume before `session_start`, an interrupted
-   *  turn's end and a model or service tier (`sdk.ts:2520-2537`, `:4063-4077`, `:5591-5596`),
-   *  after it loads the extensions (`:2386`). */
-  readonly loadedAt: number;
 }
 
 /** What answering a cursor reads, at the moment a viewer asks. */
@@ -292,6 +219,9 @@ export class OmpAgentStreamTools {
    *  since the last `takeExitedTurn` follows. */
   #newestReply: string | undefined;
   #exitedReply: string | undefined;
+  /** The exits of the processes before this one that the session's stored transcript holds off
+   *  its branch. */
+  readonly #exits: StoredExits;
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -303,8 +233,12 @@ export class OmpAgentStreamTools {
         this.#unwatch(child);
         if (pastLimit) this.#host.live.forgotten(id);
       },
-      takenUp: host.live.takenUp(),
-      tookUp: (at, lastAt) => host.live.tookUp(at, lastAt),
+      served: () => host.live.served(),
+    });
+    this.#exits = new StoredExits(host.sessionFile, host.storage, (at) => {
+      this.#work.lateExit(at, host.live.owned);
+      this.#syncWatches();
+      host.changed();
     });
   }
 
@@ -322,17 +256,20 @@ export class OmpAgentStreamTools {
   /**
    * Reads `branch` again from its start: the call starts of its live part (from `liveStart`, the
    * part the publisher restores) now and those before it when a page asks, its newest to-do list,
-   * and the events of every subagent and background job the live part's records report. Behind a
-   * compaction's cut Oh My Pi keeps in memory a message's role, tool name and error flag and the
-   * newest to-do snapshot whole (`entriesKeptWholeOnPath`), which the to-do walk reads, and a
-   * result's details only in its store, so a subagent or a job recorded only there is not read.
-   * The host's `jobs` (its running and recently ended jobs, the session's own) end each piece of
-   * work they list as ended, an end its `async-result` message has not recorded yet included, and
-   * the take-up ends each piece no event of the serving process saw start, with all the work below
-   * it, read now or from a child's file later (`AgentWork.takeUp`); the live progress of the
-   * session's `task` calls that its journal keeps none of names their children first. Every child
-   * file read before is let go of, its watch stopped. The events a restore maps move no call to
-   * draw again: the publisher draws a restored session from these records.
+   * the time of each of its records, and the events of every subagent and background job the live
+   * part's records report. Behind a compaction's cut Oh My Pi keeps in memory a message's role,
+   * tool name and error flag and the newest to-do snapshot whole (`entriesKeptWholeOnPath`), which
+   * the to-do walk reads, and a result's details only in its store, so a subagent or a job
+   * recorded only there is not read. The exits of processes before this one that the session's
+   * stored transcript holds off the branch end their work (`AgentWork.lateExit`), and so do those
+   * a later read finds (`entry`). The host's `jobs` (its running and recently ended jobs, the
+   * session's own) end each piece of work they list as ended, an end its `async-result` message
+   * has not recorded yet included, and the take-up ends each piece no event of the serving
+   * process saw start, with all the work below it, read now or from a child's file later
+   * (`AgentWork.takeUp`); the live progress of the session's `task` calls that its journal keeps
+   * none of names their children first. Every child file read before is let go of, its watch
+   * stopped. The events a restore maps move no call to draw again: the publisher draws a restored
+   * session from these records.
    */
   restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
     this.stop();
@@ -342,6 +279,10 @@ export class OmpAgentStreamTools {
     this.#plan = EMPTY_PLAN;
     this.#newestReply = undefined;
     this.#exitedReply = undefined;
+    for (const entry of branch) {
+      const at = entryTime(entry);
+      if (at !== undefined) this.#work.recorded(at);
+    }
     for (let index = liveStart; index < branch.length; index += 1) this.#noteCall(branch[index]);
     this.#unread =
       liveStart > 0
@@ -363,17 +304,15 @@ export class OmpAgentStreamTools {
     for (const { at, partialResult, toolCallId, toolName } of this.#host.live.progress()) {
       this.#noteProgress(toolCallId, toolName, partialResult, at);
     }
+    for (const at of this.#exits.restore(branch)) this.#work.lateExit(at, this.#host.live.owned);
     if (jobs !== undefined) {
-      const at = Date.now();
-      const earlier = branch.findLast((entry) => (entryTime(entry) ?? at) <= this.#host.loadedAt);
       noteWork(
         this.#work,
         {
-          at,
+          at: Date.now(),
           cutOf: this.#host.live.cutOf,
           jobs,
           kind: "listed",
-          lastAt: entryTime(earlier),
           owned: this.#host.live.owned,
         },
         this.#sessionKeeper
@@ -388,6 +327,7 @@ export class OmpAgentStreamTools {
       this.#sessionKeeper,
       openTaskCalls(branch.slice(liveStart))
     );
+    this.#exits.read();
   }
 
   /**
@@ -444,7 +384,8 @@ export class OmpAgentStreamTools {
     })();
   }
 
-  /** One journal entry the session appended after those read. */
+  /** One journal entry the session appended after those read: a time to read the session's stored
+   *  transcript again for an exit an earlier process appended off the branch (`StoredExits`). */
   entry(raw: unknown): void {
     this.#noteCall(raw);
     this.#noteRecord(raw);
@@ -452,6 +393,7 @@ export class OmpAgentStreamTools {
     if (snapshot !== undefined) this.#plan = snapshot;
     this.#stopped = false;
     this.#syncWatches();
+    this.#exits.read();
   }
 
   /**

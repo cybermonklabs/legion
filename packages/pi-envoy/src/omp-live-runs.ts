@@ -10,7 +10,7 @@
 // subagent of one name.
 
 import path from "node:path";
-import type { AgentWorkEnd, AgentWorkOwned } from "@legion/pi-shared/agent-work";
+import type { AgentWorkEnd, AgentWorkOwned, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 import { type CallResult, callResult, type OmpLiveRun } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
@@ -108,6 +108,12 @@ interface Serving {
   /** The session id it serves under now, which a heal of the id moves (`#serving`). */
   key: string;
   readonly number: number;
+  /** When it began: when its binding loaded, for the session it started on, since the release
+   *  writes records of its own on a resume before `session_start`, an interrupted turn's end and
+   *  a model or service tier (`sdk.ts:2520-2537`, `:4063-4077`, `:5591-5596`), after it loads the
+   *  extensions (`:2386`); else when the move to it came, its first hook, since the release writes
+   *  records of the session it moves to only after that hook. */
+  readonly start: number;
   /** The binding whose stop lets go of it. */
   readonly owner: object;
   /** The calls the session's own binding saw start in this serving. */
@@ -121,8 +127,6 @@ interface Serving {
   readonly earlierRuns: ReadonlyMap<string, number>;
   /** The subagents the session's work forgot past its limit, whose facts are let go of. */
   readonly forgotten: Set<string>;
-  /** The first take-up of the session in this serving (`OmpLiveSource.takenUp`). */
-  takenUp?: { readonly at: number; readonly lastAt?: number };
 }
 
 /** The session a move left with a cancel of every job it owns, and when the move's first hook
@@ -210,8 +214,7 @@ export interface OmpLiveBinding {
   dropped(session: string): void;
   /** The host left `session` at `at` with a move that cancelled every job it owns, which `jobs`,
    *  the host's list at the move's event, give as cancelled: each such job was that session's,
-   *  and its work ended at that cut in this process, kept for the take-ups after it
-   *  (`OmpLiveSource.cutOf`). */
+   *  and its work ended at that cut in this process (`OmpLiveSource.cutOf`). */
   cut(
     session: string,
     at: number,
@@ -256,15 +259,12 @@ export interface OmpLiveSource {
    *  subagent below it, and no later fact of it is kept, one that comes before any other
    *  included. */
   readonly forgotten: (id: string) => void;
-  /** The first take-up of the session in this process, where a reader made one: when the host
-   *  listed its jobs, and when the newest record its branch held then was written. A reader made
-   *  later, under a new id after a heal, after its view was let go of or in a later serving,
-   *  starts from it (`AgentWorkOptions.takenUp`), so the work that take-up ended keeps its end. */
-  readonly takenUp: () => { readonly at: number; readonly lastAt?: number } | undefined;
-  /** A reader took the session up at `at`, the newest record of the processes before it written
-   *  at `lastAt`, or a record it read later moved that on: kept as the first take-up, its time the
-   *  first one's. */
-  readonly tookUp: (at: number, lastAt: number | undefined) => void;
+  /** The times this process served the session (`AgentWorkServed`): the start of the serving it
+   *  is in now, `Infinity` while the host is on another session, and each earlier serving, to the
+   *  move that left it, oldest first, under whatever id it was served, which a heal moved to this
+   *  one. A record dated in one of them is this process's own, and work this process ran in an
+   *  earlier one that no record ended ended as the move left it. */
+  readonly served: () => AgentWorkServed;
   /** The cut that ended the job `id` the host's list gives with `startTime`, made by a move of
    *  this process away from the session that job was of (`OmpLiveBinding.cut`): when, and whether
    *  that session is this one. The host lists the jobs of every session the process served under
@@ -333,15 +333,16 @@ export class OmpLiveRuns {
   /** Each job a move of this process away from a session cut, by its id and start: that session
    *  and the cut's time, the newest `REMEMBERED` (`OmpLiveBinding.cut`). */
   readonly #cuts = new Map<string, { readonly session: string; readonly at: number }>();
-  /** The first take-up of each session in this process, the newest `REMEMBERED`, which outlives
-   *  the serving it was made in (`OmpLiveSource.takenUp`). */
-  readonly #firstTakeUps = new Map<string, { readonly at: number; readonly lastAt?: number }>();
-  /** The sessions each binding began a serving of, whose cuts and first take-up go as it stops. */
+  /** The servings of each session this process ended, the newest `REMEMBERED` sessions, which
+   *  outlive them (`OmpLiveSource.served`). */
+  readonly #ended = new Map<string, { readonly start: number; readonly end: number }[]>();
+  /** The sessions each binding began a serving of, whose cuts and ended servings go as it
+   *  stops. */
   readonly #begunBy = new WeakMap<object, Set<string>>();
 
-  /** A handle for one binding's hooks; `changed` hears of each new fact of a subagent's run or
-   *  calls until the binding stops. */
-  bind(changed: (session: string, agent: string) => void): OmpLiveBinding {
+  /** A handle for one binding's hooks, which loaded at `loadedAt`; `changed` hears of each new
+   *  fact of a subagent's run or calls until the binding stops. */
+  bind(changed: (session: string, agent: string) => void, loadedAt: number): OmpLiveBinding {
     const owner = {};
     /** The subagent this binding runs, with the serving of the session it belongs to, which a
      *  heal of that session's id moves to the new id. */
@@ -398,7 +399,8 @@ export class OmpLiveRuns {
       sub !== undefined && served() !== undefined ? sub.serving.agents.get(sub.id) : undefined;
     /** The host moved its top-level agent to `session`, which a new serving begins, but for a
      *  reload, a switch to the session it serves (`reload`, `session/agent-session.ts:
-     *  20025-20029`), whose serving goes on with every subagent bound to it. The session left,
+     *  20025-20029`), whose serving goes on with every subagent bound to it. The serving of the
+     *  session left ends, and the new one begins, as the move's first hook came. The session left,
      *  where the move cancelled every job it owns (`cancels`), with the move's cut. */
     const moved = (
       agent: OmpLiveAgent | undefined,
@@ -409,6 +411,7 @@ export class OmpLiveRuns {
       if (main === undefined) return undefined;
       const ended = move;
       move = undefined;
+      const at = ended?.at ?? Date.now();
       const left = ended?.from || this.#mains.get(main);
       const kept = ended?.healedTo === session ? this.#sessions.get(session) : undefined;
       if (left !== undefined && left !== session && kept !== undefined) {
@@ -416,10 +419,16 @@ export class OmpLiveRuns {
         for (const id of kept.agents.keys()) this.#notify(left, id);
       }
       if (left === session && this.#sessions.has(session)) return undefined;
-      this.#begin(session, main, owner);
+      const leaving = left === undefined ? undefined : this.#sessions.get(left);
+      if (left !== undefined && leaving !== undefined) this.#end(left, leaving.start, at);
+      this.#begin(session, main, owner, at);
       if (left === undefined || left === session || !cancels) return undefined;
-      return { at: ended?.at ?? Date.now(), left };
+      return { at, left };
     };
+    /** When a serving that no move begins would begin: when the binding loaded, for the first
+     *  session it serves, a fresh terminal's whose id comes after its `session_start` included,
+     *  else now. */
+    const firstStart = (): number => (this.#begunBy.has(owner) ? Date.now() : loadedAt);
     /** The serving a hook of the top-level agent `main` names by the host's id `session`: while a
      *  move is under way, that of the session it leaves, wherever a pass moved it, since the host
      *  may hold its new id before the move's own event (`session/agent-session.ts:17987`, then
@@ -427,7 +436,7 @@ export class OmpLiveRuns {
      *  `session`, healing the id where `heal` says so (`#serving`). */
     const mainServing = (session: string, main: string, heal: boolean): Serving | undefined => {
       if (move !== undefined) return this.#sessions.get(move.healedTo ?? move.from);
-      return heal ? this.#serving(session, main, owner) : this.#sessions.get(session);
+      return heal ? this.#serving(session, main, owner, firstStart()) : this.#sessions.get(session);
     };
     return {
       agentEnded: (agent, event) => {
@@ -443,7 +452,7 @@ export class OmpLiveRuns {
         const main = mainOf(agent);
         const own = served();
         if (main !== undefined) {
-          if (move === undefined) this.#serving(session, main, owner);
+          if (move === undefined) this.#serving(session, main, owner, firstStart());
           else if (!move.branch && session === move.from) move = undefined;
         } else if (own !== undefined) {
           this.#started(own.session, own.id, Date.now());
@@ -486,7 +495,7 @@ export class OmpLiveRuns {
         const main = mainOf(agent);
         if (main === undefined) return;
         const healed = this.#heal(session, main);
-        this.#serving(session, main, owner);
+        this.#serving(session, main, owner, firstStart());
         if (move !== undefined && healed) move.healedTo = session;
       },
       sessionStarted: (agent, session, subagent, entries, openedAt, entry) => {
@@ -494,7 +503,7 @@ export class OmpLiveRuns {
         if (!subagent) {
           const main = mainOf(agent);
           mainId = main;
-          if (main !== undefined) this.#begin(session, main, owner);
+          if (main !== undefined) this.#begin(session, main, owner, loadedAt);
           return;
         }
         if (agent?.kind !== "sub" || agent.id === undefined) return;
@@ -527,9 +536,9 @@ export class OmpLiveRuns {
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
         }
-        // The process's cuts and first take-ups of the sessions this binding served go with it.
+        // The process's cuts and ended servings of the sessions this binding served go with it.
         for (const session of this.#begunBy.get(owner) ?? []) {
-          this.#firstTakeUps.delete(session);
+          this.#ended.delete(session);
           for (const [key, cut] of this.#cuts) if (cut.session === session) this.#cuts.delete(key);
         }
         this.#begunBy.delete(owner);
@@ -629,14 +638,10 @@ export class OmpLiveRuns {
           ...(run.stopped === true && { stopped: true }),
         }));
       },
-      takenUp: () => this.#sessions.get(session)?.takenUp ?? this.#firstTakeUps.get(session),
-      tookUp: (at, lastAt) => {
-        const serving = this.#sessions.get(session);
-        const first = serving?.takenUp ?? this.#firstTakeUps.get(session) ?? { at };
-        const kept = { at: first.at, ...(lastAt !== undefined && { lastAt }) };
-        if (serving !== undefined) serving.takenUp = kept;
-        rememberBoundedEntry(this.#firstTakeUps, session, kept, REMEMBERED);
-      },
+      served: () => ({
+        earlier: this.#ended.get(session) ?? [],
+        start: this.#sessions.get(session)?.start ?? Number.POSITIVE_INFINITY,
+      }),
       cutOf: (id, startTime) => {
         const cut = this.#cuts.get(JSON.stringify([id, startTime ?? null]));
         return cut === undefined ? undefined : { at: cut.at, here: cut.session === session };
@@ -651,7 +656,7 @@ export class OmpLiveRuns {
   }
 
   /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it
-   *  keeps a cut or a first take-up of (`kept`), each sorted. */
+   *  keeps a cut or an ended serving of (`kept`), each sorted. */
   record(): {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
@@ -661,7 +666,7 @@ export class OmpLiveRuns {
       [...serving.agents.keys()].map((id) => `${session}:${id}`)
     );
     const kept = new Set([
-      ...this.#firstTakeUps.keys(),
+      ...this.#ended.keys(),
       ...[...this.#cuts.values()].map((cut) => cut.session),
     ]);
     return {
@@ -671,10 +676,10 @@ export class OmpLiveRuns {
     };
   }
 
-  /** The top-level agent `main` begins serving `session` for the binding `owner`: what an
-   *  earlier serving saw starts no work of this one, but the runs it kept of each subagent number
-   *  this serving's runs on (`Serving.earlierRuns`). */
-  #begin(session: string, main: string, owner: object): Serving | undefined {
+  /** The top-level agent `main` begins serving `session` at `start` for the binding `owner`: what
+   *  an earlier serving saw starts no work of this one, but the runs it kept of each subagent
+   *  number this serving's runs on (`Serving.earlierRuns`). */
+  #begin(session: string, main: string, owner: object, start: number): Serving | undefined {
     if (session === "") return undefined;
     this.#servings += 1;
     const earlier = this.#sessions.get(session);
@@ -691,11 +696,19 @@ export class OmpLiveRuns {
       number: this.#servings,
       owner,
       progress: new Map(),
+      start,
     };
     this.#sessions.set(session, serving);
     this.#mains.set(main, session);
     this.#servedBy(owner).add(session);
     return serving;
+  }
+
+  /** Keeps the serving of `session` that began at `start` as ended at `end`, the newest
+   *  `REMEMBERED` of them. */
+  #end(session: string, start: number, end: number): void {
+    const ended = [...(this.#ended.get(session) ?? []), { end, start }].slice(-REMEMBERED);
+    rememberBoundedEntry(this.#ended, session, ended, REMEMBERED);
   }
 
   /** The sessions the binding `owner` began a serving of, under every id a heal gave them. */
@@ -709,11 +722,12 @@ export class OmpLiveRuns {
   }
 
   /** The serving of `session` by `main`, after a heal of its id (`#heal`); a session no serving
-   *  went before, a fresh terminal's whose id comes after its `session_start`, begins one. */
-  #serving(session: string, main: string, owner: object): Serving | undefined {
+   *  went before, a fresh terminal's whose id comes after its `session_start`, begins one at
+   *  `start`. */
+  #serving(session: string, main: string, owner: object, start: number): Serving | undefined {
     if (session === "") return undefined;
     this.#heal(session, main);
-    const serving = this.#sessions.get(session) ?? this.#begin(session, main, owner);
+    const serving = this.#sessions.get(session) ?? this.#begin(session, main, owner, start);
     this.#mains.set(main, session);
     return serving;
   }
@@ -731,8 +745,17 @@ export class OmpLiveRuns {
     return true;
   }
 
-  /** Keeps `serving` under the id `key` from now on. */
+  /** Keeps `serving` under the id `key` from now on, with the ended servings of the session under
+   *  its id before, whose records the session under `key` holds too. */
   #rekey(serving: Serving, key: string): void {
+    const ended = this.#ended.get(serving.key) ?? [];
+    const kept = this.#ended.get(key) ?? [];
+    const starts = new Set(kept.map(({ start }) => start));
+    const merged = [...kept, ...ended.filter(({ start }) => !starts.has(start))];
+    if (merged.length > 0) {
+      merged.sort((one, other) => one.start - other.start);
+      rememberBoundedEntry(this.#ended, key, merged, REMEMBERED);
+    }
     this.#sessions.delete(serving.key);
     serving.key = key;
     this.#sessions.set(key, serving);
