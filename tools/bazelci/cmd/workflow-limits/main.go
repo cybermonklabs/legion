@@ -4,21 +4,24 @@
 //
 // GitHub starts no run for a workflow file above 500,000 bytes or one that calls more than 50
 // unique reusable workflows, and shows no job and no error for it; it refuses as well a file that
-// is not valid YAML, writes a mapping key as an alias, or holds two keys of a mapping equal when
-// upper-cased. This check refuses each of those, and holds the size to 64,000 bytes and the calls
-// to 45 workflows, so that no one edit crosses GitHub's limits unseen. A refusal past one of
-// GitHub's own limits names that limit too.
+// is not one valid YAML document, writes a mapping key as an alias, or holds two keys of a mapping
+// equal when upper-cased. This check refuses each of those, and holds the size to 64,000 bytes and
+// the calls to 45 workflows, so that no one edit crosses GitHub's limits unseen. A refusal past
+// one of GitHub's own limits names that limit too.
 //
 // The workflow files are the directory's .yaml and .yml files. A file's calls are its jobs' uses:
-// and, nested, those of each local workflow they call. A local call (./.github/workflows/x.yaml)
-// names its file from the repository root, two directories above the directory; another
-// repository's workflow counts as one call.
+// and, nested, those of each local workflow they call; a value written as an alias (*name) is read
+// as the value it names, as GitHub reads it. A local call (./.github/workflows/x.yaml) names its
+// file from the repository root, two directories above the directory; another repository's
+// workflow counts as one call.
 //
 // Exit codes: 0 no refusal, 1 a refusal, 2 a usage error or a write to standard output or standard
 // error that fails. Each refusal is a line of standard output that names its file.
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -97,7 +100,7 @@ func limits(args []string, stdout, stderr *printer) int {
 	if refused {
 		return 1
 	}
-	stdout.printf("%d workflow files under %s are within %d bytes, valid YAML with no mapping key written as an alias and no two keys of a mapping equal when upper-cased, and call at most %d unique reusable workflows\n", len(paths), dir, byteLimit, callLimit)
+	stdout.printf("%d workflow files under %s are within %d bytes, one valid YAML document each with no mapping key written as an alias and no two keys of a mapping equal when upper-cased, and call at most %d unique reusable workflows\n", len(paths), dir, byteLimit, callLimit)
 	return 0
 }
 
@@ -119,14 +122,30 @@ func (c *checker) load(path string) *file {
 	f := &file{}
 	data, err := os.ReadFile(path)
 	if err == nil {
-		f.doc = &yaml.Node{}
-		if err = yaml.Unmarshal(data, f.doc); err != nil {
-			f.doc, err = nil, fmt.Errorf("not valid YAML: %w", err)
-		}
+		f.doc, err = document(data)
 	}
 	f.size, f.err = len(data), err
 	c.files[path] = f
 	return f
+}
+
+// document is the one YAML document of data; an empty file is one empty document.
+func document(data []byte) (*yaml.Node, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	doc := &yaml.Node{}
+	if err := decoder.Decode(doc); errors.Is(err, io.EOF) {
+		return doc, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("not valid YAML: %w", err)
+	}
+	switch err := decoder.Decode(&yaml.Node{}); {
+	case errors.Is(err, io.EOF):
+		return doc, nil
+	case err != nil:
+		return nil, fmt.Errorf("not valid YAML: %w", err)
+	default:
+		return nil, errors.New("holds a second YAML document, and GitHub reads a workflow file as one document")
+	}
 }
 
 func (c *checker) check(path string) []string {
@@ -222,17 +241,28 @@ func jobCalls(doc *yaml.Node) []string {
 	return calls
 }
 
+// value is the value of key in the mapping node, each written as an alias read as the node it
+// names. The parser gives an anchor to no alias, so one step reaches that node, and a lookup
+// reads no deeper than the key it asks for, so an anchor whose value holds its own alias ends.
 func value(node *yaml.Node, key string) *yaml.Node {
 	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
 	}
+	node = unalias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
-			return node.Content[i+1]
+			return unalias(node.Content[i+1])
 		}
 	}
 	return nil
+}
+
+func unalias(node *yaml.Node) *yaml.Node {
+	if node != nil && node.Kind == yaml.AliasNode {
+		return node.Alias
+	}
+	return node
 }
