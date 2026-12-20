@@ -498,7 +498,10 @@ go_vet(
     ],
     scope = ["..."],
     variants = {
-        "darwin_arm64": ["e2e"],
+        "darwin_arm64": [
+            "e2e,leancopy",
+            "e2e",
+        ],
         "host": ["e2e"],
     },
 )
