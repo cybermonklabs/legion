@@ -9,7 +9,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 )
@@ -51,7 +54,13 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 					statusesMu.Unlock()
 				}
 			})
-			client := New(listener, WithAccountTokenFile(server.AccountTokenFile(t)), WithToken(listenerservertest.SharedToken))
+			// Moving to each Retry-After's end keeps the retry count independent of machine load.
+			// Each call has no deadline on that clock, which would jump to it and end the call;
+			// the send's context bounds the call instead.
+			tries := clocktest.New(time.Now())
+			tries.MoveAtEachArm(t)
+			client := New(listener, WithAccountTokenFile(server.AccountTokenFile(t)), WithToken(listenerservertest.SharedToken),
+				WithClock(tries), WithCallDeadline(clock.DeadlineAt(time.Time{}, false)))
 
 			a := server.Register(t, "ses_issuer_a_"+tag, "A", "aside", "btw", "steer")
 			server.Claim(t, a.ID, role)
