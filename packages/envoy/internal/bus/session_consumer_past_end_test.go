@@ -302,7 +302,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 				t.Fatalf("Ensure: %v", err)
 			}
 			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq,
-				ConsumerCreated: consumerInfo(t, consumers, tc.session).Created}); start != want {
+				CreatedAt: consumerInfo(t, consumers, tc.session).Created}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -463,7 +463,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		t.Helper()
 		want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq + 2,
 			PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer,
-			ConsumerCreated: consumerInfo(t, consumers, session).Created}
+			CreatedAt: consumerInfo(t, consumers, session).Created}
 		if start != want {
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}

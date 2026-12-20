@@ -62,8 +62,10 @@ func docsMoveWindows(t *testing.T) []string {
 }
 
 // windowSession is the W1 session's stand-in rule: the first copy of the setup message is left
-// unanswered, so A's run pauses on it and recreates the consumer; every later copy of it is
-// answered done; U is answered received and never done, at each listener; anything else is done.
+// unanswered, so A's run pauses on it; the second, the pause's probe, is answered received alone,
+// so the setup message still awaits its acknowledgement when that answer takes A's run to the full
+// restart, which recreates the consumer (RestartAtFloor); every later copy of it is answered done;
+// U is answered received and never done, at each listener; anything else is done.
 type windowSession struct {
 	setup, u string
 	setups   int
@@ -74,8 +76,11 @@ func (s *windowSession) rule(frame listenertest.Frame) []string {
 	switch {
 	case strings.Contains(data, s.setup):
 		s.setups++
-		if s.setups == 1 {
+		switch s.setups {
+		case 1:
 			return nil
+		case 2:
+			return []string{bus.RelayReplyReceived}
 		}
 	case strings.Contains(data, s.u):
 		return []string{bus.RelayReplyReceived}
@@ -95,11 +100,12 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 
 // W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session; B, of A's
 // machine id, starts with its bind held. With A's health probe held, A's run pauses on an
-// unanswered setup frame and recreates the consumer after B's start, and A is held before it
-// pulls: the test's own read of the consumer finds it created after a server time read after B
-// started, with nothing delivered. The test deletes A's machine durable, so B's bind finds no
-// holder; B binds, keeps the consumer and is held before it pulls, each start having reported its
-// boundary. A pulls again and the setup frame is completed. U, stored above both boundaries, is
+// unanswered setup frame and sends it again as its probe; the session's received to the probe
+// takes A's run to the full restart, which recreates the consumer after B's start, and A is held
+// before it pulls: the test's own read of the consumer finds it created after a server time read
+// after B started, with nothing delivered. The test deletes A's machine durable, so B's bind finds
+// no holder; B binds, keeps the consumer and is held before it pulls, each start having reported
+// its boundary. A pulls again and the setup frame is completed. U, stored above both boundaries, is
 // framed by A and answered received, never done; A's next request is held and its standing request
 // expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
 // answers received. Before A's health probe goes on: U counts once as delivered at each listener,
@@ -122,11 +128,15 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	health := a.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	afterB := serverNow(t, publisher)
 
-	// A's run pauses on the unanswered setup frame, recreates the consumer and is held before it
-	// pulls from it.
+	// A's run pauses on the unanswered setup frame and sends it again as its probe, under the
+	// first copy's reply subject; the session's received to it takes the run to the full restart,
+	// which recreates the consumer, and the run is held before it pulls from it.
 	aStart := a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})
 	setupSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.setup)
-	nextOf(t, standIn, session.setup)
+	first := nextOf(t, standIn, session.setup)
+	if probe := nextOf(t, standIn, session.setup); probe.Msg.Reply != first.Msg.Reply {
+		t.Fatalf("UNKNOWN: the setup frame's second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
+	}
 	aHeld := a.Control.AwaitReached(t, 0, aStart)
 	if aHeld.Boundary == nil || !aHeld.Boundary.Created || aHeld.Boundary.LastSeq < setupSeq {
 		t.Fatalf("UNKNOWN: A's start after its pause reported %+v, want a recreation that read the stream through the setup message at %d", aHeld.Boundary, setupSeq)
@@ -149,10 +159,12 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 		t.Fatalf("UNKNOWN: B's first start reported %+v, want the consumer A recreated kept", bHeld.Boundary)
 	}
 
-	// A pulls again: the setup frame comes as the recreated consumer's first delivery and is
-	// completed.
+	// A pulls again: the setup frame comes as the recreated consumer's first delivery, under a new
+	// reply subject, and is completed.
 	a.Control.Release(t, aStart.ID)
-	nextOf(t, standIn, session.setup)
+	if again := nextOf(t, standIn, session.setup); again.Msg.Reply == first.Msg.Reply {
+		t.Fatalf("UNKNOWN: the setup frame after the recreation came on the probe's reply subject %s", again.Msg.Reply)
+	}
 	testwait.Until(t, "the setup frame to be acknowledged", func() (uint64, bool) {
 		floor := sessionConsumerInfo(t, publisher, sessionID).AckFloor.Stream
 		return floor, floor >= setupSeq

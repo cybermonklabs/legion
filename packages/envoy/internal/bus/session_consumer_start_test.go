@@ -206,26 +206,26 @@ func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 }
 
 // requireConsumerCreated requires start to name the consumer the call left standing
-// (ConsumerCreated) as that consumer's info, read after the call, reports it, and to tell it from
+// (CreatedAt) as that consumer's info, read after the call, reports it, and to tell it from
 // its prior consumer (PriorCreated) as the call did: the same consumer where the call kept or
 // updated the one it found (found), and another where it created one, again or for the first time.
 func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session string, start SessionConsumerStart, found bool) {
 	t.Helper()
 	after := consumerInfo(t, consumers, session)
-	if after.Created.IsZero() || !start.ConsumerCreated.Equal(after.Created) {
+	if after.Created.IsZero() || !start.CreatedAt.Equal(after.Created) {
 		t.Errorf("the start names the consumer it left standing as created at %s, want %s, as the consumer's info after the call reports it",
-			start.ConsumerCreated, after.Created)
+			start.CreatedAt, after.Created)
 	}
-	if same := start.ConsumerCreated.Equal(start.PriorCreated); same != found {
+	if same := start.CreatedAt.Equal(start.PriorCreated); same != found {
 		t.Errorf("the start names the consumer it left standing as created at %s and its prior consumer at %s; want them the same consumer %t",
-			start.ConsumerCreated, start.PriorCreated, found)
+			start.CreatedAt, start.PriorCreated, found)
 	}
 }
 
 // Every path that starts a session's consumer reports the stream's last sequence as the read that
 // settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
 // it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent),
-// and the consumer it left standing (ConsumerCreated), as that consumer's info reports it after
+// and the consumer it left standing (CreatedAt), as that consumer's info reports it after
 // the call: the one it found where it kept or updated it, and a consumer created at another time
 // where it created one again.
 // The paths are a restart that recreates a consumer with a delivery awaiting an ack

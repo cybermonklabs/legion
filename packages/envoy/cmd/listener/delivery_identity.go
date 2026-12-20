@@ -26,13 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// relayForgottenTokensKept is how many reply tokens of a message's copies a restart forgot the
+// relayForgottenTokensKept is how many reply tokens of a message's copies a forget dropped the
 // record keeps, the newest: a reply to one of them counts in the record once and moves no
-// acknowledgement (onReply). A session that never answers is sent its unacknowledged messages
-// again at each pause, up to the consumer's MaxAckPending of them every 3 s and a backoff, so
-// keeping every copy's token for the relay's life would grow without bound while the session
-// sleeps; a session that wakes answers the copies it read, the newest among them, and one answer
-// is all a receipt needs. No identity is dropped for this: only the tokens of its older copies.
+// acknowledgement (onReply). Each rewind or restart at the ack floor sends the session its
+// unacknowledged messages again under new tokens, up to the consumer's MaxAckPending of them, so
+// keeping every copy's token for the relay's life would grow without bound across a stalled
+// session's rewinds; a session that wakes answers the copies it read, the newest among them, and
+// one answer is all a receipt needs. No identity is dropped for this: only the tokens of its
+// older copies.
 const relayForgottenTokensKept = 4
 
 // relayRecord is the identity record of one relay of a session.
@@ -65,7 +66,7 @@ type relayRecord struct {
 	identities map[relayIdentityKey]*relayIdentity
 	done       map[string]*seqRanges
 	// generation is when the server created the consumer the relay's latest successful start left
-	// standing (bus.SessionConsumerStart.ConsumerCreated), zero before the first. pending is a
+	// standing (bus.SessionConsumerStart.CreatedAt), zero before the first. pending is a
 	// floor of that consumer a registration read since that start (floorOffered), which the record
 	// prunes its done ranges to once a frame shows the consumer delivered past it
 	// (floorPassedLocked); zero for none.
@@ -128,7 +129,7 @@ type relayIdentity struct {
 	// settled is set once the record let the message go: its completion, or a refusal the relay
 	// acknowledged.
 	settled bool
-	// forgotten is the reply tokens of its copies a restart forgot, oldest first, at most
+	// forgotten is the reply tokens of its copies a forget dropped, oldest first, at most
 	// relayForgottenTokensKept (sessionRelays.forgotten).
 	forgotten []string
 }
@@ -272,7 +273,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
-	record.generation, record.pending = start.ConsumerCreated, relayConsumerFloor{}
+	record.generation, record.pending = start.CreatedAt, relayConsumerFloor{}
 	for streamID, done := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
@@ -577,7 +578,7 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	}
 }
 
-// forgottenLocked keeps token, the reply token of frame, which a restart's forget dropped, so a
+// forgottenLocked keeps token, the reply token of frame, which a forget dropped, so a
 // reply to it still counts once in its relay's record: for a message the record has not settled,
 // and only the newest relayForgottenTokensKept of its copies.
 func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {

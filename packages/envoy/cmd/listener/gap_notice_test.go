@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -760,4 +761,194 @@ func TestAHolderReadBeforeAnAnswerDoesNotEndItsPairingAtBind(t *testing.T) {
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+}
+
+// probeMarkRig is an edge relay, on a clock the row moves, whose session's run has paused on an
+// unanswered PRIV frame that carried no gap (frame) and waits out its first pause backoff, which
+// ends at backoff.
+type probeMarkRig struct {
+	*outcomeRig
+	sessionID string
+	standIn   *sessionStandIn
+	frame     relayedFrame
+	backoff   time.Time
+}
+
+// pausedEdgeRelay is a probeMarkRig of sessionID.
+func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
+	t.Helper()
+	var met *metrics.Registry
+	fake := clocktest.New(time.Now())
+	edge := newEdgeRigServing(t, []string{"PRIV"}, func(relays *sessionRelays) {
+		met = metrics.New()
+		outcomes := newDeliveryOutcomes(met)
+		relays.delivery.outcomes = outcomes
+		outcomes.follow(relays)
+		relays.clock = fake
+	})
+	rig := &outcomeRig{relayRig: edge.relayRig, met: met, fake: fake}
+	standIn := startSessionStandIn(t, edge.url, sessionID, answerByPrefix)
+	requireStatus(t, edge.subscribe(t, edge.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration of "+sessionID)
+	rig.awaitStarted(t, sessionID)
+	item := storePRIVEvent(t, rig.relayRig, sessionID, "silent-")
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, item)
+	requireFrameGap(t, frames[0], false)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", backoff)
+	return &probeMarkRig{outcomeRig: rig, sessionID: sessionID, standIn: standIn, frame: frames[0], backoff: backoff}
+}
+
+// noteMark writes mark on the session's entry, as another replica of the edge notes a GitHub event
+// it withheld (noteRepositoryGap), and waits for this relay's copy of the entry to carry it.
+func (r *probeMarkRig) noteMark(t *testing.T, mark string) {
+	t.Helper()
+	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark); err != nil {
+		t.Fatalf("mark %s's entry with %s: %v", r.sessionID, mark, err)
+	}
+	testwait.Until(t, "the relay's copy of the session's entry to carry "+mark, func() (string, bool) {
+		entry, _ := r.harness.sessions.Lookup(r.sessionID)
+		return entry.RepositoryGap, entry.RepositoryGap == mark
+	})
+}
+
+// probe ends the pause backoff and returns the probe's resend of the paused frame, once the relay
+// counted it sent: the probe counts the gap it tells before it counts the copy (probeNATS).
+func (r *probeMarkRig) probe(t *testing.T, sent float64) relayedFrame {
+	t.Helper()
+	r.fake.Set(r.backoff)
+	resend := r.standIn.receive(t, 1)[0]
+	if resend.msg.Reply != r.frame.msg.Reply || resend.seq != r.frame.seq {
+		t.Fatalf("the copy after the backoff is %d on reply subject %s, want the probe's resend of %d on %s", resend.seq, resend.msg.Reply, r.frame.seq, r.frame.msg.Reply)
+	}
+	awaitCounts(t, r.met, outcomeCounts{outcomeSeries(outcomeSent): sent})
+	return resend
+}
+
+// awaitMarkCleared waits until the session's entry in the bucket carries no repository mark.
+func (r *probeMarkRig) awaitMarkCleared(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the session's entry to carry no repository mark", func() (string, bool) {
+		entry, err := r.harness.sessions.Refresh(testwait.Context(t), r.sessionID)
+		return entry.RepositoryGap, err == nil && entry.RepositoryGap == ""
+	})
+}
+
+// A paused run's probe tells a repository mark once (probeNATS). Another replica of the edge
+// notes a mark on the session's entry while the run pauses on a frame that carried none: the
+// probe's resend of that frame carries Envoy-Gap with the reason repository_withheld and counts
+// one gap notice, and the mark is cleared from the entry after the send. A later resend of that
+// frame, while the entry carries the mark the frame carried, as where the clear after its send has
+// not landed, carries the gap again and counts no further notice: it is no new notice. A later,
+// distinct mark noted while the run pauses again on that frame, which already carries a gap, is a
+// notice of its own: the next resend counts it, and the mark is cleared after that send.
+func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
+	t.Parallel()
+	const mark = "mark-of-another-replica"
+	t.Run("a mark the probe's frame has not carried counts one notice, and the send clears it", func(t *testing.T) {
+		t.Parallel()
+		rig := pausedEdgeRelay(t, "ses_gap_probe_new_mark")
+		rig.noteMark(t, mark)
+		resend := rig.probe(t, 2)
+		requireFrameGap(t, resend, true)
+		if reason := resend.msg.Header.Get(relayHeaderGapReason); reason != relayGapRepositoryWithheld {
+			t.Fatalf("the probe's resend carries Envoy-Gap-Reason %q, want %s", reason, relayGapRepositoryWithheld)
+		}
+		requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+		rig.awaitMarkCleared(t)
+	})
+	t.Run("a resend of a frame that carried the mark counts none", func(t *testing.T) {
+		t.Parallel()
+		rig := pausedEdgeRelay(t, "ses_gap_probe_carried_mark")
+		rig.noteMark(t, mark)
+		requireFrameGap(t, rig.probe(t, 2), true)
+		told := seriesValue(t, rig.met, gapSeries)
+		rig.awaitMarkCleared(t)
+		expireReceiptWait(t, rig.fake)
+		rig.backoff = rig.fake.Now().Add(2 * relayPauseFirst)
+		rig.fake.AwaitArmedAt(t, "the relay's second pause backoff", rig.backoff)
+		rig.noteMark(t, mark)
+		requireFrameGap(t, rig.probe(t, 3), true)
+		requireCounts(t, rig.met, outcomeCounts{gapSeries: told})
+	})
+	t.Run("a later, distinct mark on a frame that carried a gap counts its own notice, and its send clears it", func(t *testing.T) {
+		t.Parallel()
+		rig := pausedEdgeRelay(t, "ses_gap_probe_later_mark")
+		rig.noteMark(t, mark)
+		requireFrameGap(t, rig.probe(t, 2), true)
+		told := seriesValue(t, rig.met, gapSeries)
+		rig.awaitMarkCleared(t)
+		expireReceiptWait(t, rig.fake)
+		rig.backoff = rig.fake.Now().Add(2 * relayPauseFirst)
+		rig.fake.AwaitArmedAt(t, "the relay's second pause backoff", rig.backoff)
+		rig.noteMark(t, "mark-of-a-later-event")
+		requireFrameGap(t, rig.probe(t, 3), true)
+		requireCounts(t, rig.met, outcomeCounts{gapSeries: told + 1})
+		rig.awaitMarkCleared(t)
+	})
+}
+
+// A probe's resend of a frame the session had leaves the pairing of an answered registration gap
+// (gapAnswered) to the frame after it. The relay's start after the rewind tells the gap the answer
+// told: the session's floor is below the stream's first sequence, since the acknowledged message
+// and an unframed one after it are deleted, and a resume point at the floor tells the same gap in
+// the registration's 200, which counts it. The registration wakes the paused run's probe, whose
+// resend of the unanswered frame carries no gap and no new mark and leaves the mark answered; the
+// session's received to it takes the run to the full restart, whose first frame carries Envoy-Gap
+// and counts no second notice.
+func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
+	t.Parallel()
+	rig := startOutcomeRig(t)
+	const sessionID = "ses_gap_probe_pairing"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	acked, ackedSeq := storeAs(t, rig.relayRig, sessionID, "done-")
+	requireFrames(t, standIn.receive(t, 1), acked)
+	awaitAcked(t, rig.consumers, sessionID, ackedSeq)
+	_, unframedSeq := storeAs(t, rig.relayRig, "ses_gap_probe_pairing_other", "other-")
+	paused, pausedSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, paused)
+	for _, seq := range []uint64{ackedSeq, unframedSeq} {
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatalf("delete the stored message at %d: %v", seq, err)
+		}
+	}
+	if _, first := streamFirst(t, rig); first != pausedSeq || ackFloorOf(t, rig, sessionID) != ackedSeq {
+		t.Fatalf("UNKNOWN: after the deletes the stream's first sequence is %d and the consumer of %s has its floor at %d, want %d and %d",
+			first, sessionID, ackFloorOf(t, rig, sessionID), pausedSeq, ackedSeq)
+	}
+	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, ackedSeq)), true)
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
+		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+	}
+
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
+	expireReceiptWait(t, rig.fake)
+	probe := standIn.receive(t, 1)[0]
+	if probe.msg.Reply != frames[0].msg.Reply {
+		t.Fatalf("the copy after the pause came on reply subject %s, want the probe's resend on %s", probe.msg.Reply, frames[0].msg.Reply)
+	}
+	requireFrameGap(t, probe, false)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
+		t.Fatalf("after the probe's resend the mark of %s is %d, want it answered still", sessionID, mark)
+	}
+
+	standIn.reply(probe, bus.RelayReplyReceived)
+	restarted := standIn.receive(t, 1)[0]
+	if restarted.seq != pausedSeq || restarted.msg.Reply == probe.msg.Reply {
+		t.Fatalf("the frame after the rewind is %d on reply subject %s, want the restart's copy of %d", restarted.seq, restarted.msg.Reply, pausedSeq)
+	}
+	requireFrameGap(t, restarted, true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 2})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
+		t.Fatalf("after the restart's frame the mark of %s is %d, want none", sessionID, mark)
+	}
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }

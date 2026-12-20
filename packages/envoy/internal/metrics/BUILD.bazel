@@ -25,11 +25,13 @@ go_test(
         "max_test.go",
         "metrics_test.go",
         "process_identity_test.go",
+        "series_test.go",
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testwait",
     ],
 )
