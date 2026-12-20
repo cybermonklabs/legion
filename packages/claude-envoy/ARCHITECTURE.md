@@ -105,22 +105,30 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where Dispatch shows the Send's outcome already reached the person or lies with another attempt or session, or holds an acceptance with a write receipt, which a release with write receipts made and may have written, the frame hands Claude Code nothing, as a turn or as a card, and posts nothing.
   Any other such frame no read can decide keeps its card, which shows the Send once.
 
-- A Send this session holds reserved, with its write receipt still to post, is decided by the rows the turn file holds of it, alike by its frame and by a recovery pass, whichever comes first (`src/user-turn-router.ts`).
-  Its own row recorded by identity comes first: a row under its attempt's own id, under the id the bridge handed its line over again under, or a row its writer named as that attempt, never a row of the message's tag alone or of another attempt of the message (`identityRowOf`, `src/user-turn-state.ts`), as a restart between that row's record and the write's leaves it.
+- A Send this session holds reserved, with its write receipt still to post, has one record in the turn file (`attempts`, `src/user-turn-state.ts`), and one function reads every answer of it from that record: its frame's, a recovery pass's, a Stop's and a give-up's (`decide`, `src/attempt-record.ts`), so no two of them can answer it differently.
+  Each state of the record is saved before the step it allows, so a death or a failed save between the two leaves the earlier state for the next frame or pass to act on, and never a step that no record shows.
+  The turn file also keeps the fields the previous release reads, derived from the records, so going back to that release keeps what it recorded.
+  Its own row recorded by identity comes first: a row under its attempt's own id, under the id the bridge handed its line over again under, or a row its writer named as that attempt, never a row of the message's tag alone or of another attempt of the message, as a restart between that row's record and the write's leaves it.
   Such a row shows the Send reached Claude Code: it is taken, its write recorded once the row sync finds the row in the transcript, and its write receipt posts, in a pane whose bridge takes receipts only at the bridge's take.
   Where the row sync finds the row missing, as a machine crash before the transcript's fsync leaves it, the recorded write is undone and the Send gets the cannot-tell reply once, recorded, with nothing handed over.
-  A row of its message recorded by identity with no attempt comes next: a row the mod stamped as the message alone, or an exact row a release before rows kept their attempt wrote (`unkeyedRowOf`), most likely the Send's own.
-  It decides as the Send's own row does only where Dispatch's thread of the message holds this one attempt, the read the proof of a row under the message's tag takes too (`threadProves`).
-  Where the thread holds another attempt too, the row may be either's, so the Send gets the cannot-tell reply once, recorded, and is never handed over; where the thread cannot be read, the Send stays undecided (`UserTurnUndecidedError`), with no reply and no handoff, for the next frame or pass to read again.
-  A row held while it wrote that a restart found linked to it comes last, and gets the cannot-tell reply too.
+  A row of its message recorded by identity with no attempt comes next: a row the mod stamped as the message alone, an exact row a release before rows kept their attempt wrote, or a row under the message's tag, most likely the Send's own.
+  It decides as the Send's own row does only where Dispatch's thread of the message holds this one attempt (`threadProves`).
+  Where the thread holds another attempt too, the row may be either's, so the Send gets the cannot-tell reply once, recorded, and is never handed over.
+  Where the thread cannot be read, the Send gets the cannot-tell reply once too, and is never handed over, but that answer stays open: each later recovery pass reads the thread again, and once it holds this one attempt and the row sync finds the row, the write receipt posts once.
+  A thread that shows another attempt, or a row sync that finds the row missing, ends that answer as final.
+  Dispatch marks the attempt answered by that cannot-tell reply alone, so the router reads such an answer as none (`ownProvisionalReply`, `src/user-turn-router.ts`); any other answer ends the record.
+  A frame of a Send whose row is under the message's tag waits for a recovery pass, which alone reads the thread there, as before.
+  A Send the mod took as a prompt, and one a held row was linked to while it wrote, come last, and after a restart get the cannot-tell reply too.
+  A give-up posts no give-up reply where the record holds a row, a link or the prompt mark, since Claude Code may have the Send; a recovery pass answers it from that record.
 
 - In a terminal session, where the mod writes a person's Send and the row it becomes carries no line's id, a row is the Send's by its words only for a Send the mod answered "prompt", whose answer names no row, and only for a row that came after that Send was handed over (`src/user-turn-router.ts`).
   While a Send of a row's words still writes, the row may be that Send's own, which only the write's answer can tell, so the router holds the row until that write ends: an answer that names the row makes it that Send's, and once no Send of its words writes, the row goes to a Send of its words the mod answered "prompt", or to none.
-  Before anything acts on a held row, the turn file records it as a link by its words to each Send of its words that writes then (`held_links`, `src/user-turn-state.ts`), any of which the row may be.
+  Before anything acts on a held row, the turn file records it as a link by its words in the record of each Send of its words that writes then (`src/user-turn-state.ts`), any of which the row may be.
   A Send's link stays while it writes and, once the mod takes it as a prompt, while the row is held, and goes where its write ends any other way: rejected, refused, withdrawn, or answered with another row.
   The links tag no row and are no take, and the row's record, or the end of the hold with the row no Send's, ends them.
   A restart that finds such a link cannot tell whether Claude Code has the Send, so the Send is handed over no second time and gets the cannot-tell reply once: from its frame where one comes back, or from a recovery pass, since no frame comes back of a Send the mod took as a prompt, whose frame the relay settled (`src/user-turn-router.ts`).
-  No Stop withdraws it: the link keeps it from a Stop, and the reply's record, which drops the link, then does (`src/envoy-channel-server.ts`); a death before the link is saved still hands the Send over again.
+  The same holds for a Send the mod took as a prompt before any row of it came: the record saves the mod's answer before the frame is acknowledged (`UserTurnState.promptTaken`).
+  No Stop withdraws such a Send, linked or answered (`UserTurnRouter.canWithdraw`, `src/envoy-channel-server.ts`); a death before the link is saved still hands the Send over again.
   The live view draws a held row only once the router has decided it: once, with the message decided, and before every later frame (`src/agent-stream-runner.ts`).
   No read of the transcript draws the held row or any row after it meanwhile (`src/claude-transcript.ts`).
   The write's own bound caps the hold, and a stop of the view, the end of the mod's events or the end of the conversation draws what waits then, with the message the router has decided by then, if any.

@@ -1444,6 +1444,7 @@ test("a frame of a Send whose cannot-tell reply ended its reservation, after a r
       handled: saved.handled.filter((key) => key !== Z1),
       handled_before_receipts: saved.handled_before_receipts?.filter((key) => key !== Z1),
       receipt_states: saved.receipt_states?.filter(([key]) => key !== Z1),
+      attempts: saved.attempts?.filter(({ key }) => key !== Z1),
     }),
   )
   const second = await paneProcess({

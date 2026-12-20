@@ -119,8 +119,20 @@ import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
-import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
+import {
+  ATTEMPT_STATES,
+  type AttemptRecord,
+  type AttemptView,
+  CANNOT_TELL_CAUSES,
+  type CannotTellCause,
+  decide,
+  NO_COMMAND,
+  ROW_NAMINGS,
+  type RowNaming,
+  supersedesCannotTell,
+} from "./attempt-record"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
 import { ATTEMPT_MAX, attemptOfInboxRow, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
@@ -156,14 +168,25 @@ const DELIVERED_ROWS_MAX = 1_000
 
 /** A delivered row as the file holds it: `exact` marks a row its writer tied to the message by
  *  identity where the row's own id cannot show that (`RowLink`), and `attempt` the attempt key such
- *  a writer named. The plugin writes `exact` only as `true`, and reads `false` as no mark rather
- *  than refusing the whole file; a reader of an earlier release drops `attempt`, so such a row then
- *  decides no attempt (`UserTurnState.identityRowOf`). */
+ *  a writer named. The plugin writes `attempt` beside `attempts` for an earlier release to read
+ *  (`identityRowOf` there), and reads a row's attempt from its record when the file holds
+ *  `attempts`. The plugin writes `exact` only as `true`, and reads `false` as no mark rather than
+ *  refusing the whole file. */
 const DeliveredRowSchema = z.object({
   row: z.string(),
   message_id: z.string(),
   exact: z.boolean().optional(),
   attempt: z.string().optional(),
+})
+/** One attempt's record (`./attempt-record`) as the file holds it. */
+const AttemptRecordSchema = z.object({
+  key: z.string(),
+  state: z.enum(ATTEMPT_STATES),
+  row: z.string().optional(),
+  named: z.enum(ROW_NAMINGS).optional(),
+  links: z.array(z.string()).optional(),
+  posted: z.boolean().optional(),
+  cause: z.enum(CANNOT_TELL_CAUSES).optional(),
 })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
@@ -285,8 +308,13 @@ export const UserTurnStateSchema = z.object({
     .array(z.object({ file: z.string(), size: z.number(), directory: z.boolean() }))
     .optional(),
   /** The rows held while terminal Sends of their words write, once for each such Send's attempt
-   *  (`UserTurnState.linkRow`), as `[attempt key, row id]`. */
+   *  (`UserTurnState.linkRow`), as `[attempt key, row id]`. Written beside `attempts` for an
+   *  earlier release to read; read only from a file that holds no `attempts`. */
   held_links: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** Each attempt's record (`./attempt-record`), in a terminal session and a pane whose bridge
+   *  takes no receipts. Where it is present, it is what the restore reads of each attempt, and
+   *  `receipt_states`, `held_links` and the rows' `attempt` beside it are for an earlier release. */
+  attempts: z.array(AttemptRecordSchema).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -588,10 +616,6 @@ export interface UserTurnState {
     receipt: () => Promise<void>,
     recorded?: Promise<void>,
   ): Promise<void>
-  /** Undoes the native write of the attempt `key` that `settleNativeWrite` recorded in memory
-   *  where its row sync then found the row missing from the transcript (`TranscriptRowMissingError`,
-   *  `./claude-transcript`): no save held it, so the reservation stands unwritten again. */
-  unrecordNativeWrite(key: string): void
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is: one recorded as delivered (`delivered`), a row the
    *  bridge handed an attempt's line over again under (`saveRowUuid`), or a row of the bridge for
@@ -602,22 +626,59 @@ export interface UserTurnState {
    *  which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   /** Records the row `row` as the Dispatch message `messageId`, linked as `link` says
-   *  (`RowLink`), which ends the row's links (`linkRow`). A row its writer tied to the message by
-   *  identity keeps the attempt `key` its writer named, where it named one (`identityRowOf`). A
-   *  second record of the same pair adds nothing, unless it ties a row first linked by words to
-   *  the message by identity. */
+   *  (`RowLink`), which ends the row's links (`linkRow`). Where `key` names a reservation, its
+   *  record takes the row (`AttemptRecord.row`): by its words, or by identity, named by the attempt
+   *  where the row's id or its writer names it and by the message where only the message's tag
+   *  does. A second record of the same pair adds nothing, unless it ties a row first linked by
+   *  words to the message by identity. */
   delivered(row: string, messageId: string, link: RowLink, key?: string): Promise<void>
-  /** A row recorded as the attempt `key`'s own by identity (`delivered`): a row the Legion bridge
-   *  wrote under that attempt's own id (`inboxAttemptUUID`) or under the id it handed the attempt's
-   *  line over again under (`saveRowUuid`), or a row its writer tied to that attempt. A row under
-   *  the message's tag alone, or of another attempt of the message, is none, so it decides
-   *  nothing for this attempt. Undefined where none is recorded. */
-  identityRowOf(key: string): string | undefined
-  /** A row of the message `messageId` recorded by identity with no attempt (`delivered`): one the
-   *  mod stamped as the message alone (`observe` in `./user-turn-router`), or an exact row a
-   *  release before rows kept their attempt wrote. It is most likely a Send's own row, but which
-   *  attempt's the file cannot tell. Undefined where none is recorded. */
+  /** A row of the message `messageId` recorded by identity that no record rests on: one the mod
+   *  stamped as the message alone, as a card's own row (`observe` in `./user-turn-router`), or an
+   *  exact row an earlier release wrote with no attempt. Undefined where none is recorded. */
   unkeyedRowOf(messageId: string): string | undefined
+  /** What the attempt `key` came to, as `decide` (`./attempt-record`) reads it: its record, or a
+   *  Stop's withdrawal or an owed give-up beside it; an unknown write as `cannot-tell` owed; and, for
+   *  a record before its answer that rests on no row, a row its message holds that no record rests
+   *  on, marked `fromMessage`. Undefined where the attempt holds no record and no withdrawal. */
+  view(key: string): AttemptView | undefined
+  /** The attempt's own row id (`inboxAttemptUUID`), where it has one. */
+  ownId(key: string): string | undefined
+  /** Whether a sync of the row of attempt `key` runs in this process (`recordNativeWrite`). */
+  rowSyncing(key: string): boolean
+  /** The attempt whose record is `cannot-tell` resting on its own row `row`
+   *  (`supersedesCannotTell`), which a sync that finds `row` durable moves to `written`. */
+  cannotTellRow(row: string): string | undefined
+  /** Saves the record of the reserved attempt `key` as `handed`, before its hand-over. A save that
+   *  fails rejects and leaves the record reserved. */
+  handOver(key: string): Promise<void>
+  /** Saves the record of the handed attempt `key` as reserved again, its links dropped: its write
+   *  was rejected with no reply. */
+  unhand(key: string): Promise<void>
+  /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
+   *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
+   *  state in memory, which a redelivered frame saves again; a record already `prompt-taken` is
+   *  saved again. */
+  promptTaken(key: string): Promise<void>
+  /** Saves the record of the attempt `key` as `cannot-tell`, owed for `cause`, before its reply
+   *  posts. A save that fails rejects and puts the record back. An answered record is left as it
+   *  is. */
+  oweCannotTell(key: string, cause: CannotTellCause): Promise<void>
+  /** Saves the record of the attempt `key` as `refused`, owed, before its refusal posts. */
+  oweRefusal(key: string): Promise<void>
+  /** Ends the open cannot-tell answer of the attempt `key` given for want of a readable thread
+   *  (`thread-unread`) as a final one for `cause`, keeping whether its reply is posted: a read that
+   *  showed another attempt (`threads`), or a read that proved this attempt whose row the sync
+   *  found missing (`missing`). A save that fails rejects and puts the record back. */
+  closeCannotTell(key: string, cause: "threads" | "missing"): Promise<void>
+  /** Rests the record of the attempt `key`, before its answer and on no row, on the row `row` its
+   *  message holds (`unkeyedRowOf`), named by the message: Dispatch's thread proved the message
+   *  holds this one attempt, so the take syncs that row, or it could not be read, so the
+   *  cannot-tell answer rests on that row. In memory; the next save carries it. */
+  takeRowFor(key: string, row: string): void
+  /** Takes a read of Dispatch's thread that proved the attempt `key` alone for the row its
+   *  cannot-tell answer rests on for want of a readable thread (`thread-unread`), so a sync that
+   *  finds that row durable supersedes the answer (`supersedesCannotTell`). In memory. */
+  proveThread(key: string): void
   /** How the rows recorded as delivered (`delivered`) tie to the message `messageId`: "identity"
    *  where one is the message by identity, so the message reached Claude Code, as the person's
    *  turn or as its card: a row of the message's family, which the Legion bridge writes a line of
@@ -640,12 +701,6 @@ export interface UserTurnState {
   /** Drops every link of the row `row` (`linkRow`), as where its hold ended with the row going to
    *  no Send. */
   endRowLinks(row: string): Promise<void>
-  /** The links the restore read from the file that still stand (`linkRow`), as
-   *  `[attempt key, row id]`: the links of rows a process before this one held. */
-  restoredRowLinks(): readonly (readonly [key: string, row: string])[]
-  /** Whether a row is held linked to the attempt `key` names (`linkRow`) while its reservation
-   *  stands. */
-  rowHeldFor(key: string): boolean
   /** Resolves once every write queued so far has landed. It returns the same promise until a new
    *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
    *  (`routerWrites`, `./user-turn-router`). */
@@ -776,6 +831,138 @@ export function lateRowsUnread(restored: UserTurnStateFile): boolean {
   return restored.late_writes?.some(({ row }) => !row) === true
 }
 
+/** Whether a record's attempt is answered: its receipt posted, or its cannot-tell or refusal
+ *  reply. A cannot-tell answer stays provisional (`supersedesCannotTell`), and one given for want
+ *  of a readable thread stays open once posted, so that each recovery pass reads the thread again.
+ *  Those reads end, as the record does, once a read shows another attempt (`closeCannotTell`,
+ *  cause `threads`), once a read proves this attempt and the sync finds its row (`written`) or
+ *  finds it missing (`closeCannotTell`, cause `missing`), or once Dispatch settles the attempt
+ *  (`retireReservation`); the bound never drops an open record (`pruneReceipts`). */
+function answered(record: AttemptRecord): boolean {
+  if (record.state === "confirmed") return true
+  if (record.state === "cannot-tell" && record.cause === "thread-unread") return false
+  return (record.state === "cannot-tell" || record.state === "refused") && record.posted === true
+}
+
+/** The receipt a record stands for in `receipt_states`, which an earlier release reads. */
+function savedLifecycle(record: AttemptRecord): ReceiptLifecycle {
+  if (record.state === "written") return "written"
+  return answered(record) ? "confirmed" : "reserved"
+}
+
+function withoutLinks(record: AttemptRecord): AttemptRecord {
+  const { links: _, ...rest } = record
+  return rest
+}
+
+/** The record of an attempt once its receipt, or the reply that answers it, is posted: a
+ *  cannot-tell or refusal reply posted keeps its state, and any other answer confirms it. */
+function answeredRecord(previous: AttemptRecord | undefined): AttemptRecord {
+  if (previous === undefined) return { state: "confirmed" }
+  const kept = {
+    ...(previous.row === undefined ? {} : { row: previous.row }),
+    ...(previous.named === undefined ? {} : { named: previous.named }),
+  }
+  if (previous.state === "cannot-tell" || previous.state === "refused") {
+    return {
+      state: previous.state,
+      ...kept,
+      posted: true,
+      ...(previous.cause === undefined ? {} : { cause: previous.cause }),
+    }
+  }
+  return { state: "confirmed", ...kept }
+}
+
+/** The attempt `key`'s own row id (`inboxAttemptUUID`), where it has one. */
+function ownIdOf(key: string): { readonly ownId?: string } {
+  const attempt = parseAttemptKey(key)
+  return attempt === undefined || attempt.attempt > ATTEMPT_MAX
+    ? {}
+    : { ownId: inboxAttemptUUID(attempt) }
+}
+
+/** Whether a write may still be recorded for a record: before its answer, or a cannot-tell
+ *  answer its row supersedes, where a read of Dispatch's thread `proven` this attempt for a row
+ *  its message alone names (`supersedesCannotTell`). */
+function writable(record: AttemptRecord, proven: boolean): boolean {
+  if (record.state === "cannot-tell") {
+    return record.row !== undefined && supersedesCannotTell(record, record.row, proven)
+  }
+  return !answered(record) && record.state !== "refused"
+}
+
+/** A record as `attempts` saves it. */
+function savedRecord(key: string, record: AttemptRecord): z.infer<typeof AttemptRecordSchema> {
+  return {
+    key,
+    state: record.state,
+    ...(record.row === undefined ? {} : { row: record.row }),
+    ...(record.named === undefined ? {} : { named: record.named }),
+    ...(record.links === undefined || record.links.length === 0
+      ? {}
+      : { links: [...record.links] }),
+    ...(record.posted === undefined ? {} : { posted: record.posted }),
+    ...(record.cause === undefined ? {} : { cause: record.cause }),
+  }
+}
+
+/** A record as `attempts` holds it, with no member left undefined. */
+function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
+  return {
+    state: saved.state,
+    ...(saved.row === undefined ? {} : { row: saved.row }),
+    ...(saved.named === undefined ? {} : { named: saved.named }),
+    ...(saved.links === undefined || saved.links.length === 0 ? {} : { links: saved.links }),
+    ...(saved.posted === undefined ? {} : { posted: saved.posted }),
+    ...(saved.cause === undefined ? {} : { cause: saved.cause }),
+  }
+}
+
+/** Each reservation's record as `restored` holds it: its `attempts`, or, in a file an earlier
+ *  release wrote, a record made from what that release saved of the attempt. Its receipt state
+ *  gives the state; a row the file ties to the attempt (an exact row with its `attempt`, or a row
+ *  under the attempt's own id) makes a reserved attempt `row-by-identity`; a held row's link
+ *  makes it `handed`, linked to that row. A row the file ties to the message alone, or by its
+ *  words, stays the message's (`UserTurnState.view`). */
+export function restoredRecords(restored: UserTurnStateFile): readonly [string, AttemptRecord][] {
+  if (restored.attempts !== undefined) {
+    const records = new Map(
+      restored.attempts.map((saved): [string, AttemptRecord] => [saved.key, recordOf(saved)]),
+    )
+    // A key `receipt_states` holds that `attempts` lacks keeps the receipt state it names.
+    for (const [key, status] of restored.receipt_states ?? []) {
+      if (!records.has(key)) records.set(key, { state: status })
+    }
+    return [...records]
+  }
+  const records = new Map<string, AttemptRecord>()
+  for (const [key, status] of restored.receipt_states ?? []) records.set(key, { state: status })
+  for (const { row, message_id, exact, attempt } of restored.rows) {
+    const own = attemptOfInboxRow(message_id, row)
+    const key =
+      exact === true ? attempt : own === undefined ? undefined : `${message_id}#${own.attempt}`
+    const record = key === undefined ? undefined : records.get(key)
+    if (key === undefined || record === undefined || record.row !== undefined) continue
+    records.set(key, {
+      ...record,
+      ...(record.state === "reserved" ? { state: "row-by-identity" as const } : {}),
+      row,
+      named: "attempt",
+    })
+  }
+  for (const [key, row] of restored.held_links ?? []) {
+    const record = records.get(key)
+    if (record === undefined) continue
+    records.set(key, {
+      ...record,
+      ...(record.state === "reserved" ? { state: "handed" as const } : {}),
+      links: [...(record.links ?? []), row],
+    })
+  }
+  return [...records]
+}
+
 /** An error reply a card of a person's Send is owed (`UserTurnState.oweCardReply`): its
  *  give-up's, by the lasting drop it names (`InboxDrop`), or, named by the reason it carries, the
  *  cannot-tell reply of a card the Legion bridge answered `transcript_unread` or held back
@@ -825,7 +1012,42 @@ export function userTurnState(
     ]),
   )
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
-  const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
+  /** Each reservation's record (`./attempt-record`), restored from `attempts`, or from an earlier
+   *  release's `receipt_states`, `held_links` and the rows' `attempt` (`restoredRecords`). */
+  const records = new Map<string, AttemptRecord>(restoredRecords(restored))
+  /** The reservation whose record rests on each row id (`AttemptRecord.row`). */
+  const recordOfRow = new Map<string, string>()
+  for (const [key, record] of records) {
+    if (record.row !== undefined) recordOfRow.set(record.row, key)
+  }
+  /** The writes recorded in memory whose row no sync has made durable yet: the file holds their
+   *  records as they were, so no saved "written" outlives a row that never reached the disk. */
+  const unsynced = new Set<string>()
+  /** The cannot-tell answers given for want of a readable thread that a later read proved this
+   *  attempt's (`proveThread`). */
+  const proven = new Set<string>()
+  const setRecord = (key: string, record: AttemptRecord): void => {
+    const previous = records.get(key)?.row
+    if (previous !== undefined && previous !== record.row && recordOfRow.get(previous) === key) {
+      recordOfRow.delete(previous)
+    }
+    records.set(key, record)
+    if (record.row !== undefined) recordOfRow.set(record.row, key)
+  }
+  const dropRecord = (key: string): void => {
+    const row = records.get(key)?.row
+    records.delete(key)
+    if (row !== undefined && recordOfRow.get(row) === key) recordOfRow.delete(row)
+  }
+  /** The receipt each reservation's record stands for, as `receipt_states` names it: written once
+   *  a sync found its row durable, or in memory while that sync runs (`unsynced`); confirmed once
+   *  its receipt, or the reply that answers it, is posted; reserved before either. */
+  const lifecycleOf = (key: string): ReceiptLifecycle | undefined => {
+    const record = records.get(key)
+    if (record === undefined) return undefined
+    if (record.state === "written" || unsynced.has(key)) return "written"
+    return answered(record) ? "confirmed" : "reserved"
+  }
   // A restored reservation's own row names its message and attempt (`inboxAttemptUUID`), and is
   // evidence of its write. A row an earlier release wrote names the message alone
   // (`inboxUserUUID`), and can be any attempt's, also a card's of a later attempt: it is no
@@ -859,7 +1081,7 @@ export function userTurnState(
   const countWritten = (key: string): void => {
     if (recoverNative.has(key)) return
     recoverNative.add(key)
-    if (receipts.get(key) !== "reserved") return
+    if (lifecycleOf(key) !== "reserved") return
     if (restoredRows.has(key) || legacyConflicts.has(key)) newlyWritten.add(key)
   }
   /** The reservations whose native evidence is only message-scoped (`legacyUnknown`): a row under
@@ -961,7 +1183,9 @@ export function userTurnState(
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
   /** Each delivered row's message, whether its writer tied it to that message by identity where
-   *  the row's own id cannot show that (`exact`), and the attempt such a writer named. */
+   *  the row's own id cannot show that (`exact`), and the attempt such a writer named, also of an
+   *  attempt that holds no reservation. Which reservation rests on a row, its record says
+   *  (`AttemptRecord.row`). */
   const rows = new Map<string, { messageId: string; exact: boolean; attempt?: string }>(
     restored.rows.map(({ row, message_id, exact, attempt }) => [
       row,
@@ -972,25 +1196,102 @@ export function userTurnState(
       },
     ]),
   )
-  /** The attempts each held row is linked to by its words (`linkRow`), by row, and the links the
-   *  restore read (`restoredRowLinks`). */
-  const heldLinks = new Map<string, Set<string>>()
-  const restoredLinks = restored.held_links ?? []
-  for (const [key, row] of restoredLinks) {
-    const keys = heldLinks.get(row)
-    if (keys === undefined) heldLinks.set(row, new Set([key]))
-    else keys.add(key)
+  /** The rows the restore read, which a process before this one recorded. */
+  const restoredRowIds = new Set(restored.rows.map(({ row }) => row))
+  /** The attempt of the message `messageId` that the row `row` is, and how that shows: by the row's
+   *  own id, one of the attempt's own (`inboxAttemptUUID`) or the id the bridge handed the attempt's
+   *  line over again under (`saveRowUuid`), or by the record that rests on it, where its writer
+   *  named that attempt (`AttemptRecord.row`). "tag" for the message's tag (`inboxUserUUID`), which
+   *  names the message and no attempt; undefined for a row that names no attempt of the message. */
+  const rowAttempt = (
+    row: string,
+    messageId: string,
+  ): { readonly key: string; readonly byId: boolean } | "tag" | undefined => {
+    if (row === inboxUserUUID(messageId)) return "tag"
+    const own = attemptOfInboxRow(messageId, row)
+    if (own !== undefined) return { key: handledAttemptKey(messageId, own.attempt), byId: true }
+    const rehanded = rowUuidAttempts.get(row)
+    if (rehanded !== undefined && parseAttemptKey(rehanded)?.messageId === messageId) {
+      return { key: rehanded, byId: true }
+    }
+    const key = recordOfRow.get(row)
+    if (key === undefined || records.get(key)?.named !== "attempt") return undefined
+    return parseAttemptKey(key)?.messageId === messageId ? { key, byId: false } : undefined
   }
-  /** Whether the row id `row` itself ties its row to the message `messageId`: an id of the
-   *  message's family (`inboxUserUUID`, `inboxAttemptUUID`), which the Legion bridge writes a line
-   *  of the message under, or the id it handed an attempt's line of the message over again under
-   *  (`saveRowUuid`). Claude Code gives every other row a random id, which ties it to nothing. */
+  /** Whether the row id `row` itself ties its row to the message `messageId`: the message's tag or
+   *  an id of one of its attempts (`rowAttempt`). Claude Code gives every other row a random id,
+   *  which ties it to nothing. */
   const rowNamesMessage = (row: string, messageId: string): boolean => {
-    if (row === inboxUserUUID(messageId) || attemptOfInboxRow(messageId, row) !== undefined) {
+    const named = rowAttempt(row, messageId)
+    return named === "tag" || named?.byId === true
+  }
+  /** Drops the link of the row `row` from the record of `key`, and answers whether it held one. */
+  const unlinkFrom = (key: string, row: string): boolean => {
+    const record = records.get(key)
+    if (record?.links?.includes(row) !== true) return false
+    const links = record.links.filter((linked) => linked !== row)
+    setRecord(key, links.length === 0 ? withoutLinks(record) : { ...record, links })
+    return true
+  }
+  /** Drops every record's link of the row `row`, and answers whether any held one. */
+  const unlinkEverywhere = (row: string): boolean => {
+    let unlinked = false
+    for (const key of [...records.keys()]) unlinked = unlinkFrom(key, row) || unlinked
+    return unlinked
+  }
+  /** Moves the record of `key` onto the row `row`, which its writer tied to it as `link` says, and
+   *  answers whether the record changed. A record before its answer takes the row: by words, or by
+   *  identity, named by the attempt where the row's id or its writer names it (`exact`), and by
+   *  the message where only the message's tag does. A row by identity replaces one by words; a
+   *  record already on a row by identity keeps it. A written or answered record with no row keeps
+   *  its state and takes the row, which its tag reads. */
+  const takeRow = (key: string, row: string, link: RowLink, exact: boolean): boolean => {
+    const record = records.get(key)
+    const attempt = parseAttemptKey(key)
+    if (record === undefined || attempt === undefined) return false
+    const ownRow = rowAttempt(row, attempt.messageId)
+    // A row that is another attempt's decides nothing for this one.
+    if (ownRow !== undefined && ownRow !== "tag" && ownRow.key !== key) return false
+    const named: RowNaming =
+      link === "words"
+        ? "words"
+        : exact || (ownRow !== "tag" && ownRow?.key === key)
+          ? "attempt"
+          : "message"
+    if (record.row === row && record.named === named) return false
+    const before =
+      record.state === "reserved" || record.state === "handed" || record.state === "prompt-taken"
+    const upgrade = record.state === "row-by-words" && link === "identity"
+    if (before || upgrade) {
+      setRecord(key, {
+        ...withoutLinks(record),
+        state: link === "words" ? "row-by-words" : "row-by-identity",
+        row,
+        named,
+      })
       return true
     }
-    const rehandedFor = rowUuidAttempts.get(row)
-    return rehandedFor !== undefined && parseAttemptKey(rehandedFor)?.messageId === messageId
+    if (record.row !== undefined) return false
+    setRecord(key, { ...record, row, named })
+    return true
+  }
+  /** A row of the message `messageId` recorded by identity that no record rests on: one the mod
+   *  stamped as the message alone, or an exact row an earlier release wrote with no attempt. */
+  const unkeyedRowOf = (messageId: string): string | undefined => {
+    for (const [row, recorded] of rows) {
+      if (recorded.messageId !== messageId || !recorded.exact) continue
+      if (recorded.attempt === undefined && !recordOfRow.has(row)) return row
+    }
+    return undefined
+  }
+  /** A row of the message `messageId` that the restore read as linked by its words alone and that
+   *  no record rests on: a process before this one recorded it for a Send it took as a prompt. */
+  const restoredWordsRowOf = (messageId: string): string | undefined => {
+    for (const [row, recorded] of rows) {
+      if (recorded.messageId !== messageId || recorded.exact || !restoredRowIds.has(row)) continue
+      if (!recordOfRow.has(row) && !rowNamesMessage(row, messageId)) return row
+    }
+    return undefined
   }
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let inboxHeld: InboxHeldLines | undefined = restored.inbox_held
@@ -998,7 +1299,7 @@ export function userTurnState(
   const givenUp = new Map<string, InboxDrop>(savedPairs(restored.given_up, LASTING_DROPS))
   const cardReplies = new Map<string, CardReply>(savedPairs(restored.card_replies, CARD_REPLIES))
   const owesGivenUp = (key: string): boolean =>
-    givenUp.has(key) && receipts.get(key) === "reserved" && !recoverNative.has(key)
+    givenUp.has(key) && lifecycleOf(key) === "reserved" && !recoverNative.has(key)
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`). An entry
    *  goes at the take (`confirmTake`) or with its reservation's record (`forgetReservation`);
    *  while the record of a reservation that has ended stays, its entry reads as none
@@ -1006,11 +1307,11 @@ export function userTurnState(
   const takePending = new Set(restored.take_pending ?? [])
   const confirmedTakes = new Set(restored.take_confirmed ?? [])
   const awaitsTake = (key: string): boolean => {
-    const receipt = receipts.get(key)
+    const receipt = lifecycleOf(key)
     return takePending.has(key) && (receipt === "reserved" || receipt === "written")
   }
   /** Whether the reservation `key` names still stands: reserved, or written and unconfirmed. */
-  const standing = (key: string): boolean => receipts.has(key) && receipts.get(key) !== "confirmed"
+  const standing = (key: string): boolean => records.has(key) && lifecycleOf(key) !== "confirmed"
   /** The reason each reservation's first accept stated for coming late (`lateAccept`), and the
    *  reservations Dispatch answered with their handoff pending (`handoffOwed`). Each entry goes
    *  with its reservation's record (`forgetReservation`); while the record of a reservation that
@@ -1056,7 +1357,7 @@ export function userTurnState(
     for (const [key, withdrawal] of withdrawals) {
       if (withdrawals.size <= HANDLED_ATTEMPTS_MAX) break
       if (withdrawal.afterWrite === true) continue
-      const reservation = receipts.get(key)
+      const reservation = lifecycleOf(key)
       if (reservation === "confirmed" || (reservation === undefined && handled.has(key))) {
         withdrawals.delete(key)
       }
@@ -1078,20 +1379,25 @@ export function userTurnState(
     handoffsOwed.delete(key)
     takePending.delete(key)
   }
-  /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
-   *  withdrawal of its attempt it settled (`retireSettledWithdrawal`) and what its reservation
-   *  stated (`forgetReservation`). */
-  const pruneReceipts = (): void =>
-    pruneSettled(receipts, "confirmed", (key) => {
+  /** Drops the oldest answered records past the bound, and with each the withdrawal of its attempt
+   *  it settled (`retireSettledWithdrawal`) and what its reservation stated (`forgetReservation`):
+   *  a record still to be answered is never dropped. A cannot-tell answer posted for want of a
+   *  readable thread counts answered here: dropping it ends the passes' reads of its thread. */
+  const pruneReceipts = (): void => {
+    for (const [key, record] of records) {
+      if (records.size <= HANDLED_ATTEMPTS_MAX) break
+      if (!answered(record)) continue
+      dropRecord(key)
       retireSettledWithdrawal(key)
       forgetReservation(key)
-    })
+    }
+  }
   /** Forgets an attempt the handled history dropped as one a release before write receipts
    *  handled (`beforeReceipts`), and retires its withdrawal where it holds no reservation
    *  (`retireSettledWithdrawal`): only its handled mark showed that withdrawal settled. */
   const retireDroppedHandled = (dropped: string): void => {
     beforeReceipts.delete(dropped)
-    if (!receipts.has(dropped)) retireSettledWithdrawal(dropped)
+    if (!records.has(dropped)) retireSettledWithdrawal(dropped)
   }
   /** Remembers that the session handled `key` (`rememberBounded`), retiring the withdrawal of
    *  each attempt the bounded history drops with no reservation (`retireDroppedHandled`), `key`
@@ -1108,18 +1414,18 @@ export function userTurnState(
         ? []
         : [[key, withdrawal.recordedAt]],
     )
-    const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const unknownWrites = [...stopUnknown].filter((key) => lifecycleOf(key) === "reserved")
     const givenUpOwed = [...givenUp].filter(([key]) => owesGivenUp(key))
-    const syncFailedKeys = [...syncFailed].filter((key) => receipts.get(key) === "reserved")
+    const syncFailedKeys = [...syncFailed].filter((key) => lifecycleOf(key) === "reserved")
     const awaitingTake = [...takePending].filter(awaitsTake)
     const takesConfirmed = [...confirmedTakes].filter((key) => {
-      const receipt = receipts.get(key)
+      const receipt = lifecycleOf(key)
       return receipt === "reserved" || receipt === "written"
     })
     const lateAccepted = [...lateAccepts].filter(([key]) => standing(key))
     const owedHandoffs = [...handoffsOwed].filter(standing)
-    const heldRows = [...heldLinks].flatMap(([row, keys]) =>
-      [...keys].filter(standing).map((key): [string, string] => [key, row]),
+    const heldRows = [...records].flatMap(([key, record]) =>
+      standing(key) ? (record.links ?? []).map((row): [string, string] => [key, row]) : [],
     )
     const afterWrite = [...withdrawals]
       .filter(([, withdrawal]) => withdrawal.afterWrite === true)
@@ -1127,13 +1433,20 @@ export function userTurnState(
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(handled.size === 0 ? {} : { handled_before_receipts: [...beforeReceipts] }),
-      ...(receipts.size === 0
+      ...(records.size === 0
         ? {}
         : {
-            receipt_states: [...receipts].map(([key, status]): [string, ReceiptLifecycle] => [
+            receipt_states: [...records].map(([key, record]): [string, ReceiptLifecycle] => [
               key,
-              status === "written" && unsynced.has(key) ? "reserved" : status,
+              savedLifecycle(record),
             ]),
+          }),
+      ...(records.size === 0 || bridgeSyncsRows
+        ? {}
+        : {
+            attempts: [...records].map(([key, record]) =>
+              savedRecord(key, standing(key) ? record : withoutLinks(record)),
+            ),
           }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
       ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
@@ -1191,20 +1504,20 @@ export function userTurnState(
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
   const confirm = async (key: string): Promise<void> => {
-    const previous = receipts.get(key)
+    const previous = records.get(key)
     const command = commands.get(key)
     const owedCardReply = cardReplies.get(key)
     // Confirmation settles the withdrawal, including the queued command that never ran.
     if (withdrawals.has(key) && command === "queued") rememberCommand(key, "answered")
-    receipts.set(key, "confirmed")
+    setRecord(key, answeredRecord(previous))
     cardReplies.delete(key)
     if (previous === undefined) pruneReceipts()
     try {
       await write()
       confirmedTakes.delete(key)
     } catch (error) {
-      if (previous === undefined) receipts.delete(key)
-      else receipts.set(key, previous)
+      if (previous === undefined) dropRecord(key)
+      else setRecord(key, previous)
       if (command !== undefined) commands.set(key, command)
       if (owedCardReply !== undefined) cardReplies.set(key, owedCardReply)
       throw error
@@ -1212,8 +1525,7 @@ export function userTurnState(
   }
   // Confirms the reservation of `key`. An attempt that holds none, such as one retired while its
   // native write was being posted, stays as it is.
-  const confirmReceipt = (key: string): Promise<void> =>
-    receipts.has(key) ? confirm(key) : settled
+  const confirmReceipt = (key: string): Promise<void> => (records.has(key) ? confirm(key) : settled)
   // Confirms the refusal of `key`, which also answers a withdrawal that owed its Stop's answer
   // apart from the receipt (`afterWrite`): taken away in memory, and put back if the write fails.
   // Such a withdrawal keeps its receipt as it is; where the bounded history already dropped that
@@ -1225,25 +1537,49 @@ export function userTurnState(
     const { afterWrite: _, ...answered } = withdrawal
     withdrawals.set(key, answered)
     try {
-      await (receipts.has(key) ? write() : confirm(key))
+      await (records.has(key) ? write() : confirm(key))
     } catch (error) {
       const current = withdrawals.get(key)
       if (current !== undefined) withdrawals.set(key, { ...current, afterWrite: true })
       throw error
     }
   }
-  // Records the native write of `key` in memory. A withdrawal recorded while the Send was still
-  // unwritten owes its Stop's answer apart from the receipt from then on (`afterWrite`), keeping
-  // its time and unnamed mark, and the next write saves both: whichever came first, a written row
-  // the Stop withdrew owes it. Only the step from reserved marks it, so a write recorded again
-  // after `confirmRefusal` answered the withdrawal owes nothing more.
-  const recordWritten = (key: string): void => {
-    const unwritten = receipts.get(key) === "reserved"
-    receipts.set(key, "written")
+  // Records the native write of `key` in memory, and answers what puts back what it changed. A
+  // withdrawal recorded while the Send was still unwritten owes its Stop's answer apart from the
+  // receipt from then on (`afterWrite`), keeping its time and unnamed mark, and the next write
+  // saves both: whichever came first, a written row the Stop withdrew owes it. Only the step from
+  // reserved marks it, so a write recorded again after `confirmRefusal` answered the withdrawal
+  // owes nothing more.
+  const recordWritten = (key: string): (() => void) => {
     const withdrawal = withdrawals.get(key)
-    if (unwritten && withdrawal !== undefined && withdrawal.afterWrite !== true) {
-      withdrawals.set(key, { ...withdrawal, afterWrite: true })
+    if (lifecycleOf(key) !== "reserved" || withdrawal === undefined) return () => undefined
+    if (withdrawal.afterWrite === true) return () => undefined
+    withdrawals.set(key, { ...withdrawal, afterWrite: true })
+    return () => {
+      const current = withdrawals.get(key)
+      if (current?.afterWrite !== true) return
+      const { afterWrite: _, ...before } = current
+      withdrawals.set(key, before)
     }
+  }
+  /** Moves the record of `key` to `written`, once its row is durable: from a state before its
+   *  answer, or from `cannot-tell` only where the row is its own (`supersedesCannotTell`). */
+  const markWritten = (key: string): void => {
+    const record = records.get(key)
+    if (record === undefined || record.state === "written") return
+    if (syncFailed.has(key) || bridgeUnsynced.has(key)) return
+    if (record.state === "cannot-tell") {
+      if (record.row === undefined || !supersedesCannotTell(record, record.row, proven.has(key))) {
+        return
+      }
+    } else if (answered(record) || record.state === "refused") {
+      return
+    }
+    setRecord(key, {
+      state: "written",
+      ...(record.row === undefined ? {} : { row: record.row }),
+      ...(record.named === undefined ? {} : { named: record.named }),
+    })
   }
 
   /** The row syncs started, by attempt key (`syncRow`): one under way or that succeeded answers
@@ -1251,9 +1587,6 @@ export function userTurnState(
    *  save tries it again. A row a failed fsync may have dropped is held in `syncFailed` instead,
    *  which no save passes. */
   const rowSyncs = new Map<string, Promise<void>>()
-  /** The writes recorded in memory whose row no sync has made durable yet: the file holds them
-   *  reserved, so no saved "written" outlives a row that never reached the disk. */
-  const unsynced = new Set<string>()
   const syncFailed = new Set(restored.sync_failed ?? [])
   /** The reservations whose row the Legion bridge said no sync has covered
    *  (`rowUnsyncedAtBridge`). In memory: the bridge keeps its own record of the row, and sends
@@ -1282,27 +1615,47 @@ export function userTurnState(
       return write()
     },
   }
-  /** The row ids the write of attempt `key` may be under: its own (`inboxAttemptUUID`), its
-   *  message's tag (`inboxUserUUID`), the row the bridge handed its line over again under
-   *  (`saveRowUuid`), and each row this session recorded as its message's. */
+  /** The row ids a sync of the write of attempt `key` reads: its own (`inboxAttemptUUID`), the row
+   *  its record rests on (`AttemptRecord.row`), and the row the bridge handed its line over again
+   *  under (`saveRowUuid`), and no row of another attempt (`decide`'s `sync`). A cannot-tell record
+   *  on its own row reads that row as the row's take does: only a sync that finds it durable
+   *  supersedes the answer (`supersedesCannotTell`). */
   const syncRows = (key: string): ReadonlySet<string> => {
-    const attempt = parseAttemptKey(key)
-    if (attempt === undefined) return new Set()
-    const candidates = new Set([inboxUserUUID(attempt.messageId)])
-    if (attempt.attempt <= ATTEMPT_MAX) candidates.add(inboxAttemptUUID(attempt))
+    const record = records.get(key)
+    const ownRow =
+      record?.state === "cannot-tell" &&
+      record.row !== undefined &&
+      supersedesCannotTell(record, record.row, proven.has(key))
+    const candidates = new Set(
+      record === undefined
+        ? []
+        : decide({
+            attempt: ownRow ? { ...record, state: "row-by-identity" } : record,
+            ...ownIdOf(key),
+            live: { holds: false, syncing: true, restoreReadPending: false },
+            command: NO_COMMAND,
+            card: "none",
+          }).sync,
+    )
+    if (candidates.size === 0) {
+      const own = ownIdOf(key).ownId
+      if (own !== undefined) candidates.add(own)
+    }
     const rehanded = rowUuids.get(key)
     if (rehanded !== undefined) candidates.add(rehanded)
-    for (const [row, recorded] of rows) {
-      if (recorded.messageId === attempt.messageId) candidates.add(row)
-    }
     return candidates
   }
   /** Saves the native write of `key` recorded in memory, once its row is durable where this
    *  process syncs rows, or, where the bridge syncs them, once no failure an earlier process saved
-   *  holds the row. A row a failed fsync may have dropped holds the write unknown and saves that,
-   *  and rejects. */
-  const saveWritten = (key: string): Promise<void> => {
-    if (syncRow === undefined || (bridgeSyncsRows && rowSyncFailures.size === 0)) return write()
+   *  holds the row: its record moves to `written` only then. A row a failed fsync may have dropped
+   *  holds the write unknown and saves that, and rejects. A sync that rejects leaves the record as
+   *  it was and calls `rejected`, which puts back what recording the write changed; a save of the
+   *  file that fails keeps the write in memory for the next save. */
+  const saveWritten = (key: string, rejected: () => void = () => undefined): Promise<void> => {
+    if (syncRow === undefined || (bridgeSyncsRows && rowSyncFailures.size === 0)) {
+      markWritten(key)
+      return write()
+    }
     let synced = rowSyncs.get(key)
     if (synced === undefined) {
       unsynced.add(key)
@@ -1313,14 +1666,18 @@ export function userTurnState(
       synced = check.then(
         async (outcome) => {
           unsynced.delete(key)
-          if (outcome === "synced") return
+          if (outcome === "synced") {
+            markWritten(key)
+            return
+          }
           syncFailed.add(key)
-          if (receipts.get(key) === "written") receipts.set(key, "reserved")
           await write().catch(() => undefined)
           throw new NativeRowUnsyncedError(key)
         },
         (error: unknown) => {
+          unsynced.delete(key)
           rowSyncs.delete(key)
+          rejected()
           throw error
         },
       )
@@ -1334,13 +1691,13 @@ export function userTurnState(
     const status = commands.get(key)
     rememberCommand(key, "answered")
     // A withdrawn command leaves its reservation to withdrawal recovery, not a command reply.
-    const receipt = withdrawals.has(key) ? undefined : receipts.get(key)
-    if (receipt !== undefined) receipts.set(key, "confirmed")
+    const previous = withdrawals.has(key) ? undefined : records.get(key)
+    if (previous !== undefined) setRecord(key, answeredRecord(previous))
     try {
       await write()
     } catch (error) {
       if (commands.has(key)) commands.set(key, status ?? "queued")
-      if (receipt !== undefined) receipts.set(key, receipt)
+      if (previous !== undefined) setRecord(key, previous)
       throw error
     }
   }
@@ -1349,21 +1706,126 @@ export function userTurnState(
       legacyConflicts.has(key) ||
       syncFailed.has(key) ||
       bridgeUnsynced.has(key)) &&
-    receipts.get(key) === "reserved"
+    lifecycleOf(key) === "reserved"
   /** Whether no row or take of `key` counts its write in this process (`rowUnsyncedAtBridge`). */
   const rowHeld = (key: string): boolean => syncFailed.has(key) || bridgeUnsynced.has(key)
   const transcriptUnread = (key: string): boolean =>
-    nativeUnknown.has(key) && receipts.get(key) === "reserved"
+    nativeUnknown.has(key) && lifecycleOf(key) === "reserved"
   /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
    *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
   const mayMarkUnknown = (key: string): boolean =>
-    receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
+    lifecycleOf(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
   const handle = (key: string, late?: LateAcceptReason): Promise<void> => {
     rememberHandled(key)
-    if (!receipts.has(key)) receipts.set(key, "reserved")
+    if (!records.has(key)) setRecord(key, { state: "reserved" })
     if (late !== undefined) lateAccepts.set(key, late)
     pruneReceipts()
     return write()
+  }
+  const stopAnswerDueOf = (key: string): StopAnswerDue | undefined => {
+    const withdrawal = withdrawals.get(key)
+    if (withdrawal === undefined) return undefined
+    if (withdrawal.afterWrite !== true) {
+      const receipt = lifecycleOf(key)
+      if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
+    }
+    return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
+      ? { owed: "at-once" }
+      : { owed: "after-window", recordedAt: withdrawal.recordedAt }
+  }
+  /** Moves the record of `key` as `next` answers and saves it, putting the record back where the
+   *  save fails: no act the new state permits runs before the file holds it. */
+  const transition = (
+    key: string,
+    next: (record: AttemptRecord) => AttemptRecord | undefined,
+  ): Promise<void> => {
+    const record = records.get(key)
+    const moved = record === undefined ? undefined : next(record)
+    if (record === undefined || moved === undefined) return settled
+    setRecord(key, moved)
+    return write().catch((error: unknown) => {
+      if (records.get(key) === moved) setRecord(key, record)
+      throw error
+    })
+  }
+  /** Whether the record is before any answer and rests on no row. */
+  const beforeAnswer = (record: AttemptRecord): boolean =>
+    record.state === "reserved" || record.state === "handed" || record.state === "prompt-taken"
+  /** Whether the attempt `key` holds evidence under its message's tag that Dispatch's thread can
+   *  prove its write (`acceptLegacyRow`): a row or answer under the tag, and not a Stop's mark
+   *  alone, which is no evidence of a write where no such row or answer was seen. */
+  const legacyProvable = (key: string): boolean => {
+    if (!legacyUnknown.has(key)) return false
+    const tag = restoredRows.get(key)?.legacy
+    return !stopUnknown.has(key) || (tag !== undefined && seenTags.has(tag))
+  }
+  /** What the attempt `key` came to, before its row is told apart by kind (`viewOf`). */
+  const recordView = (key: string): AttemptView | undefined => {
+    const record = records.get(key)
+    const withdrawal = withdrawals.get(key)
+    if (withdrawal !== undefined) {
+      return {
+        ...(record ?? {}),
+        state: "withdrawn",
+        posted: stopAnswerDueOf(key) === undefined,
+        ...(record === undefined ? {} : { recordState: record.state }),
+      }
+    }
+    if (record === undefined) return undefined
+    const base: AttemptView = { ...record, recordState: record.state }
+    if (owesGivenUp(key)) return { ...base, state: "given-up" }
+    if (answered(record) || record.state === "written" || record.state === "refused") return base
+    if (record.state === "cannot-tell") return base
+    if (syncFailed.has(key) || bridgeUnsynced.has(key)) {
+      return { ...base, state: "cannot-tell", posted: false, cause: "unsynced" }
+    }
+    const attempt = parseAttemptKey(key)
+    // A row or answer under the message's tag goes to Dispatch's thread before a guarded bridge's
+    // hold of the line or a Stop's mark does: a thread that proves this attempt clears both
+    // (`acceptLegacyRow`).
+    if (attempt !== undefined && legacyProvable(key)) {
+      const row = inboxUserUUID(attempt.messageId)
+      return { ...base, state: "row-by-identity", row, named: "message", fromMessage: true }
+    }
+    const unknown: CannotTellCause | undefined = legacyConflicts.has(key)
+      ? "conflict"
+      : stopUnknown.has(key)
+        ? "unknown"
+        : undefined
+    if (unknown !== undefined)
+      return { ...base, state: "cannot-tell", posted: false, cause: unknown }
+    if (attempt === undefined) return base
+    if (recoverNative.has(key) && record.row === undefined && attempt.attempt <= ATTEMPT_MAX) {
+      const own = inboxAttemptUUID(attempt)
+      return { ...base, state: "row-by-identity", row: rowUuids.get(key) ?? own, named: "attempt" }
+    }
+    if (record.row !== undefined || record.state === "prompt-taken") return base
+    const unkeyed = unkeyedRowOf(attempt.messageId)
+    if (unkeyed !== undefined) {
+      return {
+        ...base,
+        state: "row-by-identity",
+        row: unkeyed,
+        named: "message",
+        fromMessage: true,
+      }
+    }
+    const words = restoredWordsRowOf(attempt.messageId)
+    if (words !== undefined) {
+      return { ...base, state: "row-by-words", row: words, named: "words", fromMessage: true }
+    }
+    return base
+  }
+  /** What the attempt `key` came to, as `decide` reads it (`UserTurnState.view`): a row that is
+   *  its message's tag (`inboxUserUUID`), which an earlier release's bridge wrote, is marked so. */
+  const viewOf = (key: string): AttemptView | undefined => {
+    const view = recordView(key)
+    const attempt = parseAttemptKey(key)
+    return view?.row !== undefined &&
+      attempt !== undefined &&
+      view.row === inboxUserUUID(attempt.messageId)
+      ? { ...view, tagRow: true }
+      : view
   }
   return {
     handled: (key) => handled.has(key),
@@ -1398,27 +1860,27 @@ export function userTurnState(
     handoffOwed: (key) => standing(key) && handoffsOwed.has(key),
     takePending: awaitsTake,
     confirmTake(key) {
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (!records.has(key) || lifecycleOf(key) === "confirmed") return settled
       confirmedTakes.add(key)
       takePending.delete(key)
       return write()
     },
     canRecover: standing,
     async retireReservation(key) {
-      const previous = receipts.get(key)
+      const previous = records.get(key)
       if (previous === undefined) return settled
       // Only `handle` makes a reservation, so the attempt was handled. A withdrawn attempt whose
       // handled mark the bounded history already dropped gets it back, the newest entry: with
       // neither mark nor receipt, its withdrawal would read as one of an attempt never
       // prepared, owed its refusal again. The mark stays where the write fails, being true.
       if (!handled.has(key) && withdrawals.has(key)) rememberHandled(key)
-      receipts.delete(key)
+      dropRecord(key)
       try {
         await write()
         confirmedTakes.delete(key)
         forgetReservation(key)
       } catch (error) {
-        receipts.set(key, previous)
+        setRecord(key, previous)
         throw error
       }
     },
@@ -1430,17 +1892,7 @@ export function userTurnState(
     withdrawal: (key) => withdrawals.get(key)?.reason,
     withdrawalRestored: (key) => withdrawals.get(key)?.restored === true,
     withdrawnAttempts: () => [...withdrawals.keys()],
-    stopAnswerDue(key) {
-      const withdrawal = withdrawals.get(key)
-      if (withdrawal === undefined) return undefined
-      if (withdrawal.afterWrite !== true) {
-        const receipt = receipts.get(key)
-        if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
-      }
-      return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
-        ? { owed: "at-once" }
-        : { owed: "after-window", recordedAt: withdrawal.recordedAt }
-    },
+    stopAnswerDue: stopAnswerDueOf,
     now,
     withdraw(key, reason) {
       const previous = withdrawals.get(key)
@@ -1450,7 +1902,7 @@ export function userTurnState(
       const recordedAt = previous === undefined ? now() : previous.recordedAt
       // A new withdrawal of an attempt whose receipt no longer says the Send is unwritten owes the
       // Stop's answer apart from that receipt; one made again keeps what the first said.
-      const receipt = receipts.get(key)
+      const receipt = lifecycleOf(key)
       const afterWrite =
         previous === undefined
           ? receipt === "written" || receipt === "confirmed"
@@ -1501,19 +1953,18 @@ export function userTurnState(
       })
       void unnamedWrite.catch(() => undefined)
     },
-    receiptAttempts: () =>
-      [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
+    receiptAttempts: () => [...records.keys()].filter((key) => lifecycleOf(key) !== "confirmed"),
     confirmReceipt,
     confirmRefusal,
-    receiptConfirmed: (key) => receipts.get(key) === "confirmed",
+    receiptConfirmed: (key) => lifecycleOf(key) === "confirmed",
     nativeWritten: (key) =>
       !rowHeld(key) &&
-      (receipts.get(key) === "written" ||
-        (receipts.get(key) === "reserved" && recoverNative.has(key))),
+      (lifecycleOf(key) === "written" ||
+        (lifecycleOf(key) === "reserved" && recoverNative.has(key))),
     nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
     transcriptUnread,
     writeUnknown,
-    rowUnsynced: (key) => rowHeld(key) && receipts.get(key) === "reserved",
+    rowUnsynced: (key) => rowHeld(key) && lifecycleOf(key) === "reserved",
     async rowDropped(key) {
       if (syncFailed.has(key)) return true
       if (syncRow === undefined || rowSyncFailures.size === 0) return false
@@ -1523,26 +1974,24 @@ export function userTurnState(
     },
     leaveRowSyncToBridge() {
       bridgeSyncsRows = true
-      for (const [key, receipt] of receipts) {
+      for (const key of records.keys()) {
+        const receipt = lifecycleOf(key)
         if ((receipt === "reserved" || receipt === "written") && !confirmedTakes.has(key)) {
           takePending.add(key)
         }
       }
     },
     rowUnsyncedAtBridge(key) {
-      const receipt = receipts.get(key)
+      const receipt = lifecycleOf(key)
       if (receipt !== "reserved" && receipt !== "written") return settled
       bridgeUnsynced.add(key)
-      receipts.set(key, "reserved")
+      const record = records.get(key)
+      if (record?.state === "written") setRecord(key, { ...record, state: "reserved" })
       return write()
     },
-    legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
+    legacyUnknown: (key) => legacyUnknown.has(key) && lifecycleOf(key) === "reserved",
     acceptLegacyRow(key) {
-      if (!legacyUnknown.has(key)) return false
-      // A Stop's mark is no evidence of a write: where no row or answer under the message's tag
-      // was seen, a thread that holds this one attempt proves nothing of it.
-      const tag = restoredRows.get(key)?.legacy
-      if (stopUnknown.has(key) && (tag === undefined || !seenTags.has(tag))) return false
+      if (!legacyProvable(key)) return false
       legacyUnknown.delete(key)
       stopUnknown.delete(key)
       countWritten(key)
@@ -1561,7 +2010,7 @@ export function userTurnState(
       stopUnknown.add(key)
       return write()
     },
-    leftUnknownByStop: (key) => stopUnknown.has(key) && receipts.get(key) === "reserved",
+    leftUnknownByStop: (key) => stopUnknown.has(key) && lifecycleOf(key) === "reserved",
     legacyConflict(key) {
       if (!mayMarkUnknown(key) || legacyConflicts.has(key)) return
       legacyConflicts.set(key, messageTag(key))
@@ -1611,33 +2060,31 @@ export function userTurnState(
       return keys
     },
     recordNativeWrite(key) {
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      const record = records.get(key)
+      if (record === undefined || !writable(record, proven.has(key))) return settled
       if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
-      recordWritten(key)
-      return saveWritten(key)
+      return saveWritten(key, recordWritten(key))
     },
     settleNativeWrite(key, receipt, recorded) {
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      const record = records.get(key)
+      if (record === undefined || !writable(record, proven.has(key))) return settled
       if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
-      if (takePending.has(key)) {
-        recordWritten(key)
-        return recorded ?? saveWritten(key)
+      /** Saves the write, putting back what recording it changed where its sync rejects. */
+      const save = (): Promise<void> => {
+        const rejected = recordWritten(key)
+        return recorded ?? saveWritten(key, rejected)
       }
+      if (takePending.has(key)) return save()
       const confirmation = (async () => {
-        recordWritten(key)
         // Write again after a failed persistence attempt, even when the evidence is in memory.
-        await (recorded ?? saveWritten(key))
+        await save()
         await receipt()
         await confirmReceipt(key)
       })().finally(() => confirmingNative.delete(key))
       confirmingNative.set(key, confirmation)
       return confirmation
-    },
-    unrecordNativeWrite(key) {
-      unsynced.delete(key)
-      if (receipts.get(key) === "written") receipts.set(key, "reserved")
     },
     command: (key) => commands.get(key),
     commandReplyPending: (key) => commandReplies.has(key),
@@ -1650,8 +2097,8 @@ export function userTurnState(
         if (
           !mayStart() ||
           withdrawals.has(key) ||
-          receipts.get(key) === "written" ||
-          receipts.get(key) === "confirmed" ||
+          lifecycleOf(key) === "written" ||
+          lifecycleOf(key) === "confirmed" ||
           commands.get(key) !== "queued"
         )
           return
@@ -1701,30 +2148,22 @@ export function userTurnState(
         link = "words"
       }
       if (link !== undefined) return link
-      for (const keys of heldLinks.values()) {
-        for (const key of keys) {
-          if (standing(key) && parseAttemptKey(key)?.messageId === messageId) return "words"
-        }
+      for (const [key, record] of records) {
+        if ((record.links?.length ?? 0) === 0 || !standing(key)) continue
+        if (parseAttemptKey(key)?.messageId === messageId) return "words"
       }
       return undefined
     },
     linkRow(row, key) {
-      const keys = heldLinks.get(row)
-      if (keys?.has(key) === true) return settled
-      if (keys === undefined) heldLinks.set(row, new Set([key]))
-      else keys.add(key)
+      const record = records.get(key)
+      if (record === undefined || record.links?.includes(row) === true) return settled
+      setRecord(key, { ...record, links: [...(record.links ?? []), row] })
       return write()
     },
     unlinkRow(row, key) {
-      const keys = heldLinks.get(row)
-      if (keys?.delete(key) !== true) return settled
-      if (keys.size === 0) heldLinks.delete(row)
-      return write()
+      return unlinkFrom(key, row) ? write() : settled
     },
-    endRowLinks: (row) => (heldLinks.delete(row) ? write() : settled),
-    restoredRowLinks: () =>
-      restoredLinks.filter(([key, row]) => standing(key) && heldLinks.get(row)?.has(key) === true),
-    rowHeldFor: (key) => standing(key) && [...heldLinks.values()].some((keys) => keys.has(key)),
+    endRowLinks: (row) => (unlinkEverywhere(row) ? write() : settled),
     unansweredCommands: () =>
       [...commands].filter(
         ([key, status]) =>
@@ -1739,9 +2178,13 @@ export function userTurnState(
       const exact = link === "identity" && !rowNamesMessage(row, messageId)
       const attempt = exact ? key : undefined
       const recorded = rows.get(row)
-      const held = heldLinks.delete(row)
+      const unlinked = unlinkEverywhere(row)
+      const owner = rowAttempt(row, messageId)
+      const target = key ?? (owner !== undefined && owner !== "tag" ? owner.key : undefined)
+      const taken = target !== undefined && takeRow(target, row, link, exact)
       if (
-        !held &&
+        !unlinked &&
+        !taken &&
         recorded?.messageId === messageId &&
         (recorded.exact || !exact) &&
         (attempt === undefined || recorded.attempt === attempt)
@@ -1756,30 +2199,61 @@ export function userTurnState(
       )
       return write()
     },
-    identityRowOf(key) {
-      const attempt = parseAttemptKey(key)
-      if (attempt === undefined) return undefined
-      for (const [row, recorded] of rows) {
-        if (recorded.messageId !== attempt.messageId) continue
-        if (
-          recorded.exact
-            ? recorded.attempt === key
-            : attemptOfInboxRow(attempt.messageId, row)?.attempt === attempt.attempt ||
-              rowUuidAttempts.get(row) === key
-        ) {
-          return row
-        }
-      }
-      return undefined
+    view: viewOf,
+    ownId: (key) => ownIdOf(key).ownId,
+    rowSyncing: (key) => unsynced.has(key),
+    cannotTellRow(row) {
+      const key = recordOfRow.get(row)
+      const record = key === undefined ? undefined : records.get(key)
+      return record !== undefined && supersedesCannotTell(record, row) ? key : undefined
     },
-    unkeyedRowOf(messageId) {
-      for (const [row, recorded] of rows) {
-        if (recorded.messageId === messageId && recorded.exact && recorded.attempt === undefined) {
-          return row
-        }
-      }
-      return undefined
+    handOver: (key) =>
+      transition(key, (record) =>
+        record.state === "reserved" ? { ...record, state: "handed" } : undefined,
+      ),
+    unhand: (key) =>
+      transition(key, (record) =>
+        record.state === "handed" ? { ...withoutLinks(record), state: "reserved" } : undefined,
+      ),
+    promptTaken(key) {
+      const record = records.get(key)
+      if (record === undefined) return settled
+      // Kept in memory where the save fails: a redelivered frame of the Send saves it again
+      // before its acknowledgement, and any later save carries it.
+      if (record.state === "handed") setRecord(key, { ...record, state: "prompt-taken" })
+      else if (record.state !== "prompt-taken") return settled
+      return write()
     },
+    oweCannotTell: (key, cause) =>
+      transition(key, (record) =>
+        answered(record) ||
+        record.state === "refused" ||
+        (record.state === "cannot-tell" && record.posted === true)
+          ? undefined
+          : { ...withoutLinks(record), state: "cannot-tell", posted: false, cause },
+      ),
+    oweRefusal: (key) =>
+      transition(key, (record) =>
+        answered(record) ? undefined : { ...withoutLinks(record), state: "refused", posted: false },
+      ),
+    closeCannotTell: (key, cause) =>
+      transition(key, (record) =>
+        record.state === "cannot-tell" && record.cause === "thread-unread"
+          ? { ...record, cause }
+          : undefined,
+      ),
+    takeRowFor(key, row) {
+      const record = records.get(key)
+      if (record === undefined || !beforeAnswer(record) || record.row !== undefined) return
+      setRecord(key, { ...record, state: "row-by-identity", row, named: "message" })
+    },
+    proveThread(key) {
+      const record = records.get(key)
+      if (record?.state === "cannot-tell" && record.cause === "thread-unread") {
+        rememberBounded(proven, key, HANDLED_ATTEMPTS_MAX)
+      }
+    },
+    unkeyedRowOf,
     inboxHolds: () => inboxHolds,
     inboxHeld: () => inboxHeld,
     saveInboxHolds(holds, held) {
@@ -1816,7 +2290,7 @@ export function userTurnState(
       // A restart still needs the row of a reservation that waits for its receipt.
       for (const [held, heldRow] of rowUuids) {
         if (rowUuids.size <= DELIVERED_ROWS_MAX) break
-        const receipt = receipts.get(held)
+        const receipt = lifecycleOf(held)
         if (receipt === "reserved" || receipt === "written") continue
         rowUuids.delete(held)
         rowUuidAttempts.delete(heldRow)

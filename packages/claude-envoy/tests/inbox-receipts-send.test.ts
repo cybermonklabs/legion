@@ -3613,7 +3613,7 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
 // identity, before J's write was recorded, and the person sent the message again: attempt 2, N.
 // J's row is no row of N, so it decides nothing for N after a restart: N's line goes to the bridge
 // with its words, not marked row_seen, and no write receipt of N posts before the bridge's take.
-// Control: a take of any attempt's row of the message (`UserTurnState.identityRowOf`).
+// Control: a row that names any attempt of the message (`rowAttempt` in `../src/user-turn-state`).
 test("a retry whose earlier attempt's row the turn file holds by identity is handed to a receipt-capable bridge with its words, and that row decides nothing for it", async () => {
   const directory = scratch()
   const path = join(directory, "inbox.sock")

@@ -1410,24 +1410,9 @@ export function createChannelDelivery(input: {
 
   // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
   // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
-  // A restored Send whose native write is unknown until a read of the transcript succeeds is no
-  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`), as it may have a
-  // terminal Send whose row the router held when a restart cut its write short
-  // (`UserTurnState.rowHeldFor`). Once the cannot-tell reply of such a Send is recorded, which drops
-  // its link, that record keeps the Stop off it (`receiptConfirmed`). Only a line the Legion bridge
-  // withdrew that can be no other attempt's withdraws it (`finish`).
-  const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
-    const command = state.command(key)
-    return (
-      !state.nativeWritten(key) &&
-      !state.nativeUnknown(key) &&
-      !state.rowHeldFor(key) &&
-      !state.receiptConfirmed(key) &&
-      (command === undefined || command === "queued") &&
-      !state.commandReplyPending(key) &&
-      !router.holdsAttempt(key)
-    )
-  }
+  // The router answers whether nothing shows the host may have the Send (`UserTurnRouter.canWithdraw`).
+  // Only a line the Legion bridge withdrew that can be no other attempt's withdraws it (`finish`).
+  const canWithdraw = ({ router }: UserTurnRouting, key: string): boolean => router.canWithdraw(key)
 
   /** How a Stop whose answer names the message takes its candidate attempt `key`: `held`, an
    *  attempt the Stop withdraws, or left unknown, because a Stop left it so (`stop`,

@@ -23,6 +23,7 @@ import {
   recoverCommandReplies,
   replyWarning,
   routerWrites,
+  stateMayWithdraw,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
@@ -386,6 +387,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     },
     commandRefusal: codexCommandRefusal(),
     holdsAttempt: codexHolds,
+    canWithdraw: (key) => stateMayWithdraw(state, key, codexHolds(key)),
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
       // The session that accepts the frame: a BTW's answer and every reply of an accepted Send
       // name it, and its takes are recorded under it, after a `/new` too.

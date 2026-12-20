@@ -78,6 +78,7 @@ import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
   type CommandRefusalReply,
   createUserTurnRouter,
+  stateMayWithdraw,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
@@ -1725,6 +1726,7 @@ test("a returned command frame after a restart records the take of Codex's refus
           recover: async () => undefined,
           commandRefusal,
           holdsAttempt: () => false,
+          canWithdraw: (key) => stateMayWithdraw(state, key, false),
         },
         state,
       }),
@@ -1835,6 +1837,7 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
           recover: async () => undefined,
           commandRefusal: kind === "Codex's refusal" ? codexCommandRefusal() : undefined,
           holdsAttempt: () => false,
+          canWithdraw: (key) => stateMayWithdraw(state, key, false),
         },
         state,
       }),
@@ -2958,7 +2961,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
         ...sessionOptions(new SessionIdentity("ses_claude", process.cwd()), scratchState(), {
           connection: nats,
           notifier: new FakeNotifier(),
-          router: (_state, reply) => {
+          router: (state, reply) => {
             replies.push(reply)
             return {
               prepare: async () => undefined,
@@ -2967,6 +2970,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
               recover: async () => undefined,
               commandRefusal: undefined,
               holdsAttempt: () => false,
+              canWithdraw: (key) => stateMayWithdraw(state, key, false),
             }
           },
         }),
