@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch reads each page of a commit's pull requests (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`)
+  within 16 MiB instead of 1 MiB, so the results route finds the pull requests of a commit that many of
+  them hold, whose page of 30 passes 1 MiB, instead of reading its checks as `read_failed`. A page past
+  16 MiB is still a failed read, never a commit with no pull request.
+time: 2026-12-20T13:34:45Z
+custom:
+  Issue: INFRA-9353
