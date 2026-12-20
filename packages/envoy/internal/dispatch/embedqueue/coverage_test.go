@@ -519,8 +519,8 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 
 // An issue embeds its title and its spec: a new version of its primary document leaves the issue's
 // row as it was and the issue owed its text, the queue embeds the title, a blank line and that
-// version's markdown, a title change keeps the spec, and the coverage pass builds the same text,
-// so it changes nothing the queue wrote.
+// version's markdown, a title change keeps the spec and owes the issue too, and the coverage pass
+// builds the same text, so it changes nothing the queue wrote.
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -554,9 +554,15 @@ func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 		t.Errorf("Cover changed the issue's row the queue wrote:\n before %+v\n after  %+v", before["issue/SPEC-1"], after["issue/SPEC-1"])
 	}
 
+	embedded = snapshotRows(t, database)["issue/SPEC-1"]
 	mustExec(t, database.Pool, `update issues set title = 'Renamed' where key = 'SPEC-1'`)
-	if text, _ := issueRow(t, database, "SPEC-1"); text != "Renamed\n\n"+markdown {
-		t.Errorf("after the title change the issue's row holds %q, want the new title and the spec", text)
+	if row := snapshotRows(t, database)["issue/SPEC-1"]; row != embedded || !issueOwed(t, database, "SPEC-1") {
+		t.Fatalf("after the title change the issue's row is %+v and the issue owed %t, want the row as it was, %+v, and the issue owed",
+			row, issueOwed(t, database, "SPEC-1"), embedded)
+	}
+	drain(t, deps)
+	if text, pending := issueRow(t, database, "SPEC-1"); text != "Renamed\n\n"+markdown || pending {
+		t.Errorf("after the title change and a drain the issue's row holds %q (pending %t), want the new title and the spec embedded", text, pending)
 	}
 }
 
@@ -766,7 +772,12 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	seedIssue(t, database, "FRGN", "FRGN-1", "Embedded elsewhere")
 	seedIssue(t, database, "FRGN", "FRGN-2", "Pending elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
-	mustExec(t, database.Pool, `update issues set title = 'Pending elsewhere, edited' where key = 'FRGN-2'`)
+	// A title write leaves a row holding a vector as it was (embeddings_enqueue_issue), so the test
+	// writes the row pending at the issue's new text as the queue's enqueue does.
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'Pending elsewhere, edited' where key = 'FRGN-2'`)
+	})
+	mustExec(t, database.Pool, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = 'FRGN-2'`)
 	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	waitingSince := time.Now().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	mustExec(t, database.Pool, `

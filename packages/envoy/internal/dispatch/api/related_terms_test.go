@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -353,6 +354,7 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 		return versions, versions >= 2
 	})
 
+	storetest.WriteOwedIssueSearch(t, database)
 	if items := refreshTermStats(t, database, "VERS"); items != 2 {
 		t.Fatalf("items = %d, want 2: the issue and its spec, once", items)
 	}

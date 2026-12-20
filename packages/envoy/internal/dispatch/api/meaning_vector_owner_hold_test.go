@@ -24,14 +24,11 @@ type meaningSourceWrite struct {
 	prepare func(t *testing.T, handler http.Handler, database *store.Store, issue string) (kind, owner, row string, request *http.Request)
 }
 
-// meaningSourceWrites are the three request writes that hold a meaning vector owner before their
-// transaction: an issue's title, a comment's delete and a message's delete, each of whose source
-// rows is given a vector.
+// meaningSourceWrites are the two request writes that hold a meaning vector owner before their
+// transaction: a comment's delete and a message's delete, each of whose source rows is given a
+// vector. A title write holds none: it rewrites no row that holds a vector
+// (TestAnIssueTitleWriteWaitsForNoHeldEmbeddingsRowAndOwesTheIssue).
 var meaningSourceWrites = []meaningSourceWrite{
-	{name: "issue title", prepare: func(t *testing.T, _ http.Handler, database *store.Store, issue string) (string, string, string, *http.Request) {
-		seedUnlabelledIssueVector(t, database, issue)
-		return "issue", issue, issue, newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"title": "After the hold"}, "alice")
-	}},
 	{name: "comment delete", prepare: func(t *testing.T, handler http.Handler, database *store.Store, issue string) (string, string, string, *http.Request) {
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment to delete."}, "alice")
 		if created.Code != http.StatusCreated {
@@ -67,28 +64,6 @@ func seedMeaningWindow(t *testing.T, database *store.Store, kind, owner string) 
 		t.Fatalf("seed the window %s: %v", id, err)
 	}
 	return id
-}
-
-// seedUnlabelledIssueVector gives issue's embeddings row a vector and no project, as a row stored
-// before 20261109120000 that the project-key fill has not reached holds, and empties
-// meaning_vectors, as store's seedMeaningSource does: the title write's upsert labels the row
-// (project_key = excluded.project_key), which runs the vector trigger, its owner key and its copy
-// into the project's partition, or, for a project with none of its own attached, an owner repair
-// queued in its place (migration 20261216010614).
-func seedUnlabelledIssueVector(t *testing.T, database *store.Store, issue string) {
-	t.Helper()
-	for _, sql := range []string{
-		`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
-			embedded_hash = content_hash, model = 'first', embedded_at = now() where kind = 'issue' and id = $1`,
-		`update embeddings set project_key = null where kind = 'issue' and id = $1`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), sql, issue); err != nil {
-			t.Fatalf("seed the issue's vector: %v", err)
-		}
-	}
-	if _, err := database.Pool.Exec(context.Background(), `truncate meaning_vectors`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // recordWriteTransactions makes every statement that writes embeddings in database record its
@@ -287,7 +262,7 @@ func TestAMeaningVectorSourceWriteTakesNoDefaultPartition(t *testing.T) {
 }
 
 // meaningRewriteWriters is the writer each request write's rewrite line names (rowsHeldRewrite).
-var meaningRewriteWriters = map[string]string{"issue title": "issue-title-patch", "comment delete": "comment-delete", "message delete": "message-delete"}
+var meaningRewriteWriters = map[string]string{"comment delete": "comment-delete", "message delete": "message-delete"}
 
 // A request write whose source row another transaction takes between the request's wait for it
 // and its write, as an owner repair of a build before 20261215120225 can, rolls back and writes

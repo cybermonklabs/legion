@@ -213,6 +213,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"ShareUpdateExclusiveLock"},
 		},
 		"20261220105300_issue_spec_search": {
+			"issues":            {"ShareRowExclusiveLock"},
 			"search_term_queue": {"AccessExclusiveLock"},
 		},
 	}

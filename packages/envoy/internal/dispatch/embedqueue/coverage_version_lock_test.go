@@ -97,6 +97,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if number != 2 || markdown != spec {
 		t.Fatalf("latest version is %d with markdown %q, want version 2 with %q", number, markdown, spec)
 	}
+	storetest.WriteOwedIssueSearch(t, database)
 	var storedTitle string
 	var searchCurrent bool
 	if err := database.Pool.QueryRow(ctx, `

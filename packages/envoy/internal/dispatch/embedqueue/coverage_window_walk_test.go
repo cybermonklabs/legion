@@ -193,10 +193,11 @@ func TestAStepWalksPastWindowsThatOweNothingToTheWorkAfterThem(t *testing.T) {
 }
 
 // The repair writes a stale row only where the row still holds the content_hash its find read:
-// a trigger's write that lands between the find and the change, and leaves the row holding a
-// text that is neither the one the find read nor the issue's current one (the title changed
-// again after it with the trigger off), is kept, and the repair counts nothing. The next pass's
-// repair finds the row stale at the trigger's hash and points it at the current text.
+// a write of embeddings_enqueue that lands between the find and the change (a title write writes
+// none to a row holding a vector, so the test makes it as the function's callers do), and leaves
+// the row holding a text that is neither the one the find read nor the issue's current one (the
+// title changed again after it with the trigger off), is kept, and the repair counts nothing. The
+// next pass's repair finds the row stale at that write's hash and points it at the current text.
 func TestARepairKeepsATriggersWriteThatLandsBetweenItsFindAndItsChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -215,6 +216,7 @@ func TestARepairKeepsATriggersWriteThatLandsBetweenItsFindAndItsChange(t *testin
 	restoreTitle("A title restored with its trigger off")
 	watch := &changeWatch{querier: database.Pool, before: func() {
 		mustExec(t, database.Pool, `update issues set title = 'A title its trigger wrote meanwhile' where key = 'RCAS-1'`)
+		mustExec(t, database.Pool, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = 'RCAS-1'`)
 		restoreTitle("A title restored again after the trigger's write")
 	}}
 	var repaired int64

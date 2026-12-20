@@ -131,10 +131,11 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 // embedded at its current text, so a report that trusted the source past the edit would count a
 // vector of the old text current.
 //
-// The spec version leaves the issue's row at its old text and the issue owed its new one
-// (embeddings_issue_owed, migration 20261209213003). The report counts it lacking at once, waiting
-// since the version; main's statements read an issue's wait from its row's pending_since alone, so
-// the three sides are compared once the queue has written the issue's new text.
+// The spec version and the title edit each leave the issue's row at its old text and the issue
+// owed its new one (embeddings_issue_owed, migrations 20261209213003 and 20261220105300). The
+// report counts it lacking at once, waiting since the edit; main's statements read an issue's wait
+// from its row's pending_since alone, so the three sides are compared once the queue has written
+// the issue's new text.
 func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -174,7 +175,7 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 		owed bool
 	}{
 		{"a new spec version", func() { addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second version.\n") }, 1, false, false, true},
-		{"a title edit", func() { mustExec(t, database.Pool, `update issues set title = 'A title, edited' where key = 'REDT-1'`) }, 0, false, false, false},
+		{"a title edit", func() { mustExec(t, database.Pool, `update issues set title = 'A title, edited' where key = 'REDT-1'`) }, 1, false, false, true},
 		{"the latest version's markdown rewritten in place as it was", rewriteLatest(""), 1, false, true, false},
 		{"the latest version's markdown changed in place", rewriteLatest("## Summary\n\nChanged in place.\n"), 0, true, true, false},
 	} {
