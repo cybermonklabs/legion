@@ -398,11 +398,16 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // withAttesters is node with each task's attesters: the steps of stored whose attested inputs hold
-// the task (record.StoredPlan.PlanAttesters, the engine's own rule), [] for a task no step attests,
-// and for every task of a run with no stored plan, whose completions attest nothing either. Each
-// write of the node, at the start of work and at each later version, carries them whole, so
-// Dispatch holds the attesters of the version in force.
+// the task (record.StoredPlan.PlanAttesters, the engine's own rule), [] for a task no step attests.
+// A run that takes no task attestations, or has no stored plan, attests nothing, so its node names
+// no attesters, which Dispatch reads as not recorded and its check refuses: an empty list would
+// read as none required and let the run's pull requests through with no attestation. Each write
+// of the node, at the start of work and at each later version, carries them whole, so Dispatch
+// holds the attesters of the version in force.
 func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
+	if stored == nil || !stored.TaskAttestations {
+		return node
+	}
 	attesters := stored.PlanAttesters()
 	for i := range node.Tasks {
 		list := attesters[node.Tasks[i].ID]

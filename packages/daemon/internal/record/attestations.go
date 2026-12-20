@@ -361,9 +361,43 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
-// QueueOpenAttestations queues the boot's writes of attestations. Not yet: it queues none.
+// QueueOpenAttestations queues the write onto Dispatch (queueAttestationRecord) of each attestation
+// an open issue of project holds at its current generation, an issue whose phase is not done, that
+// no queued attestation_record row of the same key already writes, and answers how many it queued.
+// The boot runs it (workflowRuntime.openUncountedRuns): an earlier release wrote task_attestations
+// and queued no record, and this release queues one only on a change of a row (PutAttestation) or
+// a carry (CarryPlan), so without it such an attestation would reach Dispatch only when its step
+// ran again. A key whose row is still queued gets nothing more: that row goes out before any later
+// one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
+// Dispatch takes as the fact it holds and appends nothing for.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
-	return 0, nil
+	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
+			a.source_head, a.read_head, a.verdict, a.report
+		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation
+		where i.project = $1 and i.phase <> 'done'
+			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
+				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
+				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position)
+		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
+	if err != nil {
+		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
+	}
+	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
+		var a Attestation
+		var generation int64
+		err := row.Scan(&a.Issue, &generation, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report)
+		a.Generation = uint64(generation)
+		return a, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
+	}
+	for _, a := range open {
+		if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+			return 0, err
+		}
+	}
+	return len(open), nil
 }
 
 func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error) {

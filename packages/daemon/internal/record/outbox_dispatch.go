@@ -274,12 +274,13 @@ type PlanDocument struct {
 // before that release boots.
 //
 // Attesters are the steps of the plan whose attested inputs hold the task, each its task and its
-// place (PlanAttesters, from the engine's own StoredPlan.AttestedInputs), [] for a task the plan
-// requires no attestation of, which is every task of a run whose task attestations are off. It is
-// nil in a row a release before wrote, which then writes no member, and Dispatch reads the task's
-// attesters as not recorded, which its check of a Legion pull request will refuse once it reads
-// them. The way back in docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md
-// takes `attesters` off each queued row before the release before boots.
+// place (PlanAttesters, from the engine's own StoredPlan.AttestedInputs), [] for a task of a run
+// that takes task attestations whose plan requires no attestation of it. It is nil for every task
+// of a run that takes none, or has no stored plan, and in a row a release before wrote: the write
+// then carries no member, and Dispatch reads the task's attesters as not recorded, which its check
+// of a Legion pull request will refuse once it reads them. The way back in
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md takes
+// `attesters` off each queued row before the release before boots.
 //
 // Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
 // words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
