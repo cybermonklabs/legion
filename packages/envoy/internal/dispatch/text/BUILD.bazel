@@ -41,6 +41,7 @@ go_test(
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
     ],
     embed = [":text"],
+    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -56,6 +57,8 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
     ],

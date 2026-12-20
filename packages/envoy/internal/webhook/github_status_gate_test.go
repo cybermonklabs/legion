@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -66,7 +67,7 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder, publisher := &mockRecorder{statusRecords: 1}, &mockPublisher{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(row.app))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(row.app))
 			response, lines := postStatus(t, handler, logged, body, row.headers)
 			if response.Code != http.StatusOK || response.Body.String() != "ok" {
 				t.Fatalf("the delivery answered %d %q, want 200 ok", response.Code, response.Body.String())
@@ -110,7 +111,7 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	t.Run("a failed write", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{statusErr: errors.New("store unavailable")}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(webhookApp))
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 503 and one `github ci status record` failure line", response.Code, failures)
@@ -123,7 +124,7 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 		logged := captureLog(t)
 		refused := fmt.Errorf("publish: %w: a record would be past its bound", bus.ErrTooLarge)
 		recorder := &mockRecorder{statusRecords: 1, statusErr: refused}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(webhookApp))
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusOK || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 200 and one `github ci status record` refusal line", response.Code, failures)

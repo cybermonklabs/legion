@@ -105,6 +105,24 @@ const (
 	runtimeUndecidedLine = "dispatch: merge gate: the listener's CI record cannot decide a check"
 )
 
+// runtimeResultsSteps is how many of the bot's steps that read the issues' results the test watches,
+// from the first group the bot records on (a step's results line follows its group record line, so
+// the step that records it can be the first counted): each such step is a judgement whose gate read
+// could have listed check runs. The bot steps every second on its test intervals, so the readings
+// span about as many seconds; the wall-clock minute they replace held about 60 such steps.
+const runtimeResultsSteps = 10
+
+// runtimeResultsStepsAfterFirstGroup counts the lines output holds of the bot's steps that read the
+// issues' results (runtimeResultsLine) after its first group's record line, none where it holds no
+// group's.
+func runtimeResultsStepsAfterFirstGroup(output string) int {
+	_, after, found := strings.Cut(output, "dispatch: merge bot: recorded the group it would build")
+	if !found {
+		return 0
+	}
+	return strings.Count(after, runtimeResultsLine)
+}
+
 // TestMergeBotResultsReadsRuntime is the whole process's proof of c-gate-surface: the merge bot's
 // gate reads each check CI proves at a head from the listener's CI record there by the one
 // selection, and lists no check run. A real envoy-dispatch in print mode, with real NATS, the real
@@ -128,7 +146,8 @@ const (
 // counts on its own NATS connection, are one for each gate read there and as many as the lines
 // name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of ACME-2's, which the
 // gate reads by its ordinary read. The bot's step line counts the heads a listing would have
-// listed. All of it is read a minute after the first group the bot records.
+// listed. All of it is read through the bot's runtimeResultsSteps steps of results reads after the
+// first group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -141,6 +160,9 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		}
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
 	}
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
@@ -173,23 +195,32 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		holdRuntimeLease(h, cireconcile.Lease)
 		creates = watchRuntimeConsumerCreates(h)
 	}
-	h := startMergeBotRuntime(t, "print", scenario, true)
+	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)
 	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
 		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
 	})
-	// The readings below are what Dispatch and the conflict worker did through the minute, so both
-	// must run through all of it: a process that exits early leaves readings that say nothing of
-	// the time after.
+	// The readings below are what Dispatch and the conflict worker did through those steps, so both
+	// must run through all of them: a process that exits early leaves readings that say nothing of
+	// the steps after.
+	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
+		select {
+		case <-h.process.Exited:
+			return readWith("Dispatch exited", h.process.Output), true
+		case <-h.worker.Exited:
+			return readWith("the conflict worker exited", h.process.Output), true
+		default:
+		}
+		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
+	})
 	select {
-	case <-time.After(time.Minute):
 	case <-h.process.Exited:
-		t.Fatalf("Dispatch exited within a minute of the first group; its output:\n%s", h.process.Output.String())
+		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
 	case <-h.worker.Exited:
-		t.Fatalf("the conflict worker exited within a minute of the first group; its output:\n%s", h.worker.Output.String())
-	case <-t.Context().Done():
-		t.Fatal("the test ended within a minute of the first group")
+		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
+	default:
 	}
 
 	head := func(number int) string { return h.pulls[number-1].Head }
@@ -332,7 +363,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		}
 	}
 
-	t.Logf("a minute after the first group, the last group %+v", judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	t.Logf("%d steps after the first group, the last group %+v", runtimeResultsSteps, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v; "+
 		"listings of ACME-1's heads %d, of ACME-2's %d; %d lines of the bot's reads, the most heads one step's reads selected %d",

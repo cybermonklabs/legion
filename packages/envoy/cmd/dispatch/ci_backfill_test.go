@@ -244,38 +244,56 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 // After a recorded gap, --statuses-only reads the status lists of the open pull requests' current
 // heads whose record holds a row and reads not whole, clears each context it saw, and reads neither
 // a current head the gap left whole (it lost the head's only status, so the head holds no context),
-// nor a former head, nor an open head the record holds no row of: a gap may have lost every event
-// of that head, and its statuses alone would make it read whole with its check runs, suites and
-// workflow runs never read, so only the full run reads it, which this test runs last. A second gap
-// and a second run clear the contexts again: the run's start is in each message's id, so the second
-// run's answers are not the first run's duplicates. Mutant: --statuses-only lists the heads with no
-// row (fails).
+// nor a former head, nor a merge-group head the gap left incomplete, nor an open head the record
+// holds no row of: a gap may have lost every event of that head, and its statuses alone would make
+// it read whole with its check runs, suites and workflow runs never read. A second gap and a second
+// run clear the contexts again: the run's start is in each message's id, so the second run's
+// answers are not the first run's duplicates. Then a third gap makes two of the heads incomplete
+// again, and the full run reads them and the head with no row, and never the merge-group head,
+// which is no pull request's head (INFRA-7179's architect, c-one-writer of Verification v19).
+// Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
-	s1, s2, s3, former, unheld := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
+	s1, s2, s3, former, unheld, group := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
 	rig.openPR(1, s1)
 	rig.openPR(2, s2)
 	rig.openPR(3, s3)
 	rig.openPR(5, unheld)
 	rig.formerHead(1, former)
-	for i, sha := range []string{s1, s2, s3, former} {
+	for i, sha := range []string{s1, s2, s3, former, group} {
 		rig.storeRun(sha, int64(100+i), int64(10+i), "build", false)
 	}
+	// group is a merge-group head, no pull request's: a merge_group workflow run of its suite is
+	// stored, so a lane gap makes its status context incomplete.
+	rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
+			run_started_at, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (600, 1, 14, $1, $2, '.github/workflows/ci.yaml', 'merge_group', 'completed', 'success', now() - interval '2 hours',
+			now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', 1, 1, 'mg')`,
+		backfillRepo, group)
 	rig.storeStatus(s1, "ci/x", "success", "legion-bot[bot]", 77)
 	rig.storeStatus(s1, "ci/y", "pending", "legion-bot[bot]", 77)
 	rig.storeStatus(s2, "ci/x", "success", "legion-bot[bot]", 77)
 	rig.storeStatus(former, "ci/x", "success", "legion-bot[bot]", 77)
+	rig.storeStatus(group, "ci/x", "success", "legion-bot[bot]", 77)
 	rig.recordGap()
+	if !rig.known(group) || rig.whole(group) {
+		t.Fatalf("the merge-group head reads known %t and whole %t after the gap, want held and not whole", rig.known(group), rig.whole(group))
+	}
 	rig.github.head(s1, &fakeHead{statuses: []map[string]any{
 		fakeStatus(13, "ci/y", "failure", 10, "legion-bot[bot]", 77), fakeStatus(12, "ci/x", "success", 120, "legion-bot[bot]", 77),
 	}})
 	rig.github.head(s2, &fakeHead{statuses: []map[string]any{fakeStatus(22, "ci/x", "success", 120, "legion-bot[bot]", 77)}})
 	rig.github.head(s3, &fakeHead{statuses: []map[string]any{fakeStatus(32, "ci/z", "success", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(former, &fakeHead{statuses: []map[string]any{fakeStatus(42, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
+	rig.github.head(group, &fakeHead{statuses: []map[string]any{fakeStatus(62, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
+	// The head with no row is, on GitHub, one completed GitHub Actions suite of one run, so the full
+	// run's reads make it whole.
 	rig.github.head(unheld, &fakeHead{
-		runs:     []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
-		statuses: []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
+		runs:         []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
+		suites:       []map[string]any{fakeCheckSuite(51, unheld, 1)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(951, 51, unheld)},
+		statuses:     []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
 	})
 	rig.startIntake()
 
@@ -307,9 +325,9 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 				t.Errorf("run %d: %s still reads not whole after its status list was read", run, sha)
 			}
 		}
-		for _, sha := range []string{s3, former, unheld} {
+		for _, sha := range []string{s3, former, unheld, group} {
 			if named := headRequests(requests, sha); len(named) != 0 {
-				t.Errorf("run %d: %s was read (%v); a whole current head, a former head and a head with no row are not", run, sha, named)
+				t.Errorf("run %d: %s was read (%v); a whole current head, a former head, a head with no row and a merge-group head are not", run, sha, named)
 			}
 		}
 		if got := rig.heldStatus(s1, "ci/y"); got.state != "failure" {
@@ -322,17 +340,37 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
+	// A third gap after the statuses-only runs makes s1 and s2 incomplete again: the full run reads
+	// them, with the head that has no row, and never the merge-group head.
+	now := time.Now().UTC()
+	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
+		now.Add(-time.Minute), now)
+	for _, sha := range []string{s1, s2} {
+		if rig.whole(sha) {
+			t.Fatalf("%s reads whole after the third gap, want its contexts incomplete again", sha)
+		}
+	}
+	rig.clock.Advance(time.Hour)
 	before := len(rig.github.seen())
 	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
 		t.Fatalf("the full backfill exited %d:\n%s", code, out)
 	}
-	if !slices.ContainsFunc(headRequests(rig.github.seen()[before:], unheld), func(r backfillRequest) bool {
-		return strings.HasSuffix(r.path, "/check-runs")
-	}) {
-		t.Errorf("the full run did not list the check runs of %s, the head with no row", unheld)
+	requests := rig.github.seen()[before:]
+	listsRuns := func(r backfillRequest) bool { return strings.HasSuffix(r.path, "/check-runs") }
+	for _, sha := range []string{unheld, s1, s2} {
+		if !slices.ContainsFunc(headRequests(requests, sha), listsRuns) {
+			t.Errorf("the full run did not list the check runs of %s, which has no row or a gap after the statuses-only run", sha)
+		}
+		if !rig.known(sha) || !rig.whole(sha) {
+			t.Errorf("after the full run %s reads known %t and whole %t, want both", sha, rig.known(sha), rig.whole(sha))
+		}
 	}
-	if !rig.known(unheld) || !rig.whole(unheld) {
-		t.Errorf("after the full run %s reads known %t and whole %t, want both", unheld, rig.known(unheld), rig.whole(unheld))
+	if named := headRequests(requests, group); len(named) != 0 {
+		t.Errorf("the full run read the merge-group head %s (%v); it is no pull request's head", group, named)
+	}
+	if rig.whole(group) {
+		t.Errorf("the merge-group head %s reads whole after both runs, want its context still incomplete", group)
 	}
 }
 
