@@ -52,10 +52,8 @@ import {
   layoutGlue,
   parserDeclarations,
   READ_BACK_GLUE,
-  REPLACE_PARSE_GLUE,
   ROLE_NAME_GLUE_SOURCES,
   readBackGlue,
-  replaceParseGlue,
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
@@ -247,12 +245,12 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The module declares what the ask-state, coverage, replace-parse and block-id glues read, which
-// have no form for a package that declares none of it, so the selector chooses a form of each and
-// Go runs. The control is this repository's envoy module, which the tests' parser is built from
-// and which declares writeHandlerError with the request and the four names DOCS_NAMES lists: built
-// by the test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null
-// id (REPOSITORY_BUILD), which that build is stamped with.
+// The module declares what the ask-state, coverage and block-id glues read, which have no form for
+// a package that declares none of it, so the selector chooses a form of each and Go runs. The
+// control is this repository's envoy module, which the tests' parser is built from and which
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
+// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
+// (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -261,7 +259,7 @@ test(
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) { return live, nil, pmdoc.WrittenReadBack{}, nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
@@ -2356,105 +2354,4 @@ test("node-tree coverage is selected only for its exact declaration without an u
     )
   );
   expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
-});
-
-/** parseWrittenReplacing as a commit's docs package declares it, each answering a node that names
- *  what it was given, or a refusal of the markdown "refused". */
-const REPLACE_PARSE_DECLARATIONS = {
-  standIns: [
-    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {",
-    '\tif markdown == "refused" {',
-    '\t\treturn nil, nil, pmdoc.WrittenReadBack{}, errors.New("parseWrittenReplacing refused")',
-    "\t}",
-    '\treturn &pmdoc.Node{Type: live.Type + " " + markdown}, &pmdoc.StandIns{}, pmdoc.WrittenReadBack{}, nil',
-    "}",
-  ],
-  readBack: [
-    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {",
-    '\tif markdown == "refused" {',
-    '\t\treturn nil, pmdoc.WrittenReadBack{}, errors.New("parseWrittenReplacing refused")',
-    "\t}",
-    '\treturn &pmdoc.Node{Type: live.Type + " " + markdown}, pmdoc.WrittenReadBack{}, nil',
-    "}",
-  ],
-  other: [
-    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {",
-    '\treturn nil, errors.New("parseWrittenReplacing refused")',
-    "}",
-  ],
-} as const;
-
-/** A planted module whose pmdoc package declares StandIns and WrittenReadBack and whose docs
- *  package declares parseWrittenReplacing as `form` names (REPLACE_PARSE_DECLARATIONS), beside a
- *  Probe that parses "markdown" and "refused" over a live node through the replace-parse glue's
- *  form. */
-function replaceParseModule(form: keyof typeof REPLACE_PARSE_DECLARATIONS): string {
-  return plantedModule({
-    "internal/dispatch/pmdoc/written.go": [
-      "package pmdoc",
-      "",
-      "type StandIns struct{}",
-      "type WrittenReadBack struct{}",
-    ],
-    "internal/dispatch/docs/tree.go": [
-      "package docs",
-      "",
-      `import (\n\t"errors"\n\n\t"${DISPATCH}/pmdoc"\n)`,
-      "",
-      ...REPLACE_PARSE_DECLARATIONS[form],
-    ],
-    "internal/dispatch/docs/probe.go": [
-      "package docs",
-      "",
-      `import "${DISPATCH}/pmdoc"`,
-      "",
-      "func Probe() []any {",
-      "\tanswers := []any{}",
-      '\tfor _, markdown := range []string{"markdown", "refused"} {',
-      '\t\ttree, err := skillScenariosParseReplacing(&pmdoc.Node{Type: "live"}, markdown)',
-      "\t\tanswers = append(answers, tree, text(err))",
-      "\t}",
-      "\treturn answers",
-      "}",
-      "",
-      ...ERROR_TEXT_HELPER,
-    ],
-  });
-}
-
-// Catches: the replace-parse glue's form chosen by anything but how the docs package declares
-// parseWrittenReplacing, so the shared upload path does not build against this repository's
-// checkout, whose parse answers the stand-ins, or against a served commit's, whose parse answers
-// the tree and its read-back alone; a form that drops the parse's tree or its refusal; or a
-// declaration of another shape given a form rather than refused naming it. The control is this
-// repository's envoy module, which declares the parse with its stand-ins.
-test("the replace-parse glue's form is the one parseWrittenReplacing's declaration chooses, and another declaration is a rig error", () => {
-  const commit = "8".repeat(40);
-  const { standIns, readBack } = REPLACE_PARSE_GLUE.forms;
-  expect(replaceParseGlue(ENVOY_MODULE, commit)).toBe(standIns.source);
-  const answering = replaceParseModule("standIns");
-  const reading = replaceParseModule("readBack");
-  expect([answering, reading].map((module) => replaceParseGlue(module, commit))).toEqual([
-    standIns.source,
-    readBack.source,
-  ]);
-  const other = replaceParseModule("other");
-  expect(() => replaceParseGlue(other, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its replace-parse glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of parseWrittenReplacing: ${REPLACE_PARSE_DECLARATIONS.other[0]}`
-  );
-  const probe = (module: string, source: string) =>
-    runProbe(probedModule(module, [[REPLACE_PARSE_GLUE.placed, source]], "docs"));
-  for (const module of [answering, reading]) {
-    const called = probe(module, replaceParseGlue(module, commit));
-    expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual([
-      { Type: "live markdown" },
-      "",
-      null,
-      "parseWrittenReplacing refused",
-    ]);
-  }
-  const mismatched = probe(replaceParseModule("readBack"), standIns.source);
-  expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("assignment mismatch");
 });

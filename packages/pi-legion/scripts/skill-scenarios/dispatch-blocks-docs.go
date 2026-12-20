@@ -29,14 +29,9 @@
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 //
-// Five steps a commit's docs package declares in more than one way are each a glue of its own,
+// Four steps a commit's docs package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
-// (dispatch-blocks-glue.ts). The replace-parse glue holds ReplaceText's parse of the markdown over
-// the live document: dispatch-blocks-docs-with-stand-ins.go (parseWrittenReplacing answering the
-// blocks that stand in for the live ones beside the tree and its read-back) or
-// dispatch-blocks-docs-with-replacing-read-back.go (the tree and its read-back alone); each
-// defines skillScenariosParseReplacing, which skillScenariosReplace and the docs glue's form
-// without renderings call. The written-ask glue holds the ask rules of a written text:
+// (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
 // dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
 // validateWrittenAskBlocks, askRefusalInstead), dispatch-blocks-docs-with-written-ask-blocks.go
 // (readAskBlockStrictly, validateWrittenAskBlocks) or dispatch-blocks-docs-with-ask-content-errors.go
@@ -165,7 +160,7 @@ func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 	if err != nil {
 		return nil, "", err
 	}
-	target, err := skillScenariosParseReplacing(live, markdown)
+	target, err := parseReplacing(live, markdown)
 	if err != nil {
 		return nil, "", err
 	}

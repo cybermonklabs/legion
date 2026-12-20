@@ -13,7 +13,7 @@
 // What the form needs of a commit is that its docs package declares none of those four names
 // (dispatch-blocks-glue.ts DOCS_NAMES), and declares each function this form and
 // dispatch-blocks-docs.go call, as they call it. The shared upload path follows ReplaceText
-// (docs/mutation.go): renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go),
+// (docs/mutation.go): renderTree (docs/tree.go), parseReplacing (docs/tree.go),
 // refuseChangedAsks (docs/ask_blocks.go) with the written-ask glue's check and newAskMarkdown,
 // the layout glue's render (renderTreeWithLayout or renderTree, docs/tree.go), then refuseGrowth
 // (docs/growth.go) if the rendering changed. The refusal uses wrapUnlessTooLarge (docs/tree.go).
@@ -50,14 +50,13 @@ const SkillScenariosDocsGlue = "SeedText's and ReplaceText's steps"
 // SkillScenariosSeed is the markdown a new document's seed of markdown stores, or the refusal that
 // seed makes of the text before it reads the database: SeedText's steps of the text, in its order
 // (docs/mutation.go): its parse over no live document, as an upload is taken
-// (parseWrittenReplacing, docs/tree.go, through the replace-parse glue's
-// skillScenariosParseReplacing), its asks' content rule (the written-ask glue's
+// (parseReplacing, docs/tree.go), its asks' content rule (the written-ask glue's
 // skillScenariosSeedAsks), its render with each block's offsets (renderTreeWithOffsets,
 // docs/tree.go) and the weigh of that rendering against the limits one document holds, against no
 // rendering before it (weighRendering, docs/growth.go). Its steps after them read the database
 // (refuseBlockPointers, refuseCICheckBlocks).
 func SkillScenariosSeed(markdown string) (string, error) {
-	tree, err := skillScenariosParseReplacing(nil, markdown)
+	tree, err := parseReplacing(nil, markdown)
 	if err != nil {
 		return "", err
 	}

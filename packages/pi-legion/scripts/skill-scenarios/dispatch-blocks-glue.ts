@@ -739,36 +739,6 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
-/** The replace-parse glue, ReplaceText's parse of an upload's markdown over the live document
- *  (skillScenariosParseReplacing, which dispatch-blocks-docs.go's skillScenariosReplace and the
- *  docs glue's form without renderings call), by how a commit's docs package declares
- *  parseWrittenReplacing: dispatch-blocks-docs-with-stand-ins.go, for a package whose parse
- *  answers the blocks of the upload standing in for the live ones beside the tree and its
- *  read-back, and dispatch-blocks-docs-with-replacing-read-back.go, for one whose parse answers
- *  the tree and its read-back alone, each answer the tree alone. */
-export const REPLACE_PARSE_GLUE = {
-  reads: "docs",
-  placed: "internal/dispatch/docs/skill_scenarios_replace_parse.go",
-  declarations: { parseWrittenReplacing: declaredFunction("parseWrittenReplacing") },
-  forms: {
-    standIns: {
-      source: "dispatch-blocks-docs-with-stand-ins.go",
-      declares: {
-        parseWrittenReplacing:
-          /^func parseWrittenReplacing\(\w+ \*pmdoc\.Node, \w+ string\) \(\*pmdoc\.Node, \*pmdoc\.StandIns, pmdoc\.WrittenReadBack, error\)/,
-      },
-    },
-    readBack: {
-      source: "dispatch-blocks-docs-with-replacing-read-back.go",
-      declares: {
-        parseWrittenReplacing:
-          /^func parseWrittenReplacing\(\w+ \*pmdoc\.Node, \w+ string\) \(\*pmdoc\.Node, pmdoc\.WrittenReadBack, error\)/,
-      },
-    },
-  },
-  refusal: namedRefusal("replace-parse glue"),
-} as const satisfies Glue;
-
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -781,7 +751,6 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
-type ReplaceParseGlue = SourceOf<typeof REPLACE_PARSE_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -893,16 +862,6 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
-/** The form of the replace-parse glue (REPLACE_PARSE_GLUE) `module` at `commit` takes, whose docs
- *  package's code is `docs`. */
-export function replaceParseGlue(
-  module: string,
-  commit: string,
-  docs: readonly GoCode[] = goSources(docsPackage(module))
-): ReplaceParseGlue {
-  return formSource(REPLACE_PARSE_GLUE, module, commit, docs);
-}
-
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -920,7 +879,6 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
-  REPLACE_PARSE_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -944,7 +902,6 @@ export type ParserBuildForms = {
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
-  replaceParseGlue: ReplaceParseGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -991,7 +948,6 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
-      replaceParseGlue: replaceParseGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -1024,7 +980,6 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
-    placed(REPLACE_PARSE_GLUE.placed, forms.replaceParseGlue),
   ]);
 }
 
