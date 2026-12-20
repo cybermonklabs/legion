@@ -64,10 +64,12 @@ export async function pageAt(context: BrowserContext, path: string): Promise<Pag
   return page;
 }
 
-/** What a reference route took out of one answer: its path, the field, the atom's path, and the
- *  cut's eligible ordinals beside the field before and after, where the answer carries them. */
+/** What a reference route took out of one answer: its path, the object's `id` where it carries
+ *  one, the field, the atom's path, and the cut's eligible ordinals beside the field before and
+ *  after, where the answer carries them. */
 export interface ReferenceTaken {
   readonly path: string;
+  readonly id?: string;
   readonly field: string;
   readonly atom: TreePath;
   readonly eligible?: { readonly before: readonly number[]; readonly after: readonly number[] };
@@ -146,6 +148,7 @@ export async function serveReference(
               occurrence.path.length === atom.length &&
               occurrence.path.every((step, index) => step === atom[index])
           )?.ordinal;
+          const id = typeof object.id === "string" ? object.id : undefined;
           object[target.field] = withoutCommentAt(tree as DocumentJSON, atom);
           const ordinalsField = `${target.field}_task_comments`;
           const before = object[ordinalsField];
@@ -154,9 +157,9 @@ export async function serveReference(
               .filter((each) => each !== ordinal)
               .map((each) => (each > ordinal ? each - 1 : each));
             object[ordinalsField] = after;
-            taken.push({ atom, eligible: { after, before }, field: target.field, path });
+            taken.push({ atom, eligible: { after, before }, field: target.field, id, path });
           } else {
-            taken.push({ atom, field: target.field, path });
+            taken.push({ atom, field: target.field, id, path });
           }
         }
         for (const child of Object.values(object)) walk(child);

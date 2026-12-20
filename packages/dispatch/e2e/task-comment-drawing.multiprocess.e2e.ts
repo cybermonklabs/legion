@@ -288,7 +288,16 @@ test("task drawing/inline-fragment against the reference: the hover card draws t
       }
       evidence.add({ fixture: name, head: drawn, reference: referred });
     }
-    expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
+    expect(
+      targets
+        .filter((target) => isForm(target.fixture))
+        .filter(
+          (target) =>
+            !builds.taken.some((each) => each.path.endsWith(`/artifacts/${target.artifactId}/text`))
+        )
+        .map((target) => target.fixture.name),
+      "every form target's spec reached the reference with its comment taken out"
+    ).toEqual([]);
     expectConsumed(await paintInputs(head), "paintInlineMarkdown", carried);
     evidence.add({ references: builds.taken });
   } finally {
@@ -348,6 +357,10 @@ test("task drawing/headline against the reference: the picker's ask row projects
       expect(drawn, `${name}: the head projects what it projects of the reference`).toBe(referred);
       evidence.add({ case: name, head: drawn, reference: referred });
     }
+    expect(
+      builds.taken.some((each) => each.id === question.id),
+      "ask-question's hit reached the reference with its comment taken out"
+    ).toBe(true);
     expectConsumed(await paintInputs(head), "plainLines", carried);
     evidence.add({ references: builds.taken });
   } finally {

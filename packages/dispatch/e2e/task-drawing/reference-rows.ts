@@ -96,7 +96,15 @@ export async function askRow(
       }
       evidence.add({ fixture: name, head: drawn.text, reference: referred.text });
     }
-    expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
+    expect(
+      asks
+        .filter(({ fixture }) => isForm(fixture))
+        .map(({ id }) => id)
+        .filter(
+          (id) => !builds.taken.some((each) => each.id === id && each.field === "question_tree")
+        ),
+      "every form ask's question reached the reference with its comment taken out"
+    ).toEqual([]);
     const carried: Carried[] = await expectQuestionTrees(answers, asks);
     expectConsumed(await paintInputs(head), probed, carried);
     evidence.add({ references: builds.taken });
@@ -244,7 +252,21 @@ export async function searchRow(
       );
       evidence.add({ answerStart, case: name, head: checked.evidence, reference: refText });
     }
-    expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
+    expect(
+      seeded
+        .filter(({ name, answer }) => cases.eligible.includes(name) || answer !== undefined)
+        .map(({ id }) => id)
+        .filter(
+          (id) => !builds.taken.some((each) => each.id === id && each.field === "snippet_tree")
+        ),
+      "every eligible hit reached the reference with its comment taken out"
+    ).toEqual([]);
+    if (kind === "ask") {
+      expect(
+        builds.taken.some((each) => each.field === "text_tree"),
+        "an answer's tree reached the reference with its form's comment taken out"
+      ).toBe(true);
+    }
     expectConsumed(await paintInputs(head), "paintInlineMarkdown", carried, snippets);
     evidence.add({ references: builds.taken });
   } finally {

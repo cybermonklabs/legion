@@ -674,16 +674,18 @@ async function deletions(
           .poll(
             async () => {
               answer = comparableRoom(await roomOverSocket(browser, target, id, manifest.version));
-              return (
-                "close" in answer || JSON.stringify(answer) === JSON.stringify({ tree: expected })
-              );
+              return "close" in answer;
             },
             {
-              message: `Dispatch ${target.toUpperCase()}'s room took both deletions`,
+              message: `Dispatch ${target.toUpperCase()}'s socket of the bare merge, which is outside the schema`,
               timeout: 30_000,
             }
           )
           .toBe(true);
+        expect(
+          answer,
+          `Dispatch ${target.toUpperCase()}'s socket closes the bare merge for being outside the schema`
+        ).toEqual({ close: { code: DOCUMENT_SCHEMA_CLOSE_CODE, reason: "DOC_SCHEMA" } });
         outcome.rooms[target] = answer;
       }
       const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
@@ -708,6 +710,17 @@ async function deletions(
           outcome.loads[target],
           `Dispatch ${target.toUpperCase()}'s fresh load gives its pre-restart room's answer`
         ).toEqual(outcome.rooms[target]);
+        // The merge is outside the schema, so no socket serves its tree; the store still holds it.
+        const { stored } = await yjsStateOn(target, id);
+        expect(
+          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+          `the store on ${target.toUpperCase()} holds the merge after the restart`
+        ).toEqual(expected);
+        const reread = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+        expect(
+          comparableRead(reread.status, reread.body),
+          `Dispatch ${target.toUpperCase()}'s API read after the restart`
+        ).toEqual(outcome.reads[target]);
       }
     }
     testInfo.annotations.push({
