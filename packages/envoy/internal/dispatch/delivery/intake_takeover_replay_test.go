@@ -283,6 +283,11 @@ func awaitReplayHandled(t *testing.T, publisher *bus.Client, standby *intakeProc
 	awaitEverythingAcknowledged(t, publisher)
 	conn := standby.client.Connection()
 	reconnects := conn.Stats().Reconnects
+	// nats.go's drain ignores its own flush's error, so a flush checked here first has the client
+	// read every delivery the server sent before its answer.
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the standby's replay connection: %v", err)
+	}
 	delivery := subscribedDelivery(standby.intake)
 	draining, err := standby.client.DrainSubscription(delivery.sub)
 	if err != nil || draining == nil {
