@@ -27,6 +27,7 @@ go_test(
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "held_registry_wait_test.go",
+        "issue_spec_search_registration_test.go",
         "keyword_registration_test.go",
         "operating_limits_test.go",
         "parallel_rule_test.go",

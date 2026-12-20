@@ -57,6 +57,39 @@ const (
 	issueSpecSearchWaitRetry = time.Minute
 )
 
+// NarrowWideIssueSearchAtBoot narrows, before the server serves, each issue row stored with more
+// lexemes than the single-row bound (store.WideIssueSearchBatches, then store.NarrowWideIssueSearch
+// batch by batch, widest first), so no write this release makes of such a row enters its whole
+// vector in issues_search, while processes of the release before still serve. A batch that met a
+// held row runs again after issueSpecSearchBusyRetry. It takes no lease: a second process booting
+// beside it waits for the same issues' owners outside its transactions and finds them narrowed. A
+// boot that stops leaves what its batches committed, and the next boot reads the rest. It answers
+// how many rows it narrowed.
+func NarrowWideIssueSearchAtBoot(ctx context.Context, database *store.Store) (int, error) {
+	batches, err := database.WideIssueSearchBatches(ctx)
+	if err != nil {
+		return 0, err
+	}
+	narrowed := 0
+	for _, keys := range batches {
+		for {
+			n, err := database.NarrowWideIssueSearch(ctx, keys)
+			if errors.Is(err, store.ErrIssueSpecSearchBusy) {
+				if err := clock.Real().Sleep(ctx, duty.Jittered(issueSpecSearchBusyRetry)); err != nil {
+					return narrowed, err
+				}
+				continue
+			}
+			if err != nil {
+				return narrowed, err
+			}
+			narrowed += n
+			break
+		}
+	}
+	return narrowed, nil
+}
+
 // RunIssueSpecSearchPasses makes the issue spec table's passes, one step at a time
 // (store.StepIssueSpecSearch: the fill, the cutover once no process of a build that reads
 // issues.search alone is in the fleet, processes.EarlierIssueSpecSearch, and the narrowing), until

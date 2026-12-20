@@ -1,12 +1,13 @@
 -- 20261220105300_issue_spec_search.down.sql
 --
 -- The rollback an operator runs by hand, with no process of the release that carries
--- 20261220105300 serving. After the cutover (issue_spec_search_state.cut_at set) issues.search
--- holds the key and the title alone for every narrowed issue, which the release before reads as the
--- issue's whole vector, so run envoy-dispatch issue-search-widen first: it rebuilds each row whole
--- and swaps it in. Before the cutover every row is whole and an image rollback alone is enough; an
--- issue whose spec passed the single-row bound (store.IssueSearchWholeRewriteBound) and changed
--- since the migration holds its earlier spec's words until its next title write or spec version.
+-- 20261220105300 serving. A narrowed issue's issues.search holds its key and its title alone,
+-- which the release before reads as the issue's whole vector: every issue once the cutover
+-- (issue_spec_search_state.cut_at) is set and the narrowing has passed it, and before it each issue
+-- whose whole vector would pass the single-row bound (issue_spec_search.narrowed_before_cut), which
+-- the release's boot narrows before it serves. So run envoy-dispatch issue-search-widen first, with
+-- no process of the release serving: it rebuilds each row whole and swaps it in. Only where no row
+-- is narrowed is an image rollback alone enough.
 create or replace function issues_search() returns trigger language plpgsql as $$
 begin
   new.search := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
@@ -39,6 +40,7 @@ end;
 $$;
 
 drop function issue_search_widening();
+drop function issue_search_whole_rewrite_bound();
 drop function issue_spec_search_cut();
 drop function issue_search_effective(tsvector, tsvector);
 drop function issue_search_whole(tsvector);

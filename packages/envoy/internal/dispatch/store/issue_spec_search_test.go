@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noEarlierBuild and anEarlierBuild stand in for processes.EarlierIssueSpecSearch, which this
-// package cannot import.
-func noEarlierBuild(context.Context, Queryer) (bool, error) { return false, nil }
-func anEarlierBuild(context.Context, Queryer) (bool, error) { return true, nil }
+// noEarlierBuild and anEarlierBuild stand in for processes.EarlierIssueSpecSearch, and
+// noIssueSpecSearchProcess and anIssueSpecSearchProcess for processes.IssueSpecSearchInFleet,
+// which this package cannot import.
+func noEarlierBuild(context.Context, Queryer) (bool, error)           { return false, nil }
+func anEarlierBuild(context.Context, Queryer) (bool, error)           { return true, nil }
+func noIssueSpecSearchProcess(context.Context, Queryer) (bool, error) { return false, nil }
+func anIssueSpecSearchProcess(context.Context, Queryer) (bool, error) { return true, nil }
 
 func writeAllOwedIssueSearch(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
@@ -277,57 +280,289 @@ func saveSpecVersion(t *testing.T, ctx context.Context, store *Store, key, markd
 	}
 }
 
-// Before the cutover the owed writes rewrite an issue's row whole only within the single-row
-// bound: an issue whose new spec holds more lexemes keeps its row the whole vector of its earlier
-// spec, which a build that reads issues.search alone matches as before, never a vector of part of
-// the new spec, and stays owed its whole rewrite, while an issue within the bound is rewritten. The
-// cutover then settles the wide issue's row to its head, and its effective vector is its new spec's.
-func TestAnIssueOverTheSingleRowBoundKeepsItsEarlierSpecUntilTheCutover(t *testing.T) {
+// wideSpec is a spec of n distinct words after the sentence lead, each a lexeme of its own.
+func wideSpec(lead string, n int) string {
+	var spec strings.Builder
+	spec.WriteString(lead)
+	for i := range n {
+		fmt.Fprintf(&spec, " w%dx", i)
+	}
+	return spec.String()
+}
+
+// issueRowShape reads whether key's row is its head, and whether its effective vector is its whole
+// vector from its current title and newest spec with its spec row marked narrowed before the
+// cutover.
+func issueRowShape(t *testing.T, ctx context.Context, store *Store, key string) (head, effective, marked bool) {
+	t.Helper()
+	if err := store.Pool.QueryRow(ctx, `select i.search = issue_head_vector(i.key, i.title),
+		issue_search_effective(i.search, s.search) = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)),
+		coalesce(s.narrowed_before_cut, false)
+		from issues i left join issue_spec_search s on s.issue_key = i.key where i.key = $1`, key).Scan(&head, &effective, &marked); err != nil {
+		t.Fatalf("read %s's row: %v", key, err)
+	}
+	return head, effective, marked
+}
+
+// The single-row bound the issues trigger reads is the one the passes are measured by.
+func TestTheIssuesTriggerReadsTheSingleRowBoundThePassesUse(t *testing.T) {
+	t.Parallel()
+	var bound int
+	if err := openTestStore(t).Pool.QueryRow(context.Background(), `select issue_search_whole_rewrite_bound()`).Scan(&bound); err != nil {
+		t.Fatalf("read the trigger's bound: %v", err)
+	}
+	if bound != IssueSearchWholeRewriteBound {
+		t.Errorf("issue_search_whole_rewrite_bound() = %d; want IssueSearchWholeRewriteBound, %d", bound, IssueSearchWholeRewriteBound)
+	}
+}
+
+// Before the cutover no write of an issue enters a whole vector over the single-row bound: the owed
+// write of a spec version that passes it narrows the row (its spec row, marked narrowed before the
+// cutover, and its head) where an issue within the bound is rewritten whole; a title write of a
+// narrowed row, a later spec version of it within the bound, and a title write after that keep the
+// head, as the row stays narrowed until the cutover; and a title write of a whole row whose newest
+// spec passes the bound, before the owed write has run, writes the head too. The effective vector of
+// each is its whole vector, and the cutover settles them as it does every row.
+func TestBeforeTheCutoverAnIssueOverTheSingleRowBoundIsNarrowedAndKeepsItsHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
 	const earlier = "The zebrafish migrates north."
 	within := seedSpecIssue(t, ctx, store, 1, "Plan", earlier)
 	wide := seedSpecIssue(t, ctx, store, 2, "Survey", earlier)
+	late := seedSpecIssue(t, ctx, store, 3, "Tide", earlier)
 	writeAllOwedIssueSearch(t, ctx, store)
-	var spec strings.Builder
-	spec.WriteString("The quokka arrives. ")
-	for i := range IssueSearchWholeRewriteBound {
-		fmt.Fprintf(&spec, "w%dx ", i)
-	}
-	saveSpecVersion(t, ctx, store, wide, spec.String())
+	saveSpecVersion(t, ctx, store, wide, wideSpec("The quokka arrives.", IssueSearchWholeRewriteBound))
 	saveSpecVersion(t, ctx, store, within, "The quokka arrives.")
 	writeAllOwedIssueSearch(t, ctx, store)
-	row := func(key string) (old, current, quokka bool) {
-		t.Helper()
-		if err := store.Pool.QueryRow(ctx, `select search = issue_search_vector(key, title, $2),
-			search = issue_search_vector(key, title, issue_embedding_spec(key)), search @@ 'quokka'::tsquery
-			from issues where key = $1`, key, earlier).Scan(&old, &current, &quokka); err != nil {
-			t.Fatalf("read %s's row: %v", key, err)
-		}
-		return old, current, quokka
+	if head, effective, marked := issueRowShape(t, ctx, store, wide); !head || !effective || !marked {
+		t.Errorf("the owed write of %s's spec over the bound left its row its head %t, its effective vector whole %t, marked narrowed %t; want all three",
+			wide, head, effective, marked)
 	}
-	if old, _, quokka := row(wide); !old || quokka {
-		t.Errorf("before the cutover %s's row is its earlier spec's whole vector %t, matched by its new spec's word %t; want its earlier spec's whole vector",
-			wide, old, quokka)
+	if head, effective, _ := issueRowShape(t, ctx, store, within); head || !effective {
+		t.Errorf("the owed write of %s's spec within the bound left its row its head %t, whole %t; want it whole", within, head, effective)
 	}
-	if parts := owedParts(t, ctx, store, wide); parts != "issue" {
-		t.Errorf("before the cutover %s owes %q; want its whole rewrite", wide, parts)
+	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Survey kiwi' where key = $1`, wide); err != nil {
+		t.Fatalf("write %s's title: %v", wide, err)
 	}
-	if _, current, _ := row(within); !current {
-		t.Errorf("before the cutover %s, within the bound, is not rewritten whole from its new spec", within)
+	if head, effective, _ := issueRowShape(t, ctx, store, wide); !head || !effective {
+		t.Errorf("a title write of the narrowed %s left its row its head %t, its effective vector whole %t; want the head kept", wide, head, effective)
+	}
+	saveSpecVersion(t, ctx, store, wide, "The okapi hides.")
+	writeAllOwedIssueSearch(t, ctx, store)
+	if head, effective, marked := issueRowShape(t, ctx, store, wide); !head || !effective || !marked {
+		t.Errorf("the owed write of a spec version within the bound of the narrowed %s left its row its head %t, its effective vector whole %t, marked narrowed %t; want all three",
+			wide, head, effective, marked)
+	}
+	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Survey kiwi drawer' where key = $1`, wide); err != nil {
+		t.Fatalf("write %s's title: %v", wide, err)
+	}
+	if head, effective, _ := issueRowShape(t, ctx, store, wide); !head || !effective {
+		t.Errorf("a title write of the narrowed %s, its spec now within the bound, left its row its head %t, its effective vector whole %t; want the head kept",
+			wide, head, effective)
+	}
+	saveSpecVersion(t, ctx, store, late, wideSpec("The ibis wades.", IssueSearchWholeRewriteBound))
+	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Tide ibis' where key = $1`, late); err != nil {
+		t.Fatalf("write %s's title: %v", late, err)
+	}
+	if head, _, _ := issueRowShape(t, ctx, store, late); !head {
+		t.Errorf("a title write of %s, whose newest spec passes the bound and is still owed, wrote its whole vector; want its head", late)
+	}
+	writeAllOwedIssueSearch(t, ctx, store)
+	if head, effective, marked := issueRowShape(t, ctx, store, late); !head || !effective || !marked {
+		t.Errorf("after its owed write %s's row is its head %t, its effective vector whole %t, marked narrowed %t; want all three", late, head, effective, marked)
 	}
 	stepIssueSpecSearchToDone(t, ctx, store)
 	writeAllOwedIssueSearch(t, ctx, store)
-	var head, effective bool
-	if err := store.Pool.QueryRow(ctx, `select i.search = issue_head_vector(i.key, i.title),
-		issue_search_effective(i.search, s.search) = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
-		from issues i join issue_spec_search s on s.issue_key = i.key where i.key = $1`, wide).Scan(&head, &effective); err != nil {
-		t.Fatalf("read %s's settled row: %v", wide, err)
+	for _, key := range []string{wide, late} {
+		if head, effective, _ := issueRowShape(t, ctx, store, key); !head || !effective || owedParts(t, ctx, store, key) != "" {
+			t.Errorf("after the cutover %s's row is its head %t, its effective vector whole %t, owed %q; want both and nothing owed",
+				key, head, effective, owedParts(t, ctx, store, key))
+		}
 	}
-	if !head || !effective || owedParts(t, ctx, store, wide) != "" {
-		t.Errorf("after the cutover %s's row is its head %t, its effective vector its new spec's %t, owed %q; want both and nothing owed",
-			wide, head, effective, owedParts(t, ctx, store, wide))
+}
+
+// narrowWideAtBoot runs the boot's narrowing as api.NarrowWideIssueSearchAtBoot does, batch by
+// batch, a batch that met a held row again, and answers the first error of another kind.
+func narrowWideAtBoot(t *testing.T, ctx context.Context, store *Store) (int, error) {
+	t.Helper()
+	batches, err := store.WideIssueSearchBatches(ctx)
+	if err != nil {
+		t.Fatalf("read the boot's batches: %v", err)
+	}
+	narrowed := 0
+	for _, keys := range batches {
+		for {
+			n, err := store.NarrowWideIssueSearch(ctx, keys)
+			if errors.Is(err, ErrIssueSpecSearchBusy) {
+				continue
+			}
+			if err != nil {
+				return narrowed, err
+			}
+			narrowed += n
+			break
+		}
+	}
+	return narrowed, nil
+}
+
+// seedWideIssues seeds an issue per word count with a spec of that many distinct words, each row
+// stored whole as a release before 20261220105300 wrote it, no spec row and nothing owed.
+func seedWideIssues(t *testing.T, ctx context.Context, store *Store, words ...int) []string {
+	t.Helper()
+	var keys []string
+	for n, count := range words {
+		keys = append(keys, seedSpecIssue(t, ctx, store, n+1, fmt.Sprintf("Plan %d", n+1), wideSpec(fmt.Sprintf("The quokka %d arrives.", n+1), count)))
+	}
+	for _, statement := range []string{
+		`update issues set search = issue_search_vector(key, title, issue_embedding_spec(key)) where key = any($1)`,
+		`delete from issue_search_owed where issue_key = any($1)`,
+		`delete from issue_spec_search where issue_key = any($1)`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement, keys); err != nil {
+			t.Fatalf("store the rows as the release before left them: %v", err)
+		}
+	}
+	return keys
+}
+
+// The boot narrows each issue row stored with more lexemes than the single-row bound, widest first,
+// each judged by its stored bytes before its vector is read, and leaves a row within the bound
+// whole. A batch that dies inside its transaction (stallWrites: past the 5 s transaction_timeout)
+// rolls back, and the next boot narrows what it left without writing again a row the first one
+// narrowed.
+func TestTheBootNarrowsEveryIssueRowOverTheSingleRowBoundAndResumesWhereItDied(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	keys := seedWideIssues(t, ctx, store, IssueSearchWholeRewriteBound+900, IssueSearchWholeRewriteBound+600,
+		IssueSearchWholeRewriteBound+300, 1500)
+	wide, last, within := keys[:3], keys[2], keys[3]
+	var bytes []int64
+	if err := store.Pool.QueryRow(ctx, `select array_agg(pg_column_size(search)::bigint order by key) from issues where key = any($1)`,
+		wide).Scan(&bytes); err != nil {
+		t.Fatalf("read the wide rows' stored bytes: %v", err)
+	}
+	for _, b := range bytes {
+		if b <= issueSearchWideBytes {
+			t.Fatalf("a row over the bound is stored in %d bytes, within the %d the boot reads as narrow", b, issueSearchWideBytes)
+		}
+	}
+	batches, err := store.WideIssueSearchBatches(ctx)
+	if err != nil {
+		t.Fatalf("read the boot's batches: %v", err)
+	}
+	if len(batches) < 2 || batches[0][0] != wide[0] {
+		t.Fatalf("the boot's batches = %v; want %s, the widest, first", batches, wide[0])
+	}
+	unstall := stallWrites(t, ctx, store, "issues", "update of search", last)
+	if _, err := narrowWideAtBoot(t, ctx, store); err == nil {
+		t.Fatalf("the boot whose batch of %s stalled ended without an error; want that batch ended at the 5 s transaction_timeout", last)
+	}
+	unstall()
+	first := map[string]string{}
+	for _, key := range wide {
+		var head bool
+		var xmin string
+		if err := store.Pool.QueryRow(ctx, `select search = issue_head_vector(key, title), xmin::text from issues where key = $1`,
+			key).Scan(&head, &xmin); err != nil {
+			t.Fatalf("read %s's row: %v", key, err)
+		}
+		if head {
+			first[key] = xmin
+		}
+	}
+	if _, died := first[last]; died || len(first) == 0 {
+		t.Fatalf("after the boot that died the narrowed rows are %v; want the widest narrowed and %s, whose batch died, whole", first, last)
+	}
+	if _, err := narrowWideAtBoot(t, ctx, store); err != nil {
+		t.Fatalf("the next boot's narrowing: %v", err)
+	}
+	for _, key := range wide {
+		if head, effective, marked := issueRowShape(t, ctx, store, key); !head || !effective || !marked {
+			t.Errorf("after the boot %s's row is its head %t, its effective vector whole %t, marked narrowed %t; want all three", key, head, effective, marked)
+		}
+	}
+	for key, xmin := range first {
+		var again string
+		if err := store.Pool.QueryRow(ctx, `select xmin::text from issues where key = $1`, key).Scan(&again); err != nil || again != xmin {
+			t.Errorf("%s, which the first boot narrowed, was written again by the next (xmin %s, then %s, %v)", key, xmin, again, err)
+		}
+	}
+	if head, effective, _ := issueRowShape(t, ctx, store, within); head || !effective {
+		t.Errorf("after the boot %s, within the bound, is its head %t, whole %t; want it whole", within, head, effective)
+	}
+}
+
+// A build before 20261220105300 that drains the search table's queue while an issue is narrowed
+// before the cutover writes the issue's row from issues.search alone, without the spec's words. The
+// cutover queues each issue narrowed before it again, so this build's drain writes its row from the
+// effective vector, main's whole vector, and a search finds it by a word of its spec alone.
+func TestTheCutoverQueuesAnIssueNarrowedBeforeItForItsSearchRowAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	key := seedWideIssues(t, ctx, store, IssueSearchWholeRewriteBound+100)[0]
+	if _, err := narrowWideAtBoot(t, ctx, store); err != nil {
+		t.Fatalf("the boot's narrowing: %v", err)
+	}
+	drain := func() {
+		t.Helper()
+		for {
+			_, more, err := store.DrainSearchItemsQueue(ctx)
+			if err != nil {
+				t.Fatalf("drain the search table's queue: %v", err)
+			}
+			if !more {
+				return
+			}
+		}
+	}
+	drain()
+	if _, err := store.Pool.Exec(ctx, `update search_items t set search = i.search from issues i
+		where t.kind = 'issue' and t.id = i.key and i.key = $1`, key); err != nil {
+		t.Fatalf("write %s's search row as a build before this one drains it: %v", key, err)
+	}
+	found := func() bool {
+		t.Helper()
+		var found bool
+		if err := store.Pool.QueryRow(ctx, `select exists (select from search_items where kind = 'issue' and id = $1
+			and search @@ to_tsquery('english', 'quokka'))`, key).Scan(&found); err != nil {
+			t.Fatalf("search for %s's spec word: %v", key, err)
+		}
+		return found
+	}
+	if found() {
+		t.Fatalf("the earlier build's row of %s holds its spec's word; want the head alone", key)
+	}
+	stepIssueSpecSearchToDone(t, ctx, store)
+	drain()
+	var mains bool
+	if err := store.Pool.QueryRow(ctx, `select t.search = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
+		from search_items t join issues i on i.key = t.id where t.kind = 'issue' and t.id = $1`, key).Scan(&mains); err != nil {
+		t.Fatalf("read %s's search row: %v", key, err)
+	}
+	if !found() || !mains {
+		t.Errorf("after the cutover a search for %s's spec word finds it %t, its row's vector is main's whole vector %t; want both", key, found(), mains)
+	}
+}
+
+// issue-search-widen refuses each step while a process of a build that reads the issue spec table
+// serves, which would write a wide row whole into the rebuilt column, and changes nothing.
+func TestTheWidenRefusesWhileAProcessOfThisBuildServes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedSpecIssue(t, ctx, store, 1, "Plan", "The zebrafish migrates north.")
+	writeAllOwedIssueSearch(t, ctx, store)
+	got, err := store.StepIssueSearchWiden(ctx, anIssueSpecSearchProcess)
+	if !errors.Is(err, ErrIssueSearchWidenServing) {
+		t.Errorf("a widen step beside a serving process of this build answered %+v, %v; want ErrIssueSearchWidenServing", got, err)
+	}
+	var started bool
+	if err := store.Pool.QueryRow(ctx, `select widen_started_at is not null from issue_spec_search_state`).Scan(&started); err != nil || started {
+		t.Errorf("after the refused step the widen started %t (%v); want nothing changed", started, err)
 	}
 }
 
@@ -336,7 +571,7 @@ func TestAnIssueOverTheSingleRowBoundKeepsItsEarlierSpecUntilTheCutover(t *testi
 func stepIssueSearchWiden(t *testing.T, ctx context.Context, store *Store, what string, until func(IssueSearchWidenStep) bool) IssueSearchWidenStep {
 	t.Helper()
 	for step := 0; ; step++ {
-		got, err := store.StepIssueSearchWiden(ctx)
+		got, err := store.StepIssueSearchWiden(ctx, noIssueSpecSearchProcess)
 		if err != nil && !errors.Is(err, ErrIssueSpecSearchBusy) {
 			t.Fatalf("%s: widen step %d: %v", what, step, err)
 		}
@@ -400,7 +635,7 @@ func TestARebuildKilledMidBatchResumesAtItsCursor(t *testing.T) {
 			first, cursor, issueSpecSearchCandidates, want)
 	}
 	unstall := stallWrites(t, ctx, store, "issues", "update of search_whole", keys[len(keys)-1])
-	if got, err := store.StepIssueSearchWiden(ctx); err == nil {
+	if got, err := store.StepIssueSearchWiden(ctx, noIssueSpecSearchProcess); err == nil {
 		t.Fatalf("the stalled rebuild batch answered %+v; want it ended at the 5 s transaction_timeout", got)
 	}
 	if after, rows := widenRebuilt(t, ctx, store); after != cursor || len(rows) != len(firstRows) {
@@ -481,7 +716,7 @@ func TestEverySaveDuringTheRebuildAndItsIndexBuildIsInTheRebuiltColumn(t *testin
 	}
 	indexed := make(chan error, 1)
 	go func() {
-		got, err := store.StepIssueSearchWiden(ctx)
+		got, err := store.StepIssueSearchWiden(ctx, noIssueSpecSearchProcess)
 		if err == nil && !got.Indexed {
 			err = fmt.Errorf("the step answered %+v", got)
 		}
@@ -583,7 +818,7 @@ func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.
 		t.Fatalf("hold a lock on issues: %v", err)
 	}
 	started := time.Now()
-	got, err := store.StepIssueSearchWiden(ctx)
+	got, err := store.StepIssueSearchWiden(ctx, noIssueSpecSearchProcess)
 	if elapsed := time.Since(started); !errors.Is(err, ErrIssueSpecSearchBusy) || elapsed >= time.Second {
 		t.Fatalf("the swap beside a held lock on issues answered %+v, %v after %v; want ErrIssueSpecSearchBusy within its 1 ms lock_timeout",
 			got, err, elapsed)
@@ -620,7 +855,7 @@ func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.
 		t.Fatalf("empty the shared buffers: %v", err)
 	}
 	started = time.Now()
-	got, err = worker.StepIssueSearchWiden(ctx)
+	got, err = worker.StepIssueSearchWiden(ctx, noIssueSpecSearchProcess)
 	elapsed := time.Since(started)
 	if err != nil || !got.Swapped {
 		t.Fatalf("the swap answered %+v, %v; want it swapped", got, err)

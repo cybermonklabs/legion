@@ -306,6 +306,26 @@ func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time
 		})
 }
 
+// narrowWideIssueSearch narrows each issue row stored over the single-row bound before the server
+// serves (api.NarrowWideIssueSearchAtBoot): no write this build makes of such a row may enter its
+// whole vector, so a boot that cannot finish it ends, and the next boot narrows what is left. It
+// answers false for a stop, which ends the boot cleanly.
+func narrowWideIssueSearch(ctx context.Context, database *store.Store) bool {
+	started := time.Now()
+	narrowed, err := api.NarrowWideIssueSearchAtBoot(ctx, database)
+	if err != nil {
+		if ctx.Err() != nil {
+			slog.Info("dispatch: stopped while narrowing the issue rows over the single-row bound")
+			return false
+		}
+		slog.Error("dispatch: narrow the issue rows over the single-row bound", "narrowed", narrowed, "error", err)
+		os.Exit(1)
+	}
+	slog.Info("dispatch: narrowed the issue rows over the single-row bound", "narrowed", narrowed,
+		"elapsed_ms", time.Since(started).Milliseconds())
+	return true
+}
+
 // issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.
 // Each issue commits on its own, so a repair cut short keeps what it repaired, and the interval
 // pass (api.RunIssueAskRepair) repairs what it left.
