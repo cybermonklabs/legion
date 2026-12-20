@@ -335,13 +335,17 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 			return err
 		}
 		defer holder.Rollback(ctx)
-		for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {
-			tag, deleteErr := holder.Exec(ctx, `delete from `+name+` where id = 1`)
+		// Each statement spells its table, so the code rules read which table it writes.
+		for _, row := range []struct{ table, statement string }{
+			{"freeze_proof.first", `delete from freeze_proof.first where id = 1`},
+			{"freeze_proof.second", `delete from freeze_proof.second where id = 1`},
+		} {
+			tag, deleteErr := holder.Exec(ctx, row.statement)
 			if deleteErr != nil {
 				return deleteErr
 			}
 			if tag.RowsAffected() != 1 {
-				return fmt.Errorf("fixture: the open transaction deleted %d rows of %s, not 1", tag.RowsAffected(), name)
+				return fmt.Errorf("fixture: the open transaction deleted %d rows of %s, not 1", tag.RowsAffected(), row.table)
 			}
 		}
 		if err = holder.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&holding); err != nil {
