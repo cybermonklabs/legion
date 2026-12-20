@@ -362,7 +362,7 @@ func nextMeaningVectorOwnerRepair(ctx context.Context, pool *Pool, skipped []int
 	err = tx.QueryRow(ctx, `select id, kind, owner_id, repair_phase, repair_after from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[])) and `+meaningVectorOwnerRepairTakeable+`
-		order by seen_at, id limit 1 for update skip locked`, oldest, skipped).Scan(&repair.id, &repair.kind, &repair.owner, &phase, &after)
+		order by seen_at desc, id desc limit 1 for update skip locked`, oldest, skipped).Scan(&repair.id, &repair.kind, &repair.owner, &phase, &after)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if oldest != nil {
 			return repair, false, warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil)
