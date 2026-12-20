@@ -821,6 +821,33 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, []reconcile.Change{revisions}, got.made)
 		})
 	}
+	// A create answered "temporarily unavailable" may have been made: its change counts once a later
+	// run is taken, which finds the stream made and reports nothing for it, and not where the wait
+	// ends on an error.
+	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{revisions}, Err: fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
+		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
+	for _, row := range []struct {
+		name string
+		last applyRun
+		want []reconcile.Change
+	}{
+		{"an unanswered create, then a run taken", applyRun{made: []reconcile.Change{durable}}, []reconcile.Change{revisions, durable}},
+		{"an unanswered create, then a refusal", applyRun{made: []reconcile.Change{durable}, err: refusal}, []reconcile.Change{durable}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			apply := &standIn{answers: []applyRun{{err: unansweredCreate}, row.last}}
+			returned := startWait(testwait.Context(t), fake, io.Discard, 0, apply.apply)
+			fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.MomentaryPause))
+			fake.Set(start.Add(command.MomentaryPause))
+			got := testwait.Receive(t, "the wait's return after the second apply", returned)
+			if !errors.Is(got.err, row.last.err) {
+				t.Fatalf("the wait returned %v, want the second run's %v", got.err, row.last.err)
+			}
+			require.Equal(t, row.want, got.made)
+		})
+	}
 	t.Run("a peer offline, then a leader election, that clear", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(start)

@@ -34,7 +34,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     answered "JetStream system temporarily unavailable" (error code 10008), as a hub answers while
     it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
     run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time.
+    each such answer with the time. A create or an update answered 10008, which the hub may still
+    have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
@@ -271,9 +272,12 @@ type waitClock interface {
 // such end, a last pause ending where the bound does; 0 sets no bound, since a span of its own
 // would let a loaded machine, which delays a member's STATSZ, decide the result. It returns the
 // changes of every run, each once, in the order they were first made, and the last run's error,
-// its refusals among them. A ctx that ends during a pause, or as it ends, adds ctx's error to that
-// one; a ctx that ends during a later run, which then fails, adds the last such answer to that
-// run's error, so an answer that lasts until the caller's signal is named either way.
+// its refusals among them. A write the hub answered "temporarily unavailable"
+// (reconcile.UnansweredWrite) may have been made, so its changes count where a later run is taken,
+// which leaves each store as declared, and not where the wait ends on an error. A ctx that ends
+// during a pause, or as it ends, adds ctx's error to that one; a ctx that ends during a later run,
+// which then fails, adds the last such answer to that run's error, so an answer that lasts until
+// the caller's signal is named either way.
 //
 // Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
 // so a store one run made the next compares as one the hub held, and sends it nothing where it
@@ -281,21 +285,37 @@ type waitClock interface {
 // nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
 // server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
 func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
-	var changes []reconcile.Change
+	var changes, tentative []reconcile.Change
+	finish := func(err error) ([]reconcile.Change, error) {
+		if err == nil {
+			return changes, nil
+		}
+		return slices.DeleteFunc(changes, func(change reconcile.Change) bool { return slices.Contains(tentative, change) }), err
+	}
 	var end time.Time
 	var momentary error
 	for {
 		made, err := apply(ctx)
 		for _, change := range made {
+			tentative = slices.DeleteFunc(tentative, func(held reconcile.Change) bool { return held == change })
 			if !slices.Contains(changes, change) {
 				changes = append(changes, change)
 			}
 		}
+		var unanswered *reconcile.UnansweredWrite
+		if errors.As(err, &unanswered) {
+			for _, change := range unanswered.Changes {
+				if !slices.Contains(changes, change) {
+					changes = append(changes, change)
+					tentative = append(tentative, change)
+				}
+			}
+		}
 		if !reconcile.IsMomentary(err) {
 			if err != nil && momentary != nil && ctx.Err() != nil {
-				return changes, errors.Join(momentary, err)
+				return finish(errors.Join(momentary, err))
 			}
-			return changes, err
+			return finish(err)
 		}
 		momentary = err
 		now := c.Now()
@@ -305,7 +325,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 		pause, until := momentaryPause, "a run is taken or the command is stopped"
 		if !end.IsZero() {
 			if !now.Before(end) {
-				return changes, err
+				return finish(err)
 			}
 			pause, until = min(pause, end.Sub(now)), end.Format(time.RFC3339Nano)
 		}
@@ -316,7 +336,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			ended = ctx.Err()
 		}
 		if ended != nil {
-			return changes, errors.Join(err, ended)
+			return finish(errors.Join(err, ended))
 		}
 	}
 }

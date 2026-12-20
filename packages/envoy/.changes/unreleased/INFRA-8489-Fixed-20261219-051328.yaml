@@ -9,7 +9,8 @@ body: |-
   waits so until a run is taken or the command is stopped, with no span of its own, so a member
   whose statistics come late on a loaded machine, or whose return starts an election, no longer
   fails the apply, and a member that stays down holds it until the caller's deadline; the new
-  `--placement-wait` flag bounds the wait for a caller that wants a bound of its own.
+  `--placement-wait` flag bounds the wait for a caller that wants a bound of its own. A create or
+  an update answered 10008, which the hub may still have made, is listed once a later run is taken.
 time: 2026-12-19T05:13:28Z
 custom:
   Issue: INFRA-8489
