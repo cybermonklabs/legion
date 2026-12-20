@@ -16,11 +16,15 @@ import (
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the reviewer's word on the work a started worker's task carries: the
-// verdict of the reviewer's own completion, pass or fail (startReport), and, in the task of the
-// start after a join, beside it the review's decision with the head it read (joinedStartReport):
-// approved or changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
+// reviewerVerdictLabel labels the reviewer's own verdict a started worker's task carries: pass or
+// fail, the verdict of the reviewer's completion (startReport).
 const reviewerVerdictLabel = "Reviewer's verdict"
+
+// githubDecisionLabel labels the review decision GitHub holds that a start after a join carries
+// beside the reviewer's verdict (joinedStartReport): approved or changes_requested with the head it
+// read, as the reviewer's phases row keeps it (record.ReviewDecision). It is distinct from
+// reviewerVerdictLabel so a joined start never shows one label twice.
+const githubDecisionLabel = "GitHub decision"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
@@ -140,8 +144,8 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 // text before the colon of one of the task's lines. Every line of the task is built from its
 // label here, and TestEachTaskLabelIsALineTheTaskWrites holds each label's text, so a label renamed
 // here alone fails there.
-// testerVerdictLabel and reviewerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel
-// are four more, tied by tests of their own.
+// testerVerdictLabel, reviewerVerdictLabel and githubDecisionLabel, above, and reviewround's
+// CommitLabel and EntryLabel are five more, tied by tests of their own.
 const (
 	phaseLabel       = "Phase"
 	workingCopyLabel = "Working copy"

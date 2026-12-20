@@ -596,7 +596,14 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 		head = row.Decision.Head
 	}
 	if rejected != nil {
+		// The head the linked review decided at, else the pull request's head, as the workflow core's
+		// rejectedPull names it (core/workflow/review.go), so the engine's told key and the core's are
+		// one for a linked request: the decision's head is the word for the code the review read
+		// (concepts.md, "Review signalling"), which a push may have moved past.
 		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
+		if rejected.ReviewDecision != nil && rejected.ReviewDecision.Head != "" {
+			head = rejected.ReviewDecision.Head
+		}
 	}
 	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, pull, head)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)

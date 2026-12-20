@@ -509,7 +509,7 @@ func joinedStartReport(issue record.Issue, reports []record.PhaseRow, to priorRe
 	for _, row := range reports {
 		text.WriteString(startReport(issue, row, to))
 		if row.Role == claim.RoleReviewer && row.Decision != nil && row.Decision.State != "" {
-			fmt.Fprintf(&text, " %s: %s at head %s.", reviewerVerdictLabel, row.Decision.State, row.Decision.Head)
+			fmt.Fprintf(&text, " %s: %s at head %s.", githubDecisionLabel, row.Decision.State, row.Decision.Head)
 		}
 	}
 	return text.String()

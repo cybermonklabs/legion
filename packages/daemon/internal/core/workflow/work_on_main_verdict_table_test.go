@@ -165,16 +165,16 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 		// G4: a pass with no decision on GitHub moves m on, done; nothing waits on the round. The
 		// control's round is stuck undecided, and waits.
 		{name: "a_pass_with_no_github_decision_moves_on",
-			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true),
-			event: wovReview("m", "m1", VerdictPass),
-			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
+			start:   msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true),
+			event:   wovReview("m", "m1", VerdictPass),
+			want:    wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
 			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
 		// G4: a pass while GitHub's approval is of another head moves m on, done at the head its report
 		// names (passAttested). The control's round is stuck on the approval set aside.
 		{name: "a_pass_while_github_approves_another_head_moves_on",
-			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true),
-			event: wovReview("m", "m1", VerdictPass),
-			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
+			start:   msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true),
+			event:   wovReview("m", "m1", VerdictPass),
+			want:    wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
 			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
 		// G1 and G4: a request for changes on a linked pull request records no defect and decides
 		// nothing. m's reviewer is told once that it does not decide the step, and the pass moves m on
@@ -186,11 +186,13 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 				ended: "passed 0", at: 3, state: TaskRunning},
 			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
 		// G7: m's own tester fails m, whose work is on main. Its defect is recorded, as F3 records it,
-		// and the tester is told once that the work is on main. The control returns m, telling nothing.
+		// and the tester is told once that the work is on main, under a told record that names the
+		// tester, so the reviewer's tell at the same head and entry stays its own. The control returns
+		// m, telling nothing.
 		{name: "a_testers_fail_of_work_on_main_tells_its_agent_once",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: wovOutcome{defects: []string{"m tester m1"}, told: []string{ownTold}, tells: []string{"t: " + wovOwnFailTell},
+			want: wovOutcome{defects: []string{"m tester m1"}, told: []string{"L-7:3:m:tester:1:0:task m's pull request:m1"}, tells: []string{"t: " + wovOwnFailTell},
 				ended: "failed 0", at: 2, state: TaskPassed},
 			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
 		// G7 with a request for changes on GitHub at the head of the fail: one defect, one tell.
@@ -232,8 +234,8 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 		{name: "a_fail_at_a_head_already_told_records_one_defect_and_tells_nothing",
 			start: with(msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
 				func(s *State) { s.Told = []Told{{Kind: ToldFailureOnMain, Key: ownTold}} }),
-			event: wovReview("m", "m1", VerdictFail),
-			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, ended: "failed 0", at: 2, state: TaskPassed},
+			event:   wovReview("m", "m1", VerdictFail),
+			want:    wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, ended: "failed 0", at: 2, state: TaskPassed},
 			control: wovOutcome{told: []string{ownTold}, ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
 		// githubDecides for an attester whose own work is on main and whose input a is not: a request for
 		// changes on c's own pull request decides nothing, and c's pass moves it past its one step, the
@@ -249,8 +251,8 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 		// refused, as before.
 		{name: "an_attester_on_main_fails_an_input_not_on_main_beside_an_approval",
 			start: wovIntegration(msDecision(DecisionApproved, "c1")), task: "c", on: []string{"c"},
-			event: wovReview("c", "c1", VerdictFail, "a"),
-			want:  wovOutcome{ended: "failed 0", at: 1, state: TaskRunning},
+			event:   wovReview("c", "c1", VerdictFail, "a"),
+			want:    wovOutcome{ended: "failed 0", at: 1, state: TaskRunning},
 			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 1, state: TaskRunning}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -437,5 +439,46 @@ func TestARequestForChangesDoesNotJoinAnAttesterOnMainAgain(t *testing.T) {
 	got, effects = Step(onMainFact(start, false, "c"), NewSettle(300))
 	if c, _ := taskOf(got.Tasks, "c"); !joins(effects) || c.JoinAttempt != 2 {
 		t.Errorf("the control's settle joined %t, c at attempt %d; want a join, attempt 2", joins(effects), c.JoinAttempt)
+	}
+}
+
+// Each step's agent is told once of its own fail of work on main: m's tester fails m at m1, m goes
+// on to its review, and m's reviewer fails m at m1. Each is the first run of its role, so both are
+// entry 1 (each role numbers its entries apart), and both fails are of one failure of m's work at m1
+// (failureKey), which the runner records once. The tester is told under a told record that names
+// the tester, and the reviewer under its own, so each agent hears of its fail.
+//
+// The fault it catches is a told record keyed without the role, under which the tester's tell stands
+// for the reviewer's: the reviewer, a different agent, hears nothing of its own fail.
+func TestEachStepsAgentIsToldOnceOfItsFailOfWorkOnMain(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{msImplStep("i"), msTestStep, msReviewStep}
+	start := onMainFact(msImplementing(PullRequestOpen, line, 2, Tester, "t", ReviewDecision{}, nil, false), true, "m")
+	tested, testEffects := Step(start, NewReport(200, msTesterReport("m", "m1", nil)))
+	reviewed, reviewEffects := Step(tested, NewReport(300, msVerdict(msReviewerReport("m", "m1", "rev-1"), VerdictFail)))
+	var tells, keys []string
+	for _, f := range append(slices.Clone(testEffects), reviewEffects...) {
+		switch f.Kind {
+		case EffectRoleMessage:
+			tells = append(tells, f.Message.To+": "+f.Message.Body)
+		case EffectRecordDefect:
+			keys = append(keys, f.Defect.FailureKey)
+		}
+	}
+	if want := []string{"t: " + wovOwnFailTell, "v: " + wovOwnFailTell}; !slices.Equal(tells, want) {
+		t.Errorf("the tester's and the reviewer's fails of m at m1 told %q, want each agent told once: %q", tells, want)
+	}
+	var told []string
+	for _, m := range reviewed.Told {
+		told = append(told, m.Key)
+	}
+	if want := []string{"L-7:3:m:1:0:task m's pull request:m1", "L-7:3:m:tester:1:0:task m's pull request:m1"}; !slices.Equal(told, want) {
+		t.Errorf("the told records are %q, want the reviewer's and the tester's: %q", told, want)
+	}
+	if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Errorf("the two fails recorded defects under the failure keys %q, want one key for m's work at m1", keys)
+	}
+	if m, _ := taskOf(reviewed.Tasks, "m"); m.At != 3 || m.State != TaskDone {
+		t.Errorf("m after both fails stands at %d, %s; want past its review at 3, done", m.At, m.State)
 	}
 }
