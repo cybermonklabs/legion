@@ -762,7 +762,7 @@ func TestMergeBotRuntimeGitHubPullCommitPagesAndUnknownSubpaths(t *testing.T) {
 	head := origin.Commit(t, work, first, "ACME-1: second fixture change", map[string]string{"second.go": "second\n"})
 	h := &mergeBotRuntime{
 		t: t, origin: origin, base: base,
-		bare:  filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git"),
+		bare:  origin.Repository(),
 		pulls: []runtimePull{{Number: 1, Head: head, BaseRef: "main"}},
 	}
 	type commitRow struct {
@@ -816,7 +816,7 @@ func newRuntimeMergeRig(t *testing.T, files map[string]string, pulls func(origin
 	origin := mergewindowtest.NewOrigin(t)
 	work := origin.Clone(t)
 	base := origin.Commit(t, work, origin.SHA("main"), "runtime base", files)
-	bare := filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git")
+	bare := origin.Repository()
 	origin.Git(t, bare, "update-ref", "refs/heads/main", base)
 	opened := pulls(origin, work, base)
 	return runtimeMergeRig{t: t, base: base, h: &mergeBotRuntime{t: t, origin: origin, base: base, bare: bare, pulls: opened, visible: len(opened), nextCheck: 5000}}
