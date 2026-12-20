@@ -39,9 +39,11 @@ module agentsession {
   // the executor's answer), reconciled (holds the missing calls to mark) or active.
   type Driver = { epoch: int, phase: str, sent: Set[str], killed: Set[str], missing: Set[str] }
 
-  // The executor's memory (inbox, the Run it is starting) and its records, which toolwrap keeps
-  // on disk: none, running, or exited as ok or cancelled.
-  type Executor = { inbox: Set[Cmd], busyCall: str, busyEpoch: int, records: str -> str }
+  // The executor's memory (inbox, the Run it is starting), the newest epoch it has seen for the
+  // session, which it keeps in a file, and its records, which toolwrap keeps on disk: none;
+  // starting (toolwrap holds the tool at its gate); running (released); or exited as ok,
+  // cancelled or not_started (toolwrap ended before it released the tool).
+  type Executor = { inbox: Set[Cmd], busyCall: str, busyEpoch: int, newest: int, records: str -> str }
 
   // The gateway's memory (requests received, commits not yet acknowledged) and what the clients
   // hold: the acknowledgements they received and how often they sent each delivery.
@@ -456,20 +458,40 @@ module agentsession {
   }
 
   // The executor. It handles one command at a time per session: a Run holds the session from its
-  // fenced write until its record says running.
+  // fenced write until it releases the tool. Each command first meets the session's newest epoch:
+  // one older than the newest the executor has seen is refused, and a newer one becomes the newest.
 
-  // Run, first step: the fenced tool_started, refused when the lease moved or the call's turn has
-  // cancel_applied. If the write fails, nothing starts.
+  def stale(cmd: Cmd): bool = cmd.epoch < ex.newest
+
+  def newestWith(cmd: Cmd): int = if (cmd.epoch > ex.newest) cmd.epoch else ex.newest
+
+  // Run, first step: a starting record, toolwrap with the tool held at its gate, then the fenced
+  // tool_started, refused when the lease moved or the call's turn has cancel_applied. If the write
+  // fails, the tool never runs and the record goes. A stale Run, and a Run of a call this executor
+  // already has a record of, are refused before any of it.
   action exRun(cmd: Cmd): bool = all {
     cmd.kind == "run",
     ex.inbox.contains(cmd),
     ex.busyCall == "",
-    if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call)))) all {
+    val inbox = ex.inbox.exclude(Set(cmd))
+    if (stale(cmd)) all {
+      log' = log,
+      ex' = { ...ex, inbox: inbox },
+    } else if (ex.records.get(cmd.call) != "none") all {
+      log' = log,
+      ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
+    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call)))) all {
       log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
-      ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)), busyCall: cmd.call, busyEpoch: cmd.epoch },
+      ex' = { ...ex,
+        inbox: inbox,
+        busyCall: cmd.call,
+        busyEpoch: cmd.epoch,
+        newest: newestWith(cmd),
+        records: ex.records.set(cmd.call, "starting"),
+      },
     } else all {
       log' = log,
-      ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)) },
+      ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
     },
     lease' = lease,
     drivers' = drivers,
@@ -478,8 +500,8 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // The start of call c's process under a Run of epoch e: what the log and the executor held when
-  // the executor spawned toolwrap, which then runs the tool whatever happens to the executor.
+  // The start of call c's tool under a Run of epoch e: what the log and the executor held when the
+  // executor released it, after which toolwrap runs it whatever happens to the executor.
   // afterCancel: the tool_started this start follows committed after its turn's cancel_applied.
   def startOf(c: str, e: int): Start = {
     val cancelIdx = firstIdx(log, x => x.kind == "cancel_applied" and x.turn == turnOf(c))
@@ -492,7 +514,7 @@ module agentsession {
     }
   }
 
-  // Run, second step: the executor spawns toolwrap, and the Run ends once the record says running.
+  // Run, second step: the executor releases the tool, and toolwrap makes the record running.
   action exStart: bool = all {
     ex.busyCall != "",
     ex' = { ...ex, busyCall: "", busyEpoch: 0, records: ex.records.set(ex.busyCall, "running") },
@@ -504,10 +526,12 @@ module agentsession {
     crashes' = crashes,
   }
 
-  // A toolwrap that outlived its executor fills its starting record.
-  action toolwrapStart(c: str): bool = all {
+  // A toolwrap whose executor died before it released the tool reads the end of its standard
+  // input with no go line, and records the call not_started: the tool never ran.
+  action toolwrapGateClosed(c: str): bool = all {
     ex.records.get(c) == "starting",
-    ex' = { ...ex, records: ex.records.set(c, "running") },
+    ex.busyCall != c,
+    ex' = { ...ex, records: ex.records.set(c, "not_started") },
     log' = log,
     lease' = lease,
     drivers' = drivers,
@@ -516,10 +540,11 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // A toolwrap that outlived its executor dies before it fills its record: the starting record is
-  // left with no live toolwrap, which counts as none.
+  // Such a toolwrap dies before it records that: its starting record is left with no live
+  // toolwrap, which counts as none.
   action toolwrapDie(c: str): bool = all {
     ex.records.get(c) == "starting",
+    ex.busyCall != c,
     ex' = { ...ex, records: ex.records.set(c, "none") },
     log' = log,
     lease' = lease,
@@ -531,18 +556,22 @@ module agentsession {
 
   // Reconcile: a call with no record (or only a starting record whose toolwrap is gone, which
   // this model folds into none) is missing; any other, a starting record whose toolwrap is alive
-  // included, is live or exited, and its result comes from the record.
+  // included, is live or exited, and its result comes from the record. A stale Reconcile is
+  // refused, and the driver that sent it has lost its lease.
   action exReconcile(cmd: Cmd): bool = all {
     cmd.kind == "reconcile",
     ex.inbox.contains(cmd),
     ex.busyCall == "",
     val dr = drivers.get(cmd.driver)
+    val mine = dr.phase == "reconciling" and dr.epoch == cmd.epoch
     val missing = cmd.calls.filter(c => ex.records.get(c) == "none")
-    all {
+    if (stale(cmd)) all {
       ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)) },
-      drivers' = if (dr.phase == "reconciling" and dr.epoch == cmd.epoch)
-          drivers.set(cmd.driver, { ...dr, phase: "reconciled", missing: missing })
-        else drivers,
+      drivers' = if (mine) drivers.set(cmd.driver, IDLE) else drivers,
+      ghost' = ghost,
+    } else all {
+      ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)), newest: newestWith(cmd) },
+      drivers' = if (mine) drivers.set(cmd.driver, { ...dr, phase: "reconciled", missing: missing }) else drivers,
       ghost' = { ...ghost, reconciledAt: CALLS.mapBy(c =>
         if (cmd.calls.contains(c) and cmd.epoch > ghost.reconciledAt.get(c)) cmd.epoch else ghost.reconciledAt.get(c)) },
     },
@@ -552,15 +581,21 @@ module agentsession {
     crashes' = crashes,
   }
 
-  // Kill stops a call's process group, toolwrap's own while its record still says starting.
+  // Kill, for a cancel: a running call's group is stopped and the call recorded cancelled; a call
+  // whose record says starting has its toolwrap killed, which keeps the gate shut, and is recorded
+  // not_started. A stale Kill is refused.
   action exKill(cmd: Cmd): bool = all {
     cmd.kind == "kill",
     ex.inbox.contains(cmd),
     ex.busyCall == "",
     val r = ex.records.get(cmd.call)
-    ex' = { ...ex,
+    ex' = if (stale(cmd)) { ...ex, inbox: ex.inbox.exclude(Set(cmd)) } else { ...ex,
       inbox: ex.inbox.exclude(Set(cmd)),
-      records: if (r == "running" or r == "starting") ex.records.set(cmd.call, "cancelled") else ex.records,
+      newest: newestWith(cmd),
+      records:
+        if (r == "running") ex.records.set(cmd.call, "cancelled")
+        else if (r == "starting") ex.records.set(cmd.call, "not_started")
+        else ex.records,
     },
     log' = log,
     lease' = lease,
@@ -581,12 +616,14 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // AppendResult from an exited record, unfenced: a fact about a process that did run. The log
-  // keeps one result per call.
+  def exited(r: str): bool = r == "ok" or r == "cancelled" or r == "not_started"
+
+  // AppendResult from an exited record, unfenced: a fact about what a process did, or that the
+  // tool never ran. The log keeps one result per call.
   action exCollect(c: str): bool = all {
     val r = ex.records.get(c)
     all {
-      r == "ok" or r == "cancelled",
+      exited(r),
       not(finished(c)),
       log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: r, epoch: startedEpoch(c) }),
     },
@@ -598,20 +635,34 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // The executor process dies and restarts: its memory goes, toolwrap and the records stay. A Run
-  // between its fenced write and its running record had either not spawned toolwrap (its starting
-  // record has no live toolwrap, which counts as none) or had spawned it (spawned).
-  action exCrashWith(spawned: bool): bool = all {
+  // Once the log holds a call's result, the executor deletes the call's record.
+  action exForget(c: str): bool = all {
+    exited(ex.records.get(c)),
+    finished(c),
+    ex' = { ...ex, records: ex.records.set(c, "none") },
+    log' = log,
+    lease' = lease,
+    drivers' = drivers,
+    gw' = gw,
+    crashes' = crashes,
+    ghost' = ghost,
+  }
+
+  // The executor process dies and restarts: its memory goes; toolwrap, the records and the file of
+  // the newest epoch stay. A Run between its fenced write and its release had either written the
+  // go line (released: toolwrap releases the tool and makes the record running) or not: its
+  // toolwrap holds the tool at the gate until it reads the end of its input.
+  action exCrashWith(released: bool): bool = all {
     crashes < MAX_CRASHES,
     ex.inbox != Set() or ex.busyCall != "",
-    spawned implies ex.busyCall != "",
+    released implies ex.busyCall != "",
     ex' = { ...ex,
       inbox: Set(),
       busyCall: "",
       busyEpoch: 0,
-      records: if (spawned) ex.records.set(ex.busyCall, "starting") else ex.records,
+      records: if (released) ex.records.set(ex.busyCall, "running") else ex.records,
     },
-    ghost' = if (spawned) { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) } else ghost,
+    ghost' = if (released) { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) } else ghost,
     crashes' = crashes + 1,
     log' = log,
     lease' = lease,
@@ -620,14 +671,33 @@ module agentsession {
   }
 
   action exCrash: bool =
-    nondet spawned = Set(false, true).oneOf()
-    exCrashWith(spawned)
+    nondet released = Set(false, true).oneOf()
+    exCrashWith(released)
 
-  // The executor's machine dies: the processes and the records go with it.
+  // The executor dies inside a Run, after it spawned toolwrap and before the fenced write: the log
+  // has no tool_started, and toolwrap holds the tool at its gate.
+  action exRunCrash(cmd: Cmd): bool = all {
+    crashes < MAX_CRASHES,
+    cmd.kind == "run",
+    ex.inbox.contains(cmd),
+    ex.busyCall == "",
+    not(stale(cmd)),
+    ex.records.get(cmd.call) == "none",
+    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: newestWith(cmd), records: ex.records.set(cmd.call, "starting") },
+    crashes' = crashes + 1,
+    log' = log,
+    lease' = lease,
+    drivers' = drivers,
+    gw' = gw,
+    ghost' = ghost,
+  }
+
+  // The executor's machine dies: the processes, the records and the file of the newest epoch go
+  // with it.
   action machineLost: bool = all {
     crashes < MAX_CRASHES,
     ex.inbox != Set() or ex.busyCall != "" or CALLS.exists(c => ex.records.get(c) != "none"),
-    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, records: CALLS.mapBy(_ => "none") },
+    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: 0, records: CALLS.mapBy(_ => "none") },
     crashes' = crashes + 1,
     log' = log,
     lease' = lease,
@@ -640,7 +710,7 @@ module agentsession {
     log' = [],
     lease' = { epoch: 0, live: false },
     drivers' = DRIVERS.mapBy(_ => IDLE),
-    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, records: CALLS.mapBy(_ => "none") },
+    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: 0, records: CALLS.mapBy(_ => "none") },
     gw' = { pending: Set(), toAck: Set(), acked: Set(), sends: DELIVERIES.mapBy(_ => 0), cancelSent: false },
     crashes' = 0,
     ghost' = { reconciledAt: CALLS.mapBy(_ => 0), starts: [], dupSeen: false },
@@ -675,7 +745,7 @@ module agentsession {
     },
     exStart,
     nondet c = CALLS.oneOf()
-    any { procExit(c), exCollect(c) },
+    any { procExit(c), exCollect(c), exForget(c) },
   }
 
   action progress = any { gatewayStep, driverStep, executorStep, expireOrphan }
@@ -687,16 +757,21 @@ module agentsession {
     any { pause(d), driverCrash(d) },
     exCrash,
     exCrash,
+    all {
+      ex.inbox != Set(),
+      nondet cmd = ex.inbox.oneOf()
+      exRunCrash(cmd),
+    },
     machineLost,
     nondet c = CALLS.oneOf()
-    any { toolwrapStart(c), toolwrapDie(c) },
+    any { toolwrapGateClosed(c), toolwrapDie(c) },
   }
 
   // Each disjunct listed twice is the same disjunct, so TLC explores the same behaviours; the
   // copies only weight sampled runs. progress is listed seven times, so a run takes a fault on
   // about one step in eight and reaches the long recovery paths before both leases are spent.
-  // exCrash is listed twice, and toolwrapStart and toolwrapDie sit with the faults, so that an
-  // executor crash inside a Run's spawn window happens, and its orphan toolwrap stays starting
+  // exCrash is listed twice, and toolwrapGateClosed and toolwrapDie sit with the faults, so that an
+  // executor crash inside a Run's release window happens, and its orphan toolwrap stays starting
   // long enough for a new driver to reconcile it.
   action step = any { progress, progress, progress, progress, progress, progress, progress, fault }
 
@@ -704,6 +779,11 @@ module agentsession {
 
   // An acknowledged input is in the log exactly once, and no delivery is in it twice.
   val NoLostInput = DELIVERIES.forall(u => inputCount(u) <= 1 and (gw.acked.contains(u) implies inputCount(u) == 1))
+
+  // The log holds at most one tool_result per call. The executor deletes a call's record once the
+  // log holds its result, so a later Reconcile of that call answers missing; the driver marks only
+  // calls with no result, and that rule keeps this property.
+  val OneResultPerCall = CALLS.forall(c => countIn(log, e => e.kind == "tool_result" and e.call == c) <= 1)
 
   // Each call's process starts at most once, and never after the log holds the call's outcome:
   // a may-have-run result is the call's one possible run.
@@ -728,6 +808,11 @@ module agentsession {
   // whose tool_started came first was running at the cancel; its Kill waits behind its Run.
   val NoStartAfterCancel = ghost.starts.foldl(true, (b, s) => b and not(s.afterCancel))
 
+  // An executor result says not_started only for a call whose tool was never released: the model
+  // is never told that a tool which may have run did not.
+  val NotStartedOnlyWithoutStart =
+    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies ghost.starts.select(s => s.call == e.call).length() == 0))
+
   // Witnesses: states each property must reach to say anything.
 
   val duplicateAcknowledged = ghost.dupSeen and gw.acked.contains("u1")
@@ -743,9 +828,11 @@ module agentsession {
 
   val cancelKilledRunning = anyIn(log, e => e.kind == "tool_result" and e.status == "cancelled")
 
-  // A newer epoch reconciled a call whose toolwrap outlived its executor and had not yet filled
-  // its record.
+  // A newer epoch reconciled a call whose toolwrap holds its tool at the gate after its executor
+  // crashed.
   val attachedWhileStarting = CALLS.exists(c => ex.records.get(c) == "starting" and ghost.reconciledAt.get(c) > startedEpoch(c))
+
+  val notStartedReported = anyIn(log, e => e.kind == "tool_result" and e.status == "not_started")
 
   // Scripted runs.
 
@@ -859,10 +946,10 @@ module agentsession {
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
       .expect(not(startedIn("c1")) and ex.busyCall == "" and ex.inbox == Set())
 
-  // The executor crashes after it spawned toolwrap for c1 and before the record says running. The
-  // next driver's Reconcile reports c1 live, toolwrap fills the record, and the result comes; c1
-  // is never marked may-have-run.
-  run orphanToolwrapAttachedTest =
+  // The executor crashes after it wrote the go line for c1 and before the Run ended. toolwrap
+  // releases the tool; the next driver's Reconcile reports c1 live, and its result comes; c1 is
+  // never marked may-have-run.
+  run releasedToolAttachedTest =
     init
       .then(acquire("d1"))
       .then(clientSend("u1"))
@@ -875,21 +962,49 @@ module agentsession {
       .then(pause("d1"))
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
-      .expect(attachedWhileStarting)
       .then(markMayHaveRun("d2"))
-      .then(toolwrapStart("c1"))
       .then(procExit("c1"))
       .then(exCollect("c1"))
+      .then(exForget("c1"))
       .expect(all {
         not(mayHaveRunMarked),
         attachedAfterReconcile,
         ghost.starts.length() == 1,
+        ex.records.get("c1") == "none",
         NoSecondStart,
         NoStartAfterNewerReconcile,
         MayHaveRunOnlyWithoutRecord,
       })
 
-  // The same crash, but toolwrap dies before it fills the record: the next driver's Reconcile
+  // The executor crashes before it released c1: toolwrap holds the tool at its gate. The next
+  // driver's Reconcile reports c1 live, toolwrap reads the end of its input, and the result says
+  // not_started; the tool never ran and c1 is never marked may-have-run.
+  run heldToolwrapNeverStartsTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exCrashWith(false))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(attachedWhileStarting)
+      .then(markMayHaveRun("d2"))
+      .then(toolwrapGateClosed("c1"))
+      .then(exCollect("c1"))
+      .expect(all {
+        notStartedReported,
+        not(mayHaveRunMarked),
+        ghost.starts.length() == 0,
+        NotStartedOnlyWithoutStart,
+        MayHaveRunOnlyWithoutRecord,
+      })
+
+  // The same crash, but toolwrap dies before it records anything: the next driver's Reconcile
   // reports c1 missing and the driver marks it may-have-run.
   run orphanToolwrapDiedTest =
     init
@@ -900,13 +1015,94 @@ module agentsession {
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
-      .then(exCrashWith(true))
+      .then(exCrashWith(false))
       .then(toolwrapDie("c1"))
       .then(pause("d1"))
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(markMayHaveRun("d2"))
       .expect(mayHaveRunMarked and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+
+  // A cancel reaches a call whose toolwrap holds the tool at its gate after an executor crash: the
+  // Kill kills toolwrap and records the call not_started, whose result ends the call.
+  run killStartingRecordsNotStartedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exCrashWith(false))
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .then(sendKill("d1", "c1"))
+      .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exCollect("c1"))
+      .expect(notStartedReported and finished("c1") and turnEnded(1) and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
+
+  // The executor deletes c1's record once the log holds its result. A Reconcile that names c1
+  // afterwards answers missing, and the driver marks nothing: c1 has its result.
+  run forgottenRecordNotMarkedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .then(exForget("c1"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(drivers.get("d2").missing == Set("c1"))
+      .then(markMayHaveRun("d2"))
+      .expect(not(mayHaveRunMarked) and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+
+  // d1's Kill reaches the executor after d2's Reconcile: the executor refuses the stale Kill, and
+  // d2's own Kill stops the call.
+  run staleKillRefusedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .then(sendKill("d1", "c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(ex.records.get("c1") == "running" and ex.newest == 2)
+      .then(markMayHaveRun("d2"))
+      .then(sendKill("d2", "c1"))
+      .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(ex.records.get("c1") == "cancelled")
+
+  // The executor dies inside c1's Run before the fenced write: no tool_started reaches the log,
+  // toolwrap reads the end of its input, and c1 ends with a not_started result.
+  run runCrashBeforeFenceTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(toolwrapGateClosed("c1"))
+      .then(exCollect("c1"))
+      .expect(not(startedIn("c1")) and notStartedReported and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
 
   // A compaction while c1 runs stops before the reply that made c1, not only before its
   // tool_planned: the log is input, turn_started, model_reply, tool_planned.

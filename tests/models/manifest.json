@@ -265,9 +265,11 @@
       "properties": [
         { "name": "NoLostInput", "kind": "hold" },
         { "name": "NoSecondStart", "kind": "hold" },
+        { "name": "OneResultPerCall", "kind": "hold" },
         { "name": "FencedWrites", "kind": "hold" },
         { "name": "CheckpointKeepsPairs", "kind": "hold" },
         { "name": "MayHaveRunOnlyWithoutRecord", "kind": "hold" },
+        { "name": "NotStartedOnlyWithoutStart", "kind": "hold" },
         { "name": "NoStartAfterNewerReconcile", "kind": "hold" },
         { "name": "NoStartAfterCancel", "kind": "hold" },
         { "name": "duplicateAcknowledged", "kind": "witness" },
@@ -276,7 +278,8 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" }
+        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
         {
@@ -292,7 +295,7 @@
         {
           "name": "reconcile-during-run",
           "patch": "tests/models/agentsession/faults/reconcile-during-run.patch",
-          "violates": "NoSecondStart"
+          "violates": "NoStartAfterNewerReconcile"
         },
         {
           "name": "ack-before-commit",
@@ -323,6 +326,16 @@
           "name": "reconcile-starting-as-missing",
           "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
           "violates": "MayHaveRunOnlyWithoutRecord"
+        },
+        {
+          "name": "kill-running-as-not-started",
+          "patch": "tests/models/agentsession/faults/kill-running-as-not-started.patch",
+          "violates": "NotStartedOnlyWithoutStart"
+        },
+        {
+          "name": "mark-may-have-run-after-result",
+          "patch": "tests/models/agentsession/faults/mark-may-have-run-after-result.patch",
+          "violates": "OneResultPerCall"
         }
       ],
       "depths": {
