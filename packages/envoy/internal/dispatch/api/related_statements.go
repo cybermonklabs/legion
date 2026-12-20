@@ -124,10 +124,10 @@ func relatedTermWeights(lexemes int) string {
 // as pos does.
 //
 // own_lead is carried although it is always false here: relatedQOpener binds own_keys as the
-// empty array, since no issue key is the whole of a check's text, so no arm's own column is ever
-// true. The page orders by it (searchPageAndTailSQL reads f.own_lead), and the bodies are shared
-// with search, which does set it, so the column has to be here for those statements to run at
-// all.
+// empty array, since a check's text names no issue to put first (relatedQOpener), so no arm's own
+// column is ever true. The page orders by it (searchPageAndTailSQL reads f.own_lead), and the
+// bodies are shared with search, which does set it, so the column has to be here for those
+// statements to run at all.
 const relatedFusedSQL = `fused as (
   select kind, id, bool_or(own) as own_lead, sum(1.0 / ($8 + pos)) as score
     from legs group by kind, id
