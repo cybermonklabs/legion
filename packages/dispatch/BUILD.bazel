@@ -920,8 +920,8 @@ _REAL_BROWSER_DATA = [
 ]
 
 # The group targets, two a group: e2e_full_shard_<n> and e2e_pull_request_shard_<n>. Each runs its
-# group with four Playwright workers (cpu:4; exclusive runs it alone in its leg), the full lane in
-# merge groups (merge-group-placement) and the pull-request lane on pull requests
+# group with four Playwright workers, alone in its leg (exclusive-if-local, with cpu:16),
+# the full lane in merge groups (merge-group-placement) and the pull-request lane on pull requests
 # (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
@@ -973,10 +973,10 @@ _REAL_BROWSER_DATA = [
         ],
         tags = [
             "browser",
-            "cpu:4",
+            "cpu:16",
             "e2e-lane:" + lane,
             "e2e-shard:%d" % group["number"],
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
         test = ":e2e_group_command",
@@ -1046,8 +1046,9 @@ test_suite(
         # e2e-project: the identity the browser row reader expects records under (see above).
         tags = [
             "browser",
+            "cpu:16",
             "e2e-project:" + project,
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ],
     )
@@ -1089,7 +1090,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1145,7 +1147,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1160,7 +1163,7 @@ step_test(
 # each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
 # :e2e_harness_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a
-# dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
+# dashboard or e2e change selects them. exclusive-if-local runs each alone in its leg. A Playwright run
 # empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
 # Playwright resolves from this package, the target's working directory). The
@@ -1187,7 +1190,8 @@ step_test(
             "HOME",
         ],
         tags = [
-            "exclusive",
+            "cpu:16",
+            "exclusive-if-local",
             "leg-prepare:dispatch-host",
             "merge-group-placement",
             "no-sandbox",
@@ -1237,7 +1241,8 @@ step_test(
         "RUNNER_TEMP",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "merge-group-placement",
         "no-sandbox",
@@ -1273,7 +1278,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1282,7 +1288,7 @@ step_test(
 )
 
 # Job test-x86_64: the ask-card suite. Its run writes under
-# e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
+# e2e/test-results/e2e_ask_card (--output), and exclusive-if-local runs it alone in its leg.
 # merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
 step_test(
     name = "e2e_ask_card",
@@ -1308,7 +1314,8 @@ step_test(
         "HOME",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "merge-group-excluded",
         "no-sandbox",
@@ -1339,7 +1346,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1354,7 +1362,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
 # alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive runs it alone in its leg.
+# under. exclusive-if-local runs it alone in its leg.
 # slow: its one attempt measured above 600 s, so pull requests leave it out.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
@@ -1381,9 +1389,9 @@ step_test(
     ],
     tags = [
         "browser",
-        "cpu:4",
+        "cpu:16",
         "e2e-project:" + _LAYOUT_PROJECT,
-        "exclusive",
+        "exclusive-if-local",
         "no-sandbox",
         "slow",
     ],

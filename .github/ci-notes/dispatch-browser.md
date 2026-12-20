@@ -182,7 +182,7 @@ groups `packages/dispatch/browser-legs.bzl` places on that leg by the seconds th
 passes it (`browser-groups.bzl`'s packing estimates, each group's measured spec seconds summed),
 longest first onto the least loaded leg, which the leg runs one after another. Each alone leg runs
 its project's target. The nightly selects nothing: every job runs every leg. ci.yaml's test legs
-run the same group targets as the graph places them, each `exclusive`, so Bazel runs each alone in
+run the same group targets as the graph places them, each `exclusive-if-local`, so Bazel runs each alone in
 its leg.
 
 ## The third lane, references
@@ -195,7 +195,7 @@ The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script each leg's target runs.
 
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
-tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
+tagged `browser`, `exclusive-if-local`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
 selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
 scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
 the pull-request and references shards, because its projects cover those rows. A manual-main full
@@ -1219,7 +1219,7 @@ The script names its blob report `report-alone-chromium-layout.zip` and its row 
 
 In ci.yaml every merge group, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)), and pull requests leave it out: it carries `slow`, since it runs longer than the ten minutes after which a suite leaves pull requests ([slow tests and placements](ci-job-targets.md#slow-tests-and-placements); [its reading](#layout-budget)).
 `.github/ci/test-times.json` holds that reading as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
-`exclusive` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
+`exclusive-if-local` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
 The nightly's `layout` job takes the alone job's steps, in the same container, with the PostgreSQL reading counting four copies, and runs the target by name.
 Its blob, record and traces artifacts carry the same leg name, `<job>-blob-alone-chromium-layout-<attempt>` and the like; `.github/scripts/dispatch-browser-run-reads.sh` gives the job the leg `alone-chromium-layout`, so reading one holds its blob and row count against the merged report.
@@ -1583,7 +1583,7 @@ input is a red row and never a skipped one. Their project retries no row
 The target lists each selection with `--list` before it executes that selection.
 
 Where the target runs.
-In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
+In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `cpu:16`, `exclusive-if-local`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
 It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which a suite is tagged `slow` ([its budget](#verified-github-budget) reads them).
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.

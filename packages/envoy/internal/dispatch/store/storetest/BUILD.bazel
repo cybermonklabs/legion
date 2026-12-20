@@ -165,7 +165,7 @@ go_test(
     }),
 )
 
-# The host rows without the race detector, alone (exclusive), where their trace and gap
+# The host rows without the race detector, alone (exclusive-if-local), where their trace and gap
 # measurements need an unloaded machine. They run on the Postgres server storetest_test's
 # services start, in the sandbox, and judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT), so a
 # machine that cannot judge them fails them by name.
@@ -177,10 +177,13 @@ go_test_part(
         anchored(_HOST_TESTS),
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
-# The quota rows, alone (exclusive) and without the race detector. They start a child under a CPU
+# The quota rows, alone (exclusive-if-local) and without the race detector. They start a child under a CPU
 # quota through `sudo -n systemd-run` with the runner's python3, and sudo runs in no user
 # namespace, which the sandbox is, so they run outside it and on every run. They read no
 # database.
@@ -195,13 +198,14 @@ go_test_part(
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     services = [],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "external",
         "no-sandbox",
     ],
 )
 
-# The rest of the package without the race detector, alone (exclusive) in the plain build, where
+# The rest of the package without the race detector, alone (exclusive-if-local) in the plain build, where
 # its xid window rows judge their gaps, on the Postgres server storetest_test's services start,
 # in the sandbox.
 # keep
@@ -214,7 +218,10 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # A file the tests of another package read, named in the data of that test:
