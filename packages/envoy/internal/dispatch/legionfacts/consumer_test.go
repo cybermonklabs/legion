@@ -49,21 +49,23 @@ func newConsumer(t *testing.T, trees int) *consumer {
 	return startConsumer(seeded, testBuild, seeded.now)
 }
 
-// startConsumer is a loop of build over the history, with a horizon of its own, whose process
-// started at the moment given, the moment its first pass runs at: the process newConsumer starts,
-// and the second process of a roll, which shares the first one's database (roll_test.go).
+// startConsumer is a loop of build over the history, with a horizon of its own and inputs it keeps
+// of its own (keptInputs), whose process started at the moment given, the moment its first pass
+// runs at: the process newConsumer starts, and the second process of a roll, which shares the
+// first one's database (roll_test.go).
 func startConsumer(seeded history, build string, at time.Time) *consumer {
 	run := &consumer{history: seeded, at: at}
-	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool)}
+	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool), kept: newKeptInputs()}
 	run.sched = schedule{page: feedPage, now: func() time.Time { return run.at }, started: at}
 	return run
 }
 
 // restart is the loop's process starting again at the consumer's clock, under the same build:
 // what a second process of one release is, which judges every record of a whole read against its
-// own start (legionProjects).
+// own start (legionProjects) and holds no input of any issue (keptInputs).
 func (c *consumer) restart() {
 	c.deps.Horizon = events.NewHorizon(c.database.Pool)
+	c.deps.kept = newKeptInputs()
 	c.sched.started = c.at
 }
 

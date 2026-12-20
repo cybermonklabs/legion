@@ -20,7 +20,7 @@ import (
 // forget is required, and a clear handed none is refused before it writes anything, whichever of
 // the two clears it is. It answers no emptied issue, so its caller queues no publication of the
 // empty set of gates, and a caller that commits its transaction after the refusal finds the issue
-// as it was: its handoff and its rounds on the implementer's row, its entry's task on the run whose
+// as it was: its handoff and its pass on the implementer's row, its entry's task on the run whose
 // start raised it (RunEntry.Task, which a clear empties), and its gate.
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
 	ctx := context.Background()
@@ -44,7 +44,7 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issue, issue.Phase)
 				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer",
-					HandoffCommit: "head", Rounds: 2}))
+					HandoffCommit: "head", Pass: 2}))
 				seedEntry(t, tx, issue.Key, claim.RoleImplementer, RunEntry{Entry: 3, Task: task}, time.Time{})
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-288", LatestVersion: 2, ApprovedVersion: &approved}))
 			})
@@ -62,8 +62,8 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, issue.Key)
 				must(t, err)
-				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Rounds != 2 {
-					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two rounds",
+				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Pass != 2 {
+					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two passes",
 						tc.name, rows)
 				}
 				runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
