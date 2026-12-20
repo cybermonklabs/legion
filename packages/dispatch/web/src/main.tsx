@@ -18,6 +18,8 @@ import {
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
 import { preloadRoute, routeAt } from "./route-table";
 import "./styles.css";
@@ -49,6 +51,11 @@ const firstRoute = routeAt(window.location.pathname);
 void preloadRoute(firstRoute);
 if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
+// A first load's record is written whether or not RUM tracks, and starts at the press that
+// opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+// before it reads RUM's config.
+observeFirstLoadPresses();
+observeResourceReads();
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {
   observeBrowserTimings();
