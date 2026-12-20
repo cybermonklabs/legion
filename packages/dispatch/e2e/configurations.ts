@@ -361,6 +361,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "textarea-list-newline-timing",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in

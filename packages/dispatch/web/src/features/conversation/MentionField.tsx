@@ -45,6 +45,7 @@ import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import { replaceInTextareaOrNote } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
+import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -125,14 +126,16 @@ export interface MentionFieldHandle {
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
  * and Enter as its own hotkeys (`features/inbox/Inbox.tsx`), an ask's option field adds an
  * option on Enter, and a card or a dialog closes on Escape. With the picker closed every key is
- * the host's, as it always was.
+ * the host's, as it always was, but for Tab and Shift+Tab in a list item, which go ahead of the
+ * host (`textareaListKey`). After the host, the box's newline key (`newlineKey`) continues a
+ * list (`textareaListNewline`), picker or no picker: the picker leaves Shift+Enter, and an Enter
+ * with no row under it, to the box.
  */
 export function MentionField({
   askAnswer = false,
   body,
   className,
   describedBy,
-  description,
   disabled = false,
   fieldClassName,
   fieldRef,
@@ -144,6 +147,7 @@ export function MentionField({
   labelHidden = false,
   look,
   maxLength,
+  newlineKey = "Enter",
   onBlur,
   onChange,
   onDrop,
@@ -172,9 +176,6 @@ export function MentionField({
   /** Ids of the host's own text about this box, read out as its description: the count of what
    *  may still be written, where the host draws one. */
   readonly describedBy?: readonly string[];
-  /** The words read out as the box's own description, where a host says in words of its own
-   *  what the box's keys do: the issue page's box (`look`), which draws them off screen. */
-  readonly description?: string;
   /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
    *  letting them write over what is already on the wire. The picker is shut with it. */
   readonly disabled?: boolean;
@@ -211,6 +212,9 @@ export function MentionField({
   /** The most the box takes, in the UTF-16 units the server counts, where the write has a bound
    *  a host says so at the box rather than leaving it to a refusal (the decline note's). */
   readonly maxLength?: number;
+  /** The key that adds a line in this box: Enter, or Shift+Enter where the host sends on Enter.
+   *  That key continues a list when the host and the picker leave it (`textareaListNewline`). */
+  readonly newlineKey?: NewlineKey;
   /** Told when the reader leaves the box: a host that saves what was written as it is left (a
    *  priority's description, `PriorityDescription`). A pick is no leaving, since a row of the list
    *  keeps the focus here while it is clicked. */
@@ -221,7 +225,8 @@ export function MentionField({
    *  server's text while the reader is writing it. */
   readonly onFocus?: () => void;
   /** The host's own keys - a submit on Ctrl/Cmd+Enter, an ask option on Enter - which the keys
-   *  an open picker owns never reach. */
+   *  an open picker owns never reach. The list newline (`newlineKey`) runs after them, so a key
+   *  the host took stays the host's. */
   readonly onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   /** Told whenever the picker opens or closes: a host lifts itself over whatever it floats
@@ -285,7 +290,6 @@ export function MentionField({
     undefined
   );
   const listboxId = useId();
-  const descriptionId = useId();
   const delivered = writing.delivers;
   // What a stopped role's row says is what this write does with its mention, read off the box's
   // own row of the writing list, so no host chooses it apart from the write it makes.
@@ -466,11 +470,7 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={
-            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
-              " "
-            ) || undefined
-          }
+          aria-describedby={describedBy?.join(" ") || undefined}
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -504,7 +504,12 @@ export function MentionField({
             setFocused(true);
             onFocus?.();
           }}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+            onKeyDown?.(event);
+            // An open picker stops the keys it takes on its own listener, so a newline key that
+            // reaches here is the box's, picker or no picker.
+            textareaListNewline(event, event.currentTarget, newlineKey);
+          }}
           onPaste={onPaste}
           // Every caret move, not only an edit: the picker reads the door from the text around
           // the caret, so a reader who clicks or arrows back into a `[[` they typed earlier
@@ -558,11 +563,6 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
       ) : null}
-      {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId}>
-          {description}
-        </p>
-      )}
     </>
   );
 }
