@@ -51,12 +51,12 @@ const searchTermStatsLease = "search-term-stats"
 
 // relatedQOpener is the related-item check's q in place of search's (searchQOpener): the chosen
 // lexemes as a tsquery already built (relatedTerms.TSQuery), never re-stemmed through
-// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, none of
-// search's three filters, which this check never narrows by. The caller's viewer is at $seen+1,
-// following the acting credential at $seen; every arm holds its rows' projects to that viewer
-// (searchReadable). It names search's own columns so the two bodies it shares with search read
-// one q whichever opener wrote it.
-// The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
+// websearch_to_tsquery; no issue named by key, since the text is lexemes the check chose from the
+// draft and not a query a person typed to find an issue; and none of search's three filters,
+// which this check never narrows by. The caller's viewer is at $seen+1, following the acting
+// credential at $seen; every arm holds its rows' projects to that viewer (searchReadable). It
+// names search's own columns so the two bodies it shares with search read one q whichever opener
+// wrote it. The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
 func relatedQOpener(seen int) string {
 	return fmt.Sprintf(`
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,

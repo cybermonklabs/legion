@@ -49,6 +49,8 @@ untested_base=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
 
 # as_history: "<sha> <tree>" lines as the JSON the workflow's first_parents gives.
 as_history() { jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'; }
+# as_group: "<sha> <tree> <parent>..." lines as the JSON the workflow's group_history gives.
+as_group() { jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], tree: .[1], parents: .[2:]}]'; }
 
 # Group 77's landing on 2026-12-14, from testdata/main-bypass-check/gm77-landing.tsv. Each row is
 # one place in two first-parent histories, the landing's last commit first: main's commit, the
@@ -615,6 +617,143 @@ run_bypass "$reverted" "revert: put group 77's tree back" '[]' '[]' "$landed_tre
 check "starts a run" "$(is "$out" "dispatch $reverted")"
 check "and says main's commits are not the group's merges" \
   "$(contains "$err" "run 49311924628 on force-march/gM77 is a group of 37 merge(s) over $gm77_base, and main's last 37 commit(s) and the one under them do not name the trees of those merges and of $gm77_base in order: not tested\$")"
+
+# An octopus train's landing, made up in the shape of group 77's: run 50500000001 on
+# force-march/o1 merged #11001, #11002 and #11003 in one octopus merge over main's commit
+# octo_base, its migration-base, and the train squash-merged them onto main one by one, a push
+# each. The last squash names the octopus's tree; the two under it name trees the run never held.
+# The group's history carries each commit's parents, as the workflow's group_history reads them.
+octo_under=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+octo_under_tree=71b171b171b171b171b171b171b171b171b171b1
+octo_base=b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0
+octo_base_tree=70b070b070b070b070b070b070b070b070b070b0
+octo_heads=(a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+  a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3)
+octo_merge=c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0
+octo_tree=70c070c070c070c070c070c070c070c070c070c0
+octo_squashes=(d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1 d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+  d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3)
+octo_squash_trees=(71d171d171d171d171d171d171d171d171d171d1 72d272d272d272d272d272d272d272d272d272d2 "$octo_tree")
+octo_subject="fix(daemon): the third member of an octopus train (#11003)"
+octo_inputs=$(jq -nc --arg base "$octo_base" '{"migration-base": $base, "formal-models-deep": "false", "round-trips": "default"}')
+octo_below=$(printf '%s\n' "$octo_base $octo_base_tree $octo_under" "$octo_under $octo_under_tree" | as_group)
+octo_group=$(printf '%s\n' "$octo_merge $octo_tree $octo_base ${octo_heads[*]}" | as_group |
+  jq -c --argjson below "$octo_below" '. + $below')
+# main_over_base <"<sha> <tree>" line>...: main's history from the push's head, those commits over
+# octo_base and octo_under.
+main_over_base() { printf '%s\n' "$@" "$octo_base $octo_base_tree" "$octo_under $octo_under_tree" | as_history; }
+octo_main=$(main_over_base "${octo_squashes[2]} $octo_tree" "${octo_squashes[1]} ${octo_squash_trees[1]}" \
+  "${octo_squashes[0]} ${octo_squash_trees[0]}")
+# octo_push <HEAD_SHA> <HEAD_TREE> <BASE_SHA> <HEAD_HISTORY> <run head> <run head's history>: the
+# push of that head, whose tree run 50500000001 at that run head passed with its ci-ok.
+octo_push() {
+  run_bypass "$1" "$octo_subject" '[]' '[]' "$2" \
+    "$(list "$(tree_run 50500000001 workflow_dispatch force-march/o1 "$5" "$2" success "$passed_ci_ok" "$octo_inputs" "$6")")" \
+    "$3" "$4"
+}
+# A chain of one merge, #11001's, over the same base, whose squash names its tree.
+chain_merge=c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2
+chain_group=$(printf '%s\n' "$chain_merge ${octo_squash_trees[0]} $octo_base ${octo_heads[0]}" | as_group |
+  jq -c --argjson below "$octo_below" '. + $below')
+chain_main=$(main_over_base "${octo_squashes[0]} ${octo_squash_trees[0]}")
+# An untested commit between octo_base and a landing.
+slipped=e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0
+slipped_tree=70e070e070e070e070e070e070e070e070e070e0
+
+echo "case: an octopus train's landing, a squash commit for each of its pull requests, starts nothing"
+octo_push "${octo_squashes[2]}" "$octo_tree" "${octo_squashes[1]}" "$octo_main" "$octo_merge" "$octo_group"
+check "decides" "$(is "$status" 0)"
+check "starts nothing" "$(is "$out" "")"
+check "and says the push continues the landing of the merges over the migration-base" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 passed with its ci-ok, and this push continues its landing of the merges over $octo_base: tested\$")"
+# The control: the same history read without its parents, as first_parents reads one, lands the
+# octopus as one commit, over #11002's squash, whose tree is not the migration-base's.
+octo_push "${octo_squashes[2]}" "$octo_tree" "${octo_squashes[1]}" "$octo_main" "$octo_merge" \
+  "$(jq -c 'map(del(.parents))' <<<"$octo_group")"
+check "  read without its parents, it starts a run" "$(is "$out" "dispatch ${octo_squashes[2]}")"
+check "  and says main's commits are not the group's merges" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 is a group of 1 merge(s) over $octo_base, and main's last 1 commit(s) and the one under them do not name the trees of those merges and of $octo_base in order: not tested\$")"
+
+echo "case: a commit on an octopus train's merge lands as one commit of its own, and the landing starts nothing"
+octo_fix=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+octo_fix_tree=71c171c171c171c171c171c171c171c171c171c1
+octo_fix_squash=d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4
+octo_push "$octo_fix_squash" "$octo_fix_tree" "${octo_squashes[2]}" \
+  "$(jq -c --arg sha "$octo_fix_squash" --arg tree "$octo_fix_tree" '[{sha: $sha, tree: $tree}] + .' <<<"$octo_main")" \
+  "$octo_fix" "$(jq -c --arg sha "$octo_fix" --arg tree "$octo_fix_tree" --arg merge "$octo_merge" \
+    '[{sha: $sha, tree: $tree, parents: [$merge]}] + .' <<<"$octo_group")"
+check "starts nothing" "$(is "$out" "")"
+check "and says the push continues the landing" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 passed with its ci-ok, and this push continues its landing of the merges over $octo_base: tested\$")"
+
+echo "case: a landing over a commit its run never held starts a run, a chain's and an octopus train's alike"
+octo_push "${octo_squashes[0]}" "${octo_squash_trees[0]}" "$slipped" \
+  "$(main_over_base "${octo_squashes[0]} ${octo_squash_trees[0]}" "$slipped $slipped_tree")" "$chain_merge" "$chain_group"
+check "  a chain of one merge starts a run" "$(is "$out" "dispatch ${octo_squashes[0]}")"
+check "  and says main's commits are not the group's merges" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 is a group of 1 merge(s) over $octo_base, and main's last 1 commit(s) and the one under them do not name the trees of those merges and of $octo_base in order: not tested\$")"
+octo_push "${octo_squashes[2]}" "$octo_tree" "${octo_squashes[1]}" \
+  "$(main_over_base "${octo_squashes[2]} $octo_tree" "${octo_squashes[1]} ${octo_squash_trees[1]}" \
+    "${octo_squashes[0]} ${octo_squash_trees[0]}" "$slipped $slipped_tree")" "$octo_merge" "$octo_group"
+check "  an octopus merge starts a run" "$(is "$out" "dispatch ${octo_squashes[2]}")"
+check "  and says main's commits are not the landing of its pull requests" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 is a group of 1 merge(s) over $octo_base that land as 3 commit(s), and main's last 3 commit(s) and the one under them do not name the trees of those merges and of $octo_base in order: not tested\$")"
+
+echo "case: a push that does not continue a landing starts a run, a chain's and an octopus train's alike"
+# The push moves main from octo_under, under the migration-base, as a force-push back would.
+octo_push "${octo_squashes[0]}" "${octo_squash_trees[0]}" "$octo_under" "$chain_main" "$chain_merge" "$chain_group"
+check "  a chain of one merge starts a run" "$(is "$out" "dispatch ${octo_squashes[0]}")"
+check "  and says the push did not continue the landing" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 is a group of 1 merge(s) over $octo_base whose landing this push did not continue: it moved main from $octo_under: not tested\$")"
+octo_push "${octo_squashes[2]}" "$octo_tree" "$octo_under" "$octo_main" "$octo_merge" "$octo_group"
+check "  an octopus merge starts a run" "$(is "$out" "dispatch ${octo_squashes[2]}")"
+check "  and says the push did not continue the landing" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 is a group of 1 merge(s) over $octo_base that land as 3 commit(s) whose landing this push did not continue: it moved main from $octo_under: not tested\$")"
+
+echo "case: a merge of main into the group's branch lands as one commit, as before"
+# A parent main's history holds is work the base holds already: a merge of main's octo_under onto
+# #11001's merge lands as the one commit every merge of a chain lands as.
+main_merge=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+main_merge_tree=73c373c373c373c373c373c373c373c373c373c3
+main_merge_squash=d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5
+octo_push "$main_merge_squash" "$main_merge_tree" "${octo_squashes[0]}" \
+  "$(main_over_base "$main_merge_squash $main_merge_tree" "${octo_squashes[0]} ${octo_squash_trees[0]}")" "$main_merge" \
+  "$(jq -c --arg sha "$main_merge" --arg tree "$main_merge_tree" --arg chain "$chain_merge" --arg main "$octo_under" \
+    '[{sha: $sha, tree: $tree, parents: [$chain, $main]}] + .' <<<"$chain_group")"
+check "  a two-parent merge of main starts nothing" "$(is "$out" "")"
+check "  and says the push continues the landing of the group's two merges" \
+  "$(contains "$err" "run 50500000001 on force-march/o1 passed with its ci-ok, and this push continues its landing of the merges over $octo_base: tested\$")"
+# An octopus merge of main's octo_under and #11001 merges one pull request, and lands as one commit.
+octo_one=c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4
+octo_push "${octo_squashes[0]}" "${octo_squash_trees[0]}" "$octo_base" "$chain_main" "$octo_one" \
+  "$(printf '%s\n' "$octo_one ${octo_squash_trees[0]} $octo_base $octo_under ${octo_heads[0]}" | as_group |
+    jq -c --argjson below "$octo_below" '. + $below')"
+check "  an octopus merge of main and one pull request starts nothing" "$(is "$out" "")"
+
+echo "case: the workflow's group_history reads an octopus merge with each of its parents"
+# The function the workflow's step defines, run in a repository whose head is an octopus merge of
+# two branches over one commit: the decision's input carries the merge's three parents, its first
+# the commit under it.
+group_history_fn=$(yq -r '.jobs[].steps[] | select(.env.HEAD_SHA != null) | .run' "$bypass_workflow" |
+  sed -n '/^group_history() {$/,/^}$/p')
+check "the workflow defines group_history" "$(if [ -n "$group_history_fn" ]; then echo true; else echo false; fi)"
+octo_repo="$work/octopus"
+octo_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
+    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com git -C "$octo_repo" "$@"
+}
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main "$octo_repo"
+octo_git commit -q --allow-empty -m base
+octo_git switch -q -c a && octo_git commit -q --allow-empty -m a
+octo_git switch -q -c b main && octo_git commit -q --allow-empty -m b
+# The octopus strategy prints its steps whatever -q says.
+octo_git switch -q main && octo_git merge -q --no-ff --no-edit a b > /dev/null
+read_group=$(cd "$octo_repo" && eval "$group_history_fn" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 group_history HEAD)
+check "it reads the merge's parents, its first the commit under it" \
+  "$(is "$(jq -c '.[0].parents' <<<"$read_group")" \
+    "$(jq -nc --arg base "$(octo_git rev-parse main~1)" --arg a "$(octo_git rev-parse a)" --arg b "$(octo_git rev-parse b)" '[$base, $a, $b]')")"
+check "and each commit's tree" "$(is "$(jq -r '.[0].tree' <<<"$read_group")" "$(octo_git rev-parse 'HEAD^{tree}')")"
+check "and a commit with no parent as one with none" "$(is "$(jq -c '.[1].parents' <<<"$read_group")" '[]')"
 
 echo "case: a landing whose group run failed starts a run"
 # Group 31's landing. The workflow's read lists only runs that concluded success; the decision
