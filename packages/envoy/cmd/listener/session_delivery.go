@@ -112,8 +112,9 @@ type deliveryRefusal struct {
 	// dispatch://INFRA-771: it starts with Envoy inbound unavailable, says so, and asks again at
 	// each heartbeat.
 	status int
-	Error  string `json:"error"`
-	Reason string `json:"reason"`
+	// Error and Reason are the body the route answers (listenerwire.DeliveryRefusal).
+	Error  string
+	Reason string
 	// filtered is set on a refusal decided after a consumer call was sent (consumerFor): the call
 	// that failed, which may have set the session consumer's filter to the plan it was made for,
 	// and the read of the stream's end that failed after a call that set it. The registration that

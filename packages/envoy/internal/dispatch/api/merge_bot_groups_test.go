@@ -20,15 +20,15 @@ import (
 // GET /api/v2/merge-bot/groups answers the groups the merge bot recorded for a repository on one
 // UTC day, oldest first: not the next day's, nor another repository's, and the repository is read
 // in lower case. To a caller who does not see the project of a member's issue, the member's rank
-// names nothing of that issue, and a left-out pull request of that project names no check. A
-// land-mode group that waits for the ruleset's cutover answers waits ruleset_not_cut_over, and a
-// group that waits for nothing answers null. A day with no group answers an empty list, a caller
-// with no identity is refused 401 NO_IDENTITY before its query is read, a day that is no date 400
-// INVALID_QUERY and a repo that is no owner/name 400 INVALID_REPOSITORY. A handler that reads the
-// query before the identity, reads no day or another day, changes this fixture's group order,
-// keeps the repository's case, exposes the whole rank, or drops or invents a group's wait fails
-// its step. Judgement and pass-time order agree here; the store test
-// TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks covers reversed clocks.
+// names nothing of that issue, and a left-out pull request of that project names no check and its
+// rank nothing of the issue. A land-mode group that waits for the ruleset's cutover answers waits
+// ruleset_not_cut_over, and a group that waits for nothing answers null. A day with no group
+// answers an empty list, a caller with no identity is refused 401 NO_IDENTITY before its query is
+// read, a day that is no date 400 INVALID_QUERY and a repo that is no owner/name 400
+// INVALID_REPOSITORY. A handler that reads the query before the identity, reads no day or another
+// day, changes this fixture's group order, keeps the repository's case, exposes the whole rank, or
+// drops or invents a group's wait fails its step. Each group answers its judgement; the store test
+// TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks owns the judgement order.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -82,15 +82,15 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	if !reflect.DeepEqual(ids(seen), want) {
 		t.Fatalf("alice's groups of 2026-12-07 = %v; want %v, the day's two of cybermonklabs/legion in pass order", ids(seen), want)
 	}
-	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) {
-		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7 and #10's check", seen[0])
+	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) || seen[0].Judgement != earlier.Judgement {
+		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7, #10's issue PRIV-7, #10's check and judgement %d", seen[0], earlier.Judgement)
 	}
 	if seen[0].Waits != nil || seen[1].Waits == nil || *seen[1].Waits != "ruleset_not_cut_over" {
 		t.Fatalf("the groups wait for %v and %v; want nothing and ruleset_not_cut_over", seen[0].Waits, seen[1].Waits)
 	}
 	hidden, _ := read("bob", query)
 	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (mergeBotRankV2{Known: true, HasIssue: true}) ||
-		hidden[0].LeftOut[0] != (mergeBotLeftOutV2{Number: 10, Reason: "check_not_passed"}) {
+		hidden[0].LeftOut[0] != (mergeBotLeftOutV2{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
 		t.Fatalf("bob, who does not see PRIV, read %+v; want the same groups with nothing of PRIV's issue", hidden)
 	}
 	if none, body := read("alice", "repo=cybermonklabs/legion&day=2026-12-09"); len(none) != 0 || !strings.Contains(body, `"groups":[]`) {
