@@ -241,9 +241,9 @@ func newWindow(s Snapshot) *window {
 		required = RequiredHeadChecks(required)
 	}
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
+		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
