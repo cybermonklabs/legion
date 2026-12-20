@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,7 +65,7 @@ type runtimeComparisonProjection struct {
 // runtimeSetTables are the projected tables whose rows are distinct contents: a pass, read or
 // post that timing repeats adds no row, and a content only one run holds is a row only one side
 // has.
-var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runtime_decided_events", "runtime_distinct_reads", "runtime_mergeability_reads", "runtime_evaluator_asks"}
+var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runtime_decided_events", "runtime_distinct_reads", "runtime_mergeability_reads", "runtime_evaluator_asks", "runtime_read_token_mints"}
 
 func TestMergeBotRuntimeBToHComparison(t *testing.T) {
 	t.Parallel()
@@ -527,6 +528,7 @@ func runtimeDecodeBody(text string) any {
 
 // projectRequests sorts the run's requests by the rules: the mergeability queries as the pull
 // requests they name with GitHub's head and base, every other read as a distinct method, URL and
+// body, each installation token minted with read permissions alone as a distinct method, URL and
 // body, each merge-window post (create or patch) as a distinct content with each head's last one
 // apart, the evaluator's worker asks as distinct contents, and every other write exactly, as many
 // times as it was made.
@@ -562,6 +564,10 @@ func (p *runtimeComparisonProjection) projectRequests(requests []runtimeHTTP, wo
 			p.addSet("runtime_distinct_reads", map[string]any{"method": request.Method, "url": request.URL, "body": body})
 			p.Recorded["distinct_read_calls"]++
 			continue
+		case !worker && runtimeReadTokenMint(request.Method, path, object):
+			p.addSet("runtime_read_token_mints", map[string]any{"method": request.Method, "url": request.URL, "body": body})
+			p.Recorded["read_token_mints"]++
+			continue
 		}
 		bearer := request.Bearer
 		switch {
@@ -595,6 +601,25 @@ func (p *runtimeComparisonProjection) projectRequests(requests []runtimeHTTP, wo
 		p.Side.ExtraTables["runtime_final_checks"] = append(p.Side.ExtraTables["runtime_final_checks"], r4TableRow{Key: runtimeContentKey(head, p.Canonical), Columns: post})
 	}
 	return nil
+}
+
+// runtimeInstallationTokenPath is GitHub's mint of an installation access token.
+var runtimeInstallationTokenPath = regexp.MustCompile(`^/app/installations/[0-9]+/access_tokens$`)
+
+// runtimeReadTokenMint is whether a request mints an installation token whose permissions are all
+// read. Such a token serves only reads, and githubapp.Client.token mints after a cache miss with no
+// singleflight, so two first reads at once mint it twice in some runs and once in others.
+func runtimeReadTokenMint(method, path string, body map[string]any) bool {
+	permissions, _ := body["permissions"].(map[string]any)
+	if method != http.MethodPost || !runtimeInstallationTokenPath.MatchString(path) || len(permissions) == 0 {
+		return false
+	}
+	for _, access := range permissions {
+		if access != "read" {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *runtimeComparisonProjection) projectMergeability(query map[string]any, answer any) error {
@@ -1001,6 +1026,23 @@ func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 				body["output"].(map[string]any)["title"] = "control: a title no B post has"
 			})
 			run.GitHub = slices.Insert(run.GitHub, i, post)
+		}},
+		{"h-only-read-token-mint", "runtime_read_token_mints", func(t *testing.T, run *runtimeComparisonRun) {
+			i := slices.IndexFunc(run.GitHub, func(r runtimeHTTP) bool {
+				var body map[string]any
+				return json.Unmarshal([]byte(r.Body), &body) == nil && runtimeReadTokenMint(r.Method, r.URL, body)
+			})
+			if i < 0 {
+				t.Fatal("the run minted no read token")
+			}
+			mint := run.GitHub[i]
+			var body map[string]any
+			if err := json.Unmarshal([]byte(mint.Body), &body); err != nil {
+				t.Fatal(err)
+			}
+			body["permissions"].(map[string]any)["issues"] = "read"
+			mint.Body = runtimeValueJSON(body)
+			run.GitHub = slices.Insert(run.GitHub, i, mint)
 		}},
 		{"head-not-matched-by-pull-role", "merge_bot_stagings", func(t *testing.T, run *runtimeComparisonRun) {
 			runtimeReplaceEverywhere(t, run, run.Manifest.Commits["pull-1"], strings.Repeat("e", 40))
