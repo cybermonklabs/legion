@@ -2,6 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
+| A merge group or a required check that fails | `skill://systematic-debugging` |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
