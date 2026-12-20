@@ -214,6 +214,9 @@
     "packages/pi-envoy": {
       "name": "@sjawhar/pi-envoy",
       "version": "16.12.1",
+      "bin": {
+        "omp-session-import": "bin/omp-session-import",
+      },
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
         "@legion/cipher-client": "workspace:*",

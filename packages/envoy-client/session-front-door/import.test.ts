@@ -28,7 +28,8 @@ async function runImport(
   brokerUrl: string,
   overrides: Readonly<Record<string, string>> = {}
 ) {
-  const child = Bun.spawn([process.execPath, entry], {
+  const command = process.env.LEGION_TEST_OMP_SESSION_IMPORT;
+  const child = Bun.spawn(command ? [command] : [process.execPath, entry], {
     env: {
       PATH: process.env.PATH ?? "",
       ...podEnvironment(brokerUrl),
@@ -80,9 +81,9 @@ describe("omp-session-import", () => {
         mtimeMs: 1717171719000,
       },
     ];
-    writeFileSync(files[0]!.file, firstText, "utf8");
-    writeFileSync(files[1]!.file, secondText, "utf8");
-    writeFileSync(files[2]!.file, "", "utf8");
+    writeFileSync(files[0].file, firstText, "utf8");
+    writeFileSync(files[1].file, secondText, "utf8");
+    writeFileSync(files[2].file, "", "utf8");
 
     const answer = {
       files: [
@@ -91,7 +92,8 @@ describe("omp-session-import", () => {
         { path: "/sessions/empty.jsonl", storedBytes: 0, sha256: sha256("") },
       ],
     };
-    const requests: { method: string; path: string; contentType: string | null; body: Buffer }[] = [];
+    const requests: { method: string; path: string; contentType: string | null; body: Buffer }[] =
+      [];
     const door = frontDoor(broker, servers, async (request) => {
       requests.push({
         method: request.method,
@@ -108,7 +110,7 @@ describe("omp-session-import", () => {
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expect(requests).toHaveLength(1);
-    const request = requests[0]!;
+    const request = requests[0];
     expect(request.method).toBe("POST");
     expect(request.path).toBe("/v1/import");
     expect(request.contentType).toBe("application/x-ndjson");
@@ -167,7 +169,7 @@ describe("omp-session-import", () => {
       servers.splice(servers.indexOf(doorServer), 1);
       return new Response();
     });
-    doorServer = servers[servers.length - 1]!;
+    doorServer = servers[servers.length - 1];
 
     const result = await runImport(
       { url: door.url, files: [{ path: "/sessions/uncertain.jsonl", file, mtimeMs: 42 }] },
@@ -175,10 +177,10 @@ describe("omp-session-import", () => {
     );
 
     expect(requests).toHaveLength(1);
-    const newline = requests[0]!.indexOf(0x0a);
+    const newline = requests[0].indexOf(0x0a);
 
     expect(newline).toBeGreaterThan(0);
-    expect(requests[0]!.subarray(newline + 1)).toEqual(Buffer.from("upload already received"));
+    expect(requests[0].subarray(newline + 1)).toEqual(Buffer.from("upload already received"));
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("TRANSPORT_ERROR");
     expect(result.stderr).toMatch(/outcome.*unknown|unknown.*outcome/is);
@@ -216,7 +218,11 @@ describe("omp-session-import", () => {
     writeFileSync(secret, `secret-${crypto.randomUUID()}\n`, { mode: 0o600 });
     const file = join(directory, "person.jsonl");
     writeFileSync(file, "person's session", "utf8");
-    const answer = { files: [{ path: "/sessions/person.jsonl", storedBytes: 16, sha256: sha256("person's session") }] };
+    const answer = {
+      files: [
+        { path: "/sessions/person.jsonl", storedBytes: 16, sha256: sha256("person's session") },
+      ],
+    };
     let requests = 0;
     const door = frontDoor(broker, servers, async (request) => {
       requests++;
@@ -239,8 +245,8 @@ describe("omp-session-import", () => {
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expect(requests).toBe(1);
     expect(trades).toHaveLength(1);
-    expect(trades[0]!.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
-    expect(trades[0]!.get("subject_token")).toBe(issuer.idTokens[0]);
+    expect(trades[0].get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
+    expect(trades[0].get("subject_token")).toBe(issuer.idTokens[0]);
     expect(broker.state.minted.map((token) => token.jkt)).toEqual([signIn.thumbprint]);
   }, 60_000);
 });

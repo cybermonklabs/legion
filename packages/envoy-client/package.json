@@ -194,6 +194,11 @@
       "bun": "./src/session-answers.ts",
       "default": "./dist/session-answers.js"
     },
+    "./session-front-door": {
+      "types": "./session-front-door/provider.ts",
+      "bun": "./session-front-door/provider.ts",
+      "default": "./dist/session-front-door.js"
+    },
     "./session-settings": {
       "types": "./src/session-settings.ts",
       "bun": "./src/session-settings.ts",
@@ -314,7 +319,7 @@
     "//packages/envoy-client:stack_commands_bundle runs `bun test --timeout 60000 ./test/stack-commands-bundle.ts` (its bun_args in BUILD.bazel; no package script), so --timeout 60000 is that command's one guard. Its control row starts one child bun under spawnWithin's CHILD_BOUND_MS, 30 s, and 60000 is twice that, so the child's bound, not Bun's 5000 ms default, ends a slow child. Child bun starts past 5 s are on record under load: 9.97 s at load 568 (src/__tests__/results-reading-one-line.test.ts) and 5 of 300 rows at loads 500 to 700 (packages/claude-envoy/tests/socket-owner.test.ts). Under Bun's default a copy of the file whose child waited 7 s before its call failed at 5000 ms; under this guard it passed."
   ],
   "scripts": {
-    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/listener-relay.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/session-settings.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/transport.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/listener-relay.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/session-settings.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/transport.ts --root src --outdir dist --target bun --format esm && bun build session-front-door/provider.ts --outfile dist/session-front-door.js --target bun --format esm",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:long",
     "test:main": "bun test --timeout 45000 --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts",

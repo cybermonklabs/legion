@@ -9,6 +9,29 @@ phase worker or the controller with — is the separate plugin `@sjawhar/pi-legi
 beside this one in a Legion deployment; it reaches this plugin through the in-process interface
 described in `packages/pi-shared/src/interface.ts`.
 
+## HTTP session storage
+
+Install `@sjawhar/pi-envoy` with `npm install -g @sjawhar/pi-envoy` to install the
+`omp-session-import` command and the session storage provider. Oh My Pi can load the provider
+before extensions when these variables are set:
+
+```sh
+export OMP_SESSION_STORAGE=module
+export OMP_SESSION_STORAGE_MODULE="$(npm root -g)/@sjawhar/pi-envoy/dist/session-front-door.js"
+export OMP_SESSION_FRONT_DOOR_URL="https://sessions.internal.example"
+```
+
+The provider uses the broker credentials configured by the existing `AGENT_SECRETS_*` settings.
+It acts as the signed-in person on a box, or as the enrolled identity in a pod.
+
+`omp-session-import` reads a JSON object on standard input with `url` and `files`.
+Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,
+`titleSource`, and `titleUpdatedAt`. It streams the files to the HTTP store and prints the
+store's JSON answer on standard output. A refusal exits non-zero and names its code on standard
+error; a transport failure reports that the import outcome is unknown.
+
+## Envoy messaging
+
 A topic subscription is an interest registered with the listener, which filters the session's own
 durable consumer on it; the session's NATS connection holds one subject, the relay the listener
 serves that consumer on. A role claim is

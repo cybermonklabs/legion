@@ -15,6 +15,9 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Credentials: a machine trades the identities it holds through `@legion/cipher-client`'s token exchange; this package does not speak the exchange itself.
 
+- Session storage: a provider and an import command that use the same broker credential to reach an HTTP session store.
+  The provider receives the host's storage and error classes rather than importing the host.
+
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.

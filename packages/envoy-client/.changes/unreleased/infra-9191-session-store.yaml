@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  A session storage provider and an import command use a broker credential to reach an HTTP session store.

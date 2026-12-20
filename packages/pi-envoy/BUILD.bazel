@@ -12,6 +12,7 @@ _PACKAGE = glob(
 # the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
 _PACK_DATA = _PACKAGE + [
     "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:session_front_door",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",

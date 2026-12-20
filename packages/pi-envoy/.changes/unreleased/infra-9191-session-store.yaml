@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The plugin ships an HTTP session storage provider and the `omp-session-import` command.

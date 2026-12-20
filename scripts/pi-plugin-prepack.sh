@@ -88,9 +88,8 @@ if ! jq -e --arg bundle "dist/$entry.js" '.omp.extensions == [$bundle]' package.
   refuse "refusing to pack $name with omp.extensions=$(jq -c '.omp.extensions' package.json); rewrite it to $required first (the release and the worker image do in a tree they discard, the e2e pack step in a staged copy)"
 fi
 
-# The Envoy plugin ships the Dispatch CLI as a second bundle, built by envoy-client's
-# scripts/build-dispatch-cli.sh. Its manifest build chains the two, and a forwarded --metafile
-# argument would describe only the last bundle, so each gets its own here.
+# The Envoy plugin ships the Dispatch command and the session-store provider and command.
+# Each bundle has a metafile so its dependencies appear in the notices.
 metafiles=$(mktemp -d)
 trap 'rm -rf "$metafiles"' EXIT
 # The packages this tarball carries whole (`bundledDependencies`, and every package they depend
@@ -104,7 +103,9 @@ for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); don
 if [ "$name" = "@sjawhar/pi-envoy" ]; then
   bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
-  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+  bun build "$root/packages/envoy-client/session-front-door/provider.ts" --outfile dist/session-front-door.js --target bun --format esm --metafile="$metafiles/session-provider.json"
+  bun build "$root/packages/envoy-client/session-front-door/import.ts" --outfile dist/omp-session-import.js --target bun --format esm --metafile="$metafiles/session-import.json"
+  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" "$metafiles/session-provider.json" "$metafiles/session-import.json" dist/THIRD_PARTY_NOTICES
 else
   bun run build --metafile="$metafiles/extension.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES

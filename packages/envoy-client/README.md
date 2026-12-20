@@ -8,6 +8,11 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session storage
+
+The session storage provider and import command reach an HTTP session store with a broker
+credential. `@sjawhar/pi-envoy` bundles both; its README describes installation and configuration.
+
 ## Session answers
 
 `@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and

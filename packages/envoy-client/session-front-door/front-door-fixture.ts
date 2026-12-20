@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
-import type { Minted } from "../src/__tests__/broker-stand-ins.ts";
+import type { Minted } from "../src/__tests__/broker-stand-ins";
 
 interface Broker {
   state: { minted: readonly Minted[]; revoked: ReadonlySet<string> };
@@ -19,7 +19,10 @@ export function frontDoor(broker: Broker, servers: Stoppable[], handler: Handler
       const token = authorization.startsWith("DPoP ") ? authorization.slice(5) : "";
       const minted = broker.state.minted.find((item) => item.value === token);
       if (!minted || minted.expiresAt <= Date.now() || broker.state.revoked.has(token)) {
-        return Response.json({ code: "TOKEN_NOT_ACTIVE", message: "token is not active" }, { status: 401 });
+        return Response.json(
+          { code: "TOKEN_NOT_ACTIVE", message: "token is not active" },
+          { status: 401 }
+        );
       }
 
       try {
@@ -38,7 +41,8 @@ export function frontDoor(broker: Broker, servers: Stoppable[], handler: Handler
           typeof jwk.x !== "string" ||
           typeof jwk.y !== "string" ||
           jwk.d !== undefined
-        ) throw new Error("bad key");
+        )
+          throw new Error("bad key");
         const thumbprint = createHash("sha256")
           .update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))
           .digest("base64url");
@@ -51,7 +55,8 @@ export function frontDoor(broker: Broker, servers: Stoppable[], handler: Handler
             { key, dsaEncoding: "ieee-p1363" },
             Buffer.from(signaturePart, "base64url")
           )
-        ) throw new Error("bad signature or key");
+        )
+          throw new Error("bad signature or key");
 
         const now = Math.floor(Date.now() / 1000);
         const expectedAth = createHash("sha256").update(token).digest("base64url");
@@ -64,12 +69,16 @@ export function frontDoor(broker: Broker, servers: Stoppable[], handler: Handler
           typeof claims.jti !== "string" ||
           claims.jti === "" ||
           claims.ath !== expectedAth
-        ) throw new Error("bad claims");
+        )
+          throw new Error("bad claims");
         for (const [jti, expiresAt] of seen) if (expiresAt < now) seen.delete(jti);
         if (seen.has(claims.jti)) throw new Error("replayed proof");
         seen.set(claims.jti, claims.iat + 61);
       } catch {
-        return Response.json({ code: "PROOF_INVALID", message: "proof is invalid" }, { status: 401 });
+        return Response.json(
+          { code: "PROOF_INVALID", message: "proof is invalid" },
+          { status: 401 }
+        );
       }
       return handler(request);
     },
