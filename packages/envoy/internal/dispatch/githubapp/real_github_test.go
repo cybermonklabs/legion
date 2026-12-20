@@ -149,8 +149,21 @@ func TestRealGitHubListsAPageAfterAShortOneByItsLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := client.CommitCheckRuns(t.Context(), token, owner, repo, commit, 100, nil)
-	if err != nil || !firstShortened || linkedID == 0 || len(runs) < 2 || runs[1].GetID() != linkedID {
+	var runs []int64
+	err = client.ReadListPages(t.Context(), token, githubapp.RepoPath(owner, repo)+"/commits/"+commit+"/check-runs?filter=all", 100, 10,
+		githubapp.PollResponseLimit, nil, func(body []byte) (bool, error) {
+			var page struct {
+				Runs []struct{ ID int64 } `json:"check_runs"`
+			}
+			if err := json.Unmarshal(body, &page); err != nil {
+				return false, err
+			}
+			for _, run := range page.Runs {
+				runs = append(runs, run.ID)
+			}
+			return false, nil
+		})
+	if err != nil || !firstShortened || linkedID == 0 || len(runs) < 2 || runs[1] != linkedID {
 		t.Fatalf("read %d runs, short first page=%t, linked page's first ID=%d: %v", len(runs), firstShortened, linkedID, err)
 	}
 	t.Logf("read check run %d from the live Link's next page", linkedID)
