@@ -66,7 +66,8 @@ const refusedCommitsShown = 3
 //     commit, it changes nothing. That is a fresh workspace, which provisioning starts at the
 //     bookmark, and a second call. Nothing moves, so nothing can be left behind, and such a start
 //     takes no snapshot: a HEAD git moved or a stale working copy since jj's last command is first
-//     seen by the next snapshotting command, the adoption's change.
+//     seen by the next command that snapshots: the adoption's read where the task adopts, and
+//     otherwise the role's own first jj command.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
 //     the old working copy is no working copy, and the idle release and the pod update round count
 //     only work a working copy or a bookmark reaches (WorkRevset): they would no longer count that
