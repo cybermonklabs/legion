@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  Dispatch's webhook redelivery sweep lists the App webhook's attempts down to 30 seconds below
+  the newest attempt the last complete sweep judged, by GitHub's own id and `delivered_at`, and
+  never further back than that sweep's start less two minutes, where it listed back to that start
+  less two minutes every time. At 1,000 to 4,500 deliveries a minute those two minutes were 2,000
+  to 9,000 attempts the sweep before had already judged, about half of each sweep's 100 to 211
+  listing requests. An attempt GitHub lists above the judged one is listed whatever its time.
+
+  The redelivery bucket's `cursor` holds the judged attempt as `judged` (`id`, `delivered_at`),
+  and each owed stretch of the bucket's `listing` progress holds the judged id as `judged`, so the
+  rest of a listing a sweep left unfinished ends at no attempt GitHub lists above it. A cursor
+  without `judged` and the newest attempts of a listing an earlier sweep left unfinished still
+  list back to that sweep's start less two minutes, and the index read still starts there.
+
+  An older build ignores both members: rolled back to one, the sweep lists as it did, and the rest
+  of an unfinished listing it takes up ends by time alone.
+time: 2026-12-20T01:49:33Z
+custom:
+  Issue: INFRA-3663

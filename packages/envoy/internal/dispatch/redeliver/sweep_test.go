@@ -164,8 +164,8 @@ var backoffs = []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute
 // longest backoff: a sweep at each due time the doubling leaves, from the first request to the
 // sixth, after which the next request is an hour away. A refused request adds no attempt to
 // GitHub's log, so each delivery still has only the attempt it started with, which the listing
-// stops returning within a few sweeps, once it is older than the cursor less cursorOverlap: from
-// then on the delivery's index entry is what brings it back at each due time.
+// stops returning within a few sweeps, once it lies below where the running sweep's listing ends:
+// from then on the delivery's index entry is what brings it back at each due time.
 func (h *harness) toTheLongestBackoff() {
 	h.t.Helper()
 	h.sweep(redeliver.Options{})
@@ -189,24 +189,47 @@ func (h *harness) keys() []string {
 	return held
 }
 
-// cursor is the start of the last complete sweep as the bucket records it, zero when no sweep has
-// written one.
-func (h *harness) cursor() time.Time {
+// storedCursor is the cursor as the bucket records it: the start of the last complete sweep, and
+// the newest attempt its listing judged when GitHub listed it any.
+type storedCursor struct {
+	At     time.Time `json:"at"`
+	Judged *struct {
+		DeliveredAt time.Time `json:"delivered_at"`
+	} `json:"judged"`
+}
+
+// readCursor reads the cursor the bucket holds, the zero value when no sweep has written one.
+func (h *harness) readCursor() storedCursor {
 	h.t.Helper()
 	entry, err := h.state.Get("cursor")
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return time.Time{}
+		return storedCursor{}
 	}
 	if err != nil {
 		h.t.Fatalf("read the sweep's cursor: %v", err)
 	}
-	var stored struct {
-		At time.Time `json:"at"`
-	}
+	var stored storedCursor
 	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value(), err)
 	}
-	return stored.At
+	return stored
+}
+
+// cursor is the start of the last complete sweep as the bucket records it, zero when no sweep has
+// written one.
+func (h *harness) cursor() time.Time {
+	h.t.Helper()
+	return h.readCursor().At
+}
+
+// judgedAt is the time GitHub gave the newest attempt the cursor says the sweeps judged, zero when
+// the bucket holds no cursor or the cursor names none.
+func (h *harness) judgedAt() time.Time {
+	h.t.Helper()
+	if judged := h.readCursor().Judged; judged != nil {
+		return judged.DeliveredAt
+	}
+	return time.Time{}
 }
 
 // indexEntries counts the index entries the bucket holds for guid: the one its record names, and
@@ -368,9 +391,9 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 
 	// The ticks skipped here would each have moved the cursor, and the first of them would have
 	// listed the redelivery and closed the record. Jumping to the last tick before due leaves the
-	// cursor at the seventh request instead, so that tick's listing, back to two minutes before
-	// the request, still holds the redelivery, and the tick after it is past the due time, when
-	// the index brings back a record that is still open.
+	// cursor at the seventh request instead, so that tick's listing, which on this quiet webhook
+	// reaches back to two minutes before the request, still holds the redelivery, and the tick
+	// after it is past the due time, when the index brings back a record that is still open.
 	//
 	// Offset the ticks by a minute so neither lands in the due minute: the loop's tick and jitter
 	// can leave the record to a sweep just past that minute.
@@ -1614,10 +1637,11 @@ func TestASweepReadsOnlyDuePendingEntries(t *testing.T) {
 	h.toTheLongestBackoff()
 
 	// The due delivery fails half a minute after the last sweep above, and the next sweep comes
-	// two and a half minutes after that: its listing, back to two minutes before the last sweep,
-	// holds the failed attempt, so it requests the delivery. The sweep eight minutes on lists back
-	// only to two minutes before that request, which is after the failed attempt, so by the time
-	// the delivery is due its index entry is all that brings it back.
+	// two and a half minutes after that: its listing, which on this quiet webhook reaches back to
+	// two minutes before the last sweep, holds the failed attempt, so it requests the delivery.
+	// The sweep eight minutes on lists back only to two minutes before that request, which is after
+	// the failed attempt, so by the time the delivery is due its index entry is all that brings it
+	// back.
 	h.clock.Advance(30 * time.Second)
 	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
@@ -2464,14 +2488,13 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 
 // The running sweep's summary line counts every outcome, so each delivery it lists is under one of
 // them. A failure GitHub has since recorded OK is counted closed for as long as the listing still
-// returns its failed attempt, which reaches back to the cursor less two minutes: the sweeps here
-// come a minute apart, so the third still lists it. While the summary left closed out, production
-// logged deliveries=65 with every count at zero for the hour after all 65 were redelivered and
-// delivered.
+// returns its failed attempt, which reaches back 30 seconds below the newest attempt the sweep
+// before judged: the failure here is 10 seconds older than its redelivery, the newest attempt the
+// second sweep judged, so the third still lists it.
 func TestTheSweepSummaryCountsEveryOutcome(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-settled", http.StatusServiceUnavailable, time.Minute)
+	h.fail("guid-settled", http.StatusServiceUnavailable, 10*time.Second)
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-settled"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
 	}
