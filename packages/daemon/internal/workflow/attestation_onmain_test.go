@@ -110,6 +110,68 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 	}
 }
 
+// C implements, and its reviewer reviews it; C merges, so it works the pull request the issue links
+// (worksLinks). C's own pull request merged as the issue's work. A maintainer requests changes on
+// the linked pull request. The spec's work on main: the fail returns nothing, whatever pull request
+// the review rejected, as the core refuses a rejection of a task on main before it reads anything
+// (core/workflow/review.go:449-451). So C stays at its reviewer, no pass counted, and its reviewer
+// is told once that the failure is main's, of the linked pull request at the head the review read.
+// With C's own pull request open, the control, the rejection of the linked pull request is of other
+// work and sends C back to its implementer, its pass counted, and nothing is told.
+//
+// The fault it catches is the rejection of a linked pull request applied to an implementing task
+// whatever its own pull request, which sends merged work back.
+func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "its own pull request merged"
+		if !merged {
+			name = "its own pull request open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			linkDeploy(t, f.pool, apply, f.issue.Key, "", 2, "fix/deploy")
+			pr := f.pulls["c"]
+			if merged {
+				pr.State = record.PullRequestMerged
+				seedPR(t, f.pool, pr)
+			}
+			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
+			})
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			rejectLinked := intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number, State: "changes_requested",
+				CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "The deploy fails."}
+			mustTake(t, "the request for changes on "+linkedPR, apply("linked-rejection", rejectLinked))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			told := ownOnMainTells(t, f)
+			if !merged {
+				if c.Place != stepPlace(1) || c.Counts.Pass != before.Counts.Pass+1 || len(told) != 0 {
+					t.Fatalf("its own pull request open, after the rejection of %s C = place %+v, pass %d (was %d), told %q; "+
+						"want it sent back to its implementer, one pass counted, nothing told", linkedPR, c.Place, c.Counts.Pass, before.Counts.Pass, told)
+				}
+				return
+			}
+			if c.Place != before.Place || c.State != before.State || c.StepWait != before.StepWait || c.Counts.Pass != before.Counts.Pass {
+				t.Fatalf("C, its own work on main, after the rejection of %s = place %+v (was %+v), state %s (was %s), waits %q (was %q), "+
+					"pass %d (was %d); want it as it was", linkedPR, c.Place, before.Place, c.State, before.State, c.StepWait, before.StepWait,
+					c.Counts.Pass, before.Counts.Pass)
+			}
+			want := []string{"A review of " + linkedPR + " at head head-6990 requested changes in task c's step, and every task that step fails, [c], " +
+				"is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " +
+				"Approve the pull request, then pass this step, and tell the architect what fails on main."}
+			if !slices.Equal(told, want) {
+				t.Fatalf("C's reviewer was told %q, want once %q", told, want)
+			}
+		})
+	}
+}
+
 // ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say the failure is
 // main's.
 func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
