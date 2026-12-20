@@ -52,6 +52,33 @@ func TestParseModelSelector(t *testing.T) {
 	}
 }
 
+func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
+	t.Parallel()
+	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}}
+	for _, row := range []struct {
+		runner, selector string
+		want             int
+	}{
+		{"models", "fixture mutex", 1},
+		{"models", "fixture lockAgrees", 1},
+		{"models", "fixture otherProperty", 0},
+		{"models", "another-model mutex", 0},
+		{"models", "missing-model mutex", 0},
+	} {
+		if got, err := code.Find(Test{Runner: row.runner, Selector: row.selector}); got != row.want || err != nil {
+			t.Errorf("Find(%q, %q) = %d, %v; want %d, nil", row.runner, row.selector, got, err, row.want)
+		}
+	}
+	test := Test{Runner: "models", Selector: "fixture mutex"}
+	missing := ModelCode{Dir: t.TempDir()}
+	if n, err := missing.Find(test); n != 0 || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Find without a manifest = %d, %v; want 0, ErrNotExist", n, err)
+	}
+	if _, err := code.Find(Test{Runner: "other", Selector: test.Selector}); !errors.Is(err, ErrSelector) {
+		t.Errorf("Find for another runner = %v; want ErrSelector", err)
+	}
+}
+
 func TestValidateRefusesAMalformedModelsSelector(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/program-check-test-part")

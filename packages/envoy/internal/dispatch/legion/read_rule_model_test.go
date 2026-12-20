@@ -408,18 +408,16 @@ type holdTraceStatement struct {
 }
 
 type holdTraceConnection struct {
-	pending                    []holdTraceStatement
-	ready                      []holdTraceStatement
-	begins, commits, rollbacks int
+	pending []holdTraceStatement
+	ready   []holdTraceStatement
 }
 
 // holdDecisionTrace captures the bound hold count of each owe statement. It publishes statements
 // only after commit and drops rolled-back statements, so they pair with committed trigger rows.
 type holdDecisionTrace struct {
-	mu      sync.Mutex
-	conns   map[uint32]*holdTraceConnection
-	err     error
-	counted int
+	mu    sync.Mutex
+	conns map[uint32]*holdTraceConnection
+	err   error
 }
 
 func newHoldDecisionTrace() *holdDecisionTrace {
@@ -439,8 +437,6 @@ func (tr *holdDecisionTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 		} else if count, ok := data.Args[4].(*int); ok && count != nil {
 			stmt.counted, stmt.count = true, *count
 		}
-	case sql == "begin":
-		stmt.kind = "begin"
 	case sql == "commit":
 		stmt.kind = "commit"
 	case sql == "rollback":
@@ -473,8 +469,6 @@ func (tr *holdDecisionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, dat
 		return
 	}
 	switch stmt.kind {
-	case "begin":
-		state.begins++
 	case "owe":
 		if stmt.inTx {
 			state.pending = append(state.pending, stmt)
@@ -482,7 +476,6 @@ func (tr *holdDecisionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, dat
 			state.ready = append(state.ready, stmt)
 		}
 	case "commit":
-		state.commits++
 		if data.CommandTag.String() == "ROLLBACK" {
 			state.pending = nil
 		} else {
@@ -490,7 +483,6 @@ func (tr *holdDecisionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, dat
 			state.pending = nil
 		}
 	case "rollback":
-		state.rollbacks++
 		state.pending = nil
 	}
 }
@@ -1473,9 +1465,6 @@ func (m *readRuleModel) checkHandBacks(index int) {
 			}
 			stmt := state.ready[0]
 			state.ready = state.ready[1:]
-			if stmt.counted {
-				m.trace.counted++
-			}
 			m.trace.mu.Unlock()
 			if stmt.counted {
 				want := 1

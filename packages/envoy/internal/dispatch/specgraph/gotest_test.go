@@ -29,7 +29,9 @@ import (
 // what its tests do, and testdata/gotest/make-reports.sh makes it again: the packages kill* under
 // -timeout 1s, count2 under -count=2 in place of -count=1. Each report t2j-<name>.jsonl is of the
 // same package, from `go tool test2json -t -p <package>` run over its test binary with
-// -test.v=test2json, the kill packages with -test.timeout=1s; that script makes it too.
+// -test.v=test2json, the kill packages with -test.timeout=1s; that script makes it too. Each
+// report piped-<name>.jsonl is of the same package, the text of `go test -v -timeout 1s` through
+// `go tool test2json -t -p <package>`, a form that holds no marker; that script makes it too.
 //
 // sametime.jsonl is a report that the security audit of this change made with Go 1.27.3 in its
 // own scratch module, example.com/finalaudit: two parallel tests named TestSame, of package
@@ -183,6 +185,28 @@ func TestOverlappingRunsOfOneNameCouldNotRun(t *testing.T) {
 func TestAPassStaysWhenThePackageFailsAfterIt(t *testing.T) {
 	t.Parallel()
 	readReports(t, []reportRow{{"latepanic.jsonl", []string{acme + "latepanic TestCompleted pass"}}})
+}
+
+// Stated limits: each row pins the outcome that the reader gives today for a report where a test
+// gives an outcome to a test, so that a change of the reader shows here. ReadGoTestJSON's doc says
+// each limit:
+//   - "a test that prints, with the marker, go test's end line of its own name, or of another test
+//     of its package that is running, ... can still give that test an outcome": TestPrinter prints
+//     the marked pass line of TestSleeps while TestSleeps runs, and go test then kills TestSleeps,
+//     which reads pass in a report of go test -json (killsiblingpass); go tool test2json's report
+//     of the same binary holds no end of its package, so each run there reads could_not_run
+//     (t2j-killsiblingpass);
+//   - "a report of another form ... lets a test write go test's lines with no marker": in the text
+//     of go test -v through go tool test2json, a test prints its own pass line with no marker and
+//     is then killed, and it reads pass (piped-killprinted). Under go test -json the same test
+//     could not run (killprinted, in TestWhatATestPrintsDecidesNoOutcome).
+func TestStatedLimitsOfTheReader(t *testing.T) {
+	t.Parallel()
+	readReports(t, []reportRow{
+		{"killsiblingpass.jsonl", []string{acme + "killsiblingpass TestSleeps pass", acme + "killsiblingpass TestPrinter pass"}},
+		{"t2j-killsiblingpass.jsonl", []string{acme + "killsiblingpass TestSleeps could_not_run", acme + "killsiblingpass TestPrinter could_not_run"}},
+		{"piped-killprinted.jsonl", []string{acme + "killprinted TestPrintsAPassLineOfItselfThenSleeps pass"}},
+	})
 }
 
 // A test's end line can span frame events, and a frame ends output that has no trailing line feed.
