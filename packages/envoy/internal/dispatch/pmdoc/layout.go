@@ -360,6 +360,7 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
 	}
+	zzBegin()
 	spliced, err := l.splice(markdown, offsets, runs, read)
 	if err != nil || spliced == nil {
 		return "", nil, nil, false

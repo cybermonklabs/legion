@@ -49,6 +49,10 @@ func (b *blockSpeller) restoreChecked(r *renderer, at blockPlace, rawTitles bool
 			if len(moves) == 0 {
 				continue
 			}
+			if zzOver() {
+				zz.report.StoppedRestores++
+				break
+			}
 			moved, current, err := b.restoreTogether(r, at, moves)
 			if err != nil {
 				return err
@@ -117,7 +121,7 @@ func textblockGroups(moves []restoreMove) [][]restoreMove {
 // took a move, whether its last reading was of the rungs it leaves and read back (current), and
 // false for local where a reading was not local, after which its caller puts the moves back.
 func (b *blockSpeller) takeLocal(r *renderer, at blockPlace, groups [][]restoreMove) (taken, current, local bool, err error) {
-	if len(groups) == 0 {
+	if len(groups) == 0 || zzOver() {
 		return false, false, true, nil
 	}
 	for _, group := range groups {
@@ -220,6 +224,9 @@ func (b *blockSpeller) reread(r *renderer, at blockPlace) (blockVerdict, error) 
 // halveBatch reads moves together and takes them where the block reads back; otherwise it puts
 // them back and, holding more than one, takes each half in turn.
 func (b *blockSpeller) halveBatch(r *renderer, at blockPlace, moves []restoreMove) (bool, bool, error) {
+	if zzOver() {
+		return false, false, nil
+	}
 	for _, move := range moves {
 		move.node.at = move.next
 	}

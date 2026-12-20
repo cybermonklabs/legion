@@ -27,6 +27,7 @@ type documentSpeller struct {
 }
 
 func newDocumentSpeller(doc *Node, spanCells int, recordLayout bool) *documentSpeller {
+	zzBegin()
 	written := make([]*Node, len(doc.Children))
 	for index, block := range doc.Children {
 		written[index] = asWritten(block)
