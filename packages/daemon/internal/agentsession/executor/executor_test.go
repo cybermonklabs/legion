@@ -545,14 +545,32 @@ func TestReconcileFromRecords(t *testing.T) {
 }
 
 // A driver in another process reaches the executor through Handler and Client, with each
-// refusal carried as the error it stands for.
+// refusal carried as the error it stands for. A request without the executor's bearer token, or
+// with another, is refused and starts nothing; the requests with it are the control.
 func TestTheClientCarriesTheProtocol(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	server := httptest.NewServer(Handler(r.e))
+	const token = "the-executor's-token"
+	if _, err := Handler(r.e, ""); err == nil {
+		t.Fatal("a handler with no token was made, which would let every caller in")
+	}
+	handler, err := Handler(r.e, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client := NewClient(server.URL, server.Client())
+	client := NewClient(server.URL, token, server.Client())
 	ctx := testwait.Context(t)
+	for _, bearer := range []string{"", "another-token"} {
+		run := r.command("unauthorized-"+strconv.Itoa(len(bearer)), shellArgs{Command: `touch unauthorized-ran`})
+		if err := NewClient(server.URL, bearer, server.Client()).Run(ctx, run); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("a Run with the bearer %q answered %v, want ErrUnauthorized", bearer, err)
+		}
+		if fileExists(r.file("unauthorized-ran")) || r.record(run.Call) != nil {
+			t.Fatalf("a Run with the bearer %q ran its tool or left its record", bearer)
+		}
+	}
 	if err := client.Run(ctx, r.command("remote", shellArgs{Command: waitForGo})); err != nil {
 		t.Fatal(err)
 	}
