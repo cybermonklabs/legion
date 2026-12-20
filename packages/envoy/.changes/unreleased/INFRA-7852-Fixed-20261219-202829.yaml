@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  `packages/envoy/scripts/dispatch-build-prepare.sh` now checks origin's release-tag refs before
+  resolving an earlier Dispatch build. With `LEGION_BASE_SHA` set, as a CI test leg sets it, it
+  uses that commit as the release base and fetches no main ref. Otherwise it checks origin's main
+  and keeps it in `refs/dispatch-build/main`, never changing `origin/main`. It fetches changed refs
+  and unshallows a shallow checkout, then checks the refs again. In a whole checkout that is not
+  already a partial clone it fetches with file contents, so a blob-less fetch does not make the
+  clone partial. It refuses an unreadable origin or a local-only release tag instead of selecting a
+  stale release. Previously the two-build test could fail because a checkout was shallow or lacked
+  refs, or select an older release from stale local refs.
+  The remote read and any fetch hold an exclusive `flock` of `dispatch-build-history.lock` in
+  the repository's common directory. Each has up to three attempts, bounded at 300 seconds per
+  attempt. A current whole checkout reads the remote refs but fetches no objects. `prepare` also
+  no longer prints a second, false refusal after `build-dispatch-build.sh` refuses the
+  first-rollout tag.
+time: 2026-12-19T20:28:29Z
+custom:
+    Issue: INFRA-7852
