@@ -10409,12 +10409,7 @@ func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) (string, 
 	defer s.mu.Unlock()
 	key := "stderr\x00" + label
 	s.counts[key]++
-	safe := strings.Map(func(r rune) rune {
-		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
-			return r
-		}
-		return '_'
-	}, label)
+	safe := identifierFileLabel(label)
 	path := filepath.Join(s.dir, fmt.Sprintf("private-stderr-%s-%d.log", safe, s.counts[key]))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

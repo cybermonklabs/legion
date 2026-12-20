@@ -287,6 +287,7 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 		defer func() {
 			auxH.Terminate(t)
 			auxH.WaitExit(t, "stop structured-member aux H")
+			identifierRecordRoutesHit(t, h.Inputs.Head.Role, "structured-member-aux", auxH.Output.String())
 		}()
 
 		readAns := auxH.send(t, http.MethodGet, "/api/v1/issues/"+seed.ClaimIssueKey, "", http.Header{"X-Dispatch-User": {idRefPersonEmail}})

@@ -193,6 +193,33 @@ func parseSlogTextLine(line string) map[string]string {
 	return fields
 }
 
+var (
+	identifierRouteMethodRE  = regexp.MustCompile(`^[A-Z]{1,16}$`)
+	identifierRoutePatternRE = regexp.MustCompile(`^(/[A-Za-z0-9._~{}$/-]*|unmatched|refused)$`)
+)
+
+// identifierRoutesHit is each distinct method and route pair the access lines of raw, a Dispatch
+// process's output, name, as "<method> <route>", sorted: the route is the pattern the server
+// mounted, or the word a line names a request no route took by (unmatched, refused), so no text a
+// caller wrote reaches a pair. An access line whose method or route is not of that form gives
+// "? ?", which a reader takes for a request it cannot place.
+func identifierRoutesHit(raw string) []string {
+	var pairs []string
+	for _, line := range strings.Split(raw, "\n") {
+		fields := parseSlogTextLine(line)
+		if fields["msg"] != identifierAccessLogMessage {
+			continue
+		}
+		pair := "? ?"
+		if method, route := fields["method"], fields["route"]; identifierRouteMethodRE.MatchString(method) && identifierRoutePatternRE.MatchString(route) {
+			pair = method + " " + route
+		}
+		pairs = append(pairs, pair)
+	}
+	slices.Sort(pairs)
+	return slices.Compact(pairs)
+}
+
 func parseDispatchLogOutput(raw []byte) (parsedDispatchLogs, error) {
 	var out parsedDispatchLogs
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
@@ -1397,4 +1424,33 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 			t.Fatal("duplicate implemented family must panic")
 		}
 	})
+}
+
+// TestIdentifierRoutesHitNamesOnlyMethodAndRoute holds a routes-hit record to the access lines'
+// methods and routes alone: a line whose path holds a lone CR and a protected token gives its
+// method and route pattern, a repeated pair is one, a line other than an access line gives none,
+// and an access line whose method holds anything but a method's letters gives "? ?", never the
+// text.
+func TestIdentifierRoutesHitNamesOnlyMethodAndRoute(t *testing.T) {
+	t.Parallel()
+	const token = "RHL1TOKEN"
+	raw := strings.Join([]string{
+		`time=2026-12-20T15:40:21.967Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path="/api/v1/issues/K\r` + token + `" caller_kind=user caller=ada@example.test status=404`,
+		`time=2026-12-20T15:40:22.001Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/K-1 caller_kind=user caller=ada@example.test status=200`,
+		`time=2026-12-20T15:40:22.002Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/claim path=/api/v1/issues/K-1/claim status=409`,
+		`time=2026-12-20T15:40:22.003Z level=INFO msg="dispatch: request" method=GET route=unmatched path=- status=404`,
+		`time=2026-12-20T15:40:22.004Z level=WARN msg="dispatch: a write's identifier holds a lone carriage return" method=PUT route=/api/v1/other path=/x`,
+		`time=2026-12-20T15:40:22.005Z level=INFO msg="dispatch: request" method="GE\rT` + token + `" route=/api/v1/issues/{key} path=/x status=400`,
+		"a line the process wrote raw, " + token + "\r",
+	}, "\n")
+	got := identifierRoutesHit(raw)
+	want := []string{"? ?", "GET /api/v1/issues/{key}", "GET unmatched", "POST /api/v1/issues/{key}/claim"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("routes hit %q, want %q", got, want)
+	}
+	for _, pair := range got {
+		if strings.Contains(pair, token) || strings.ContainsAny(pair, "\r\n") {
+			t.Errorf("the pair %q holds text a caller wrote", pair)
+		}
+	}
 }

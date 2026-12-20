@@ -2673,6 +2673,11 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 	if s.Input.Role == "W" {
 		identifierRetainWStderr(t, s.Role, append(slices.Clone(s.relaunched), s.Process))
 	}
+	for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+		if process != nil {
+			identifierRecordRoutesHit(t, s.Input.Role, s.Role, process.Output.String())
+		}
+	}
 	for _, record := range s.passes {
 		record.settle()
 	}
@@ -2818,6 +2823,71 @@ func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchPr
 			t.Errorf("%s stderr not kept in the private store: %v", label, err)
 		}
 	}
+}
+
+// identifierRoutesHitDir holds, in the evidence directory, the routes each Dispatch process the run
+// stopped served, under its build's role (identifierRecordRoutesHit): cmd/identifier-shard-reach
+// reads a shard's records as the routes its run reached on H and on B, from which it judges whether
+// a later merge of main reaches the shard.
+const identifierRoutesHitDir = "routes-hit"
+
+var idRefRoutesHit struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+// identifierRecordRoutesHit writes the routes raw, the whole output of a stopped Dispatch process
+// of the build role that ran under label, served (identifierRoutesHit), one pair a line, to
+// routes-hit/<role>/<label>-<n>.txt in the evidence directory, where n counts the role's processes
+// of that label (identifierFileLabel names both). A run with no evidence directory writes none.
+func identifierRecordRoutesHit(t testing.TB, role, label, raw string) {
+	t.Helper()
+	evidence := strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv))
+	if evidence == "" {
+		return
+	}
+	dir := filepath.Join(evidence, identifierRoutesHitDir, identifierFileLabel(role))
+	label = identifierFileLabel(label)
+	idRefRoutesHit.mu.Lock()
+	if idRefRoutesHit.counts == nil {
+		idRefRoutesHit.counts = map[string]int{}
+	}
+	idRefRoutesHit.counts[dir+"\x00"+label]++
+	n := idRefRoutesHit.counts[dir+"\x00"+label]
+	idRefRoutesHit.mu.Unlock()
+	var body strings.Builder
+	for _, pair := range identifierRoutesHit(raw) {
+		body.WriteString(pair + "\n")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Errorf("routes-hit record of %s %s: %v", role, label, err)
+		return
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%s-%d.txt", label, n))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		t.Errorf("routes-hit record of %s %s: %v", role, label, err)
+		return
+	}
+	if _, err := f.WriteString(body.String()); err != nil {
+		_ = f.Close()
+		t.Errorf("routes-hit record %s: %v", path, err)
+		return
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("routes-hit record %s: %v", path, err)
+	}
+}
+
+// identifierFileLabel is label as a file name of the evidence keeps it: its letters, digits, '.',
+// '_' and '-', and '_' in place of each other rune.
+func identifierFileLabel(label string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, label)
 }
 
 // protectTokens records tokens as the side tokens of a lone-CR identifier the run sent or seeded,
