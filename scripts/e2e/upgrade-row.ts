@@ -38,6 +38,21 @@ import {
 import { basename, join } from "node:path";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
 import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
+import {
+  ONCE_SENDS,
+  ONE_RUN_SENDS,
+  onceVerdict,
+  oneRunVerdict,
+  R2_RESTARTS,
+  RECEIPT_SENDS,
+  type ReceiptFacts,
+  readQueued,
+  readRestart,
+  receiptVerdict,
+  restartTiming,
+  UNTOLD_SENDS,
+  untoldVerdict,
+} from "./upgrade-row-r2";
 
 const TOKEN = /UR[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const MODEL = "claude-sonnet-4-5";
@@ -987,6 +1002,8 @@ type Row = {
   decidedBy: string;
   // Case P's PT and PC: whether the earlier release moved the Send across the pod replacement.
   staging?: string;
+  // S2 in B1 and B2: how long after its first row the kill came, against ROW_SYNC_WAIT_MS.
+  timing?: string;
 };
 type CaseVerdict = { case: string; verdict: string; gate: boolean; detail: unknown };
 // The case whose rows record what the pane did, judged by no Send gate: the current plugin behind a
@@ -1358,6 +1375,7 @@ async function readTable(args: string[]) {
         ref.carriedAs.includes("card")
       );
       const written = deliveries.some((delivery) => delivery.write_receipt === "written");
+      const key = `${sent.case}/${sent.label}`;
       const gate = sent.case !== RECORDED_CASE;
       const expected = expectationOf(sent.label);
       const movedOnly =
@@ -1365,11 +1383,48 @@ async function readTable(args: string[]) {
         replies.length > 0 &&
         replies.every((reply) => reply.body === MOVED_ACCEPTED_SEND_REPLY);
       let verdict: string;
+      let timing: string | undefined;
       if (!sent.id) verdict = "NOT SENT";
       else if (staging?.startsWith("UNSTAGED")) verdict = staging;
       else if (!gate)
         verdict = `RECORDED: reached the model ${reached} time(s), ${answered} answered; Dispatch ${latestOutcome ?? "no attempt"}`;
-      else if (expected === "cannot-tell")
+      else if (RECEIPT_SENDS[key] || ONCE_SENDS[key] || ONE_RUN_SENDS[key] || UNTOLD_SENDS[key]) {
+        const facts: ReceiptFacts = {
+          id: String(sent.id),
+          deliveries,
+          acceptPosts: calls
+            .filter(
+              (call) =>
+                call.method === "POST" &&
+                call.path.startsWith(`/api/v1/messages/${String(sent.id)}/deliveries/`) &&
+                call.path.endsWith("/accept")
+            )
+            .map(({ time, at, status }) => ({ time, at, status })),
+          receiptPosts: calls
+            .filter(
+              (call) =>
+                call.method === "POST" &&
+                call.path.startsWith(`/api/v2/messages/${String(sent.id)}/deliveries/`) &&
+                call.path.endsWith("/write-receipts")
+            )
+            .map(({ time, at, status }) => ({ time, at, status })),
+          replyPosts: calls
+            .filter(
+              (call) =>
+                call.method === "POST" && call.path === `/api/v1/messages/${String(sent.id)}/reply`
+            )
+            .map(({ time, at, status }) => ({ time, at, status })),
+          rows: transcriptRows,
+          restart: readRestart(dir),
+          queued: readQueued(dir),
+        };
+        if (RECEIPT_SENDS[key]) verdict = receiptVerdict(facts);
+        else if (ONE_RUN_SENDS[key]) {
+          verdict = oneRunVerdict(facts);
+          if (sent.label === "S2") timing = restartTiming(facts);
+        } else if (UNTOLD_SENDS[key]) verdict = untoldVerdict(facts);
+        else verdict = onceVerdict(facts);
+      } else if (expected === "cannot-tell")
         verdict =
           reached === 0 && !written && latestOutcome === "not-yet-known"
             ? "PASS"
@@ -1460,6 +1515,7 @@ async function readTable(args: string[]) {
         gate,
         decidedBy,
         ...(staging === undefined ? {} : { staging }),
+        ...(timing === undefined ? {} : { timing }),
       });
     }
   }
@@ -1471,6 +1527,19 @@ async function readTable(args: string[]) {
     .filter((name) => name.startsWith("case-"))
     .sort()) {
     const name = caseDir.slice("case-".length);
+    // An R2 case (upgrade-row-r2.ts) registers no claim: its restarts, each back live on the same
+    // session, stand in the same-session gate's place.
+    const restarts = R2_RESTARTS[name];
+    if (restarts !== undefined) {
+      const record = readRestart(join(evidence, caseDir));
+      const live = record?.restarts.filter((each) => each.live).length ?? 0;
+      const verdict =
+        live >= restarts
+          ? "PASS"
+          : `UNSTAGED: ${live} of the case's ${restarts} restart(s) came back live`;
+      cases.push({ case: name, verdict, gate: verdict === "PASS", detail: record ?? null });
+      continue;
+    }
     if (name === RECORDED_CASE) {
       const staging = readJson(join(evidence, caseDir, "staging.json"));
       const verdict = String(field(staging, "verdict") ?? "UNSTAGED: no staging record");
@@ -1566,7 +1635,7 @@ async function readTable(args: string[]) {
       const rowsSaid = row.transcriptRows
         .map((r) => `${String(r.uuid)} ${r.carriedAs || "?"}`)
         .join(", ");
-      return `| ${row.label} \`${row.token}\` | ${row.case} | ${row.reachedModel} (${row.answered}/${row.aborted}) ${requestsSaid} | ${row.maxTimesInOneContext} | ${row.transcriptRows.length} (${rowsSaid}) | ${row.latestOutcome ?? "not sent"}; ${attempts || "no attempt"}${replies ? `; replies ${replies}` : ""} | ${row.decidedBy} | ${row.verdict} |`;
+      return `| ${row.label} \`${row.token}\` | ${row.case} | ${row.reachedModel} (${row.answered}/${row.aborted}) ${requestsSaid} | ${row.maxTimesInOneContext} | ${row.transcriptRows.length} (${rowsSaid}) | ${row.latestOutcome ?? "not sent"}; ${attempts || "no attempt"}${replies ? `; replies ${replies}` : ""} | ${row.decidedBy} | ${row.verdict}${row.timing === undefined ? "" : ` (${row.timing})`} |`;
     }),
     "",
     "| case | same session, or the recorded refusal | verdict |",

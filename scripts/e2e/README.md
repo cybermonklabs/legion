@@ -49,6 +49,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [upgrade-row.sh](docs/upgrade-row.md)
 
+### [upgrade-row-r2.ts](docs/upgrade-row-r2.md)
+
 ## [claude-served-rows.sh](docs/claude-served-rows.md)
 
 ## [claude-served-load.sh](docs/claude-served-load.md)
