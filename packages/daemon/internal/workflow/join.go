@@ -193,58 +193,6 @@ func (s TaskScope) stepsToStart() []TaskScope {
 	return starts
 }
 
-// joinedStartReport renders each joined step's report and review verdict. The standing supplies
-// the selected pull request separately, as for an ordinary start.
-func joinedStartReport(issue record.Issue, reports []record.PhaseRow, to priorReports) string {
-	var text strings.Builder
-	for _, row := range reports {
-		text.WriteString(startReport(issue, row, to))
-		if row.Role == claim.RoleReviewer && row.Decision != nil && row.Decision.State != "" {
-			fmt.Fprintf(&text, " %s: %s at head %s.", reviewerVerdictLabel, row.Decision.State, row.Decision.Head)
-		}
-	}
-	return text.String()
-}
-
-// moveReport renders the ordinary handoff or every report of a joined move.
-func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.PhaseRow, to priorReports) string {
-	if reports == nil {
-		return startReport(issue, handoff, to)
-	}
-	return joinedStartReport(issue, reports, to)
-}
-
-// endNotices is what a move of w's task out of from tells the architect of the step it ends: one,
-// the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
-// being its steps' phases rows in place order, a phase-finished for each step of the join in its
-// place, with that step's role, the phase its role runs as, its worker's summary and, from the
-// tester, its verdict. The last notice keeps the move's reason, including the pull requests named
-// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
-// which the walk of the senders of a person's decision reads
-// (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
-func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
-	if reports == nil || one.Kind == "" {
-		return []record.Notice{one}
-	}
-	place, _ := w.PlaceOf(from)
-	if len(reports) > 0 && reports[0].StepTask == w.Task && reports[0].StepPlace > 0 {
-		place = record.TaskPlace{Kind: record.PlaceStep, Position: reports[0].StepPlace}
-	}
-	places := w.joinAt(place)
-	notices := make([]record.Notice, len(reports))
-	for i, row := range reports {
-		ran := from
-		if i < len(places) {
-			ran = w.steps()[places[i]-1]
-		}
-		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary, Verdict: row.Verdict}
-		if i == len(reports)-1 {
-			notices[i].Reason = one.Reason
-		}
-	}
-	return notices
-}
-
 // joinedRejectionOnMain is the one outcome of a review of a task at a join that S3 keeps of main's
 // engine: settleReview's joined path and its rejectedAttestation chain (2b8147d7
 // workflow/review.go:1737-1766, workflow/attestation.go:478-575). The workflow core models no join,

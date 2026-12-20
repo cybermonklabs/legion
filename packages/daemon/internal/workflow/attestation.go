@@ -162,19 +162,13 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int,
 	return failed
 }
 
-func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
 		return err
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	var reports []record.PhaseRow
-	if len(joinedReports) > 0 {
-		reports = joinedReports[0]
-	}
-	if reports == nil {
-		reports = []record.PhaseRow{row}
-	}
+	reports := []record.PhaseRow{row}
 	type failedReport struct {
 		position int
 		row      record.PhaseRow
@@ -205,14 +199,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	}
 	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
-	}
-	var joinedText string
-	if len(reports) > 1 {
-		var text strings.Builder
-		for _, report := range reports {
-			text.WriteString(attestationReport(s.issue, report))
-		}
-		joinedText = text.String()
 	}
 	for _, id := range failedOrder {
 		a := failed[id].evidence
@@ -252,14 +238,10 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		reportText := joinedText
-		if reportText == "" {
-			reportText = attestationReport(s.issue, report.row)
-		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, attestationReport(s.issue, report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
+				report.row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
 				return err
 			}
 			continue

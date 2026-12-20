@@ -16,11 +16,6 @@ import (
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the review's decision, with the head it read, that the task of the
-// start after a join carries beside the tester's verdict (joinedStartReport): approved or
-// changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
-const reviewerVerdictLabel = "Reviewer's verdict"
-
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
 // (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
@@ -227,8 +222,7 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 // waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
 // the start after the wait tells it in its place; the standing of that start names the task's pull
 // request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
-// the zero priorReports and names the report whole. The start after a join tells the report of
-// each step of it (joinedStartReport, moveReport).
+// the zero priorReports and names the report whole.
 //
 // The report itself is the previous agent's text, which can carry anything that agent read, so it
 // stands in a fenced block whose info string names its author, closed on a line of its own, after
