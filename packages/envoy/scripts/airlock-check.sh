@@ -3667,12 +3667,16 @@ check_routed() {
 WRITEKEYS_LOST="cipher write keys: a comment whose answer was lost"
 WRITEKEYS_TWICE="cipher write keys: one comment sent twice at once"
 WRITEKEYS_REPEAT="cipher write keys: one comment sent twice in turn"
+# How long the GitHub stand holds the first of the two comments sent at once before it makes it
+# (AIRLOCK_GITHUB_HOLD_URL): the stand answers in milliseconds, and the second gh starts well inside
+# this, so the two writes are in flight together, as two gh calls against GitHub are.
+WRITEKEYS_HOLD_SECONDS=3
 
 # The properties check_writekeys judges, in its order. A run that cannot reach its steps fails
 # each of them, naming why (writekeys_not_run).
 WRITEKEYS_PROPERTIES=(
 	"a comment whose answer the GitHub stand cut, run again with the same gh command, is answered 201 with the one comment the cut send made, ending with the attempt's marker: the issue holds it once, and the stand took one POST of it"
-	"two identical comments sent at once are both answered 201 with the same comment: the issue holds it once, and the stand took one POST of it"
+	"two identical comments sent at once, the first held at the stand while the second arrives, are both answered 201 with the same comment: the issue holds it once, and the stand took one POST of it"
 	"negative control: one comment sent twice in turn, the second after the first's answer, makes two comments, so the counts above can read more than one"
 )
 
@@ -3711,6 +3715,7 @@ comment() {
 say "drop=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_DROP_URL") 2>/dev/null)"
 comment lost 1 $(printf %q "$WRITEKEYS_LOST")
 comment rerun 1 $(printf %q "$WRITEKEYS_LOST")
+say "hold=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_HOLD_URL?seconds=$WRITEKEYS_HOLD_SECONDS") 2>/dev/null)"
 comment twice_a 2 $(printf %q "$WRITEKEYS_TWICE") &
 comment twice_b 2 $(printf %q "$WRITEKEYS_TWICE") &
 wait
@@ -3758,7 +3763,7 @@ check_writekeys() {
 	DEV_AIRLOCK_PROXIED_GITHUB=1 start_stack
 	stack_facts
 	local missing="" name
-	for name in AIRLOCK_ROUTED_GITHUB_PROFILE AIRLOCK_GITHUB_REPOSITORY AIRLOCK_GITHUB_CALLS_URL AIRLOCK_GITHUB_DROP_URL AIRLOCK_GITHUB_PROXIED_ADDRESS; do
+	for name in AIRLOCK_ROUTED_GITHUB_PROFILE AIRLOCK_GITHUB_REPOSITORY AIRLOCK_GITHUB_CALLS_URL AIRLOCK_GITHUB_DROP_URL AIRLOCK_GITHUB_HOLD_URL AIRLOCK_GITHUB_PROXIED_ADDRESS; do
 		[ -n "${!name:-}" ] || missing+=" $name"
 	done
 	if [ -n "$missing" ]; then
@@ -3808,8 +3813,8 @@ check_writekeys() {
 	took="$(posts 2)"
 	a_status="$(writekeys_status twice_a)" b_status="$(writekeys_status twice_b)"
 	a_id="$(writekeys_id twice_a)" b_id="$(writekeys_id twice_b)"
-	observe "two at once: gh exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
-	judge "$([ "${out[twice_a]:-}" = 0 ] && [ "${out[twice_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ "$a_id" = "$b_id" ] \
+	observe "two at once, the stand holding the first it takes ${WRITEKEYS_HOLD_SECONDS} s (its hold answered ${out[hold]:-nothing}): gh exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
+	judge "$([[ "${out[hold]:-}" =~ ^2[0-9][0-9]$ ]] && [ "${out[twice_a]:-}" = 0 ] && [ "${out[twice_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ "$a_id" = "$b_id" ] \
 		&& [ "$held_count" = 1 ] && [ "$held_ids" = "$a_id" ] && [ "$took" = "1 cut=0" ] && echo 0 || echo 1)" \
 		"${WRITEKEYS_PROPERTIES[1]}" "exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} (${held_ids:-none}); the stand took ${took:-unread} POST(s)"
 

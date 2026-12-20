@@ -243,10 +243,12 @@ type GitHubStand struct {
 	// which numbers each one.
 	created int
 	// comments is each issue's comments, by commentsKey, nextComment the id of the last one made,
-	// and dropWrites how many of the next comment writes have their answer cut (DropNextWrite).
+	// dropWrites how many of the next comment writes have their answer cut (DropNextWrite), and
+	// holdWrite how long the next comment write is held before it is made (HoldNextWrite).
 	comments    map[string][]GitHubComment
 	nextComment int64
 	dropWrites  int
+	holdWrite   time.Duration
 	// eventSubscriptions is every Event Streams subscription the stand made, oldest first, and
 	// nextEventSubscription the number of the last one (github_events.go).
 	eventSubscriptions    []GitHubEventSubscription
