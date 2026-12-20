@@ -237,6 +237,7 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 | `LOADTEST_SRC` | The checkout that holds the script | The checkout that `stack.sh setup` builds `envoy-listener` and `loadgen` from, and `envoy-dispatch` unless `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT` names another. |
 | `LOADTEST_DISPATCH_SRC` | `LOADTEST_SRC` | The checkout that `stack.sh setup` builds `envoy-dispatch` from. It need not hold this package (Before and after across commits, below). `build-info`, `meta.json` and `seed.meta.json` record its commit. |
 | `LOADTEST_PG_BINDIR` | `stack.json`'s `pg_bindir`, else `/usr/lib/postgresql/18/bin` | A native PostgreSQL 18 bin directory with the server, clients and required extensions. `setup` records its physical path as `pg_bindir` and its server version as `postgres_version`. Later setup/start/reset/replay and shared SQL calls reuse it with the override unset. A conflicting override is refused. No wheel or system-client fallback is used. |
+| `LOADTEST_PG_LOCALE` | `stack.json`'s `pg_locale`, else `C` | The libc locale `setup`'s `initdb` makes the cluster in, with encoding UTF8: `C`, `POSIX` or `<language>_<territory>.UTF-8`. `setup` compiles a locale other than `C` and `POSIX` with `localedef` into `$LOADTEST_ROOT/locale`, which `LOCPATH` names to `initdb` and to each start of Postgres, so the image need not list it, and it stops when `localedef` cannot. `setup` records it as `pg_locale`; later commands reuse it with the variable unset, refuse another on a root that holds data, and `start` refuses a cluster whose `template1` is in another. Production's database is in libc `en_US.UTF8`, where a sort of text in the database's collation calls `strcoll`; the issue list's Job (`job/issue-list-run.sh`) sets `en_US.UTF-8`. |
 | `LOADTEST_PG_PORT` | `B + 10k` | The Postgres port. |
 | `LOADTEST_PROXY_PORT` | `B + 1 + 10k` | The latency proxy port. |
 | `LOADTEST_PROXY_STATS_PORT` | `B + 8 + 10k` | The latency proxy's wire-count port (`GET /stats`, Document rooms, below). |
@@ -1013,7 +1014,7 @@ run at a time, above).
 
 The processes:
 
-- **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
+- **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1, its cluster in the libc locale `LOADTEST_PG_LOCALE` (`C` by default) with encoding UTF8.
   `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
   It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`, and

@@ -61,7 +61,13 @@
 # --before-window and --probe runs the reset, the --before-window script on the database as the
 # reset left it, the probe, the vacuum (analyze), the replication slot that keeps the WAL where
 # pg_walinspect is there, and the first stats snapshot, in that order, before loadgen run, and
-# after it the second snapshot, the records by record type between the two and the slot's drop.
+# after it the second snapshot, the records by record type between the two and the slot's drop;
+# and on stack.sh setup with a go that builds stubs and a recording initdb, (x) LOADTEST_PG_LOCALE
+# en_US.UTF-8 compiles that locale with localedef into the root and runs initdb with the libc
+# provider, that locale and LOCPATH naming the root's locale directory, and stack.json records it;
+# unset, initdb runs under C with no LOCPATH and no localedef; a root initialized under C is
+# refused another locale; a locale localedef cannot compile, and one that is not UTF-8, refuse
+# setup before its build and its initdb.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -884,3 +890,114 @@ if ((rc != 0)) || ! $in_order || [[ ! -s "${relay_root}/runs/stats-step/stats-be
   exit 1
 fi
 printf 'PASS: a step with stats snapshots, --before-window and --probe runs the script on the reset database, then the probe, the vacuum, the slot and the first snapshot before loadgen run, and reads the WAL between the snapshots after it\n'
+
+# (x) The cluster's locale. A fake installation whose initdb records its arguments and LOCPATH and
+# makes a data directory, a go that writes a stub for each `go build -o`, a nats-server stub of the
+# version the checkout's go.mod pins, and a localedef that records its arguments, makes the
+# directory it names and refuses the language xx_YY. Each fake names the calls file in its own
+# text, since stack.sh runs initdb under `env -i`.
+# stack.sh resolves LOADTEST_ROOT to its physical path, which the calls name.
+locale_dir="$(cd "$temporary_dir" && pwd -P)/locale"
+readonly locale_dir
+readonly locale_pg="${locale_dir}/pg/bin" locale_bin="${locale_dir}/bin" locale_src="${locale_dir}/src"
+readonly locale_calls="${locale_dir}/calls"
+mkdir -p "$locale_pg" "${locale_dir}/pg/share/extension" "${locale_dir}/pg/lib" "$locale_bin" \
+  "${locale_src}/packages/envoy/cmd/dispatch" "${locale_src}/packages/envoy/internal/dispatch/store/migrations"
+cp "${fake_pg_bin_dir}/pg_config" "${locale_pg}/pg_config"
+for tool in postgres psql pg_dump pg_restore; do
+  ln -s pg_config "${locale_pg}/$tool"
+done
+{
+  printf '#!/usr/bin/env bash\ncalls=%q\n' "$locale_calls"
+  cat <<'EOF'
+[ "${1:-}" = --version ] && { printf 'initdb (PostgreSQL) 18.1\n'; exit 0; }
+printf 'initdb LOCPATH=%s %s\n' "${LOCPATH:-unset}" "$*" >>"$calls"
+while (($#)); do
+  [ "$1" = -D ] && data=$2
+  shift
+done
+mkdir -p "$data" && printf '18\n' >"$data/PG_VERSION" && : >"$data/postgresql.conf"
+EOF
+} >"${locale_pg}/initdb"
+chmod +x "${locale_pg}/initdb"
+cp "${temporary_dir}/pg/share/extension/"* "${locale_dir}/pg/share/extension/"
+cp "${temporary_dir}/pg/lib/"* "${locale_dir}/pg/lib/"
+{
+  printf '#!/usr/bin/env bash\ncalls=%q\n' "$locale_calls"
+  cat <<'EOF'
+printf 'go %s\n' "$*" >>"$calls"
+while (($#)); do
+  if [ "$1" = -o ]; then
+    printf '#!/bin/sh\nexit 0\n' >"$2" && chmod +x "$2"
+  fi
+  shift
+done
+EOF
+} >"${locale_bin}/go"
+{
+  printf '#!/usr/bin/env bash\ncalls=%q\n' "$locale_calls"
+  cat <<'EOF'
+printf 'localedef %s\n' "$*" >>"$calls"
+[ "$2" = xx_YY ] && { printf 'localedef: cannot open locale definition file `xx_YY'"'"'\n' >&2; exit 4; }
+mkdir -p "${@: -1}"
+EOF
+} >"${locale_bin}/localedef"
+chmod +x "${locale_bin}/go" "${locale_bin}/localedef"
+printf 'module example\n\nrequire (\n\tgithub.com/nats-io/nats-server/v2 v2.12.0\n)\n' >"${locale_src}/packages/envoy/go.mod"
+: >"${locale_src}/packages/envoy/internal/dispatch/store/migrations/0001_init.up.sql"
+git init -q "$locale_src"
+
+# locale_setup ROOT [NAME=VALUE...]: stack.sh setup on ROOT under the fakes above. Sets rc, out (what
+# it wrote) and calls (each recorded call, one a line).
+locale_setup() {
+  local root=$1
+  shift
+  mkdir -p "${root}/bin"
+  printf '#!/bin/sh\nprintf "nats-server: v2.12.0\\n"\n' >"${root}/bin/nats-server"
+  chmod +x "${root}/bin/nats-server"
+  : >"$locale_calls"
+  rc=0
+  out=$(env -u LOADTEST_PG_LOCALE PATH="${locale_bin}:${PATH}" LOADTEST_ROOT="$root" LOADTEST_SRC="$locale_src" \
+    LOADTEST_PG_BINDIR="$locale_pg" "$@" \
+    bash "$here/stack.sh" setup 2>&1) || rc=$?
+  calls=$(<"$locale_calls")
+}
+
+# locale_fail WHAT: the locale row WHAT failed: print what setup wrote and the calls, and stop.
+locale_fail() {
+  printf '%s\ncalls:\n%s\n' "$out" "$calls" >&2
+  printf 'FAIL: %s (exit %d)\n' "$1" "$rc" >&2
+  exit 1
+}
+
+root="${locale_dir}/root-en"
+locale_setup "$root" LOADTEST_PG_LOCALE=en_US.UTF-8
+((rc == 0)) && grep -qxF "localedef -i en_US -f UTF-8 ${root}/locale/en_US.UTF-8" <<<"$calls" &&
+  grep -qE "^initdb LOCPATH=${root}/locale .*-E UTF8 --locale-provider=libc --locale=en_US.UTF-8( |$)" <<<"$calls" &&
+  [[ $(jq -r .pg_locale "${root}/stack.json") == en_US.UTF-8 ]] ||
+  locale_fail "stack.sh setup under LOADTEST_PG_LOCALE=en_US.UTF-8 did not compile that locale into the root, run initdb in it with LOCPATH naming it, and record it"
+printf 'PASS: setup under LOADTEST_PG_LOCALE=en_US.UTF-8 compiles the locale into the root, runs initdb in it with LOCPATH, and records it\n'
+
+root="${locale_dir}/root-c"
+locale_setup "$root"
+((rc == 0)) && ! grep -q '^localedef ' <<<"$calls" &&
+  grep -qE '^initdb LOCPATH=unset .*-E UTF8 --locale-provider=libc --locale=C( |$)' <<<"$calls" &&
+  [[ $(jq -r .pg_locale "${root}/stack.json") == C ]] ||
+  locale_fail "stack.sh setup with LOADTEST_PG_LOCALE unset did not run initdb under C with no LOCPATH and no localedef, recording C"
+printf 'PASS: setup with LOADTEST_PG_LOCALE unset runs initdb under C, with no localedef and no LOCPATH\n'
+
+locale_setup "$root" LOADTEST_PG_LOCALE=en_US.UTF-8
+((rc != 0)) && [[ $out == *"LOADTEST_PG_LOCALE=en_US.UTF-8"* && $out == *"initialized under C"* ]] &&
+  ! grep -qE '^(initdb|localedef|go) ' <<<"$calls" && [[ $(jq -r .pg_locale "${root}/stack.json") == C ]] ||
+  locale_fail "stack.sh setup under LOADTEST_PG_LOCALE=en_US.UTF-8 on a root initialized under C was not refused before any build, leaving the record C"
+printf 'PASS: a root initialized under C is refused another locale, before any build\n'
+
+root="${locale_dir}/root-xx"
+locale_setup "$root" LOADTEST_PG_LOCALE=xx_YY.UTF-8
+((rc != 0)) && [[ $out == *"xx_YY.UTF-8"* && $out == *localedef* ]] && ! grep -qE '^(initdb|go) ' <<<"$calls" ||
+  locale_fail "stack.sh setup under a locale localedef refuses was not refused before its build and its initdb, naming the locale"
+root="${locale_dir}/root-latin1"
+locale_setup "$root" LOADTEST_PG_LOCALE=en_US.ISO-8859-1
+((rc != 0)) && [[ $out == *"en_US.ISO-8859-1"* ]] && ! grep -qE '^(initdb|localedef|go) ' <<<"$calls" ||
+  locale_fail "stack.sh setup under a locale that is not UTF-8 was not refused before localedef, its build and its initdb"
+printf 'PASS: a locale localedef cannot compile, and one that is not UTF-8, refuse setup before its build and its initdb\n'

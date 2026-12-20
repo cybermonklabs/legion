@@ -121,6 +121,14 @@
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
 # vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
+# LOADTEST_PG_LOCALE, the libc locale setup makes the cluster in (initdb --locale-provider=libc
+# --locale, encoding UTF8): C (the default of a new root), POSIX, or <language>_<territory>.UTF-8,
+# which setup compiles with localedef into $LOADTEST_ROOT/locale, the directory LOCPATH names to
+# initdb and to every start of postgres (pg_env), so no image need list the locale. setup records
+# it as pg_locale in stack.json; later commands use the recorded locale with the variable unset,
+# refuse another on a root that holds data (check_pg_locale), and start refuses a cluster whose
+# template1 is in another (check_cluster_locale). Production's database is in libc en_US.UTF8, where
+# a sort of text in the database's collation calls strcoll, which C's byte order does not.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -206,6 +214,55 @@ base_env=(
   "XDG_STATE_HOME=$STACK_HOME/.local/state"
   "TMPDIR=$ROOT/tmp"
 )
+
+# recorded_pg_locale: the cluster's locale stack.json records (pg_locale), or C where it records
+# none, since setup made every cluster under C before it recorded one.
+recorded_pg_locale() {
+  if [ -f "$STACK" ]; then
+    jq -r '.pg_locale // "C"' "$STACK" || die "cannot read $STACK"
+  else
+    printf 'C\n'
+  fi
+}
+
+PG_LOCALE=${LOADTEST_PG_LOCALE:-$(recorded_pg_locale)}
+PG_LOCPATH=$ROOT/locale
+# pg_env is the environment of initdb and postgres: base_env, and LOCPATH where the cluster's locale
+# is one setup compiled (compile_pg_locale).
+pg_env=("${base_env[@]}")
+case $PG_LOCALE in C | POSIX) ;; *) pg_env+=("LOCPATH=$PG_LOCPATH") ;; esac
+
+# check_pg_locale: refuse a LOADTEST_PG_LOCALE other than the locale of the cluster the root holds,
+# before a build or a database change: initdb runs once a root.
+check_pg_locale() {
+  local recorded
+  [ -f "$PGDATA/PG_VERSION" ] && [ -n "${LOADTEST_PG_LOCALE:-}" ] || return 0
+  recorded=$(recorded_pg_locale)
+  [ "$LOADTEST_PG_LOCALE" = "$recorded" ] ||
+    die "$PGDATA was initialized under $recorded, and LOADTEST_PG_LOCALE=$LOADTEST_PG_LOCALE asks for another locale. Unset LOADTEST_PG_LOCALE to use $recorded, or use a fresh LOADTEST_ROOT."
+}
+
+# compile_pg_locale: PG_LOCALE compiled by localedef from the machine's locale sources into
+# PG_LOCPATH, where it is not C or POSIX. Refuses a name that is not <language>_<territory>.UTF-8,
+# since the cluster's encoding is UTF8, and a locale localedef cannot compile.
+compile_pg_locale() {
+  case $PG_LOCALE in C | POSIX) return 0 ;; esac
+  [[ $PG_LOCALE =~ ^([A-Za-z]+_[A-Za-z]+)\.(UTF-8|utf8)$ ]] ||
+    die "LOADTEST_PG_LOCALE=$PG_LOCALE is neither C, POSIX nor a <language>_<territory>.UTF-8 locale, and the cluster's encoding is UTF8"
+  mkdir -p -- "$PG_LOCPATH" "$LOGS"
+  localedef -i "${BASH_REMATCH[1]}" -f UTF-8 "$PG_LOCPATH/$PG_LOCALE" >"$LOGS/localedef.out" 2>&1 ||
+    die "localedef could not compile $PG_LOCALE into $PG_LOCPATH: $(tail -n 3 -- "$LOGS/localedef.out" | tr '\n' ' ')"
+}
+
+# check_cluster_locale: refuse a running cluster whose template1, which every database of the stack
+# is made from, has another provider, collation or ctype than libc PG_LOCALE.
+check_cluster_locale() {
+  local found
+  found=$(sql postgres "select datlocprovider::text || ' ' || datcollate || ' ' || datctype from pg_database where datname = 'template1'") ||
+    die "the stack's Postgres names no locale of template1"
+  [ "$found" = "c $PG_LOCALE $PG_LOCALE" ] ||
+    die "the stack's Postgres has template1 in '$found' (provider, collation, ctype), not libc $PG_LOCALE, which $STACK records"
+}
 
 # loadgen_env adds what loadgen needs: the root, the go toolchain for `loadgen tables`
 # (`go tool pprof`), this script's path and the run's lock token, for `loadgen run -restart-at`'s
@@ -623,9 +680,10 @@ start_postgres() {
   # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
   # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
   # 1.6.0), and an index holding one refuses every read until REINDEX.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
+  spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
     -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
+  check_cluster_locale
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
 }
@@ -938,6 +996,7 @@ cmd_setup() {
   postgres_version=$("$PGBIN/postgres" --version)
   note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
+  [ -f "$PGDATA/PG_VERSION" ] || compile_pg_locale
 
   if [ -n "$commit" ]; then
     build_dispatch_at "$commit" "$BIN/envoy-dispatch"
@@ -968,8 +1027,8 @@ cmd_setup() {
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
-    note "initdb $PGDATA"
-    env -i "${base_env[@]}" "$PGBIN/initdb" -D "$PGDATA" -U postgres --auth=trust -E UTF8 --locale=C >"$LOGS/initdb.out" 2>&1 ||
+    note "initdb $PGDATA (libc locale $PG_LOCALE)"
+    env -i "${pg_env[@]}" "$PGBIN/initdb" -D "$PGDATA" -U postgres --auth=trust -E UTF8 --locale-provider=libc --locale="$PG_LOCALE" >"$LOGS/initdb.out" 2>&1 ||
       die "initdb failed; see $LOGS/initdb.out"
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
@@ -993,8 +1052,8 @@ log_line_prefix = '%m [%p] %a '
 EOF
   fi
   write_stack_json
-  # shellcheck disable=SC2016 # $b and $v belong to jq.
-  stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$postgres_version"
+  # shellcheck disable=SC2016 # $b, $v and $l belong to jq.
+  stack_set '.pg_bindir = $b | .postgres_version = $v | .pg_locale = $l' --arg b "$PGBIN" --arg v "$postgres_version" --arg l "$PG_LOCALE"
   check_ephemeral_ports "$(recorded_ports)"
 }
 
@@ -1348,11 +1407,12 @@ cmd_status() {
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | start-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
-# Refuse a different installation or data major before a build or a database change.
+# Refuse a different installation, data major or cluster locale before a build or a database change.
 # stop/status remain available without PostgreSQL installed and on legacy roots.
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-get | replay-prepare)
     check_pg_data "$PGBIN"
+    check_pg_locale
     ;;
 esac
 case ${1:-} in
