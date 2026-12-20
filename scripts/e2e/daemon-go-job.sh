@@ -48,7 +48,7 @@ root=$(cd "$here/../.." && pwd)
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'

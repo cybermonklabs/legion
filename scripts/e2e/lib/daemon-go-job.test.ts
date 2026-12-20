@@ -61,6 +61,7 @@ case "$*" in
   *"/prepush-strace/${straceInputs}/install-identity.json "*) printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"; exit 0;;
   *"/prepush-strace/${straceInputs}/strace gs://"*) exit 0;;
   *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
+  *"objects describe"*"value(generation,custom_fields.sha256)"*) printf '7\\t%s\\n' '${"d".repeat(64)}'; exit 0;;
 esac
 `;
 
@@ -76,6 +77,7 @@ function checkout(dir: string): string {
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-checkout.sh",
+    "lib/daemon-go-job-shared.sh",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
@@ -440,60 +442,22 @@ test("a patch that does not apply is refused before uploading", () => {
   expect(result.stderr.toString()).toContain("patch does not apply");
 });
 
-test("an unpushed ref is bundled and sent as an input", () => {
+test("an unpushed ref reaches an offline checkout from the client's packs", () => {
   const dir = scratch();
   const repo = checkout(dir);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const commit = Bun.spawnSync(
-    [
-      "git",
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.com",
-      "commit",
-      "--allow-empty",
-      "-qm",
-      "ahead",
-    ],
-    { cwd: repo, stdout: "pipe", stderr: "pipe" }
-  );
-  expect(commit.exitCode).toBe(0);
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
-    cwd: repo,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(head.exitCode).toBe(0);
-  writeFileSync(
-    join(bin, "gcloud"),
-    `#!/bin/bash\n${straceAnswers}case "$*" in *legion.bundle*) git bundle list-heads "$4" > "$BUNDLE_MARKER"; exit 1;; esac\n`,
-    { mode: 0o755 }
-  );
-  const settings = validSettings(dir);
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "out"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: settings,
-      BUNDLE_MARKER: join(dir, "marker"),
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(result.exitCode).toBe(3);
-  expect(readFileSync(join(dir, "marker"), "utf8")).toContain(head.stdout.toString().trim());
+  const [, base, main] = mainHistory(repo);
+  fixtureGit(repo, ["checkout", "-q", "-b", "work", base]);
+  writeFileSync(join(repo, "feature.txt"), "unpushed\n");
+  fixtureGit(repo, ["add", "feature.txt"]);
+  fixtureGit(repo, ["commit", "-qm", "unpushed"]);
+  const ref = fixtureGit(repo, ["rev-parse", "HEAD"]);
+  const packs = packClient(dir, repo, ref);
+  const { pod, config, ...ran } = podCheckout(dir, ref, main, packs);
+  expect(ran).toMatchObject({ code: 0 });
+  expectCheckout(repo, pod, config, ref, main, base);
+  expect(readFileSync(join(pod, "feature.txt"), "utf8")).toBe("unpushed\n");
+  expect(readFileSync(join(pod, "lines.txt"), "utf8")).toBe("v2\n");
+  expect(existsSync(join(pod, "other.txt"))).toBe(false);
 });
 
 /** The environment a fixture's git runs in: versionControlEnvironment's, on a home of its own,
@@ -542,106 +506,136 @@ function mainHistory(repo: string): string[] {
   return commits;
 }
 
-/** The Job's checkout of `ref` into `dir`/pod by lib/daemon-go-job-checkout.sh, unpacked from
- *  tools.tar as the Job runs it, with GitHub's URL served from `origin` as GitHub serves it: a
- *  fetch of any commit id it holds, at a depth or under a filter. */
-function podCheckout(dir: string, origin: string, ref: string, bundle?: string) {
+/** Runs the client until its source-pack upload, retaining both packs in a fixture bucket. */
+function packClient(dir: string, repo: string, ref: string, run = "first") {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  const snapshot = join(dir, "snapshot.pack");
+  const source = join(dir, `source-${run}.pack`);
+  const calls = join(dir, "snapshot-uploads");
+  const packCalls = join(dir, "pack-calls");
+  const git = Bun.which("git");
+  if (!git) throw new Error("git is required");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/bash
+case "$*" in *pack-objects*) echo pack >> "$PACK_CALLS";; esac
+exec ${JSON.stringify(git)} "$@"
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+case "$*" in
+  *"objects describe"*"/legion-snapshot/"*)
+    [ -f "$SNAPSHOT_COPY" ] || exit 1
+    printf '7\\t%s\\n' "$(sha256sum "$SNAPSHOT_COPY" | cut -d ' ' -f1)"
+    exit 0;;
+  *"storage cp"*"/legion-snapshot/"*)
+    cp "$5" "$SNAPSHOT_COPY"
+    echo "$*" >> "$SNAPSHOT_CALLS"
+    exit 0;;
+  *"storage cp"*"/legion.pack"*)
+    cp "$4" "$SOURCE_COPY"
+    exit 1;;
+esac
+${straceAnswers}
+`,
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref", ref, "--step", "packages/daemon:./internal/intake:TestExample",
+      "--session", "abc", "--session-title", "fixture", "--out", join(dir, `out-${run}`),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      SNAPSHOT_COPY: snapshot,
+      SOURCE_COPY: source,
+      SNAPSHOT_CALLS: calls,
+      PACK_CALLS: packCalls,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
+  expect(existsSync(snapshot)).toBe(true);
+  expect(existsSync(source)).toBe(true);
+  return { snapshot, source, calls, packCalls };
+}
+
+/** The staged checkout has no reachable GitHub origin; it must use the uploaded packs. */
+function podCheckout(dir: string, ref: string, main: string, packs: { snapshot: string; source: string }) {
   const config = join(dir, "pod.gitconfig");
   writeFileSync(
     config,
-    `[url "file://${origin}"]\n\tinsteadOf = https://github.com/cybermonklabs/legion\n` +
-      "[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n"
+    `[url "file://${join(dir, "missing-origin")}"]\n\tinsteadOf = https://github.com/cybermonklabs/legion\n`
   );
   const pod = join(dir, "pod");
   const result = Bun.spawnSync(
-    [
-      "bash",
-      join(dirname(stagedRunner(dir)), "daemon-go-job-checkout.sh"),
-      pod,
-      ref,
-      ...(bundle ? [bundle] : []),
-    ],
+    ["bash", join(dirname(stagedRunner(dir)), "daemon-go-job-checkout.sh"),
+      pod, ref, main, packs.snapshot, packs.source],
     { env: gitEnvironment(config), stdout: "pipe", stderr: "pipe" }
   );
   return { pod, config, code: result.exitCode, stderr: result.stderr.toString() };
 }
 
-// Every byte from GitHub crosses the cluster's NAT, where a clone takes every branch and tag: the
-// Job holds the commit it tests and main's commits down to it, and reads other objects on demand.
-test("the Job's checkout of a commit of main holds it at depth 1 and main's commits without trees", () => {
+function expectCheckout(repo: string, pod: string, config: string, ref: string, main: string, base: string) {
+  expect(fixtureGit(pod, ["rev-parse", "HEAD"], config)).toBe(ref);
+  expect(fixtureGit(pod, ["rev-parse", "refs/remotes/origin/main"], config)).toBe(main);
+  expect(fixtureGit(pod, ["rev-list", "--count", "HEAD"], config)).toBe(
+    fixtureGit(repo, ["rev-list", "--count", ref])
+  );
+  expect(fixtureGit(pod, ["merge-base", "HEAD", "refs/remotes/origin/main"], config)).toBe(base);
+}
+
+test("the Job checks out a main commit offline with its full history", () => {
   const dir = scratch();
   const repo = checkout(dir);
-  const [first, second, tip] = mainHistory(repo);
-  const { pod, config, ...ran } = podCheckout(dir, repo, second);
+  const [, ref, main] = mainHistory(repo);
+  const packs = packClient(dir, repo, ref);
+  const { pod, config, ...ran } = podCheckout(dir, ref, main, packs);
   expect(ran).toMatchObject({ code: 0 });
-  expect(fixtureGit(pod, ["rev-parse", "HEAD"], config)).toBe(second);
+  expectCheckout(repo, pod, config, ref, main, ref);
   expect(readFileSync(join(pod, "lines.txt"), "utf8")).toBe("v2\n");
-  expect(fixtureGit(pod, ["rev-parse", "--is-shallow-repository"], config)).toBe("true");
-  expect(fixtureGit(pod, ["rev-parse", "refs/remotes/origin/main"], config)).toBe(tip);
-  expect(fixtureGit(pod, ["merge-base", "--all", "HEAD", "refs/remotes/origin/main"], config)).toBe(
-    second
-  );
-  // The objects the pod holds, listed without a fetch: neither main's tip's tree nor the commit
-  // beneath HEAD is among them, and reading that commit fetches it.
-  const held = fixtureGit(
-    pod,
-    ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
-    config
-  ).split("\n");
-  const tipTree = fixtureGit(pod, ["rev-parse", `${tip}^{tree}`], config);
-  expect([tipTree, first].filter((object) => held.includes(object))).toEqual([]);
-  expect(fixtureGit(pod, ["show", `${first}:lines.txt`], config)).toBe("v1");
+  expect(existsSync(join(pod, "other.txt"))).toBe(false);
 });
 
-// The Job holds the bundle's prerequisites at depth 1 and nothing beneath them, so the bundle
-// carries each object of the input that their trees lack: here lines.txt restored to the version
-// main held before them.
 test("an unpushed ref that restores an older file reaches the Job's checkout whole", () => {
   const dir = scratch();
   const repo = checkout(dir);
-  const [, second, tip] = mainHistory(repo);
+  const [, second, main] = mainHistory(repo);
   fixtureGit(repo, ["checkout", "-q", "-b", "work", second]);
   writeFileSync(join(repo, "lines.txt"), "v1\n");
   fixtureGit(repo, ["commit", "-qam", "restore lines.txt"]);
-  fixtureGit(repo, ["merge", "-q", "--no-edit", tip]);
-  const head = fixtureGit(repo, ["rev-parse", "HEAD"]);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(
-    join(bin, "gcloud"),
-    `#!/bin/bash\n${straceAnswers}case "$*" in *legion.bundle*) cp "$4" "$BUNDLE_COPY"; exit 1;; esac\n`,
-    { mode: 0o755 }
-  );
-  const bundle = join(dir, "legion.bundle");
-  const sent = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "out"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      BUNDLE_COPY: bundle,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(sent.exitCode).toBe(3);
-  const { pod, config, ...ran } = podCheckout(dir, repo, head, bundle);
+  fixtureGit(repo, ["merge", "-q", "--no-edit", main]);
+  const ref = fixtureGit(repo, ["rev-parse", "HEAD"]);
+  const packs = packClient(dir, repo, ref);
+  const { pod, config, ...ran } = podCheckout(dir, ref, main, packs);
   expect(ran).toMatchObject({ code: 0 });
-  expect(fixtureGit(pod, ["rev-parse", "HEAD"], config)).toBe(head);
+  expectCheckout(repo, pod, config, ref, main, main);
   expect(readFileSync(join(pod, "lines.txt"), "utf8")).toBe("v1\n");
   expect(readFileSync(join(pod, "other.txt"), "utf8")).toBe("main moved\n");
-  expect(fixtureGit(pod, ["merge-base", "--all", "HEAD", "refs/remotes/origin/main"], config)).toBe(
-    tip
-  );
+});
+
+test("the client builds an absent snapshot once and reuses the shared copy", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const ref = fixtureGit(repo, ["rev-parse", "HEAD"]);
+  const first = packClient(dir, repo, ref);
+  const sha = new Bun.CryptoHasher("sha256").update(readFileSync(first.snapshot)).digest("hex");
+  const uploads = readFileSync(first.calls, "utf8");
+  expect(uploads.trim().split("\n")).toHaveLength(1);
+  expect(uploads).toContain(`--if-generation-match=0 --custom-metadata=sha256=${sha}`);
+  expect(uploads).toContain(`/legion-snapshot/${ref}.pack`);
+  expect(readFileSync(first.packCalls, "utf8").trim().split("\n")).toHaveLength(2);
+  const second = packClient(dir, repo, ref, "second");
+  expect(readFileSync(second.calls, "utf8")).toBe(uploads);
+  expect(readFileSync(second.packCalls, "utf8").trim().split("\n")).toHaveLength(3);
+  const { pod, config, ...ran } = podCheckout(dir, ref, ref, second);
+  expect(ran).toMatchObject({ code: 0 });
+  expectCheckout(repo, pod, config, ref, ref, ref);
 });
 
 test("an upload failure has no verdict and exits 3", () => {
@@ -1619,6 +1613,106 @@ function natsManifest(dir: string, server: string, release: string, wrongDigest 
   writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
   return manifest;
 }
+
+function runWithNatsCopy(valid: boolean) {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const out = join(dir, "out");
+  const work = join(dir, "work");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  const binary = join(dir, "stored-nats-server");
+  const contents = `#!/bin/sh
+echo 'Starting http monitor on 127.0.0.1:8222'
+echo 'Listening for client connections on 127.0.0.1:4222'
+echo 'Server is ready'
+exec sleep 30
+`;
+  writeFileSync(binary, contents);
+  const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
+  const object = "gs://example/shared/nats-server";
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+shift 2
+if [ "$1" = "${object}#42" ]; then
+  echo "$1" > "$COPY_MARKER"
+  cp "$NATS_COPY" "$2"
+elif [ "$1" = --recursive ]; then
+  cp -R "$2" "$3"
+else
+  cp "$1" "$2"
+fi
+`,
+    { mode: 0o755 }
+  );
+  const config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {}, nats: true, race: false, timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+      nats_server: { object, generation: "42", sha256: valid ? digest : "e".repeat(64) },
+    })
+  );
+  const staged = stagedRunner(dir);
+  const fetchMarker = join(dir, "fetch-called");
+  writeFileSync(
+    join(dirname(staged), ".github/scripts/fetch-ci-tool.sh"),
+    '#!/bin/sh\ntouch "$FETCH_MARKER"\nexit 1\n',
+    { mode: 0o755 }
+  );
+  const copyMarker = join(dir, "copy-called");
+  const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
+    cwd: root,
+    env: {
+      ...process.env,
+      NATS_COPY: binary,
+      COPY_MARKER: copyMarker,
+      FETCH_MARKER: fetchMarker,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { result, out, remote, work, fetchMarker, copyMarker, contents, object };
+}
+
+test("the runner uses the configured nats-server copy without running the fetch helper", () => {
+  const { result, remote, work, fetchMarker, copyMarker, contents, object } = runWithNatsCopy(true);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
+  expect(existsSync(fetchMarker)).toBe(false);
+  expect(readFileSync(join(work, "bin/nats-server"), "utf8")).toBe(contents);
+  expect(readFileSync(join(remote, "artifacts/go-ran.txt"), "utf8")).toBe("ran\n");
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/intake\n"
+  );
+});
+
+test("the runner refuses a configured nats-server copy with the wrong digest before any step", () => {
+  const { result, out, remote, work, fetchMarker, copyMarker, object } = runWithNatsCopy(false);
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain("the nats-server copy is not the binary of sha256");
+  expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
+  expect(existsSync(fetchMarker)).toBe(false);
+  expect(existsSync(join(work, "bin/nats-server"))).toBe(false);
+  expect(existsSync(join(out, "artifacts/go-ran.txt"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+});
 
 test("the runner refuses a nats-server tarball of another digest and starts no step", () => {
   const dir = scratch();

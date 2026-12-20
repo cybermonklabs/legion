@@ -47,8 +47,7 @@ daemon_go_nats_server() {
   local dir=$1 config=${2:-} said fetch copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
   if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
-    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$copy")" "$dir/nats-server.part" >&2 || return 1
-    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part" | sha256sum --check --status; then
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
       echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
       return 1
     fi

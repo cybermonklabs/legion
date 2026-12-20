@@ -41,8 +41,9 @@ Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
-The Job fetches its inputs from the bucket and nothing from GitHub or the Go module proxy.
-Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts there.
+The Job's own steps fetch their inputs from buckets, not from GitHub or the Go module proxy.
+Two exceptions remain: a test that reads the tree or a file of another commit makes git fetch it from GitHub, as below, and a node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
 The snapshot pack holds an anchor commit of main and its whole tree: the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
 The run's own pack holds the commit objects of the checkout's and `origin/main`'s whole history without their trees, as a clone filtered by `tree:0` holds them, and every object the checkout's tree adds to the anchor's.
@@ -53,6 +54,9 @@ The Go module cache comes from the bucket too: a tar of a module download cache 
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
+Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the same object name.
+Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
