@@ -289,7 +289,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // The host drops its saved end when a new run starts after a background-job wait
-// (`agent-session.ts:6981-6987`). An expired deadline can stop that run before it executes an
+// (`agent-session.ts:6999-7005`). An expired deadline can stop that run before it executes an
 // unanswered tool call, leaving the previous reply last. Its end is the new run's, not a
 // republication.
 test("a run after a job wait that appends no reply posts its own outcome", async () => {
@@ -797,7 +797,7 @@ const marksCyberRefusals = async (message: unknown) =>
 // report carries the class the host's own classifier gives the refused message
 // (`isCyberPolicyRefusal`, the reading that sets a prompt result's `code`), and the daemon fails
 // nothing for it, whatever the status: the claim stays live in the same session
-// (`TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath` in
+// (`TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath` in
 // `packages/daemon/internal/supervise/cyberpolicy_test.go`).
 test("a refused turn the host classes as OpenAI's cyber-policy refusal is reported with its code", async () => {
   const { report, runStarted, posted, classified } = rig({

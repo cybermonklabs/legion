@@ -142,7 +142,9 @@ which names the sender and the hook target's type and id. The body's signature c
 `X-GitHub-Delivery` nor the two hook-target headers, so the lines write what they hold of them
 quoted: the `github sender` line `target_type`, `target_id` and `delivery`
 (`target_type="integration" target_id="5341240"`), the `github published` line `target_id`,
-`delivery` and `key`, the key being built from the delivery, and the `github mention detected`
+`delivery` and `key`, the key being built from the delivery, the `github ci lane` line
+(`stored`, `duplicate` or `marker`, which a `workflow_job` or `workflow_run` delivery logs once
+the CI lane holds it) `delivery` and `target_id`, and the `github mention detected`
 line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
@@ -333,8 +335,14 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A state that changes after that start is not quiet. The stream keeps every one, so a
-reader that follows each issue's check states, such as the Legion daemon, reads them there.
+shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
+check ended at the head carries `quiet: true` the same way where the head held no state, as each
+check of a push's new head does, or where the check already held a state of no result there: it
+tells a session of no change it can act on. A state of no result that replaces a pass, a fail or
+`unknown`, that follows a CI run that ended proving nothing (`neutral`, `skipped`, `cancelled`),
+or of a check added at a head that already holds states is not quiet, and neither is any other
+state that changes after that start. The stream keeps every one, so a reader that follows each
+issue's check states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
