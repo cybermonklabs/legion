@@ -108,11 +108,12 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
+// The bot's staging push run carries ci.yaml's plain verdict name, ci-ok, and keeps the staging
+// verdict's rule.
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()
 	r.Staging = true
-	r.Jobs[3].Name = "ci-ok (dispatch)"
 	if code, text := runUntouched(t, r); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}
