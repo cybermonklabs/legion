@@ -48,7 +48,7 @@ export function SourceFreshness({
           // past the column, and a phone, whose layout follows its widest content, widens and
           // scrolls the whole page under the reader rather than clipping it (INFRA-1260).
           <span
-            className={`flex max-w-[36rem] min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
+            className={`flex min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
             data-red={row.red}
             data-source={row.name}
             key={row.name}

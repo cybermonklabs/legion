@@ -173,7 +173,7 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql, _ := client.OwnCalls(7)
+	core, graphql, _, _ := client.OwnCalls(7)
 	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
 	}
@@ -208,7 +208,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
+			if core, graphql, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
 				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
 			}
 			if given.Transport != nil {
@@ -218,7 +218,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers three
+// A client built without a Counter reads as before and counts nothing: its OwnCalls answers four
 // empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
@@ -232,9 +232,9 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql, points := own.OwnCalls(7)
-		if core == nil || graphql == nil || points == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v, want three empty maps, never nil", name, core, graphql, points)
+		core, graphql, points, bound := own.OwnCalls(7)
+		if core == nil || graphql == nil || points == nil || bound == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 || len(bound) != 0 {
+			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v and point bound %#v, want four empty maps, never nil", name, core, graphql, points, bound)
 		}
 	}
 }

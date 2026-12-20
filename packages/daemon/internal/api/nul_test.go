@@ -260,7 +260,7 @@ func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
 	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass\x00 at the head", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusBadRequest,
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusBadRequest,
 		"invalid request body: "+nulError("summary", 11))
 
 	assertIssuePhase(t, h, phase.Testing)
@@ -273,9 +273,9 @@ func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
 }
 
 // The completion of a summary that holds a NUL, applied below the API as the completion route
-// applies it (intake.ApplyFact on the harness's pool, with the workflow deciding it), is taken with
-// no error: the tester's phase row and the phase-finished notice it queues for the architect hold
-// the summary with U+FFFD.
+// applies it (applyCompletion: the workflow core's runner, then the engine, on the harness's pool),
+// is taken with no error: the tester's phase row and the phase-finished notice it queues for the
+// architect hold the summary with U+FFFD.
 func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter(t *testing.T) {
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -286,12 +286,15 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 		t.Fatalf("no machine for %s", tester.token)
 	}
 	c := machine.Claim()
-	handoff := tester.writeHandoff("test", 1)
+	handoff := tester.report("test", 1)
 	const want = "tests pass\uFFFD at the head"
 
-	fact := intake.HandoffComplete{Generation: c.ServingRun(), Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester.token,
-		Summary: "tests pass\x00 at the head", Verdict: "pass", Commit: headSHA, HandoffRecord: handoff, HandoffVersion: 1}
-	applyEntryFact(t, h, engine, "complete", fact)
+	fact := intake.HandoffComplete{Generation: c.ServingRun(), Serving: c.ServingRun(), OwnClaim: true, Issue: "LEGION-208", Role: claim.RoleTester,
+		Claim: tester.token, Summary: "tests pass\x00 at the head", Verdict: "pass", Commit: headSHA, HandoffRecord: "rec-test", HandoffVersion: 1,
+		Report: handoff, Session: tester.session}
+	if result, err := h.applyCompletion("complete", fact, engine); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the completion = %+v, %v; want it taken", result.Refusal, err)
+	}
 
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.Summary != want {
 		t.Fatalf("the tester's row = %+v, want its summary stored as %q", row, want)

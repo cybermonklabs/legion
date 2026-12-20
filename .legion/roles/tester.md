@@ -12,7 +12,7 @@
 
 - **A test that fails only in the pod.**
   The pod runs on gVisor.
-  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times: cite CI's run at the head for them.
+  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times: cite CI's run at the head for them, which tests the head once an approving review stands.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
 

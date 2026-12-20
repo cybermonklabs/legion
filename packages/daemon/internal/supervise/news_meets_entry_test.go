@@ -221,11 +221,11 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 // unconfirmed under the ladder's wait, and a wake's task of no entry takes that owed task's place
 // (replaceable). The sweep's start of the same entry is a row of its own, so its task is a new
 // delivery. That task carries news of the approved design, and the record moved since the first
-// start read it, so its send renders the news again under a new id (currentNews, rotateTaskID):
-// one rendering per id. Its acknowledgement records the news that resent prompt carried as the
-// copy its confirmation raises (Delivery.Carried, acked), never the first task's, and its turn's
-// confirmation carries that copy. No delivery id is prompted twice, so the shim forwards each and
-// answers none from its own record (shimwire's Dedupe): no prompt is taken twice.
+// start read it, so its send renders the news again under the id it keeps (currentNews), the first
+// prompt of that id. Its acknowledgement records the news that resent prompt carried as the copy
+// its confirmation raises (Delivery.Carried, acked, Machine.shimCopy), never the first task's, and
+// its turn's confirmation carries that copy. No delivery id is prompted twice, so the shim forwards
+// each and answers none from its own record (shimwire's Dedupe): no prompt is taken twice.
 func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 	t.Parallel()
 	const (
@@ -270,8 +270,8 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 
 	prompts := h.prompts()
 	last := prompts[len(prompts)-1]
-	if last.DeliveryID == resend.ID || last.Message != resentTask {
-		t.Fatalf("the resent task was prompted %s: %q, want the news rendered again under a new id, %q", last.DeliveryID, last.Message, resentTask)
+	if last.DeliveryID != resend.ID || last.Message != resentTask {
+		t.Fatalf("the resent task was prompted %s: %q, want the news rendered again under its id %s, %q", last.DeliveryID, last.Message, resend.ID, resentTask)
 	}
 	stored := h.store.load(rootToken).Pending
 	if stored == nil || stored.ID != last.DeliveryID || !bytes.Equal(stored.Carried, []byte(resentNews)) {

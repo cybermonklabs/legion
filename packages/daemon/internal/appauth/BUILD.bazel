@@ -43,6 +43,7 @@ go_test(
         "lease_settles_test.go",
         "list_installations_test.go",
         "plan_role_app_test.go",
+        "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
     data = [
