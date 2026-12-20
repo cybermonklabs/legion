@@ -139,14 +139,6 @@ func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string)
 		}
 		return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
 	}
-	if steps, ok := ctx.Value(stepRebuildsKey{}).(stepRebuilds); ok {
-		r := steps[artifactID]
-		if r == nil || !r.ready {
-			steps[artifactID] = &preparedRebuild{}
-			return "", fmt.Errorf("%w: document %s", errStepRebuildUnasked, artifactID)
-		}
-		return s.adoptRebuild(ctx, r, artifactID)
-	}
 	return s.holdRoomForRebuild(ctx, tx, artifactID, s.roomHeld, true)
 }
 
