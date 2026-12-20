@@ -2111,11 +2111,14 @@ go_test(
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
     # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
-    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
+    # is reused until an input changes. Its race binary's processes held 8,711 MB resident at once
+    # (8,268 and 443 MB in run 50592398535's test-arm64 (10), its leg's `ci-leg: machine` line at
+    # 07:08:01Z), so Bazel reserves that much of the runner's memory and a tenth more while it runs
+    # (INFRA-6469). That is above the leg's budget (.bazelrc, build:ci --local_resources), so Bazel
+    # runs it only while no other action runs.
     services = ["postgres"],  # keep
     tags = [
-        "resources:memory:7500",
+        "resources:memory:9600",
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
@@ -2414,6 +2417,8 @@ go_test_part(
 # TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, from the
 # runfiles' root (repositoryRoot): an entry's file goes into api_test's data, which this part
 # inherits (data set here would replace api_test's), and none is named.
+# resources:memory: its processes held 3,755 MB at once (run 50592398535's test-arm64 (6), its
+# leg's `ci-leg: machine` line at 07:02:27Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -2430,7 +2435,7 @@ go_test_part(
     },
     race = "on",
     services = [],
-    tags = [],
+    tags = ["resources:memory:4200"],
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list

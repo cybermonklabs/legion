@@ -123,24 +123,26 @@ A pull request's run, a train, a dispatch other than the merge bot's staging run
 
 ## Memory: what Bazel reserves for the largest actions
 
-Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.
+Bazel starts a local action once the CPU and memory it reserves fit in what is left (or when nothing else runs), and reserves 100 MB for a test that names no size and 250 MB for another action.
 A hosted runner has 16 GB and 4 CPUs, so Bazel ran four actions at once whatever their memory, and in run 49231659819 three legs lost their runner after swapping: the machine lines showed available memory falling to 1.1 GB with two Go compiles of 6.2 and 5.1 GB resident.
-The largest actions now reserve what they were measured to use:
+So each action that holds much more than its default reserves what it was measured to use, and the leg's budget is what the runner leaves for actions, less what the reservations still miss.
 
 - A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 7 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
   The dispatch API package's compiles (1,876 and 1,904 files at 24995b3d) peaked at 5.4 and 6.3 GB with 4 CPUs, so two of them still never run at once.
-  Its reservation stays within the leg's 8,000 MB (below): a reservation above that runs only when nothing else does, and at 8.5 GB its race compile waited 20 minutes behind one other test in run 50601219288's `test-arm64 (11)`.
-  Bazel starts it only while the leg's other reservations total 1,000 MB or less, so it and a test with a `resources:memory:` tag (below) never run at once: whichever starts second waits for the other to end.
+  It and the leg's other reservations share the budget below, 9,600 MB, so it runs beside up to 2,600 MB of them; a reservation above the budget runs only when nothing else does, and at 8.5 GB of an 8,000 MB budget its race compile waited 20 minutes behind one other test in run 50601219288's `test-arm64 (11)`.
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
-- The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` and its parts (7,500 MB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
-  `api_test`'s binary reached 8,268 MB in run 50592398535's `test-arm64 (10)`, above its tag; a tag above the leg's 8,000 MB would make Bazel run it only when nothing else runs, so it keeps 7,500.
-- The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
-- A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
-  The tests whose host go processes reached 2 GB or more at once in group runs 50592398535 and 50601219288 and are not `exclusive` reserve that, with margin, in a `resources:memory:<MB>` tag, and `cpu:2`.
+- Each non-exclusive test that held 1,000 MB or more at once in the test legs of group runs 50592398535 and 50601219288 reserves that and a tenth more in a `resources:memory:<MB>` tag, whose comment names the run, the leg and the machine line.
   A machine line lists the three largest processes every 15 s, so each figure is a lower bound.
-  They are `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's checkout-build and merge-bot runtime tests and its previous-release and same-build two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`; `api_norace_counted_test` (5.1 GB) already reserved 7,500 MB.
+  `//packages/envoy/internal/dispatch/api:api_test` held 8,711 MB (its binary's two processes in run 50592398535's `test-arm64 (10)`), so it reserves 9,600 MB, the whole budget, and runs only while nothing else runs.
+  The API test parts tagged 7,500 MB keep it, though they measured 0.2 to 5.1 GB: a machine line gives a lower bound, not an upper one, so it cannot show a smaller tag is enough.
+- Builds that hold gigabytes reserve them too: the dashboard's Vite build (`//packages/dispatch:web_dist`, 5,600 MB), the historical web build (`:legacy_web_dist`, 5,200 MB) and the declarations' tsc (`:typecheck_declarations`, 2,300 MB), through `bun_build`'s `memory` and `dispatch_web_build`'s `resource_set`.
+- The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
+- A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner.
+  Each such test that is not `exclusive` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's checkout-build, merge-bot runtime and two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`.
+  The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
   `cpu:2` counts each as two of the leg's four CPUs, although its go can run more compiles at once: Bazel admits a `cpu:4` request beside at most one running action.
-  Each stays within the leg's 8,000 MB and 4 CPUs, so it runs beside other tests, and the packing counts it whole ([graph selection and partitioning](ci-job-targets.md#graph-selection-and-partitioning)).
+- `.bazelrc#build:ci --local_resources=memory=9600` is the budget: over the 54 test legs of those runs, the runner left at least 11,690 MB for actions (MemAvailable at a leg's first machine line, plus the processes then listed, less the largest Bazel server, bazel-remote and runner seen later), and the reservations above still missed at most 2,060 MB at once.
+  A tagged test runs beside others while their reservations fit the budget, and the packing counts it whole ([graph selection and partitioning](ci-job-targets.md#graph-selection-and-partitioning)).
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 

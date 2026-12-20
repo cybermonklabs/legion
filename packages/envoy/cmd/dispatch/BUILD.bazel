@@ -674,6 +674,8 @@ dispatch_build_test(
 # The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
 # build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
 # target fails unless that one test passed.
+# resources:memory: its processes held 2,376 MB at once (run 50601219288's test-x86_64 (3), its
+# leg's `ci-leg: machine` line at 08:34:12Z), with a tenth more (INFRA-6469).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
@@ -687,6 +689,7 @@ dispatch_build_test(
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:2700",
         "x86_64",
     ],
     test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
@@ -695,6 +698,8 @@ dispatch_build_test(
 # The decisions document against the base release at BASE_COMMIT
 # (packages/envoy/scripts/dispatch-build-pins.txt), linked as $TMPDIR/base-dispatch; the target
 # fails unless that one test passed.
+# resources:memory: its processes held 2,418 MB at once (run 50592398535's test-x86_64 (5), its
+# leg's `ci-leg: machine` line at 06:56:08Z), with a tenth more (INFRA-6469).
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
@@ -707,6 +712,7 @@ dispatch_build_test(
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:2700",
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",

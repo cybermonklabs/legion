@@ -40,6 +40,8 @@ go_test(
 # server at the head. It exits 2 where it could not judge. It runs in the checkout, for git and
 # the host go; its data are the README and the server's module. `env` runs the command by its
 # runfiles path, which checkout.sh expands.
+# resources:memory: its processes held 1,864 MB at once (run 50592398535's test-arm64 (1), its
+# leg's `ci-leg: machine` line at 06:50:04Z), with a tenth more (INFRA-6469).
 # keep
 step_test(
     name = "readme_guard",
@@ -63,5 +65,6 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
     ],
 )

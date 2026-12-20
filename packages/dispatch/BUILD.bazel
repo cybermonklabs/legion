@@ -74,6 +74,8 @@ _WEB_DATA = _LANE_DATA + glob([
 # packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
 # of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
 # copy (API_GENERATED).
+# resources:memory: its processes held 2,458 MB at once (run 50592398535's test-arm64 (8), its
+# leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -93,7 +95,10 @@ bun_test(
     data = _WEB_DATA,
     overlay = API_GENERATED,
     script = "test:web",
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:2800",
+    ],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -142,6 +147,8 @@ _BLACKHOLE_TESTS = [
 # `tailnetLeg` bound, about 1 070 s, which `long` (900 s) does not. deadline.sh stops the run at
 # it, naming it, and targets.py raises the leg's limit to cover it. The module's header holds the
 # same reading.
+# resources:memory: its processes held 2,731 MB at once (run 50601219288's test-arm64 (2), its
+# leg's `ci-leg: machine` line at 08:46:20Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test_harness_cached",
     srcs = glob(
@@ -181,7 +188,10 @@ bun_test(
     git_index = True,
     overlay = API_GENERATED,
     script = "test:harness",
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:3100",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -258,9 +268,12 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# memory: its tsc held 2,033 MB (run 50592398535's test-arm64 (10), its leg's `ci-leg: machine`
+# line at 06:49:53Z, while the progress line named this build), with a tenth more (INFRA-6469).
 bun_build(
     name = "typecheck_declarations",
     srcs = _TYPECHECK_WEB_DATA,
+    memory = 2300,
     out_dir = ".tsbuild",
     script = "typecheck:declarations",
 )
@@ -277,6 +290,8 @@ chmod -R u+w .tsbuild
 """
 
 # Job test-arm64: the app program, which references none.
+# resources:memory: its processes held 2,412 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_app",
     command = [
@@ -290,6 +305,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: the scripts program.
@@ -310,6 +326,8 @@ bun_script_test(
 )
 
 # Job test-arm64: the unit tests' program.
+# resources:memory: its processes held 3,928 MB at once (run 50592398535's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 06:53:10Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_test",
     before = _WITH_DECLARATIONS,
@@ -324,9 +342,12 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:4400"],
 )
 
 # Job test-arm64: the browser tests' program.
+# resources:memory: its processes held 2,839 MB at once (run 50592398535's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 06:52:55Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_e2e",
     before = _WITH_DECLARATIONS,
@@ -341,6 +362,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:3200"],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
@@ -400,6 +422,8 @@ bun_script_test(
 # source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
 # install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
 # a change elsewhere reuses its result.
+# resources:memory: its processes held 1,038 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "census_design",
     data = glob([
@@ -412,6 +436,7 @@ bun_script_test(
     ],
     git_index = True,
     script = "census:ui",
+    tags = ["resources:memory:1200"],
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
@@ -462,6 +487,8 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 
 # Job test-arm64: the dashboard's build, its chunk-rule check, its route budgets, its CSS class
 # check and its asset-size check, in that order (scripts/build-checks.sh).
+# resources:memory: its processes held 3,074 MB at once (run 50601219288's test-arm64 (9), its
+# leg's `ci-leg: machine` line at 08:29:46Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "build",
     command = [
@@ -469,6 +496,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = ["resources:memory:3400"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
@@ -479,10 +507,14 @@ bun_script_test(
 # it, and the targets that read it keep their keys. A deployment's entry chunk stays distinct:
 # build-dispatch-build.sh stamps the commit it builds, and the image build
 # (packages/envoy/docker/Dockerfile) sets no DISPATCH_BUILD, so its stamp is the clock.
+# memory: its Vite build held 5,016 MB (run 50601219288's test-browser (2), its leg's
+# `ci-leg: machine` line at 08:25:36Z, the only build then running), with a tenth more
+# (INFRA-6469).
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
     env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
 )

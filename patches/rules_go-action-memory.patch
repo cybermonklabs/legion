@@ -13,8 +13,8 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 +# package's measured peak with margin: at 24995b3d its test compiles of 1,876 and 1,904 files
 +# peaked at 5.4 and 6.3 GB with 4 CPUs (6.7 GB with 30 CPUs), and at 6.0 GB in a test-arm64
 +# leg's machine line (INFRA-6469); the 7.4 and 8.1 GB of an older tree were not reproduced.
-+# 7,000 MB fits Bazel's 8,000 (.bazelrc, build:ci) only beside 1,000 MB of others; above 8,000,
-+# an action runs only when nothing else does: at 8,500 it waited 20 min in run 50601219288.
++# 7,000 MB fits Bazel's 9,600 (.bazelrc, build:ci) beside 2,600 MB of others; an action over the
++# budget runs only when nothing else does: at 8,500 of 8,000 it waited 20 min in run 50601219288.
 +# A resource_set callback must be a top-level function, so each step has its own.
 +def _compile_memory_1300(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 1300}
