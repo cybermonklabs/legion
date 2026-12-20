@@ -493,6 +493,7 @@ func (s *bootReadsServer) deliverH1() {
 // awaitRepairs waits for the record to hold R1 completed, R2 resolved, S whole and N whole.
 func (s *bootReadsServer) awaitRepairs() {
 	s.t.Helper()
+	defer s.dumpRepairFactsOnFailure(s.unplaced.suite)
 	s.awaitHead("R1 completed", func(head cievents.Head) (string, bool) {
 		run, held := bootReadsRunIn(head, bootReadsRunR1)
 		return fmt.Sprintf("held %t: %+v", held, run), held && run.Status == "completed" && run.Conclusion == "failure"

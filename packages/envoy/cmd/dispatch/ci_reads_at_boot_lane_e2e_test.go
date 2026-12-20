@@ -429,3 +429,36 @@ func bootReadsWorker(t *testing.T) string {
 	t.Cleanup(worker.Close)
 	return worker.URL
 }
+
+// dumpRepairFactsOnFailure logs, once the run has failed, what the repair decides suite's need from:
+// H1's pull request row, suite's workflow runs, its suite row and its repair needs, each as its row's
+// JSON, and every repair pass line of the serving process, so a short suite nothing read can be
+// placed on its inputs.
+func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
+	if !s.t.Failed() {
+		return
+	}
+	for _, query := range []struct {
+		what, sql string
+		arg       any
+	}{
+		{"H1's pull request", `select row_to_json(x)::text from pull_request_heads x where head_sha = $1`, bootReadsH1},
+		{"the suite's workflow runs", `select row_to_json(x)::text from ci_workflow_runs x where check_suite_id = $1`, suite},
+		{"the suite's row", `select row_to_json(x)::text from ci_check_suites x where check_suite_id = $1`, suite},
+		{"the suite's repair needs", `select row_to_json(x)::text from ci_repair_needs x where suite_id = $1`, suite},
+	} {
+		rows, err := s.database.Pool.Query(context.Background(), query.sql, query.arg)
+		if err != nil {
+			s.t.Logf("%s: %v", query.what, err)
+			continue
+		}
+		for rows.Next() {
+			var row string
+			if err := rows.Scan(&row); err == nil {
+				s.t.Logf("%s: %s", query.what, row)
+			}
+		}
+		rows.Close()
+	}
+	s.t.Logf("the repair's passes:\n%s", s.process.Output.Lines(`msg="dispatch ci repair: pass"`))
+}
