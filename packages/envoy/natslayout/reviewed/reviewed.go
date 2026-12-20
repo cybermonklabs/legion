@@ -121,8 +121,6 @@ type Family struct {
 	// stream captures it, "" where no stream does, each keyed by step.
 	WriterAccounts map[string][]string
 	CaptureAccount map[string]string
-	// DeniedBy names the change that carries the family's deny, where another change carries it.
-	DeniedBy string
 }
 
 // ResidualException is a writer of a captured subject that no covered row names, which the
@@ -310,7 +308,6 @@ type familyRow struct {
 	Class          Class        `json:"class"`
 	WriterAccounts stepAccounts `json:"writer_accounts"`
 	CaptureAccount stepAccount  `json:"capture_account"`
-	DeniedBy       string       `json:"denied_by"`
 }
 
 // identities are the names a family writer or a residual exception may give.
@@ -357,7 +354,6 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 				"first-hold":  row.CaptureAccount.FirstHold,
 				"containment": row.CaptureAccount.Containment,
 			},
-			DeniedBy: row.DeniedBy,
 		})
 	}
 	return nil
