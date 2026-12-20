@@ -272,10 +272,10 @@ var (
 // queue and what the creator may read are filters on the rows those index scans produced, never
 // the driving predicate.
 //
-// Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
-// per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
-// candidate's spec vector once per term, so its cost grows with the length of every candidate's
-// spec, and a project's specs are long. The per-term join does its work inside the index and is
+// Not the obvious shape - one tsquery to find the candidates, then a per-candidate `sum(idf) from
+// term_weights where search @@ tq` - because that tests each candidate's spec vector once per
+// term, so its cost grows with the length of every candidate's spec, and a project's specs are
+// long. The per-term join does its work inside the index and is
 // bounded by the picker's own relatedMatchBudget.
 //
 // A term that matches both a candidate's own vector and its spec counts once: the arms are joined

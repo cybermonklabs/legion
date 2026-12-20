@@ -296,9 +296,9 @@ var searchSplitSides = []string{searchSplitMain, searchSplitHead}
 // version at the cut (searchAsOfKeywordLegs). It is the five-kind union - issue, document,
 // comment, ask, message - each matched against q.tsq and ranked by rank of its own table's search
 // column, document_search's for a document, in the keyword arms' column shape
-// (joinKeywordSearchArms). rank is ts_rank_cd (searchKeywordRank) or the related-item check's
-// coordination rank (relatedCoordinationRank). Each arm narrows its rows to the one project $2
-// names, or keeps every project's where $2 is empty, to the projects the caller may read now
+// (joinKeywordSearchArms). rank is ts_rank_cd (searchKeywordRank) or main's coordination rank of
+// the related-item check (mainRelatedCoordinationRank). Each arm narrows its rows to the one
+// project $2 names, or keeps every project's where $2 is empty, to the projects the caller may read now
 // (searchProjectScope.ofReadable), and by q's three filters with a date window of its start alone
 // (searchRowFilters).
 //

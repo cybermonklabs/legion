@@ -252,8 +252,7 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
 // onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
 // the query's lexemes, and the one score every kind is ranked on at a cut (searchFusedSQL) can weigh a
-// rank against a cosine similarity. The related-item check's own rank already passes it
-// (relatedCoordinationRank).
+// rank against a cosine similarity.
 func searchKeywordRank(searchColumn string) string {
 	return "ts_rank_cd(" + searchColumn + ", q.tsq, 32)"
 }
@@ -498,8 +497,9 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // own rows pay for one lateral fetch of their text and, after that, a snippet. totals is joined
 // outside the page, so a page past the end still answers how many rows the query matches. A search
 // at a cut runs this body over its own legs (search_as_of.go); the related-item check runs it, with
-// its keyword arms ranked by relatedCoordinationRank, over its own q and with the owners it leaves
-// out filtered out of kinds (searchKindsCTE). A search of the present runs searchBM25QueryBody.
+// its keyword rows ranked by their coordination (relatedKeywordCoordination), over its own q and
+// with the owners it leaves out filtered out of kinds (searchKindsCTE). A search of the present
+// runs searchBM25QueryBody.
 //
 // Parameters of a search's form of it: $1 q, $2 project (empty for every project), $3 limit,
 // $4 firstTerm, $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK,

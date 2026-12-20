@@ -21,7 +21,7 @@ import (
 //
 // The keyword side of each statement is the check's own: its legs (relatedKeywordLegs) read the
 // rows of search_items one match of the chosen lexemes found (relatedKeywordMatches), ranked by
-// the check's own rank (relatedCoordinationRank) and scored by its own fused CTE
+// the check's own rank (relatedKeywordCoordination) and scored by its own fused CTE
 // (relatedFusedSQL), so the keyword list search ranks its own page by can change and leave the
 // check's score as it is. What the statements share with search is the bodies around those legs
 // (searchQueryBody, searchQueryMeaningBody): the kinds CTE that binds the reader's visibility and
@@ -103,9 +103,10 @@ func relatedOpener(matches, seen int) string {
 `, matches, matches+1, matches+2, matches+3)
 }
 
-// relatedMatchesQOpener is relatedKeywordMatchesQuery's q: the chosen lexemes as a tsquery
-// already built (relatedTerms.TSQuery) and the caller's viewer at $seen+1, following the acting
-// credential at $seen, which are all of q that relatedKeywordMatches reads.
+// relatedMatchesQOpener is relatedKeywordMatchesQuery's q: the caller's viewer at $seen+1, following
+// the acting credential at $seen, which relatedKeywordMatches reads, and the chosen lexemes as a
+// tsquery at $1 (relatedTerms.TSQuery), which it does not read but binds where the check's other
+// statements bind it.
 func relatedMatchesQOpener(seen int) string {
 	return fmt.Sprintf(`
 with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
@@ -113,23 +114,17 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
 }
 
 // relatedKeywordMatches is the keyword_matches CTE of relatedKeywordMatchesQuery: every row of
-// search_items whose vector holds a chosen lexeme, with the check's rank of it
-// (relatedCoordinationRank), kept by the tests a search of the present makes of each row it reads
-// before a limit or a count: the row's own project label, of the project $2 names
-// (searchBM25Label), the live item and owner the caller may read (searchBM25OwnerFilter, over q's
-// viewer), and the visibility of its node to the acting credential bound at seen, which the check
-// binds as a reader who proves no author (relatedSearch). q.tsq is the chosen lexemes ORed
-// (relatedTerms.TSQuery), so the match is one scan of the table's GIN index
-// (searchBM25CountIndex) for all five kinds.
+// search_items of the project $2 names that holds a chosen lexeme, with its rank r, the sum of the
+// idf of the chosen lexemes it holds (relatedKeywordCoordination), kept by the tests a search of
+// the present makes of each row it reads before a limit or a count: the live item and owner the
+// caller may read (searchBM25OwnerFilter, over q's viewer), and the visibility of its node to the
+// acting credential bound at seen, which the check binds as a reader who proves no author
+// (relatedSearch). Rows of equal r are ordered by the window that numbers each kind's rows, on
+// the item's updated_at, then its id (searchQueryBody).
 //
-// The rank reads each kept row's vector once. A vector of an issue or a document is mostly held
-// out of line in TOAST, and Postgres fetches and decompresses such a value again for each function
-// call that reads it, so a rank that tests each lexeme against the stored vector reads the whole
-// vector once for each lexeme. The subquery, which `offset 0` keeps Postgres from merging into the
-// select, makes an in-memory copy of each kept row's vector by concatenating it with an empty
-// tsvector, which copies every lexeme with its positions and weights as they are, and the rank
-// reads that copy alone. The copy is made after the row's tests, so only a kept row's vector is
-// read.
+// The rank reads no row's vector. A vector of an issue or a document is mostly held out of line
+// in TOAST: on the production-sized seed, copying the kept rows' vectors out of it for a
+// ts_rank_cd tie-break took 313.6 ms of the match's 376.3 ms.
 //
 // The search items worker writes the row after the write's commit (RunSearchItemsWorker), so the
 // check finds by keyword only a write the worker has taken. It reads no table's own `search`
@@ -137,15 +132,30 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
 // (relatedTermWeights).
 func relatedKeywordMatches(seen int) string {
 	return `keyword_matches as (
-  select k.kind, k.id, k.written_at, ` + relatedCoordinationRank("k.search") + ` as r
-    from (select s.kind, s.id, s.written_at, s.search || ''::tsvector as search
-            from search_items s, q
-           where ` + searchBM25Label(searchOneProject) + ` and s.search @@ q.tsq
-             and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
-             and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
-          offset 0) k, q
+  select s.kind, s.id, s.written_at, s.c as r
+    from (` + relatedKeywordCoordination() + `) s, q
+   where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
+     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
 )
 `
+}
+
+// relatedKeywordCoordination is each row of the project $2 names that holds a chosen lexeme, with
+// its idf-weighted coordination, the check's rank in place of search's ts_rank_cd: the sum of the
+// idf of every chosen lexeme the row holds, so a row holding three of the text's rare words
+// outranks one repeating one of them, which cover density favours. On a project's closed
+// duplicates it lists more of the issues they were closed into than the old 40-word OR query
+// (TestRelatedRecallOnDuplicates). The sum is one probe of the GIN index (searchBM25CountIndex)
+// for each lexeme, which reads no row's vector, added in term_weights' order, which a change to
+// the order could change in its last bit. Its offset keeps the filters above it from being pushed
+// under the grouping, where they would run once for each lexeme a row holds.
+func relatedKeywordCoordination() string {
+	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
+      from term_weights w
+      join search_items s on s.search @@ w.tq
+     where ` + searchBM25Label(searchOneProject) + `
+     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+    offset 0`
 }
 
 // relatedKeywordLegs is the check's keyword legs: one arm for each of the five kinds, in the
@@ -223,29 +233,13 @@ type relatedStatement struct {
 	excluding string
 }
 
-// relatedCoordinationRank ranks a keyword arm's item, searchColumn its search vector, by
-// idf-weighted coordination in place of search's ts_rank_cd: the sum of the idf of every chosen
-// lexeme the item holds, so an item holding three of the text's rare words outranks one
-// repeating one of them, which cover density favours. On a project's closed duplicates it listed
-// more of the issues they were closed into than ts_rank_cd over the same terms or the old
-// 40-word OR query (TestRelatedRecallOnDuplicates). ts_rank_cd, normalised into [0, 1) and scaled
-// by a thousandth, only orders items holding the same lexemes. Each lexeme is tested with @@
-// against a tsquery of its own (relatedTermWeights), a binary search of the item's sorted vector,
-// not by unnesting the vector, which costs a document's whole length; searchColumn is read once
-// for each lexeme and once more for ts_rank_cd, so it names a vector already in memory
-// (relatedKeywordMatches says how). The sum adds the idf of the lexemes the item holds in
-// term_weights' order, which a change to the order could change in its last bit.
-func relatedCoordinationRank(searchColumn string) string {
-	return "((select sum(w.idf) from term_weights w where " + searchColumn + " @@ w.tq) + 0.001 * ts_rank_cd(" + searchColumn + ", q.tsq, 32))"
-}
-
-// relatedTermWeights is the term_weights CTE relatedCoordinationRank reads: each chosen lexeme
-// as a tsquery of its own and its idf, from $lexemes the chosen lexemes and $lexemes+1 their idf,
-// in one order. It is materialized, so each tsquery is built once for the statement and not again
-// for each row the rank's subquery reads it for.
+// relatedTermWeights is the term_weights CTE relatedKeywordCoordination reads: each chosen lexeme
+// as a tsquery of its own, its idf and its place, from $lexemes the chosen lexemes and
+// $lexemes+1 their idf, in one order. It is materialized, so each tsquery is built once for the
+// statement and not again for each probe.
 func relatedTermWeights(lexemes int) string {
 	return fmt.Sprintf(`term_weights as materialized (
-  select quote_literal(w.lexeme)::tsquery as tq, w.idf from unnest($%d::text[], $%d::float8[]) w(lexeme, idf)
+  select quote_literal(w.lexeme)::tsquery as tq, w.idf, w.at from unnest($%d::text[], $%d::float8[]) with ordinality w(lexeme, idf, at)
 ),
 `, lexemes, lexemes+1)
 }
@@ -257,17 +251,17 @@ func relatedTermWeights(lexemes int) string {
 // the sum of its two places.
 //
 // The check cannot use search's weighted sum, because under this check the two legs' r are not
-// on one scale. The keyword leg here is ranked by relatedCoordinationRank, a sum of the chosen
-// lexemes' BM25 idf - about 2.3 for one matched lexeme of a small project and higher for more -
-// while a meaning leg's r is a cosine similarity, at most 1 and so at most searchMeaningWeight
-// (0.4) once weighted. searchMeaningWeight was fitted against search's own keyword rank,
-// ts_rank_cd with the length normalisation that maps it onto [0, 1) (searchKeywordRank),
-// never against a sum of idf. Summed that way, every keyword match outscores every meaning-only
-// match by a factor of five or more, and the check's page is only suggestionSearchDepth rows
-// deep: ten items each holding one chosen word fill it, and an item that means the same but
-// shares no word reaches neither the related suggestions nor the related_checks outcome. Ranks
-// have no such scales - a leg's first row is its first row whatever its r is worth - so the
-// meaning leg's best row is fused level with the keyword leg's best row.
+// on one scale. The keyword leg here is ranked by its coordination (relatedKeywordCoordination),
+// a sum of the chosen lexemes' BM25 idf - about 2.3 for one matched lexeme of a small project and
+// higher for more - while a meaning leg's r is a cosine similarity, at most 1 and so at most
+// searchMeaningWeight (0.4) once weighted. searchMeaningWeight was fitted against search's own
+// keyword rank, ts_rank_cd with the length normalisation that maps it onto [0, 1)
+// (searchKeywordRank), never against a sum of idf. Summed that way, every keyword match outscores
+// every meaning-only match by a factor of five or more, and the check's page is only
+// suggestionSearchDepth rows deep: ten items each holding one chosen word fill it, and an item
+// that means the same but shares no word reaches neither the related suggestions nor the
+// related_checks outcome. Ranks have no such scales - a leg's first row is its first row whatever
+// its r is worth - so the meaning leg's best row is fused level with the keyword leg's best row.
 //
 // Grouping by (kind, id) is right for the keyword-only body too, which has one list and so one
 // row per item in legs: each group is that single row, and the group's score is that row's own

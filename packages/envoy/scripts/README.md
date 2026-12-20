@@ -2318,6 +2318,9 @@ wording, direction, the target's rank in each search and whether each lists it a
 related items, then the counts per wording and over every pair. An idf-weighted coordination rank
 of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
 fails it if the keyword search lists fewer targets than the old query.
+`DISPATCH_RECALL_OPEN_FLOOR`, a share such as `0.475`, fails it where the keyword search lists the
+target for less than that share of the pairs whose target is open, or where the old query lists it
+for no less, since that run would not tell the two apart.
 `TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
 p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
 10,000-word spec, and the refresh's duration.
@@ -2397,8 +2400,9 @@ Both send writes of the five searchable kinds through the server's own routes, a
 It reads both ends of a write's lag from commit timestamps, so the server runs with `track_commit_timestamp=on`; the backlog test below needs it too.
 `TestRelatedTermsPickBacklogOnTheSeededDatabase` stops the worker, lets the queue grow under the same writes, and prints, at backlogs that double, the time of each step of a create, until the gate's whole read reaches its 2 s bound at its median.
 It fails where the read reaches that bound below 45,000 queue rows, or does not reach it within three hours.
-At each backlog, and once more at 1.5 times the one where the read reached its bound, it sends ten near copies of an issue the worker has not taken, and fails unless those at no more than half that backlog are refused 409 and those past it go in with a gate step its bound ended and a commit within 250 ms of that step.
-Last, with the worker running, it puts the largest and the smallest project back on the counts' list and sends ten near copies to each: the largest's go in past the gate's bound, and the smallest's are refused.
+At each backlog, and once more at 1.5 times the one where the read reached its bound, it sends ten exact copies of an issue the worker has not taken, and fails unless those at no more than half that backlog are refused 409 and those past it go in with a gate step its bound ended, the median of their commits within 250 ms of that step.
+Last, with the worker running, it puts the largest and the smallest project back on the counts' list and sends ten exact copies to each: the largest's go in past the gate's bound, since a listed project's live count reads the whole of `search_items`, and each of the smallest's either goes in past the bound or is refused 409, as its gate's step says.
+It prints each copy's row of `near_copy_checks`, and how many runs of each measured statement Postgres planned for its values and under its generic plan.
 Run the walk first, then `TestRelatedTermsPickTimingOnTheSeededDatabase`, then the backlog: each of the two later ones fails while the measured project is still listed, and the backlog test leaves two projects listed.
 
 ```bash
