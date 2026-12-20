@@ -5,10 +5,11 @@
 # A failed test job is admitted only where the untouched step said pass: the group's change
 # reaches none of its failed targets, so the group did not cause the failure (INFRA-6469 R14). The
 # legs stay failed, so the run still counts as failed. Only a merge group lands on that pass: the
-# merge bot still splits a staging group whose run concluded failure (mergebot/staging.go). The
-# merge bot's staging push (a push of refs/heads/automation/merge-bot/) also requires private-names
-# to have run and succeeded, since the bot reads ci-ok alone; off it the verdict reads none of the
-# scan's result.
+# merge bot still splits a staging group whose run concluded failure (mergebot/staging.go).
+# private-names is judged as every other job, wherever it ran, since main's ruleset requires ci-ok
+# and not the scan's own check run. The merge bot's staging push (a push of
+# refs/heads/automation/merge-bot/) also requires that it ran and succeeded, since the bot reads
+# ci-ok alone.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
 # A run that tested nothing never passes a plain ci-ok. It posts one only to fail it, where the gate
@@ -22,9 +23,15 @@
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
-# GITHUB_REF.
+# GITHUB_REF. A NEEDS that is not one non-empty JSON object fails before anything is judged: an
+# empty NEEDS or an empty object would judge no job and pass, and any other such NEEDS gets the
+# same named error rather than a bare jq error.
 set -euo pipefail
 
+if ! jq -se 'length == 1 and (.[0] | type == "object" and length > 0)' <<< "${NEEDS:-}" > /dev/null 2>&1; then
+  echo "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
+  exit 1
+fi
 jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
 summary() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '**%s**: %s\n' "$1" "${WHY:-}" >> "$GITHUB_STEP_SUMMARY"; fi
@@ -55,7 +62,7 @@ staging=false
 if [ "$GITHUB_EVENT_NAME" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then staging=true; fi
 admitted='[]'
 if [ "${UNTOUCHED:-}" = pass ]; then admitted='["test-arm64", "test-x86_64", "test-browser"]'; fi
-failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[] | select(.key != "private-names")
+failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[]
   | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
   | select((.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | not)
   | .key' <<< "$NEEDS")

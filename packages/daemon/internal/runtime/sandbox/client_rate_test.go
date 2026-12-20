@@ -302,8 +302,8 @@ func reconnectingPods(t *testing.T, pods int) ([]k8sruntime.Object, []shimwire.L
 // After a daemon restart every live role's launcher says hello again while the launches the
 // previous daemon left unfinished run again (LEGION-723), and both wait on the client's one rate
 // limiter: each hello reads its role's launcher Secret, each launch makes its requests. Here 150
-// launchers reconnect, each again a second after every refusal (launcher.reconnectDelay), behind a
-// limiter whose 30 s hold 60 requests — client-go's default 5 a second with a burst of 10 held 160,
+// stand-in launchers retry one second after every refusal, faster than a real launcher's backoff,
+// behind a limiter whose 30 s hold 60 requests — client-go's default 5 a second with a burst of 10 held 160,
 // which production's 154 hellos and its launches' own requests overran. Each launcher's Secret is
 // read once, however often its launcher says hello, every launcher is accepted, and the three
 // launches in flight, two roles of one issue and one of another, wait their turn on the limiter and

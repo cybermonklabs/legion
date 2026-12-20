@@ -18,6 +18,8 @@ harness_test(
         exclude = [
             "BUILD.bazel",
             "*.test.sh",
+            # The released command's check, which the harness never reads.
+            "generation-release-check.sh",
         ],
     ),
     deadline = 900,

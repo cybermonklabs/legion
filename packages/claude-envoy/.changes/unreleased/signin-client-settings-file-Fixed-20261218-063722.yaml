@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session whose person signed in on its machine with `agent-secrets login`, and whose environment names no sign-in client, renews that sign-in with the client the machine's settings file `~/.config/agent-secrets/config` names (`AGENT_SECRETS_SIGNIN_CLIENT_ID` and `AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE`, and `AGENT_SECRETS_SIGNIN_ISSUER` where the environment names none), as `agent-secrets` reads it. Before, a session started without those variables had every trade for its Dispatch and Envoy token refused for the life of its process, though `agent-secrets` in the same session read the client from the file. A session whose file names the client only after the session started trades at its next call, with no restart. An environment that names both client settings reads no file, and one that names one of them alone is refused as before. A settings file that another user than its own or root owns, that its group or others can write, that is not a regular file, or that holds a line the file does not take is refused as `agent-secrets` refuses it, and nothing in it is read.
+time: 2026-12-18T06:37:22Z
+custom:
+    Issue: signin-client-settings-file
