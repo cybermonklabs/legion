@@ -631,7 +631,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
-		appOwners: func(appauth.AppRole, supervise.Claim) []string { return []string{owner} },
+		appOwners: func(appauth.AppRole) []string { return []string{owner} },
 	}
 	c := supervise.Claim{Token: token, Project: project, Tree: req.Claim.Tree, Issue: req.Claim.Issue, Role: role, Generation: 1}
 	spec, err := s.SpawnSpec(ctx, c)

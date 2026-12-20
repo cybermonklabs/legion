@@ -26,11 +26,12 @@ func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
 
 // The one text every launch's agent reads from its prompt file: the role prompt files
 // concatenated, the repository's role file under the daemon's preamble, the addressing text as
-// written (no shell reads it any more, so nothing in it is escaped), an owner's plan guidance, the
-// deployment instructions, then one instructions file per arm in declaration order, joined by blank
-// lines, each file's trailing newlines dropped. A launch in no experiment ends at the deployment's
-// own, a launch with no guidance has none between, and one whose repository holds no role file, or
-// a blank one, has no repository part at all.
+// written (no shell reads it any more, so nothing in it is escaped), the GitHub reach of the role's
+// App as a paragraph of its own, an owner's plan guidance, the deployment instructions, then one
+// instructions file per arm in declaration order, joined by blank lines, each file's trailing
+// newlines dropped. A launch in no experiment ends at the deployment's own, a launch with no
+// guidance has none between, one that states no reach has no reach paragraph, and one whose
+// repository holds no role file, or a blank one, has no repository part at all.
 func TestComposePrompt(t *testing.T) {
 	dir := t.TempDir()
 	roles := writePromptFiles(t, dir, [2]string{"common.md", "Common.\n"}, [2]string{"tester.md", "Tester.\n\n"})
@@ -63,6 +64,18 @@ func TestComposePrompt(t *testing.T) {
 		{name: "an owner's plan guidance between the addressing and the deployment's instructions",
 			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
 			want:  "Common.\nArchitect.\n\n" + architectAddressing + "\n\nGuidance.\n\nDeployment.\n\nMemory.\n\nLong plans."},
+		{name: "the GitHub reach after the addressing and before the plan guidance",
+			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, GitHubReach: &GitHubReach{Owners: []string{"acme", "sjawhar"}},
+				PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0]},
+			want: "Common.\nArchitect.\n\n" + architectAddressing + "\n\n" +
+				"Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there." +
+				"\n\nGuidance.\n\nDeployment."},
+		{name: "a reach of one owner",
+			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, GitHubReach: &GitHubReach{Owners: []string{"acme"}}},
+			want:  "Common.\nTester.\n\n" + addressing + "\n\nYour role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{name: "a reach of no owner says the role has none",
+			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, GitHubReach: &GitHubReach{}},
+			want:  "Common.\nTester.\n\n" + addressing + "\n\nYour role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ComposePrompt(tc.parts)

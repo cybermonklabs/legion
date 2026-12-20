@@ -25,31 +25,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners is the owner accounts the addressing of every launch of a claim names as the ones its
-// role's own GitHub App is installed on (specs.appOwners, daemon.RepositoriesClause): the owners
-// that App was last read installed on (appauth.Installed: its last gh bundle, or, while none has
-// been built, the boot's proof of its key), which costs the launch no read of its own, less every
-// one a mint of that App left out (appauth.LeftOut), every login that is no directory's name, and
-// every one the claim's container holds no directory for. So it never names an owner the role
-// holds no token for.
-//
-// A tmux pane holds its own role's bundle. A Kubernetes launch that makes the issue's pod projects
-// the App's bundle into the slot's gh volume, while a launch that keeps the pod keeps the slot's
-// projection, fixed when the pod was made, from the App the slot ran as then: pods, where the
-// runtime makes such pods (runtime.IssuePodGitHubOwners), answers it for the claim's issue and
-// slot, and the owners it does not project are left out. A launch that then makes a new pod
-// after all, as a round's replacement does, is named no more than the old pod held. The rule is
-// appauth.AddressingDirs for the role's App and the zero repository, which also names one
-// directory for each owner a configured rename moved a repository away from; that is no
-// installed owner, so it is never one of these.
+// appOwners is the owner accounts a launch's GitHub reach names as the ones its role's own GitHub
+// App is installed on (specs.appOwners, runtime.PromptParts.GitHubReach): the owners that App was
+// last read installed on (appauth.Installed: its last gh bundle, or, while none has been built,
+// the boot's proof of its key), which costs the launch no read of its own, less every one a mint
+// of that App left out (appauth.LeftOut) and every login that is no directory's name. They are the
+// directories a container built for the role now holds: a tmux pane holds its own role's bundle,
+// and a pod a launch builds projects the App's bundle into the slot's gh volume. A pod a launch
+// keeps projects what its slot was built with, which the Sandbox runtime alone knows once it has
+// kept or replaced the pod, so it, and not the daemon, names fewer where that slot holds fewer
+// (sandbox's holdReach). The rule is appauth.AddressingDirs for the role's App and the zero
+// repository, which also names one directory for each owner a configured rename moved a
+// repository away from; that is no installed owner, so it is never one of these.
 //
 // app is the App the claim's role acts as on its issue, which the launch resolved once
 // (resolveClaimRole). A role that acts as no App (app "") holds no bundle, and an App no bundle
-// or proof has read yet has no read to report, so the addressing of either names no owner. The
-// controller's claim names no issue, and its pod, which no round covers, is replaced at its launch
-// for an owner it lacks (sandbox's movedInPod), so it is named its App's owners.
-func (p plan) appOwners(pods runtime.IssuePodGitHubOwners) func(app appauth.AppRole, c supervise.Claim) []string {
-	return func(app appauth.AppRole, c supervise.Claim) []string {
+// or proof has read yet has no read to report, so the reach of either names no owner.
+func (p plan) appOwners() func(app appauth.AppRole) []string {
+	return func(app appauth.AppRole) []string {
 		if app == "" {
 			return nil
 		}
@@ -58,11 +51,6 @@ func (p plan) appOwners(pods runtime.IssuePodGitHubOwners) func(app appauth.AppR
 			return nil
 		}
 		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, app, ghrepo.Repository{})
-		if slot, ok := c.Token.Slot(); ok && pods != nil && c.Issue != "" {
-			if projected, live := pods.SlotGitHubOwners(c.Issue, slot); live {
-				held = slices.DeleteFunc(held, func(dir string) bool { return !slices.Contains(projected, dir) })
-			}
-		}
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }
@@ -176,15 +164,6 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 	}
 }
 
-// launchPodOwners is the reader a launch's addressing reads a kept pod's gh projection from
-// (plan.appOwners): rt where it makes pods whose projection is fixed for their life
-// (runtime.IssuePodGitHubOwners, the Sandbox runtime), and nil under any other, tmux's among
-// them, whose pane holds its own role's bundle.
-func launchPodOwners(rt runtime.Runtime) runtime.IssuePodGitHubOwners {
-	pods, _ := rt.(runtime.IssuePodGitHubOwners)
-	return pods
-}
-
 // promptAgents is the sorted names of every task agent the role prompts dispatch
 // (prompts.RoleReferences), which the registration answers (api.Options.PromptAgents, whose
 // register writes an empty list for none).
@@ -195,13 +174,12 @@ func promptAgents(references promptrefs.Names) []string {
 // launchSpecs is the specs every launch of the daemon is built by (supervise.Deps.Specs), from its
 // configuration and its plan: openSupervision's, over the plan the workflow completed, and the
 // launch tests' (bootedChecker), over the plan boot prepared, so a test of a launch runs the
-// daemon's own wiring. hostWorkspaces, variants, mergedHeads, pods and planRole need supervision's
+// daemon's own wiring. hostWorkspaces, variants, mergedHeads and planRole need supervision's
 // runtime and store: whether the runtime leaves workspaces to the host, each launch's experiment
-// arms, merged heads for a runtime.PodWorkspaceReader, a kept pod's gh projection for a
-// runtime.IssuePodGitHubOwners, and the issue's stored role definitions.
+// arms, merged heads for a runtime.PodWorkspaceReader, and the issue's stored role definitions.
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
-	mergedHeads func(ctx context.Context, issue string) ([]string, error), pods runtime.IssuePodGitHubOwners, planRole planRoleReader) specs {
+	mergedHeads func(ctx context.Context, issue string) ([]string, error), planRole planRoleReader) specs {
 	var reviewGit string
 	if hostWorkspaces && p.prepareReview != nil {
 		reviewGit = resolveReviewGit(p.tools["git"], os.Getenv("PATH"))
@@ -213,7 +191,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		rolePromptFiles: cfg.RolePromptFiles,
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-		appOwners: p.appOwners(pods), deployed: p.deploymentApps,
+		appOwners: p.appOwners(), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,

@@ -855,27 +855,6 @@ func (r *Runtime) slotGhOwners(ctx context.Context, pod *corev1.Pod, uid types.U
 	return movedAddress{where: where, held: ghDirsName(owned), handed: ghDirsName(served)}, kind, true, nil
 }
 
-var _ runtime.IssuePodGitHubOwners = (*Runtime)(nil)
-
-// SlotGitHubOwners satisfies runtime.IssuePodGitHubOwners: the owner directories, sorted, that the
-// gh volume of slot projects in the issue's live pod (liveIssuePod, the pod a launch would keep),
-// and true; nil and false where the issue has no Sandbox, no live pod, or a pod built without that
-// slot. A launch that keeps the pod hands its role those directories and no other, which a launch's
-// addressing names (internal/daemon's plan.appOwners). It reads the informers' stores alone.
-func (r *Runtime) SlotGitHubOwners(issue string, slot claim.Agent) ([]string, bool) {
-	_, pod, live := r.liveIssuePod(issue)
-	if !live {
-		return nil, false
-	}
-	projected, found := ghProjectionOf(pod, launcherOf(slot))
-	if !found {
-		return nil, false
-	}
-	owners := ghOwnerDirs(projected.dirs)
-	slices.Sort(owners)
-	return owners, true
-}
-
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
 // fixed for the pod's life: dirs, the bundle directories they name (GitHubHostsDir), in the order
 // they come, pairs, whether they hold the bundle's pairs file (GitHubPairsKey), and secret,

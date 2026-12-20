@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // appOwnersSource is the GitHub App token source of plan.appOwners' test: each App installed on
@@ -53,20 +52,20 @@ func bothApps(owners ...string) appOwnersSource {
 // project controller, which runs as the review App in a pod or pane of its own.
 type roleOwners struct{ implementer, reviewer, controller []string }
 
-// A launch's addressing names the installed owners for which the role's container holds
-// a directory. Each token reaches every repository held by its installation there, including
-// repositories outside this project's work.
+// A launch's GitHub reach names the installed owners for which a container built for the role
+// holds a directory. Each token reaches every repository held by its installation there,
+// including repositories outside this project's work.
 //
 // An owner whose lease GitHub refuses is still in the installations the bundle read, and the
 // bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
 // the other way round, a directory for an account the App is not installed on. Neither is
-// named. The runtimes answer alike: a tmux pane holds its own role's bundle, and each role of a
-// Kubernetes issue pod projects its own App's bundle into its own gh volume, so the role's own
-// App is the whole answer under both, whatever the pod's other App is installed on or its mint
-// left out. The project controller's pod holds the review App alone. The owners an App was read
-// installed on come from the boot's proof of its key first (proveAppKeys,
-// appauth.Installed.RecordProof) and then from its last bundle; until either has read the role's
-// App, there is no read to report and the answer is none.
+// named. A tmux pane holds its own role's bundle, and a Kubernetes pod a launch builds projects
+// each role's own App's bundle into its own gh volume, so the role's own App is the whole answer,
+// whatever the pod's other App is installed on or its mint left out; a pod a launch keeps is the
+// Sandbox runtime's to narrow (sandbox's holdReach). The project controller's pod holds the
+// review App alone. The owners an App was read installed on come from the boot's proof of its key
+// first (proveAppKeys, appauth.Installed.RecordProof) and then from its last bundle; until either
+// has read the role's App, there is no read to report and the answer is none.
 func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *testing.T) {
 	t.Parallel()
 	moved := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -162,7 +161,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
-			owners := p.appOwners(nil)
+			owners := p.appOwners()
 			for role, want := range map[claim.Role][]string{
 				claim.RoleImplementer: tc.owners.implementer, claim.RoleReviewer: tc.owners.reviewer, claim.RoleController: tc.owners.controller,
 			} {
@@ -170,56 +169,12 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := owners(app, supervise.Claim{Role: role}); !slices.Equal(got, want) {
+				if got := owners(app); !slices.Equal(got, want) {
 					t.Errorf("appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
 						role, got, want, role)
 				}
 			}
 		})
-	}
-}
-
-// keptPodOwners is the gh projection of each slot of the issue's live pod, by issue and slot: what
-// a launch that keeps that pod gives its role (runtime.IssuePodGitHubOwners). An issue it holds no
-// slot of has no live pod with that slot's gh volume.
-type keptPodOwners map[string]map[claim.Agent][]string
-
-func (k keptPodOwners) SlotGitHubOwners(issue string, slot claim.Agent) ([]string, bool) {
-	owners, live := k[issue][slot]
-	return owners, live
-}
-
-// A launch that keeps its issue's pod gives its role the directories the slot's gh volume has
-// projected since the pod was made, fixed for the pod's life, and the role's App's own bundle is
-// what the slot's Secret holds now. So the addressing names the owners of the role's App that the
-// slot projects, and never an owner the container holds no directory, and so no token, for: an
-// implementer's agent re-roled onto a tester step in a pod whose implementer slot was built with
-// the implement App, which reaches sjawhar alone, is named sjawhar, not the review App's acme. A
-// launch into an issue with no live pod builds one, whose slot projects the App's whole bundle, so
-// it is named every owner the App reaches; so is the controller, whose claim names no issue.
-func TestAKeptPodsAddressingNamesOnlyTheOwnersItsSlotProjects(t *testing.T) {
-	t.Parallel()
-	source := appOwnersSource{installed: map[appauth.AppRole][]string{appauth.Implement: {"sjawhar"}, appauth.Review: {"acme", "sjawhar"}}}
-	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
-	p.repositories.fill(ghrepo.MustParse("sjawhar/legion"))
-	for _, app := range appauth.Roles {
-		p.installed.RecordProof(app, source.installed[app])
-	}
-	owners := p.appOwners(keptPodOwners{"LEGION-7": {"implementer": {"sjawhar"}, "tester": {"acme", "sjawhar"}}})
-	for _, tc := range []struct {
-		name  string
-		c     supervise.Claim
-		app   appauth.AppRole
-		owner []string
-	}{
-		{"a re-roled slot in a kept pod", supervise.Claim{Token: mustClaimToken(t, "LEGION-7", claim.RoleImplementer), Issue: "LEGION-7", Role: claim.RoleTester}, appauth.Review, []string{"sjawhar"}},
-		{"the slot of its own role in a kept pod", supervise.Claim{Token: mustClaimToken(t, "LEGION-7", claim.RoleTester), Issue: "LEGION-7", Role: claim.RoleTester}, appauth.Review, []string{"acme", "sjawhar"}},
-		{"an issue with no live pod", supervise.Claim{Token: mustClaimToken(t, "LEGION-8", claim.RoleImplementer), Issue: "LEGION-8", Role: claim.RoleTester}, appauth.Review, []string{"acme", "sjawhar"}},
-		{"the controller", supervise.Claim{Token: claim.ControllerToken("legion"), Role: claim.RoleController}, appauth.Review, []string{"acme", "sjawhar"}},
-	} {
-		if got := owners(tc.app, tc.c); !slices.Equal(got, tc.owner) {
-			t.Errorf("%s: appOwners(%s, %s) = %q, want %q", tc.name, tc.app, tc.c.Token, got, tc.owner)
-		}
 	}
 }
 
@@ -237,7 +192,7 @@ func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
-	owners := p.appOwners(nil)
+	owners := p.appOwners()
 	for role, want := range map[claim.Role][]string{"checker": {"acme", "globex"}, "critic": {"acme"}, "ghost": nil} {
 		// The App each launch resolves its role to (resolveClaimRole); ghost resolves to none, the
 		// empty App, which holds no bundle.
@@ -245,7 +200,7 @@ func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
 		if (err != nil) != (role == "ghost") {
 			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
 		}
-		if got := owners(app, supervise.Claim{Role: role}); !slices.Equal(got, want) {
+		if got := owners(app); !slices.Equal(got, want) {
 			t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
 		}
 	}
@@ -314,20 +269,19 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			source := countedOwners{owners: []string{"acme"}, reads: map[appauth.AppRole]int{}}
 			p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 			p.repositories.fill(ghrepo.MustParse("acme/widgets"))
-			p.repositories.setLive(liveOf(t, "acme/widgets"))
 			if err := proveAppKeys(context.Background(), source, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
 				t.Fatalf("proveAppKeys: %v", err)
 			}
 			if !maps.Equal(source.reads, tc.reads) {
 				t.Errorf("the key proof read the Apps' installations %v times, want %v", source.reads, tc.reads)
 			}
-			owners := p.appOwners(nil)
+			owners := p.appOwners()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := owners(app, supervise.Claim{Role: role}); !slices.Equal(got, source.owners) {
+				if got := owners(app); !slices.Equal(got, source.owners) {
 					t.Errorf("appOwners(%s) = %q, want %q, the owners the boot's proof read", role, got, source.owners)
 				}
 			}

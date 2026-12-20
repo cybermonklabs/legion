@@ -151,9 +151,9 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners names the installed owners whose tokens the claim's pod or pane holds, for the App
-	// the claim's role acts as (plan.appOwners).
-	appOwners func(app appauth.AppRole, c supervise.Claim) []string
+	// appOwners names the installed owners of the App a claim's role acts as that a container
+	// built for the role holds a directory for (plan.appOwners), the launch's GitHub reach.
+	appOwners func(app appauth.AppRole) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
 	// (workflowRuntime.owningArchitect): what the claim's addressing names (ownerOf). It is nil
@@ -216,15 +216,15 @@ func rolePromptPath(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
-// ownersOf is the owner accounts app, the GitHub App c's role acts as, is installed on that c's
-// container holds a directory for (appOwners), and none for a specs built without that function,
-// which is a test's literal: a launch is told its App reaches nothing rather than told nothing at
-// all.
-func (s specs) ownersOf(app appauth.AppRole, c supervise.Claim) []string {
+// ownersOf is the owner accounts app, the GitHub App a claim's role acts as, is installed on that a
+// container built for the role holds a directory for (appOwners), and none for a specs built
+// without that function, which is a test's literal: a launch is told its App reaches nothing
+// rather than told nothing at all.
+func (s specs) ownersOf(app appauth.AppRole) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(app, c)
+	return s.appOwners(app)
 }
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
@@ -424,7 +424,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c), corrected)
+	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, corrected)
 	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
 	// own roles name the listed models the next sentence gives; both stand before the tree
 	// architect's design-gate line, and the production check line ends every architect's
@@ -443,6 +443,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
+	}
+	// The reach goes with the issue's repository: a daemon that runs no workflow resolves none for
+	// its claims, and states no reach either.
+	if !spec.Repository.IsZero() {
+		spec.Prompt.GitHubReach = &runtime.GitHubReach{Owners: s.ownersOf(resolved.app)}
 	}
 	if OwnsPlan(c) {
 		spec.Prompt.PlanGuidancePath = s.planGuidance
@@ -926,10 +931,11 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 // controllerSpawnSpec is the daemon's controller's launch (`controller: daemon`): its role part and
-// the headless part; as its addressing the design-gate steps the project gates, then the reach
-// its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
-// its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
-// Slack channels; then the deployment instructions and the launch secrets. It names no watched
+// the headless part; as its addressing the design-gate steps the project gates and, when it names
+// any, its Slack channels; then, in a paragraph of its own, the reach its GitHub App gives it
+// (runtime.PromptParts.GitHubReach, runtime.RepositoriesSentence, which also says when its App is
+// installed on no owner, so that it has no GitHub owner); then the deployment instructions and the
+// launch secrets. It names no watched
 // workflow: the daemon sends each failed run of one to its alert route itself, so the controller
 // hears none. The operator's controller (`legion controller start`) is told the steps and the
 // reach the daemon answers the same way, and never channels, since only the daemon's may have
@@ -967,7 +973,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c))
+	addressing := DesignGateFragment(s.designSteps)
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -979,6 +985,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 			RolePromptPaths:            paths,
 			RepositoryRole:             repositoryRole.Text,
 			Addressing:                 addressing,
+			GitHubReach:                &runtime.GitHubReach{Owners: s.ownersOf(resolved.app)},
 			DeploymentInstructionsPath: s.instructions,
 		},
 	}, nil
@@ -1059,24 +1066,27 @@ func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) (
 // AddressingFragment is addressingFragment for a claim whose owner is its tree's architect, a pane
 // on its tree's root: it names the tree's architect, spelled from project and c.Tree. It is
 // exported for the rigs under packages/pi-legion/scripts, which tell a worker what a pane is told.
-// Its last parameter became the owners the role's App reaches with INFRA-2543, where it was a view
-// of the project's repositories before, so a label checked out before that change does not build
-// against a rig that passes owners. It names no correction of the issue's repository: a
-// correction is read from the record, and it reaches only a launch the daemon builds
-// (workerSpawnSpec), which calls addressingFragment with what its one read of the record found.
-func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string, owners []string) (string, error) {
+// It names no GitHub reach, which a launch states in a paragraph of its own after the addressing
+// (runtime.PromptParts.GitHubReach), so a rig appends that itself; a label checked out before the
+// reach left the addressing takes an owners parameter, and does not build against a rig that
+// passes none. It names no correction of the issue's repository: a correction is read from the
+// record, and it reaches only a launch the daemon builds (workerSpawnSpec), which calls
+// addressingFragment with what its one read of the record found.
+func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string) (string, error) {
 	architect, err := claim.NewToken(project, c.Tree, claim.RoleArchitect)
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, owners, nil), nil
+	return addressingFragment(project, c, architect, repo, defaultBranch, nil), nil
 }
 
 // addressingFragment is the sentence that tells an agent where it and its peers are reached: its
 // own role topic, the topic of architect, and the project controller's, spelled from the tokens so
 // the model never hand-encodes one; then, when repo is not the zero repository, the issue's own
-// repository and default branch and the reach its role's own App gives it (RepositoriesClause) —
-// left off entirely for a daemon that runs no workflow, whose claims name no repository.
+// repository and default branch — left off entirely for a daemon that runs no workflow, whose
+// claims name no repository. The reach its role's own App gives it is no part of it: the runtime
+// states that in a paragraph of its own (runtime.PromptParts.GitHubReach), once it knows the pod
+// the role starts in.
 //
 // architect is the architect that owns c (specs.ownerOf): its tree's architect for a claim on the
 // tree root, and for a claim on any other issue the end of the owner walk read at the launch. The
@@ -1110,7 +1120,7 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 // is told about them: no notice is sent, and the state serves none of them, since a pull request a
 // correction left is in neither the issue's set nor its merge (record.Store.LeftPullRequests); it
 // shows the correction itself (api.Issue.RepoBefore).
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, owners []string,
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string,
 	corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
 	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
@@ -1160,8 +1170,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	if repo.IsZero() {
 		return fragment
 	}
-	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s); %s",
-		repo.String(), defaultBranch, RepositoriesClause(owners))
+	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s).", repo.String(), defaultBranch)
 	// The pair is read from one row (workflowRuntime.issueLaunchRepository), so a correction
 	// never names the repository the launch works: the record writes the repository it left and
 	// the moment of the correction together, and it writes them only where the two names differ
@@ -1222,25 +1231,6 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
-}
-
-// RepositoriesClause tells a role which installed accounts its GitHub tokens reach.
-func RepositoriesClause(owners []string) string {
-	if len(owners) == 0 {
-		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
-	}
-	if len(owners) == 1 {
-		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository its installation holds there."
-	}
-	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
-}
-
-// RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's
-// addressing, which follows the design gate steps' sentence. The controller works Dispatch and
-// no checkout, so it is told the reach without an issue's repository before it.
-func RepositoriesSentence(owners []string) string {
-	clause := RepositoriesClause(owners)
-	return strings.ToUpper(clause[:1]) + clause[1:]
 }
 
 // DesignGateFragment is the sentence a tree's root architect is told after its addressing, and

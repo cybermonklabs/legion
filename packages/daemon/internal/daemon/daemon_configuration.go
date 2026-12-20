@@ -441,11 +441,11 @@ type plan struct {
 	// rather than inside a runtime factory because more than one reader shares it: the boot's proof
 	// of each App's key writes its own read first (proveAppKeys, appauth.Installed.RecordProof),
 	// the credentials the factory builds write theirs at every bundle (appauth.GitHubCredential,
-	// with the LeftOut record beside it), every launch's addressing reads its own App's owners out
-	// of it (appOwners, daemon.RepositoriesClause), the boot's read until a bundle of the App is
-	// built, and the drift check reads the bundles' reads alone (appauth.GitHubDirs). Never nil: a
-	// daemon with no GitHub Apps proves no key and builds no bundle, so nothing is ever recorded
-	// in it and its addressing names no owner.
+	// with the LeftOut record beside it), every launch's GitHub reach reads its own App's owners
+	// out of it (appOwners, runtime.PromptParts.GitHubReach), the boot's read until a bundle of the
+	// App is built, and the drift check reads the bundles' reads alone (appauth.GitHubDirs). Never
+	// nil: a daemon with no GitHub Apps proves no key and builds no bundle, so nothing is ever
+	// recorded in it and its reach names no owner.
 	installed *appauth.Installed
 	// left is the record of the gh bundle directories a mint could not fill (appauth.LeftOut),
 	// made here beside installed, and not inside a runtime factory, for the same reason: more

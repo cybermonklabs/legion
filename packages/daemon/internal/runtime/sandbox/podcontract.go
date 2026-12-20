@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -251,29 +250,19 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 // launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	u, pod, live := r.liveIssuePod(issue)
-	if !live {
-		return PodContract{}, false
-	}
-	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
-	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
-}
-
-// liveIssuePod is the issue's stored Sandbox and its pod, and whether that pod is one a launch
-// would keep (IssuePodContract says by which reading). It reads the informers' stores alone.
-func (r *Runtime) liveIssuePod(issue string) (*unstructured.Unstructured, *corev1.Pod, bool) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
-		return nil, nil, false
+		return PodContract{}, false
 	}
 	u, err := r.storedObject(name)
 	if err != nil || u == nil {
-		return nil, nil, false
+		return PodContract{}, false
 	}
 	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	pod := r.storedPod(name)
 	if liveness := r.podLiveness(pod, u.GetUID(), mode == modeSuspended, storedOwnsKeptVolume(u)); !liveness.live || liveness.stuck {
-		return nil, nil, false
+		return PodContract{}, false
 	}
-	return u, pod, true
+	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
+	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
 }

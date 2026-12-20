@@ -635,15 +635,6 @@ type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
-// IssuePodGitHubOwners answers the owner directories the gh volume of slot projects in the issue's
-// live pod, and whether such a pod with that slot's gh volume is there. A pod's projection is fixed
-// when the pod is made, so a launch that keeps the pod gives its role those directories and no
-// other, whatever its App reaches now; the daemon names a launch's owners from it
-// (internal/daemon's plan.appOwners). A runtime with no pods (tmux) does not implement it.
-type IssuePodGitHubOwners interface {
-	SlotGitHubOwners(issue string, slot claim.Agent) (owners []string, live bool)
-}
-
 // JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
 // A plan role uses only its effective slot, including its own name or a numbered own-role name:
 // it takes no deployment overlays keyed by the role. A legacy or injected alias also judges
@@ -1584,8 +1575,9 @@ const (
 // concatenates them into exactly one text (ComposePrompt), which the agent reads from the one
 // file its one `--append-system-prompt` names — one, because a second occurrence of the flag
 // replaces the first rather than adding to it: the role prompt files, the repository's role
-// file, the sentence that tells the agent which claim it is, an owner's plan guidance, the
-// operator's deployment instructions, and the instructions of each variant the launch runs in.
+// file, the sentence that tells the agent which claim it is, the GitHub reach of its role's App,
+// an owner's plan guidance, the operator's deployment instructions, and the instructions of each
+// variant the launch runs in.
 // RepositoryRole is the text of the repository's `.legion/roles/<role>.md` as the daemon read it
 // for the launch, "" for a launch that reads none or whose repository holds none (internal/daemon's
 // specs.repositoryRole). PlanGuidancePath is the daemon's own copy of the deployment's plan
@@ -1598,9 +1590,22 @@ type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
 	Addressing                 string
+	GitHubReach                *GitHubReach
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string
 	VariantInstructionsPaths   []string
+}
+
+// GitHubReach is the GitHub reach a launch's prompt states in a paragraph of its own after its
+// addressing (RepositoriesSentence). Owners are the owner accounts the role's own GitHub App is
+// installed on that a container built for the role now holds a directory for, sorted
+// (internal/daemon's plan.appOwners). A container that holds fewer of them is told fewer, so no
+// role is told an owner it holds no token for: the Sandbox runtime names those the launching
+// slot's gh volume projects in the pod the role starts in, decided after it keeps or replaces the
+// issue's pod, since a pod it keeps projects the directories it was made with (sandbox's
+// holdReach). Nil states no reach: a launch with no repository, of a daemon that runs no workflow.
+type GitHubReach struct {
+	Owners []string
 }
 
 // ObservationKind is what a runtime can say about a process.

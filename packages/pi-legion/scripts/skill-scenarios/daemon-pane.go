@@ -658,9 +658,11 @@ func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, 
 // that of the architect of a tree's root then with the design gate steps gates gives
 // (config.Gates.Steps), and every architect's ends with the production check of the rig's
 // deployment (productionCheckLine, rigProductionCheck) where the daemon has the key
-// `production_check`, as workerSpawnSpec appends them.
+// `production_check`, as workerSpawnSpec appends them. The GitHub reach the daemon states after
+// the addressing, in a paragraph of its own (runtime.PromptParts.GitHubReach), follows: the
+// repository's owner, which is the one owner the rig's App reaches.
 func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
-	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
+	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch)
 	if err != nil {
 		return "", err
 	}
@@ -676,7 +678,7 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	if c.Role == claim.RoleArchitect && checksProduction() {
 		addressing += " " + productionCheckLine(rigProductionCheck)
 	}
-	return addressing, nil
+	return addressing + "\n\n" + runtime.RepositoriesSentence([]string{repository.Owner()}), nil
 }
 
 // joinedPrompt is the text of the files at paths concatenated, with the newlines that end them

@@ -174,13 +174,12 @@ func (reviewAppInstalledNowhere) InstalledOwners(_ context.Context, role appauth
 
 // A controller the daemon launches (`controller: daemon`) for a project whose review App is
 // installed on no account is told that it has no GitHub owner, under either runtime: the runtime
-// launches it on an empty gh bundle (runtime.ErrNoGitHubOwner), and its launch's addressing says
-// so, from the owners the boot's proof of the review App's key read (proveAppKeys,
-// plan.appOwners, the review App's own under either runtime), so it never
-// acts as nobody without a word (dispatch://INFRA-4401 A3, check a-go, item 12). Controls: with
-// the sentence taken out of the controller's addressing (controllerSpawnSpec's addressing without
-// RepositoriesSentence), or with its owners replaced by a non-empty list (RepositoriesSentence
-// given acme), the launch is not told.
+// launches it on an empty gh bundle (runtime.ErrNoGitHubOwner), and its launch's prompt says so in
+// its GitHub reach, from the owners the boot's proof of the review App's key read (proveAppKeys,
+// plan.appOwners, the review App's own under either runtime), so it never acts as nobody without
+// a word (dispatch://INFRA-4401 A3, check a-go, item 12). Controls: with the reach taken out of the
+// controller's spec (controllerSpawnSpec without runtime.PromptParts.GitHubReach), or with its
+// owners replaced by a non-empty list (the reach of acme), the launch is not told.
 func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHasNoGitHubOwner(t *testing.T) {
 	t.Parallel()
 	const told = "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
@@ -207,9 +206,13 @@ func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHa
 				t.Fatal(err)
 			}
 			launch := controllerLaunched(t, rt, claim.ControllerToken(project))
-			if !strings.Contains(launch.Prompt.Addressing, told) {
-				t.Fatalf("the controller's addressing under %s is %q, want it to say %q: its review App is installed on no account",
-					cfg.Runtime.Name, launch.Prompt.Addressing, told)
+			prompt, err := runtime.ComposePrompt(launch.Prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(prompt, told) {
+				t.Fatalf("the controller's prompt under %s is %q, want it to say %q: its review App is installed on no account",
+					cfg.Runtime.Name, prompt, told)
 			}
 		})
 	}

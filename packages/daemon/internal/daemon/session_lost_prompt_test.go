@@ -22,7 +22,7 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester}
 
-	kept, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+	kept, err := AddressingFragment("legion", c, ghrepo.Repository{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 
 	c.SessionLost = supervise.SessionLossGone
-	lost, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+	lost, err := AddressingFragment("legion", c, ghrepo.Repository{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := resumed
 			c.Pending = tc.pending
-			told, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+			told, err := AddressingFragment("legion", c, ghrepo.Repository{}, "")
 			if err != nil {
 				t.Fatal(err)
 			}

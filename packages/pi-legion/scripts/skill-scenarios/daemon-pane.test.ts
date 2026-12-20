@@ -286,13 +286,13 @@ test.skipIf(skip)(
 // The prompt a launch of a role starts with includes its addressing, and a tree's root architect
 // is told the design gate steps after its addressing. The addressing names the repository and
 // default branch of the rig's world (rig-world.json), so a worker that reads its repository there
-// reads the one the gh stand-in serves the pull request of.
+// reads the one the gh stand-in serves the pull request of; the reach of its App ends the prompt.
 test.skipIf(skip)(
   "addresses the launched roles and gives the design gate only to the root architect",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
+      new RegExp(String.raw`\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.${REACH}`)
     );
 
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
@@ -301,9 +301,9 @@ test.skipIf(skip)(
 
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
     for (const prompt of [child, reviewer]) {
-      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
+      expect(prompt).toMatch(new RegExp(String.raw`\n\nLegion addressing: your role topic is [^\n]*\.${REACH}`));
     }
-    const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
+    const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}).`;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
   DAEMON_PANE_GUARD_MS
@@ -331,6 +331,10 @@ const promptPart = (name: string) =>
 // The sentence an owner of a deployment that lists no model is told after the roles of its
 // deployment (daemon.ModelsFragment), as a pattern.
 const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
+
+// The reach of the role's App, which follows the addressing as a paragraph of its own and ends the
+// prompt (runtime.PromptParts.GitHubReach): the rig's App reaches its repository's owner alone.
+const REACH = String.raw`\n\nYour role's GitHub App is installed on the owner ${RIG_WORLD.repository.split("/")[0]}, and its token reaches every repository its installation holds there\.$`;
 
 // A step of a role the deployment defines is told the pod part every role in an issue is told,
 // then the role's own prompt file, then the common part every role ends with, and its addressing
@@ -363,7 +367,7 @@ test.skipIf(skip)(
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
       new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.${REACH}`
       )
     );
   },
@@ -380,13 +384,13 @@ test.skipIf(skip)(
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
       new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.${REACH}`
       )
     );
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
       new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.${REACH}`
       )
     );
   },

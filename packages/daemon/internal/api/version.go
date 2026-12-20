@@ -2391,7 +2391,7 @@ const DaemonAPIFirstFloor = 293
 // with the same change: it names the issue's own repository and then the owner accounts the
 // role's App is installed on, in place of the project's repositories, which are no bound on the
 // work any more and would be a whole installation's worth of names
-// (`daemon.RepositoriesClause`).
+// (`daemon.RepositoriesClause` then; `runtime.RepositoriesSentence`, a paragraph of its own, now).
 // The bundle a pane and a pod hold gains one file of its own with the same change, in the root
 // beside the owner directories: `renames.txt`, the configured renames the project's pairs
 // resolve to (`ghconfig.PairsFile`), projected from the role Secret's `github-renames` key. For

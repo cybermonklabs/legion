@@ -28,7 +28,7 @@ import (
 
 // noAppOwners is the owner supplier of a daemon with no GitHub App installed anywhere: every
 // role is told its App reaches no owner.
-func noAppOwners(appauth.AppRole, supervise.Claim) []string { return nil }
+func noAppOwners(appauth.AppRole) []string { return nil }
 
 // planRoleOn is the reader of a role of a plan (planRoleReader) over a store whose one role of a
 // plan is defined, of the plan in force of issue: it answers defined, with issue as its issue, for
@@ -447,11 +447,12 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 	}
 }
 
-// A worker's addressing carries the issue's repository and default branch, then the reach its
-// role's own GitHub App gives it, composed by RepositoriesClause from the owner accounts that App
-// is installed on as the daemon answers them per role (plan.appOwners), not from the owners of the
-// repositories the project's records name. A daemon that runs no workflow resolves no repository
-// for its claims, so the whole sentence is left off, not just the issue's own repository.
+// A worker's addressing carries the issue's repository and default branch, and its prompt then
+// states the reach its role's own GitHub App gives it in a paragraph of its own
+// (runtime.PromptParts.GitHubReach, runtime.RepositoriesSentence), from the owner accounts that
+// App is installed on as the daemon answers them per role (plan.appOwners), not from the owners of
+// the repositories the project's records name. A daemon that runs no workflow resolves no
+// repository for its claims, so it states no reach either, not just no repository.
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -464,53 +465,61 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 		},
-		appOwners: func(appauth.AppRole, supervise.Claim) []string { return owners },
+		appOwners: func(appauth.AppRole) []string { return owners },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := func() string {
+	launch := func() (runtime.PromptParts, string) {
 		t.Helper()
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer})
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		return spec.Prompt.Addressing
+		prompt, err := runtime.ComposePrompt(spec.Prompt)
+		if err != nil {
+			t.Fatalf("ComposePrompt: %v", err)
+		}
+		return spec.Prompt, prompt
 	}
 	for _, tc := range []struct {
 		name   string
 		owners []string
 		want   string
 	}{
-		{"two owners", owners, "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
-		{"one owner", []string{"acme"}, "your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
-		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"two owners", owners, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.appOwners = func(appauth.AppRole, supervise.Claim) []string { return tc.owners }
-			got := launch()
-			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
-				if !strings.Contains(got, value) {
-					t.Fatalf("addressing = %q, want it to carry %q", got, value)
-				}
+			s.appOwners = func(appauth.AppRole) []string { return tc.owners }
+			parts, prompt := launch()
+			if want := "Your issue's repository is acme/widgets (default branch release/v7.1)."; !strings.Contains(parts.Addressing, want) {
+				t.Fatalf("addressing = %q, want it to carry %q", parts.Addressing, want)
+			}
+			if parts.GitHubReach == nil || !slices.Equal(parts.GitHubReach.Owners, tc.owners) {
+				t.Fatalf("GitHub reach = %+v, want the owners %q", parts.GitHubReach, tc.owners)
+			}
+			if want := parts.Addressing + "\n\n" + tc.want; !strings.Contains(prompt, want) {
+				t.Fatalf("prompt = %q, want the reach as the paragraph after the addressing: %q", prompt, want)
 			}
 		})
 	}
 
-	// The owners composed are the role's own App's: an implementer's and a reviewer's addressing
-	// differ where their Apps' installations do.
-	s.appOwners = func(app appauth.AppRole, _ supervise.Claim) []string {
+	// The owners are the role's own App's: an implementer's and a reviewer's reach differ where
+	// their Apps' installations do.
+	s.appOwners = func(app appauth.AppRole) []string {
 		return []string{string(app) + "-owner"}
 	}
-	if got := launch(); !strings.Contains(got, RepositoriesClause([]string{"implement-owner"})) || strings.Contains(got, "review-owner") {
-		t.Fatalf("the implementer's addressing = %q, want the reach of the implement App's owner alone", got)
+	if parts, _ := launch(); parts.GitHubReach == nil || !slices.Equal(parts.GitHubReach.Owners, []string{"implement-owner"}) {
+		t.Fatalf("the implementer's reach = %+v, want the implement App's owner alone", parts.GitHubReach)
 	}
 
-	s.appOwners = func(appauth.AppRole, supervise.Claim) []string { return owners }
+	s.appOwners = func(appauth.AppRole) []string { return owners }
 	s.repository = nil
-	if got := launch(); strings.Contains(got, "acme/widgets") || strings.Contains(got, RepositoriesClause(owners)) {
-		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository and no reach", got)
+	if parts, prompt := launch(); strings.Contains(parts.Addressing, "acme/widgets") || parts.GitHubReach != nil || strings.Contains(prompt, "GitHub App is installed") {
+		t.Fatalf("a launch with no repository resolved (a daemon with no workflow) = %+v, want no repository and no reach", parts)
 	}
 }
 
@@ -538,7 +547,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) { return worked, nil },
-		appOwners:  func(appauth.AppRole, supervise.Claim) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -552,7 +561,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	reach := RepositoriesClause([]string{"acme", "zeta"})
+	const repository = "Your issue's repository is zeta/tools (default branch main)."
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
 		"Your issue's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
@@ -566,7 +575,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	if !strings.HasSuffix(corrected, " "+sentences) {
 		t.Fatalf("the addressing of a corrected issue = %q, want it to end with %q", corrected, sentences)
 	}
-	if !strings.Contains(corrected, "Your issue's repository is zeta/tools (default branch main); "+reach) {
+	if !strings.Contains(corrected, repository+" "+sentences) {
 		t.Fatalf("the addressing of a corrected issue = %q, want the repository it works now named before the correction", corrected)
 	}
 	// The second launch of the same claim is told it again: the branch and the pull request stay
@@ -580,8 +589,8 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	if strings.Contains(got, "changed your issue's repository") || strings.Contains(got, "acme/widgets.") {
 		t.Fatalf("the addressing of an issue no correction has reached = %q, want no correction sentence", got)
 	}
-	if !strings.HasSuffix(got, reach) {
-		t.Fatalf("the addressing of an issue no correction has reached = %q, want it to end with the repositories clause", got)
+	if !strings.HasSuffix(got, repository) {
+		t.Fatalf("the addressing of an issue no correction has reached = %q, want it to end with the repository sentence", got)
 	}
 
 	// The one read is the launch's repository read, so a store that cannot answer refuses the
@@ -632,8 +641,11 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
+	if want := "Design gate steps: none."; spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
+	}
+	if reach := spec.Prompt.GitHubReach; reach == nil || len(reach.Owners) != 0 {
+		t.Errorf("GitHub reach = %+v, want one that names no owner", reach)
 	}
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
 		t.Errorf("instructions = %q, want %q", spec.Prompt.DeploymentInstructionsPath, s.instructions)
@@ -685,14 +697,13 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The controller's addressing gains the reach its GitHub App gives it after its design gate
-// steps, as a sentence of its own, so `legion controller start`'s operator and the
-// daemon-launched controller both read how far the project's token reaches; a worker's
-// addressing carries the same clause after a `; `. Neither names a repository: the App
-// installation decides where the project works (INFRA-2543 R6), and the owners are the
-// controller's own App's, the review App's, which the launch's resolution of its role names
-// (resolveClaimRole, appauth.AppRoleFor) and the daemon answers for the controller role
-// (plan.appOwners).
+// The controller's prompt states the reach its GitHub App gives it in the paragraph after its
+// addressing, the design gate steps (runtime.PromptParts.GitHubReach), so `legion controller
+// start`'s operator and the daemon-launched controller both read how far the project's token
+// reaches, as a worker does. Neither names a repository: the App installation decides where the
+// project works (INFRA-2543 R6), and the owners are the controller's own App's, the review App's,
+// which the launch's resolution of its role names (resolveClaimRole, appauth.AppRoleFor) and the
+// daemon answers for that App (plan.appOwners).
 func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -711,15 +722,11 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			type asked struct {
-				app  appauth.AppRole
-				role claim.Role
-			}
-			var asks []asked
+			var asks []appauth.AppRole
 			s := specs{
 				stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-				appOwners: func(app appauth.AppRole, c supervise.Claim) []string {
-					asks = append(asks, asked{app, c.Role})
+				appOwners: func(app appauth.AppRole) []string {
+					asks = append(asks, app)
 					return tc.owners
 				},
 			}
@@ -727,11 +734,18 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
+			if want := DesignGateFragment(config.DesignGateOff.Steps()); spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
-			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {
-				t.Errorf("the launch asked for the owners of %+v, want the controller's own role as the review App", asks)
+			prompt, err := runtime.ComposePrompt(spec.Prompt)
+			if err != nil {
+				t.Fatalf("ComposePrompt: %v", err)
+			}
+			if want := spec.Prompt.Addressing + "\n\n" + tc.want; !strings.Contains(prompt, want) {
+				t.Errorf("prompt = %q, want the reach as the paragraph after the addressing: %q", prompt, want)
+			}
+			if want := []appauth.AppRole{appauth.Review}; !slices.Equal(asks, want) {
+				t.Errorf("the launch asked for the owners of %v, want the controller's own App, the review App", asks)
 			}
 		})
 	}

@@ -309,28 +309,28 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 			return 0, err
 		}
 	}
-	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing. The owners are the ones the
-	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
-	// controllerReach): the accounts it read the review App installed on, less any whose
-	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
-	// They are not the owners of the repositories the state lists (api.RepositoriesView.Live):
-	// the repositories the live records name bound no token's reach (INFRA-2543), so those name
-	// too few owners where the review App is installed on an account no live record names a
-	// repository of, and no owner at all where no record is live while the controller's gh still
-	// holds its directories (daemon.RepositoriesClause). It is the sentence
-	// a daemon that launches its own controller writes from its own read of the installations
-	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
+	// The design-gate steps the daemon gates are the controller's addressing, and the owner
+	// accounts the controller's GitHub App is installed on its reach, the paragraph after it. The
+	// owners are the ones the daemon has just answered with the controller's gh bundle
+	// (controllerStartGitHubCredential, controllerReach): the accounts it read the review App
+	// installed on, less any whose directory the bundle does not hold, and none where the daemon
+	// has no GitHub App to act as. They are not the owners of the repositories the state lists
+	// (api.RepositoriesView.Live): the repositories the live records name bound no token's reach
+	// (INFRA-2543), so those name too few owners where the review App is installed on an account
+	// no live record names a repository of, and no owner at all where no record is live while the
+	// controller's gh still holds its directories. It is the paragraph a daemon that launches its
+	// own controller states from its own read of the installations (runtime.PromptParts.GitHubReach,
+	// runtime.RepositoriesSentence), so the one controller prompt quotes one sentence.
 	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
 	// selects the controller composition by its mode, as it does for a daemon launch.
 	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
-	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		RepositoryRole:             repositoryRole.Text,
-		Addressing:                 addressing,
+		Addressing:                 daemon.DesignGateFragment(answer.DesignGateSteps),
+		GitHubReach:                &runtime.GitHubReach{Owners: reach},
 		DeploymentInstructionsPath: instructionsFile,
 	})
 	if err != nil {

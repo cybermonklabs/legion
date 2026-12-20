@@ -174,7 +174,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 			}
 			continue
 		}
-		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch, []string{repository.Owner()})
+		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch)
 		if err != nil {
 			t.Fatal(err)
 		}

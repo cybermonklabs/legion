@@ -5,7 +5,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -71,15 +70,15 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 	}
 }
 
-// The addressing of a role an owner's plan defines names the owners the App of its type reaches,
-// as it does for every role: the owners that App was read installed on that the role's container
-// holds a directory for (plan.appOwners), for the App the launch's one resolution of the claim's
-// role names (resolveClaimRole) for the claim's own issue. The implement App is installed on acme
-// and globex and the review App on acme alone, so the owners show which App the role acts as: its
-// pane or its pod's slot holds its own App's bundle, so coder, of the type implementation, is
-// named acme and globex, where the review App's coder would be named acme alone.
+// The GitHub reach of a role an owner's plan defines names the owners the App of its type reaches,
+// as it does for every role: the owners that App was read installed on that a container built for
+// the role holds a directory for (plan.appOwners), for the App the launch's one resolution of the
+// claim's role names (resolveClaimRole) for the claim's own issue. The implement App is installed
+// on acme and globex and the review App on acme alone, so the owners show which App the role acts
+// as: its pane or its pod's slot holds its own App's bundle, so coder, of the type implementation,
+// is named acme and globex, where the review App's coder would be named acme alone.
 // The role is its issue's alone, so the same name on another issue, whose plan defines no such
-// role, resolves to no App and its addressing names no owner.
+// role, resolves to no App and its reach names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	t.Parallel()
 	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
@@ -96,7 +95,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}
-		if got, want := p.appOwners(nil)(resolved.app, supervise.Claim{Issue: issue, Role: "coder"}), owners[issue]; !slices.Equal(got, want) {
+		if got, want := p.appOwners()(resolved.app), owners[issue]; !slices.Equal(got, want) {
 			t.Errorf("appOwners of coder on %s (App %q) = %q, want %q: the owners of the implement App, LEGION-43's coder's alone",
 				issue, resolved.app, got, want)
 		}
@@ -107,7 +106,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, planRole: planRole,
-		appOwners: p.appOwners(nil),
+		appOwners: p.appOwners(),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
@@ -119,7 +118,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the coder's spawn spec: %v", err)
 	}
-	if want := RepositoriesClause([]string{"acme", "globex"}); !strings.Contains(spec.Prompt.Addressing, want) {
-		t.Errorf("the coder's addressing = %q, want it to hold %q", spec.Prompt.Addressing, want)
+	if reach := spec.Prompt.GitHubReach; reach == nil || !slices.Equal(reach.Owners, []string{"acme", "globex"}) {
+		t.Errorf("the coder's GitHub reach = %+v, want the owners acme and globex", reach)
 	}
 }

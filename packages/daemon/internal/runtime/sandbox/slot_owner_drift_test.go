@@ -131,32 +131,76 @@ func TestASlotLackingANewInstallationOfItsOwnAppDrains(t *testing.T) {
 	}
 }
 
-// What a launch that keeps an issue's pod gives a slot's role is the owners the slot's gh volume
-// projects, fixed when the pod was made: the tester slot of a worker pod holds what its review App
-// reached then, and the implementer slot what its implement App did. A slot the pod was built
-// without, and an issue with no Sandbox, have no live projection to read.
-func TestSlotGitHubOwnersIsTheLivePodsProjection(t *testing.T) {
+// reroledReachSpec is reroledSpec stating the GitHub reach the daemon names for it: the review
+// App's owners, acme and sjawhar, since a tester's step runs as the review App.
+func reroledReachSpec(t *testing.T) runtime.SpawnSpec {
+	spec := reroledSpec(t)
+	spec.Prompt.GitHubReach = &runtime.GitHubReach{Owners: []string{"acme", "sjawhar"}}
+	return spec
+}
+
+// startedReach is the GitHub reach paragraph the last start of token's launcher carries in its
+// system prompt, or "" where it carries none.
+func startedReach(t *testing.T, g *rig, token claim.Token, role claim.Role) string {
+	t.Helper()
+	_, prompt := systemPromptOf(t, role, lastStart(t, g, token))
+	for _, paragraph := range strings.Split(prompt, "\n\n") {
+		if strings.HasPrefix(paragraph, "Your role's GitHub App is installed on") {
+			return paragraph
+		}
+	}
+	return ""
+}
+
+// A launch that keeps its issue's pod starts its role with the directories the slot's gh volume
+// has projected since the pod was made, so its prompt names the owners of the role's App that the
+// slot projects and no other: an implementer's agent re-roled onto a tester step, in a pod whose
+// implementer slot was built with the implement App, which reaches sjawhar alone, is told sjawhar,
+// not the review App's acme, for which it holds no token.
+func TestAKeptPodsStartNamesOnlyTheOwnersItsSlotProjects(t *testing.T) {
 	t.Parallel()
 	installs := &slotOwnerInstallations{owners: map[appauth.AppRole][]string{
 		appauth.Implement: {"sjawhar"}, appauth.Review: {"acme", "sjawhar"},
 	}}
 	g := newRig(t, nil, slotOwnerRig(installs))
-	loc := g.spawn(workerSpec(t))
-	driftReasonsOf(t, g, g.r, loc)
-	for _, tc := range []struct {
-		issue  string
-		slot   claim.Agent
-		owners []string
-		live   bool
-	}{
-		{testTree, "tester", []string{"acme", "sjawhar"}, true},
-		{testTree, "implementer", []string{"sjawhar"}, true},
-		{testTree, "no-such-slot", nil, false},
-		{"LEGION-999", "tester", nil, false},
-	} {
-		owners, live := g.r.SlotGitHubOwners(tc.issue, tc.slot)
-		if live != tc.live || !slices.Equal(owners, tc.owners) {
-			t.Errorf("SlotGitHubOwners(%s, %s) = %q, %t; want %q, %t", tc.issue, tc.slot, owners, live, tc.owners, tc.live)
-		}
+	root := g.spawn(rootSpec(t))
+	if held := ghItems(t, g.pod(root.Sandbox.Name), claim.RoleImplementer); !slices.Equal(held, ghItemsFor("sjawhar")) {
+		t.Fatalf("the implementer slot projects %+v, want its implement App's sjawhar alone", held)
+	}
+	reroled := g.spawn(reroledReachSpec(t))
+	if reroled.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatalf("the re-roled launch started in pod %s, want the kept pod %s", reroled.Sandbox.PodUID, root.Sandbox.PodUID)
+	}
+	if got, want := startedReach(t, g, implementerToken, claim.RoleTester), runtime.RepositoriesSentence([]string{"sjawhar"}); got != want {
+		t.Errorf("the re-roled tester in the kept pod is told %q, want %q: its slot projects sjawhar alone", got, want)
+	}
+}
+
+// A launch that replaces its issue's pod, here as the replacement of an update round that is over
+// (Options.RoundPodEnds), starts its role in a new pod whose slot projects the bundle this launch
+// wrote for it, so its prompt names every owner the role's App reaches: the re-roled tester, whose
+// old implementer slot projected sjawhar alone, is told acme and sjawhar in the new pod, whose slot
+// holds both. Read against the pod it replaced, it would be told sjawhar alone, one owner short of
+// what it holds.
+func TestAReplacedPodsStartNamesEveryOwnerItsNewSlotHolds(t *testing.T) {
+	t.Parallel()
+	installs := &slotOwnerInstallations{owners: map[appauth.AppRole][]string{
+		appauth.Implement: {"sjawhar"}, appauth.Review: {"acme", "sjawhar"},
+	}}
+	var asked []roundAsk
+	g := newRig(t, nil, slotOwnerRig(installs), withRoundPodEnds(true, nil, &asked))
+	root := g.spawn(rootSpec(t))
+	if held := ghItems(t, g.pod(root.Sandbox.Name), claim.RoleImplementer); !slices.Equal(held, ghItemsFor("sjawhar")) {
+		t.Fatalf("the implementer slot projects %+v, want its implement App's sjawhar alone", held)
+	}
+	reroled := g.spawn(reroledReachSpec(t))
+	if reroled.Sandbox.PodUID == root.Sandbox.PodUID {
+		t.Fatalf("the re-roled launch kept pod %s, whose round the daemon says is over", root.Sandbox.PodUID)
+	}
+	if held := ghItems(t, g.pod(reroled.Sandbox.Name), claim.RoleImplementer); !slices.Equal(held, ghItemsFor("acme", "sjawhar")) {
+		t.Fatalf("the new pod's implementer slot projects %+v, want the review App's acme and sjawhar", held)
+	}
+	if got, want := startedReach(t, g, implementerToken, claim.RoleTester), runtime.RepositoriesSentence([]string{"acme", "sjawhar"}); got != want {
+		t.Errorf("the re-roled tester in the new pod is told %q, want %q: its new slot holds both", got, want)
 	}
 }

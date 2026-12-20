@@ -357,7 +357,7 @@ func (i *Installed) RecordProof(role AppRole, owners []string) {
 // Owners is the owner accounts role's App was installed on when its last bundle was built, or,
 // while no bundle of it has been built, when the boot proved its key (RecordProof), and whether
 // either has read it at all: what internal/daemon tells a launch its own App reaches
-// (daemon.RepositoriesClause), which may be a minute old and may have been read for another role
+// (runtime.PromptParts.GitHubReach), which may be a minute old and may have been read for another role
 // of the same App, as this record's own doc says. It is no set to mint from — a bundle makes its
 // own read at every build (GitHubCredential, InstalledOwners) — and the answer is the record's
 // own slice copied, so a caller that sorts or appends to it moves nothing here.

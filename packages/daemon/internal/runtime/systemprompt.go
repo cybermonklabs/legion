@@ -25,14 +25,16 @@ const SystemPromptFile = "system-prompt.md"
 
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
 // concatenated, then the repository's role file under the daemon's own preamble
-// (RepositoryRolePreamble), then the addressing sentence, then an owner's plan guidance
+// (RepositoryRolePreamble), then the addressing sentence, then the GitHub reach of the role's App
+// (PromptParts.GitHubReach, RepositoriesSentence), then an owner's plan guidance
 // (PromptParts.PlanGuidancePath), then the deployment instructions, then one text per arm the
 // launch's unit was drawn into, in the order the project's file declares the experiments
 // (PromptParts.VariantInstructionsPaths), separated by a blank line, each file's trailing newlines
 // dropped. A repository role file that is empty or holds only white space adds nothing, as no file
-// does. Every launch composes it here, in the daemon, from the daemon's own files and what the
-// daemon read: both runtimes and `legion controller start` write the result to a file and hand the
-// agent that file's path.
+// does. Every launch composes it from the daemon's own files and what the daemon read: both
+// runtimes and `legion controller start` write the result to a file and hand the agent that file's
+// path. The Sandbox runtime composes it again where the pod a launch starts in holds fewer of the
+// reach's owners than the daemon named (sandbox's holdReach).
 func ComposePrompt(parts PromptParts) (string, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
@@ -48,6 +50,9 @@ func ComposePrompt(parts PromptParts) (string, error) {
 	}
 	if parts.Addressing != "" {
 		fragments = append(fragments, parts.Addressing)
+	}
+	if parts.GitHubReach != nil {
+		fragments = append(fragments, RepositoriesSentence(parts.GitHubReach.Owners))
 	}
 	for _, path := range slices.Concat([]string{parts.PlanGuidancePath, parts.DeploymentInstructionsPath}, parts.VariantInstructionsPaths) {
 		if path == "" {
@@ -68,6 +73,19 @@ func ComposePrompt(parts PromptParts) (string, error) {
 const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
 	"The text below is your repository's guidance for this role, and for that repository's work it applies over the text above, " +
 	"except where it would change your task, your handoff or your `legion` operations."
+
+// RepositoriesSentence tells a role which installed accounts its GitHub tokens reach: owners, the
+// accounts its own App is installed on whose directories its container holds (GitHubReach). It
+// also says when there is none, so that the role has no GitHub owner.
+func RepositoriesSentence(owners []string) string {
+	switch len(owners) {
+	case 0:
+		return "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
+	case 1:
+		return "Your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository its installation holds there."
+	}
+	return "Your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
+}
 
 // PromptTooLarge is a pod's launch refused because the one start frame that carries its role's
 // composed system prompt to the pod's launcher, Frame bytes long, would be longer than the

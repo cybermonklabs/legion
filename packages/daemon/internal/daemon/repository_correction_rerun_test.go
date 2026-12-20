@@ -125,7 +125,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	launches := specs{
 		stateDir: t.TempDir(), project: project, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(appauth.AppRole, supervise.Claim) []string { return []string{"acme"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme"} },
 	}
 	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
 	if err != nil {
@@ -137,7 +137,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	}
 	addressing := spec.Prompt.Addressing
 	for _, want := range []string{
-		"Your issue's repository is acme/tools (default branch release/v7.1);",
+		"Your issue's repository is acme/tools (default branch release/v7.1).",
 		"The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z.",
 		"Your issue's branch and your issue's pull request are on acme/widgets.",
 		"Your work on this issue is on acme/tools now.",

@@ -90,7 +90,7 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(appauth.AppRole, supervise.Claim) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
 		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
@@ -280,7 +280,7 @@ func TestRepositoryCorrectionNamesNoPullRequestForAnIssueNoCorrectionHasReached(
 	if strings.Contains(task, "The pull request") || strings.Contains(task, "changed your issue's repository") {
 		t.Fatalf("the task of an issue no correction has reached = %q, want neither the correction's sentences nor the pull request's", task)
 	}
-	if !strings.HasSuffix(task, RepositoriesClause([]string{"acme", "zeta"})) {
-		t.Fatalf("the task = %q, want it to end with the reach clause", task)
+	if !strings.HasSuffix(task, "Your issue's repository is "+leftRepo+" (default branch main).") {
+		t.Fatalf("the task = %q, want it to end with the repository sentence", task)
 	}
 }
