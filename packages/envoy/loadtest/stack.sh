@@ -983,8 +983,10 @@ cmd_setup() {
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
 # stack.sh: the root report's settings, plus commit timestamps for delivery from commit, WAL I/O
-# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), and TCP only (no
-# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
+# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), TCP only (no
+# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit), and no
+# parameter values beside a logged statement: a backend writes them to the log before it goes on,
+# and the roster store's one parameter, the whole roster, is 11 MB at ten times.
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
 max_connections = 800
@@ -998,6 +1000,7 @@ logging_collector = on
 log_directory = '$PGDIR/log'
 log_filename = 'postgresql-%Y%m%d-%H%M.log'
 log_min_duration_statement = 50ms
+log_parameter_max_length = 0
 log_lock_waits = on
 log_line_prefix = '%m [%p] %a '
 EOF
