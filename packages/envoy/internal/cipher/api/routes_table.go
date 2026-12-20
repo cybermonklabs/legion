@@ -591,27 +591,31 @@ func routes() []apiRoute {
 		// own pods, that are not revoked and are unexpired or expired with a session still running,
 		// each naming who approved it. A person's pod login is a token login of a Kubernetes account
 		// that BROKER_POD_OPERATORS maps to a person, made with a token of one of its pods or with
-		// one bound to no pod. It carries a service and a subject, but only that person's list holds
-		// it, and its person field names that person. A person Dispatch calls a restricted member
-		// is listed their own machines' and pods' logins alone, and so is anyone while Dispatch
-		// cannot say what kind of member the person is, but for a person it last answered a full
-		// member, read as one from the kind the broker keeps while Dispatch does not answer. The
-		// person is the one the caller names.
+		// one bound to no pod, or of a person's pod of a role namespace, made with its own pod's
+		// token as the person its owner label named. It carries a service and a subject, but only
+		// that person's list holds it, and its person field names that person. A person Dispatch
+		// calls a restricted member is listed their own machines' and pods' logins alone, and so is
+		// anyone while Dispatch cannot say what kind of member the person is, but for a person it
+		// last answered a full member, read as one from the kind the broker keeps while Dispatch
+		// does not answer. The person is the one the caller names.
 		{http.MethodGet, "/v1/launcher-credentials", accountAuth(relaysDecisions, (*server).listLauncherCredentials)},
 		// End a machine login, expired or not: a service's (its token login, or one a person approved
 		// before token logins) as anyone signed in, a person's machine's as the person who approved
-		// it, and a person's pod login as the person BROKER_POD_OPERATORS maps the pod's account to,
-		// and as nobody else. Its launcher proofs stop authenticating and every session it enrolled,
-		// pods included, ends with its grants and pending requests. The revoke does not keep a pod
-		// out: the pod logs in again with its token under a new login while BROKER_SERVICE_LOGINS
-		// names its account, and that login acts for the person only while BROKER_POD_OPERATORS
-		// still maps the account to the person. A person Dispatch calls a restricted member ends
-		// their own logins alone: a service's is 404 NOT_FOUND to them, as an id no login has, and
-		// so it is to anyone while Dispatch cannot say what kind of member the person is, who still
-		// ends their own, but for a person it last answered a full member, read as one from the
-		// kind the broker keeps while Dispatch does not answer. The revoking person is the login
-		// the request names, which the broker still takes on the caller's word: a revoke only takes
-		// power away.
+		// it, and a person's pod login as the person BROKER_POD_OPERATORS maps the pod's account to
+		// or, for a person's pod of a role namespace, as the person its owner label named, and as
+		// nobody else. Its launcher proofs stop authenticating and every session it enrolled, pods
+		// included, ends with its grants and pending requests. The revoke does not keep a pod out:
+		// the pod logs in again with its token under a new login while BROKER_SERVICE_LOGINS names
+		// its account, or, for a person's pod of a role namespace, while the cluster still holds the
+		// pod and its namespace's roster group lists its owner. That login acts for the person only
+		// while BROKER_POD_OPERATORS still maps the account to the person, or a read of that roster
+		// group two hours old or newer lists them (enroll.Service.ActingPerson). A person Dispatch
+		// calls a restricted member ends their own logins alone: a service's is 404 NOT_FOUND to
+		// them, as an id no login has, and so it is to anyone while Dispatch cannot say what kind of
+		// member the person is, who still ends their own, but for a person it last answered a full
+		// member, read as one from the kind the broker keeps while Dispatch does not answer. The
+		// revoking person is the login the request names, which the broker still takes on the
+		// caller's word: a revoke only takes power away.
 		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeLauncherCredential)},
 		// List the live grants the named person's Live grants page shows: each grant whose
 		// recorded approver is the person, the model judge's approvals in the person's stead
@@ -620,23 +624,25 @@ func routes() []apiRoute {
 		// (operatorOf), automatic or approved. A grant the model judge approved for a shared
 		// secret records anyone as its approver, and an automatic grant records none, so each is
 		// listed only to the person whose session holds it now: an automatic grant of a pod that
-		// acts for no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer
-		// maps) is on no list. A grant whose approver is the person, or whose session acts for
-		// them, is listed whatever project it touches. The former person of a pod
-		// BROKER_POD_OPERATORS no longer maps lists only the pod's grants whose recorded approver
-		// is that person or one of their groups, naming no operator. Any other grant of a private
-		// project the person may not see is left out, and one Dispatch cannot answer for is left
-		// out while it cannot. A person Dispatch calls a restricted member lists the grants of the
-		// sessions that act for them alone, and no grant through an approver or a group. While
-		// Dispatch cannot say what kind of member the person is, the list holds those grants alone
-		// too; while Dispatch does not answer, a person it last answered a full member is read as
-		// one, from the kind the broker keeps. The list does not bound the revoke below, which
-		// decides by its own rule. The person is the one the caller names.
+		// acts for no person (a service's pod, or a person's pod that BROKER_POD_OPERATORS no
+		// longer maps or whose role namespace's roster group no longer admits its person) is on no
+		// list. A grant whose approver is the person, or whose session acts for them, is listed
+		// whatever project it touches. The former person of such a person's pod lists only the
+		// pod's grants whose recorded approver is that person or one of their groups, naming no
+		// operator. Any other grant of a private project the person may not see is left out, and
+		// one Dispatch cannot answer for is left out while it cannot. A person Dispatch calls a
+		// restricted member lists the grants of the sessions that act for them alone, and no grant
+		// through an approver or a group. While Dispatch cannot say what kind of member the person
+		// is, the list holds those grants alone too; while Dispatch does not answer, a person it
+		// last answered a full member is read as one, from the kind the broker keeps. The list
+		// does not bound the revoke below, which decides by its own rule. The person is the one
+		// the caller names.
 		{http.MethodGet, "/v1/grants", accountAuth(relaysDecisions, (*server).listGrantsForApprover)},
-		// End a grant as its approver or as the person its enrollment acts for (an unmapped person's
-		// pod acts for no one), whatever project it touches and whether or not Dispatch answers for it,
-		// or, for a grant the model judge approved in anyone's stead, as anyone the grant's private
-		// project, if it has one, lets see it. The operator's
+		// End a grant as its approver or as the person its enrollment acts for (a person's pod acts
+		// for no one once BROKER_POD_OPERATORS no longer maps it, or its role namespace's roster
+		// group no longer admits its person), whatever project it touches and whether or not
+		// Dispatch answers for it, or, for a grant the model judge approved in anyone's stead, as
+		// anyone the grant's private project, if it has one, lets see it. The operator's
 		// revoke also withholds the secrets the grant's request got automatically from that session,
 		// even when the grant had already ended: its other grants that got them automatically end
 		// too, and it asks before it gets them again. To anyone else, a grant id no grant has and a
@@ -658,13 +664,14 @@ func routes() []apiRoute {
 		// kind this broker does not know, another code, a certificate or a name that does not
 		// resolve), is 503 MEMBER_KIND_UNCHECKABLE, revoking nothing. A grant on a person's session
 		// can still be ended then by that person, its operator, who asks Dispatch nothing; a grant
-		// on a session that acts for no person (a service's pod, a person's pod the broker no longer
-		// maps, or a machine's own session) is ended through the broker by nobody but its named
-		// approver until Dispatch answers. A revoke whose caller hung up after the member-kind read
-		// is 503 REQUEST_ENDED. The revoking person is the login the request names, which the
-		// broker still takes on the caller's word: a revoke only takes power away. It works for at
-		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
-		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// on a session that acts for no person (a service's pod, a person's pod that
+		// BROKER_POD_OPERATORS no longer maps or whose role namespace's roster group no longer
+		// admits its person, or a machine's own session) is ended through the broker by nobody but
+		// its named approver until Dispatch answers. A revoke whose caller hung up after the
+		// member-kind read is 503 REQUEST_ENDED. The revoking person is the login the request
+		// names, which the broker still takes on the caller's word: a revoke only takes power away.
+		// It works for at most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so
+		// a store that does not answer is 500 INTERNAL before Dispatch gives up.
 		{http.MethodPost, "/v1/grants/{id}/revoke-by-approver", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).revokeByApprover))},
 		// List the sign-ins the named person made on their machines with `agent-secrets login`,
 		// by machine: one row per box key they signed in with and have not revoked, each naming
@@ -734,10 +741,11 @@ func routes() []apiRoute {
 		// the broker runs the NATS auth service.
 		{http.MethodGet, "/v1/project-repositories", edgeListenerAuth((*server).projectRepositories)},
 		// List the calling credential's operator's own logins, their machines' logins and the token
-		// logins of the accounts BROKER_POD_OPERATORS maps to them, as Dispatch's machine-logins
-		// page lists them, without the service logins that page also lists. This route, the machine
-		// revoke below and the two grant routes refuse a person's pod login 403 PERSON_POD_LOGIN
-		// and a service's login 403 SERVICE_CREDENTIAL (operatorOf). The retire refuses neither.
+		// logins of the accounts BROKER_POD_OPERATORS maps to them and of their pods of a role
+		// namespace, as Dispatch's machine-logins page lists them, without the service logins that
+		// page also lists. This route, the machine revoke below and the two grant routes refuse a
+		// person's pod login 403 PERSON_POD_LOGIN and a service's login 403 SERVICE_CREDENTIAL
+		// (operatorOf). The retire refuses neither.
 		{http.MethodGet, "/v1/operator/machines", launcherEndAuth((*server).listOperatorMachines)},
 		// End one of the operator's own logins: no proof signed with it authenticates again
 		// and every session it enrolled ends. A service's login is not found here, like an unknown
@@ -754,13 +762,14 @@ func routes() []apiRoute {
 		// End a grant as the operator: the revocation Dispatch's page offers, which also withholds an
 		// automatic grant's secrets from its session. It answers as the person's own revoke of the
 		// grant does: a grant whose approver is the operator, or whose enrollment acts for the
-		// operator (an unmapped person's pod acts for no one), is ended whatever project it touches
-		// and whether or not Dispatch answers. Of any other grant, an id no grant has and a grant a
-		// private project hides from the operator are one 404 NOT_FOUND, a grant Dispatch cannot
-		// answer for is 503 PROJECT_ACCESS_UNAVAILABLE, and a grant the operator may see that names
-		// them nowhere, of an approver other than anyone, is 403 NOT_APPROVER. A grant an adoption
-		// moved to another box each time the revoke read it, three times in a row, is 409
-		// GRANT_MOVING. Each of these revokes nothing.
+		// operator (a person's pod acts for no one once BROKER_POD_OPERATORS no longer maps it, or
+		// its role namespace's roster group no longer admits its person), is ended whatever project
+		// it touches and whether or not Dispatch answers. Of any other grant, an id no grant has
+		// and a grant a private project hides from the operator are one 404 NOT_FOUND, a grant
+		// Dispatch cannot answer for is 503 PROJECT_ACCESS_UNAVAILABLE, and a grant the operator
+		// may see that names them nowhere, of an approver other than anyone, is 403 NOT_APPROVER. A
+		// grant an adoption moved to another box each time the revoke read it, three times in a
+		// row, is 409 GRANT_MOVING. Each of these revokes nothing.
 		{http.MethodPost, "/v1/operator/grants/{id}/revoke", launcherEndAuth((*server).revokeOperatorGrant)},
 		// Store one of the calling machine login's operator's own credentials in their container,
 		// <kind>.<the local part of their email>, of a kind BROKER_PERSON_CONTAINERS declares, for
