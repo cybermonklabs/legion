@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,8 +16,8 @@ const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
-// (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
+// (store.DrainSearchItemsQueue), and drains again at once after a full store.SearchItemsQueueBatch,
+// until ctx ends.
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
@@ -29,8 +28,8 @@ const searchItemsWorkerInterval = time.Second
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
-// A batch that fails is logged and its queue rows stay for the next tick, since they go only with
-// the batch's commit; ctx ending is how the loop stops and is no failure.
+// A failed batch is logged at ERROR; its rows are deleted only on commit, so they wait for the
+// next tick. Cancellation is not a failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	tick := time.NewTicker(searchItemsWorkerInterval)
 	defer tick.Stop()
@@ -86,6 +85,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // ending is no failure. The one failure it stops on for good is the fill's record not being there
 // to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
 // table back.
+//
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }
@@ -103,71 +106,4 @@ func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
 		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
 	})
-}
-
-// bm25CountsFillPauseLines are the BM25 counts fill's own words for the pause it shares with the
-// keyword fill (sessionanswers.Pause).
-var bm25CountsFillPauseLines = sessionanswers.PauseLines{
-	Paused:    "dispatch: BM25 count fill paused for slow answers reads",
-	Continues: "dispatch: BM25 count fill continues",
-}
-
-// RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
-// searchItemsFillLease, pausing before each batch while the answers reads latency times are slow
-// (sessionanswers.Pause). The boot runs it on the search items fill's goroutine once
-// RunSearchItemsFill returns, so it holds that fill's reservation and lease after that fill is done
-// (cmd/dispatch/startup_store_loops.go).
-//
-// It takes nothing and writes nothing until serving closes, once the process listens and the
-// registry of live server processes admitted it, as the keyword fill does (textversions'
-// Config.Serving): its pause reads the answers reads this process serves, and a process the
-// registry has not admitted serves none, so before then the pause would never hold the fill back.
-// So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
-// before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-serving:
-	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
-}
-
-// runBM25CountsFillOn is RunBM25CountsFill once the process serves, with its wait between tries
-// and its pause on c; a nil latency pauses never. Before it takes the lease it reopens a finished
-// fill whose stored counts carry another fingerprint (store.ReopenStaleBM25CountsFill), then reads
-// whether the fill is done: a finished fill, the state of every boot after the first, takes no
-// lease and writes no line. A failed reopen is logged and the boot goes on; the next boot tries it
-// again.
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
-	var pause func(context.Context) error
-	if latency != nil {
-		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
-	}
-	loop := fillLoop{
-		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
-		done:           database.BM25CountsFillDone,
-		retry:          searchItemsFillRetry,
-		gone:           store.ErrBM25CountsFillGone,
-		table:          "search_items_bm25_fill",
-		failedLine:     "dispatch: BM25 count fill failed",
-		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
-		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
-	}
-	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
-	}
-	done, err := loop.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error(loop.doneFailedLine, "error", err)
-	} else if done {
-		return
-	}
-	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
 }

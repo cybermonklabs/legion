@@ -84,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -3439,6 +3438,9 @@ func (f *mergedPullRequestFake) handled() map[int][]pullRequestHandling {
 func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run string, first, count int, every time.Duration) []int {
 	t.Helper()
 	numbers := make([]int, 0, count)
+	// Each publish waits for its acknowledgement under the test's give-up, not nats.go's 5 s
+	// MaxWait, which a loaded machine's acknowledgement can pass (connectEventPublisher).
+	acknowledged := natsgo.Context(testwait.Context(t))
 	for index := range count {
 		if index > 0 && every > 0 {
 			time.Sleep(every)
@@ -3470,7 +3472,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 		if err != nil {
 			t.Fatalf("encode the envelope of pull request %d: %v", number, err)
 		}
-		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id)); err != nil {
+		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id), acknowledged); err != nil {
 			t.Fatalf("publish %s: %v", envelope.Topic, err)
 		}
 		numbers = append(numbers, number)
@@ -3687,7 +3689,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("encode the merged pull request's envelope: %v", err)
 	}
 	publishedAt := time.Now()
-	if _, err := js.Publish(subject, envelope); err != nil {
+	if _, err := js.Publish(subject, envelope, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
@@ -4424,7 +4426,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the fifteen leases are observable here inside a window a test can wait out, and they
+// Five of the sixteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4436,7 +4438,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other ten are not observable, and this row says so rather than
+// count is held to one. The other eleven are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4462,9 +4464,11 @@ const (
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; and
-// parent-status-fix is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row
-// does not set
+// stored texts the passes take milliseconds and whether two of them meet is luck; hnsw-freeze's
+// first pass is at each process's start, and on a database whose HNSW tables are below the freeze
+// threshold it reads the catalog and runs no vacuum
+// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease); and parent-status-fix is
+// taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
 // (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
@@ -4573,6 +4577,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
+		{"hnsw-freeze", "its first pass is at each process's start, and on a database whose HNSW tables are below the freeze threshold it reads the catalog and runs no vacuum; TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease"},
 		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
@@ -5261,9 +5266,9 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 
 	// The cookies signed under generation 0's key are what the drop signs out: no process holds
 	// the key that verifies them any more, so each answers 401 rather than the person's name.
-	// This is the loss the README's 30 days prevent - waited out, no such cookie is left to
-	// refuse - and never something the component's inputs can guarantee, so the row asserts the
-	// refusal rather than pretending the drop is free.
+	// The 30-day wait in docs/site/src/content/docs/dispatch/server/identity.md ("Identity")
+	// lets those cookies expire before the drop. The component inputs cannot guarantee that
+	// wait, so this test expects the refusal.
 	for _, signedOut := range []struct {
 		what    string
 		session *http.Cookie
@@ -8386,12 +8391,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 
@@ -8491,7 +8496,7 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/deploy", RunID: misconfiguredRun, Name: "prod-apply / prod-apply",
 		Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute)),
 	}}, true); err != nil {

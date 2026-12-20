@@ -47,7 +47,7 @@ func appliedEvents(t *testing.T, state record.PullRequestState, facts ...intake.
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Decision: &record.ReviewDecision{State: "approved", Head: "head-c"}})
 	for i, fact := range facts {
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
 	}
@@ -219,7 +219,7 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 		if got, want := pullRequestAt(t, pool), (pullRequestView{head: "head-d", decision: "approved", state: record.PullRequestOpen}); got != want {
 			t.Fatalf("after the reopen the pull request is %+v, want %+v", got, want)
 		}
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
 			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatal(err)
 		}

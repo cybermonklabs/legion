@@ -62,7 +62,7 @@ func (s *server) projectRepositories(w http.ResponseWriter, r *http.Request, edg
 		return
 	}
 	if s.deps.ProjectRepositories == nil {
-		writeError(w, http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN", "this broker reads no Dispatch (BROKER_PROJECT_ACCESS_URL is unset), so it cannot say which repositories the project's issues resolve to")
+		writeError(w, http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN", "this broker reads no project's repositories (BROKER_PROJECT_REPOSITORIES_URL is unset), so it cannot say which repositories the project's issues resolve to")
 		return
 	}
 	if !s.repositoryCalls.enter(edge.Account.Address) {

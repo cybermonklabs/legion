@@ -36,8 +36,8 @@
 # must be this machine's: prerequisites reads the DSN with lib/loopback-dsn.sh's
 # require_loopback_dsn and refuses a host that is not 127.0.0.1, localhost or ::1 with exit 2,
 # before it builds or starts anything. The broker is the run's own: a nats-server from
-# LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install` into a GOBIN of its
-# own, started with JetStream on a port of the run's own and stopped on any exit.
+# LEGION_E2E_NATS_BIN, or the pinned one this script builds into a directory of its own, started
+# with JetStream on a port of the run's own and stopped on any exit.
 # CONFLICT_MERGER_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is unset,
 # kept and printed) keeps the transcript, the nats-server's log and the daemon's own; the run's work
 # directory, the driver binary among it, is under TMPDIR too, since a pod's own disk is small and

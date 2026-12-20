@@ -1,0 +1,112 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+// The rows of //bazel/bun:runner_test: runner.sh's copy of a target's files, run on a runfiles tree
+// this file builds. A BUN_RUNNER_RUNFILE_ONLY_ file stays out of the copy when --runfile-kinds
+// lists it as generated, and the runner refuses one it lists as a source file, or does not list,
+// however the tree holds it: the kind is Bazel's (File.is_source), not the file's place.
+
+const runner = path.join(import.meta.dir, "runner.sh");
+
+/** A runfiles tree under a fresh directory: its _main holds a declared source, a source held as a
+ * link, one held as a real file, and two outputs of an action (a file and a directory), each under
+ * bazel-out as Bazel writes them; and the kinds list the target's rule would write. */
+function tree() {
+  const dir = mkdtempSync(path.join(process.env.TEST_TMPDIR ?? "/tmp", "runner-"));
+  const main = path.join(dir, "runfiles", "_main");
+  const out = path.join(dir, "bazel-out", "k8-fastbuild", "bin");
+  mkdirSync(main, { recursive: true });
+  mkdirSync(path.join(out, "generated-tree"), { recursive: true });
+  writeFileSync(path.join(main, "declared-source"), "source");
+  writeFileSync(path.join(dir, "linked-source"), "a source");
+  symlinkSync(path.join(dir, "linked-source"), path.join(main, "linked-source"));
+  writeFileSync(path.join(main, "real-source"), "a source held as a real file");
+  writeFileSync(path.join(out, "generated-binary"), "binary");
+  symlinkSync(path.join(out, "generated-binary"), path.join(main, "generated-binary"));
+  writeFileSync(path.join(out, "generated-tree", "parser"), "parser");
+  symlinkSync(path.join(out, "generated-tree"), path.join(main, "generated-tree"));
+  const kinds = path.join(main, "kinds.txt");
+  writeFileSync(
+    kinds,
+    [
+      "_main/generated-binary\tgenerated",
+      "_main/generated-tree\tgenerated",
+      "_main/kinds.txt\tgenerated",
+      "_main/linked-source\tsource",
+      "_main/real-source\tsource",
+      "",
+    ].join("\n")
+  );
+  const temp = path.join(dir, "temp");
+  mkdirSync(temp);
+  return { runfiles: path.join(dir, "runfiles"), temp };
+}
+
+/** runner.sh over that tree with the given variables and options; its command checks the copy. */
+function run(
+  variables: Record<string, string>,
+  options: string[] = ["--runfile-kinds", "_main/kinds.txt"]
+) {
+  const { runfiles, temp } = tree();
+  const check = [
+    'test "$(cat declared-source)" = source',
+    "test ! -e generated-binary",
+    "test ! -e generated-tree",
+    "test ! -e kinds.txt",
+    'test "$(cat "$TEST_SRCDIR/_main/generated-binary")" = binary',
+    'test "$(cat "$TEST_SRCDIR/_main/generated-tree/parser")" = parser',
+  ].join(" && ");
+  const result = Bun.spawnSync(
+    ["bash", runner, "_main/unused-bun", "-", ".", ...options, "--", "bash", "-c", check],
+    {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        TEST_SRCDIR: runfiles,
+        TEST_TMPDIR: temp,
+        BUN_RUNNER_RUNFILE_ONLY_KINDS: "_main/kinds.txt",
+        ...variables,
+      },
+    }
+  );
+  return { code: result.exitCode, stderr: result.stderr.toString() };
+}
+
+const generated = {
+  BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/generated-binary",
+  BUN_RUNNER_RUNFILE_ONLY_TREE: "_main/generated-tree",
+};
+
+test("a file and a directory the kinds list as generated stay out of the copy and are read from the runfiles", () => {
+  const result = run(generated);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a source file held as a link is refused", () => {
+  const result = run({ ...generated, BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/linked-source" });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain(
+    "names linked-source, a source file the copy would then not hold"
+  );
+});
+
+// A runfiles tree of real files, as a remote executor or another sandbox makes it, holds a source
+// file as no link at all: a check of the link's target lets it through.
+test("a source file held as a real file is refused", () => {
+  const result = run({ ...generated, BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/real-source" });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("names real-source, a source file the copy would then not hold");
+});
+
+test("a file the kinds do not list is refused", () => {
+  const result = run({ ...generated, BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/declared-source" });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("names declared-source, which --runfile-kinds does not list");
+});
+
+test("runfile-only variables with no --runfile-kinds are refused", () => {
+  const result = run(generated, []);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("no --runfile-kinds says what kind each is");
+});

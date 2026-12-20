@@ -25,6 +25,7 @@ import (
 // role's own exactly: an overlay of Legion's reads both keys off under this pin, so one in that
 // list would fail both the value and the list.
 func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.T) {
+	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home := filepath.Join(dir, "home")

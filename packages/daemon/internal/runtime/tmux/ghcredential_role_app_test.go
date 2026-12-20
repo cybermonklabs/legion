@@ -20,7 +20,7 @@ import (
 // which App a directory's lease was minted as.
 type appLeaseTokens struct{ leaseTokens }
 
-func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
@@ -33,6 +33,7 @@ func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string
 // daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
 // fault: the refusal logged for each checker pane at every tick for the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
 	var logs strings.Builder
@@ -40,7 +41,9 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, slog.Default()),
+			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, nil,
+			slog.Default()),
+
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return checker, nil },

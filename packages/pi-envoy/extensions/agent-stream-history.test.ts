@@ -439,10 +439,8 @@ describe("envoy OMP extension", () => {
           .filter(({ subject }) => subject === agentStreamFramesSubject(session))
           .map(({ data }) => JSON.parse(decoder.decode(data)))
       );
-      expect(live.filter(({ id }) => id === "u65")).toEqual([
-        { at: 151, id: "u65" },
-        { at: 151, id: "u65" },
-      ]);
+      // The journal's commit leaves the follow-up where live placed it, so no second frame goes out.
+      expect(live.filter(({ id }) => id === "u65")).toEqual([{ at: 151, id: "u65" }]);
       const replay = await replayAnswer(session, "inbox-follow-up-live-replay");
       expect(placed(replay.frames)).toEqual([
         { at: 151, id: "u65" },

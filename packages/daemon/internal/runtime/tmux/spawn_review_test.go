@@ -13,6 +13,7 @@ import (
 )
 
 func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	spec := testSpec()
@@ -37,6 +38,7 @@ func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
 // A pane of each review role the deployment defines starts in the issue workspace, as the
 // reviewer's pane and every other role's do: no role has a directory of its own.
 func TestDeploymentReviewPanesUseTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	spec := testSpec()
@@ -61,6 +63,7 @@ func TestDeploymentReviewPanesUseTheIssueWorkspace(t *testing.T) {
 // so the wrappers the launcher directory holds answer first for every tool and the operator's own
 // directories still reach the pane. Nothing of the reviewer's own rides that PATH.
 func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	operator := strings.Join([]string{launcher, "/opt/toolchain/bin", "/usr/bin"}, string(filepath.ListSeparator))
@@ -89,6 +92,7 @@ func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 // the reviewer's launch still puts only the launcher directory in front of the pane's own PATH;
 // none of the process's own PATH directories land in the pane's.
 func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
+	// Not parallel: it sets the process's PATH (t.Setenv).
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	t.Setenv("PATH", strings.Join([]string{"/process/only/bin", "/usr/bin"}, string(filepath.ListSeparator)))

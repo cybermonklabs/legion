@@ -326,6 +326,20 @@ func newWriter(ctx context.Context, settings writerSettings, run secretstore.Run
 	return b, nil
 }
 
+// brokerIdentity is how the broker's own writer (newBrokerWriter) names the credential it writes
+// under, where a CLI writer names the source it signed in from.
+const brokerIdentity = "the broker's own Google identity"
+
+// newBrokerWriter is the writer the broker writes its own Secret Manager with: store's client, the
+// broker's application default credentials, with no sign-in of its own, writing under prefix on
+// store's key, so a secret it creates is encrypted with the agent-secrets key as every secret the
+// broker serves must be. Its words print as they are: the broker's own log and its answer to the
+// person who wrote are the only readers.
+func newBrokerWriter(store Store, prefix string) *writer {
+	settings := writerSettings{SecretsPrefix: prefix, GCPProject: Project(prefix), KMSKeyName: store.KeyName, answer: func(text string) string { return text }}
+	return &writer{Store: store, settings: settings, client: store.Client, sourcePhrase: brokerIdentity, principal: "application default credentials", broker: true}
+}
+
 // storeCredentials is the credential the Secret Manager client signs its calls with: b.creds's,
 // through storeTokens (b.tokens), which keeps the token source's last failure for storeFailure,
 // and for a credentials file through redactedTokens too, so its token source - Google's
@@ -567,6 +581,9 @@ type writer struct {
 	credentialsFile string
 	// tokens is the token source the Secret Manager client signs with (storeCredentials).
 	tokens *storeTokens
+	// broker marks the broker's own writer (newBrokerWriter), which signed in from no source this
+	// process could be told to change, so ChooseAnother names the grant its identity lacks.
+	broker bool
 }
 
 func (b *writer) parent() string { return "projects/" + b.settings.GCPProject }
@@ -605,8 +622,12 @@ func (b *writer) Identity() string { return b.sourcePhrase + ": " + b.principal 
 // variables and a credentials file choose. CLOUDSDK_CORE_ACCOUNT, where it is set, outranks the
 // account of any configuration CLOUDSDK_ACTIVE_CONFIG_NAME names (chooseGcloudAccount), so a
 // configuration chooses only once that variable is unset too, and the advice says so. Where a
-// gcloud variable can choose, it lists the gcloud configurations here.
+// gcloud variable can choose, it lists the gcloud configurations here. The broker's own writer
+// (newBrokerWriter) changes no source: the deployment grants its identity what it lacks.
 func (b *writer) ChooseAnother() string {
+	if b.broker {
+		return "the deployment grants the broker's own identity what it lacks on the agent secrets"
+	}
 	configurations := " (gcloud configurations here: " + gcloudConfigurationList() + ")"
 	account := os.Getenv("CLOUDSDK_CORE_ACCOUNT") != ""
 	switch {

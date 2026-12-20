@@ -98,7 +98,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), pidOneHelperEnv+"=1")
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
 	// The helper's -test.timeout ends helperDeadlineGap before this test's deadline, not reentry's
 	// reentryMargin: this test's own cleanups after a helper that gave up need that gap. The
 	// arguments are reentryUntil's, as every re-entry's are.
@@ -148,7 +148,7 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1",
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
 		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)

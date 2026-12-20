@@ -852,6 +852,44 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+// claimStartObligationVersion is the version of 20261217084906_claim_start_obligation, which adds
+// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
+// that reads or writes a claim through the store applies it first (applyVersion).
+const claimStartObligationVersion = 20261217084906
+
+// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
+// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
+// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const coreAgentWaitVersion = 20261217084907
+
+// answerRecordVersions are the answer records' seven migrations, 20261202073000 through
+// 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
+// them leaves each one recorded and its tables and columns standing.
+var answerRecordVersions = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003,
+	20261202073004, 20261202073005, 20261202073007,
+}
+
+// migrateThroughKeepingTheAnswerRecords applies every embedded migration up to and including
+// version, then each of answerRecordVersions above it: the store that a rollback to the release of
+// version leaves, since no way back takes the answer records out.
+func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !slices.Contains(answerRecordVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),

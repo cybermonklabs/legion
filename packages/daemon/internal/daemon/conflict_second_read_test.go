@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -232,7 +233,7 @@ func secondReadRunner(w *workflowRuntime) *outbox {
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
 		followHead:             w.followHead,
 		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
-		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
+		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runSecondReads makes one attempt, with runner's clock at now, of each second read of CAPTURE-1
@@ -625,7 +626,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}

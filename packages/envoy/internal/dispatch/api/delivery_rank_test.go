@@ -15,15 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
+// TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting: the P3 issue sits above the P1 issue
+// on the board. The decision is board rank alone, in the one band all: the returned keys in the
+// order sent, then the starting keys in board order.
+func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
-	p1 := rig.issue(t, key, "Earlier starting issue", map[string]any{"priority": 1})
-	p3 := rig.issue(t, key, "Later starting issue", map[string]any{"priority": 3})
+	p1 := rig.issue(t, key, "P1 starting issue lower on the board", map[string]any{"priority": 1})
+	p3 := rig.issue(t, key, "P3 starting issue higher on the board", map[string]any{"priority": 3})
 	older := rig.issue(t, key, "Older returned issue", map[string]any{"priority": 3})
-	newer := rig.issue(t, key, "Newer returned issue", map[string]any{"priority": 3})
-	request := deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}}
+	newer := rig.issue(t, key, "Newer returned issue", map[string]any{"priority": 1})
+	setBoardRank(t, rig.database, p3, "a")
+	setBoardRank(t, rig.database, p1, "b")
+	request := deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p1, p3}}
 	beforeSeq := func() deliveryrank.ReadSet {
 		issues := map[string]int64{}
 		for _, issue := range []string{p1, p3, older, newer} {
@@ -42,9 +47,8 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 			call := rig.caller.presenting(t, http.MethodPost, path, scopedToken, request)
 			call.Header.Set("Idempotency-Key", "rank-"+version)
 			response := rig.serve(call)
-			answer := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, []deliveryrank.BandEntries{
-				{Band: "P1", Returned: []string{}, Starting: []string{p1}},
-				{Band: "P3", Returned: []string{newer, older}, Starting: []string{p3}},
+			answer := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
+				{Band: deliveryrank.All, Returned: []string{newer, older}, Starting: []string{p3, p1}},
 			})
 			if !reflect.DeepEqual(answer.ReadSet, before) || answer.HiddenInputs || answer.First != nil {
 				t.Fatalf("rank inputs = %+v, hidden = %v, want %+v and no hidden inputs", answer.ReadSet, answer.HiddenInputs, before)
@@ -61,66 +65,53 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 	if afterEvents != eventCount || requestKeys != 0 {
 		t.Fatalf("delivery rank changed the event count from %d to %d or stored request keys (%d)", eventCount, afterEvents, requestKeys)
 	}
-
-	storeRankOrder(t, rig.database, key, "board_rank_alone")
-	var order []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, request.Starting).Scan(&order); err != nil {
-		t.Fatal(err)
-	}
-	requireDeliveryRank(t, rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank", request), key, deliveryrank.BoardRankAlone,
-		[]deliveryrank.BandEntries{{Band: "all", Returned: request.Returned, Starting: order}})
 }
 
-// TestDeliveryRankRouteNamesTheFirstWaitingKey reads first band by band in both settings: a
-// band's returned keys in the order sent, then its starting keys in the decision's order.
+// TestDeliveryRankRouteNamesTheFirstWaitingKey reads first along the one band: its returned keys
+// in the order sent, then its starting keys in board order.
 func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
-	p1 := rig.issue(t, key, "P1 start", map[string]any{"priority": 1})
-	p3 := rig.issue(t, key, "P3 start", map[string]any{"priority": 3})
-	older := rig.issue(t, key, "Older return", map[string]any{"priority": 3})
-	newer := rig.issue(t, key, "Newer return", map[string]any{"priority": 3})
-	var boardOrder []string // Dispatch assigns the rank strings.
-	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, []string{p1, p3}).Scan(&boardOrder); err != nil {
-		t.Fatal(err)
-	}
+	lower := rig.issue(t, key, "Starting issue lower on the board", map[string]any{"priority": 1})
+	higher := rig.issue(t, key, "Starting issue higher on the board", map[string]any{"priority": 3})
+	older := rig.issue(t, key, "Older return", nil)
+	newer := rig.issue(t, key, "Newer return", nil)
+	setBoardRank(t, rig.database, higher, "a")
+	setBoardRank(t, rig.database, lower, "b")
 	for _, tc := range []struct {
-		setting  deliveryrank.Setting
 		waiting  []string
 		want     string
 		standing string
 	}{
-		{deliveryrank.PriorityFirst, []string{p3, older, newer}, newer, "the returned keys in the order sent, before starting"},
-		{deliveryrank.PriorityFirst, []string{p3}, p3, "a starting key of a later band"},
-		{deliveryrank.PriorityFirst, []string{newer, p1}, p1, "the earlier band"},
-		{deliveryrank.BoardRankAlone, []string{p3, older, newer}, newer, "the returned keys in the order sent, before starting"},
-		{deliveryrank.BoardRankAlone, []string{newer, p1}, newer, "returned before starting in the one band"},
-		{deliveryrank.BoardRankAlone, []string{p3, p1}, boardOrder[0], "the starting keys in the decision's order"},
+		{[]string{higher, older, newer}, newer, "the returned keys in the order sent, before starting"},
+		{[]string{newer, higher}, newer, "returned before starting in the one band"},
+		{[]string{lower, higher}, higher, "the starting keys in board order"},
 	} {
-		storeRankOrder(t, rig.database, key, string(tc.setting))
 		response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank",
-			deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}, Waiting: tc.waiting})
-		if response.Code != http.StatusOK {
-			t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
-		}
-		answer := decodeStrict[deliveryRankDecision](t, response)
-		if answer.Setting != tc.setting || answer.First == nil || *answer.First != tc.want {
-			t.Errorf("%s, waiting %v: %s; want first %s, %s", tc.setting, tc.waiting, response.Body.String(), tc.want, tc.standing)
+			deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{lower, higher}, Waiting: tc.waiting})
+		answer := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
+			{Band: deliveryrank.All, Returned: []string{newer, older}, Starting: []string{higher, lower}},
+		})
+		if answer.First == nil || *answer.First != tc.want {
+			t.Errorf("waiting %v: %s; want first %s, %s", tc.waiting, response.Body.String(), tc.want, tc.standing)
 		}
 	}
 }
 
-func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
+// TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs checks that an unreadable issue lends no rank to its holder.
+// The waiting issue ranks above both holders by their own ranks.
+func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
-	waiter := rig.issue(t, key, "Waiting issue", map[string]any{"priority": 1})
-	low := rig.issue(t, key, "Lower holder", map[string]any{"priority": 3})
-	borrower := rig.issue(t, key, "Holder with higher inherited rank", map[string]any{"priority": 2})
-	hidden := rig.issue(t, privateTestProject, "Hidden holder lender", map[string]any{
-		"priority": 0, "blocked_by": []string{borrower},
-	})
+	waiter := rig.issue(t, key, "Waiting issue", nil)
+	low := rig.issue(t, key, "Lower holder", nil)
+	borrower := rig.issue(t, key, "Holder with higher inherited rank", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden holder lender", map[string]any{"blocked_by": []string{borrower}})
+	for issue, rank := range map[string]string{hidden: "a", waiter: "m", borrower: "y", low: "z"} {
+		setBoardRank(t, rig.database, issue, rank)
+	}
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
 	// The lower issue is both returned and holding; it must not be above itself.
@@ -128,18 +119,16 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low}, Waiting: []string{waiter},
 	}
 	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank", request)
-	got := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, []deliveryrank.BandEntries{
-		{Band: "P1", Returned: []string{}, Starting: []string{waiter}},
-		{Band: "P3", Returned: []string{low}, Starting: []string{}},
+	got := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
+		{Band: deliveryrank.All, Returned: []string{low}, Starting: []string{waiter}},
 	})
-	// The borrower inherits the hidden lender's P0, so the P1 waiter is not above it.
-	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: false}, {Issue: low, BelowFirst: true}}
+	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: true}, {Issue: low, BelowFirst: true}}
 	if got.First == nil || *got.First != waiter || !reflect.DeepEqual(got.Holders, want) {
 		t.Errorf("first %v, holders = %+v, want first %s and holders %+v", got.First, got.Holders, waiter, want)
 	}
-	if !got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
+	if got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
 		got.ReadSet.Issues[borrower] != int64(issueLastSeq(t, rig.database, borrower)) {
-		t.Errorf("read set = %+v, hidden = %t; want the three visible issues and one project, with hidden inputs", got.ReadSet, got.HiddenInputs)
+		t.Errorf("read set = %+v, hidden = %t; want the three readable issues and one project, without hidden inputs", got.ReadSet, got.HiddenInputs)
 	}
 	for _, secret := range []string{hidden, privateTestProject, "Hidden holder lender", "800003123"} {
 		if strings.Contains(response.Body.String(), secret) {
@@ -148,65 +137,79 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 	}
 }
 
+// TestDeliveryRankRouteDecidesA33LinkChain: the last of 33 dependents in a chain sits at the top of
+// the board, and the prerequisite at the chain's foot, at the bottom, inherits that place through
+// every link: it starts before an issue at the middle of the board.
 func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	project := brokerTestProject
-	candidate := rig.issue(t, project, "Prerequisite", map[string]any{"priority": 3})
+	candidate := rig.issue(t, project, "Prerequisite", nil)
+	middle := rig.issue(t, project, "Issue at the middle of the board", nil)
 	previous := candidate
 	for link := 1; link <= 33; link++ {
-		priority := 3
-		if link == 33 {
-			priority = 1
-		}
-		previous = rig.issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{
-			"priority": priority, "blocked_by": []string{previous},
-		})
+		previous = rig.issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{"blocked_by": []string{previous}})
+		setBoardRank(t, rig.database, previous, fmt.Sprintf("y%02d", link))
 	}
-	request := deliveryRankRequest{Returned: []string{}, Starting: []string{candidate}}
+	setBoardRank(t, rig.database, previous, "a")
+	setBoardRank(t, rig.database, middle, "m")
+	setBoardRank(t, rig.database, candidate, "z")
+	request := deliveryRankRequest{Returned: []string{}, Starting: []string{middle, candidate}}
 	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank", request)
-	answer := requireDeliveryRank(t, response, project, deliveryrank.PriorityFirst,
-		[]deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}})
+	answer := requireDeliveryRank(t, response, project,
+		[]deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{candidate, middle}}})
 	if !reflect.DeepEqual(answer.Holders, []deliveryrank.Holder{}) || answer.First != nil || !strings.Contains(response.Body.String(), `"first":null`) {
 		t.Errorf("omitting holding and waiting must return an empty holders array and a null first, got %s", response.Body.String())
 	}
-	if len(answer.ReadSet.Issues) != 34 || answer.ReadSet.Issues[previous] == 0 {
-		t.Fatalf("read set = %+v, want all 34 issues including the last dependent", answer.ReadSet)
+	if len(answer.ReadSet.Issues) != 35 || answer.ReadSet.Issues[previous] == 0 {
+		t.Fatalf("read set = %+v, want all 35 issues including the last dependent", answer.ReadSet)
 	}
 }
 
-func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
+// TestDeliveryRankRouteReadsOnlyReadableInputs checks that a public dependent lends its rank.
+// After its project becomes private, a credential that cannot read it gets no rank from it.
+func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
 	path := "/api/v2/projects/" + key + "/delivery-rank"
-	candidate := rig.issue(t, key, "Prerequisite", map[string]any{"priority": 3})
-	lender := rig.issue(t, privateTestProject, "Dependency lending its priority", map[string]any{
-		"priority": 1, "blocked_by": []string{candidate},
-	})
+	candidate := rig.issue(t, key, "Prerequisite", nil)
+	middle := rig.issue(t, key, "Issue at the middle of the board", nil)
+	lender := rig.issue(t, privateTestProject, "Dependency lending its rank", map[string]any{"blocked_by": []string{candidate}})
+	for issue, rank := range map[string]string{lender: "a", middle: "m", candidate: "z"} {
+		setBoardRank(t, rig.database, issue, rank)
+	}
 	// Use distinct sequences so the raw-byte check can distinguish a leak from visible inputs.
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800001123 where key = $1`, lender)
 	publicProjectSeq := rankProjectSeq(t, rig.database, privateTestProject)
 
 	read := func() *httptest.ResponseRecorder {
-		return rig.send(t, scopedToken, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: []string{candidate}})
+		return rig.send(t, scopedToken, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: []string{middle, candidate}})
 	}
-	want := []deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}}
-	public := requireDeliveryRank(t, read(), key, deliveryrank.PriorityFirst, want)
+	want := []deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{candidate, middle}}}
+	public := requireDeliveryRank(t, read(), key, want)
 	if public.HiddenInputs || public.ReadSet.Issues[lender] != 800001123 || public.ReadSet.Projects[privateTestProject] != publicProjectSeq {
 		t.Fatalf("public lender was not reported: %+v", public)
 	}
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "private lender project sequence", `update projects set last_seq = 800002123 where key = $1`, privateTestProject)
 	response := read()
-	private := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, want)
-	if !private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 1 {
-		t.Fatalf("private lender was not redacted: %+v", private)
+	private := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
+		{Band: deliveryrank.All, Returned: []string{}, Starting: []string{middle, candidate}},
+	})
+	if private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 2 {
+		t.Fatalf("unreadable lender changed the read set: %+v", private)
 	}
 	for _, hidden := range []string{lender, privateTestProject, "800001123", "800002123"} {
 		if bytes.Contains(response.Body.Bytes(), []byte(hidden)) {
 			t.Errorf("rank answer exposes %q: %s", hidden, response.Body.String())
 		}
+	}
+	authorized := requireDeliveryRank(t, rig.asPerson(t, http.MethodPost, path,
+		deliveryRankRequest{Returned: []string{}, Starting: []string{middle, candidate}}), key, want)
+	if authorized.HiddenInputs || authorized.ReadSet.Issues[lender] != 800001123 ||
+		authorized.ReadSet.Projects[privateTestProject] != 800002123 {
+		t.Fatalf("readable private lender was not reported: %+v", authorized)
 	}
 }
 
@@ -270,6 +273,12 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 	}
 }
 
+// setBoardRank puts issue at board place rank, written straight to its row.
+func setBoardRank(t *testing.T, db *store.Store, issue, rank string) {
+	t.Helper()
+	seedExec(t, db, "the board rank of "+issue, `update issues set rank = $2 where key = $1`, issue, rank)
+}
+
 func rankProjectSeq(t *testing.T, db *store.Store, project string) int64 {
 	t.Helper()
 	var seq int64
@@ -279,14 +288,16 @@ func rankProjectSeq(t *testing.T, db *store.Store, project string) int64 {
 	return seq
 }
 
-func requireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, setting deliveryrank.Setting, bands []deliveryrank.BandEntries) deliveryRankDecision {
+// requireDeliveryRank fails t unless response is a decision of project by board rank alone with
+// bands and a snapshot time.
+func requireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) deliveryRankDecision {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
 	}
 	answer := decodeStrict[deliveryRankDecision](t, response)
-	if answer.Project != project || answer.Setting != setting || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
-		t.Fatalf("rank answer %s, want project %s, setting %s, bands %+v and snapshot time", response.Body.String(), project, setting, bands)
+	if answer.Project != project || answer.Setting != deliveryrank.BoardRankAlone || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
+		t.Fatalf("rank answer %s, want project %s, board_rank_alone, bands %+v and snapshot time", response.Body.String(), project, bands)
 	}
 	return answer
 }

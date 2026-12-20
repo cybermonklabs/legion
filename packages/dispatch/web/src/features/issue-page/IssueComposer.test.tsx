@@ -18,6 +18,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1520,14 +1521,11 @@ test("the outline edit's held comments read survives the viewer's edit event and
   }
 });
 
-// R7 and decision 527: with the look, the field's description and the list of mention targets
-// are off screen and still read out - the description, the page's own words of what the line's
-// keys do, as the field's description, the list by its name and each target by its name, never
-// its address - and a row of the reference picker carries no `title`, the page drawing no
-// tooltips (`NoTooltips`). A session's row, whose name two sessions can share, draws the
-// session's full id on screen instead, in a line of the row that is its description and no part
-// of its name.
-test("the look keeps the hint and the targets off screen, and a picker row has no title", async () => {
+// The look keeps the list of mention targets off screen and still read out, by its name and each
+// target by its name, never its address. A reference picker row carries no title: the page draws
+// no tooltips (`NoTooltips`). A session's row draws the session's full id on screen instead, as
+// its description and no part of its name.
+test("the look keeps the targets off screen, and a picker row has no title", async () => {
   const user = userEvent.setup();
   const hit: SearchResult = {
     href: "/issues/CORE-2/comments/comment-7",
@@ -1540,15 +1538,7 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   searchRead.mockResolvedValue(searchResponse([hit]));
   renderPage();
   const field = writeField();
-
-  const described = (field.getAttribute("aria-describedby") ?? "").split(/\s+/).flatMap((id) => {
-    const line = id === "" ? null : document.getElementById(id);
-    return line === null ? [] : [line];
-  });
-  const hint = described.find((line) => line.textContent === CONTROL_LABELS.composer_keys);
-  expect(hint).toBeDefined();
-  expect(hint).toHaveClass("sr-only");
-  expect(composerBox().contains(hint ?? null)).toBe(true);
+  expect(field).not.toHaveAttribute("aria-describedby");
 
   await user.click(field);
   await user.paste(`${PLANNER_MENTION} `);
@@ -1617,11 +1607,7 @@ test("two sessions that share a title draw words on screen in the box's picker t
   const rows = await within(parties).findAllByRole("option", { name: /^Planner/ });
   expect(rows).toHaveLength(2);
   // What the row draws on screen, and a line that describes it where that line is drawn too.
-  const drawnWords = (element: Element): string => {
-    const drawn = element.cloneNode(true) as Element;
-    for (const hidden of drawn.querySelectorAll(".sr-only")) hidden.remove();
-    return (drawn.textContent ?? "").replace(/\s+/g, " ").trim();
-  };
+  const drawnWords = (element: Element): string => shownText(element).replace(/\s+/g, " ").trim();
   const onScreen = rows.map((row) => {
     const line = document.getElementById(row.getAttribute("aria-describedby") ?? "");
     const described = line === null || line.classList.contains("sr-only") ? "" : drawnWords(line);
@@ -1684,12 +1670,112 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role_kept} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
   expect(row).not.toHaveAccessibleName(new RegExp(UNTITLED_ROLE.short, "u"));
 });
+
+/** The page `renderPage` draws: the box's page and its query client. */
+interface DrawnBoxPage extends BoxPage {
+  readonly client: QueryClient;
+}
+
+/** What a case does to aim the box's line before its picker is opened. */
+type BoxAim = (page: DrawnBoxPage, user: UserEvent) => Promise<void>;
+
+/** The detail the box's picker draws on the stopped reviewer's row (`STOPPED_REVIEWER`, whose
+ *  role no live agent holds), opened at the end of the line once `aim` has aimed it, on a page
+ *  whose outline holds bob's message after its other rows (`messageOutline`). */
+async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
+  const user = userEvent.setup();
+  (
+    api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
+  ).mockResolvedValue(issueCollaborators({ agents: [STOPPED_REVIEWER] }));
+  const page = renderPage({}, messageOutline());
+  act(() => page.client.setQueryData(["agents"], [plannerAgent()]));
+  await aim(page, user);
+  await user.click(writeField());
+  await user.keyboard("{End}");
+  await user.paste(" @");
+  const parties = await within(composerBox()).findByRole("listbox", {
+    name: BOX_PICKER_NAMES.label,
+  });
+  const row = await within(parties).findByRole("option", {
+    name: new RegExp(STOPPED_ROLE.token, "u"),
+  });
+  return row.textContent ?? "";
+}
+
+// The box says of a role nobody holds what the line's write does with its mention, as the
+// issue's other composer does. A comment of the issue, a reply to a comment among them, keeps its
+// mention of the issue's own role for the role's next session within the listener's hour
+// (`keptForIssueRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
+// which reaches its one target alone, in a thread aimed at a session or at nobody, and a question
+// keeps its mentions as references and delivers to nobody: `stopped_role`, not told.
+for (const [write, aim, words] of [
+  ["a comment of the issue", async () => {}, "kept"],
+  [
+    "a reply to bob's comment",
+    async (page) => {
+      await act(async () => page.writer().replyTo(BOBS_COMMENT));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+    },
+    "kept",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at the planner",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at nobody",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(
+          ["issue-messages", KEY],
+          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+        );
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a question",
+    async (_page, user) => {
+      await user.click(
+        within(composerBox()).getByRole("button", { name: CONTROL_LABELS.composer_question })
+      );
+      expect(kinds().map((chip) => chip.pressed)).toEqual(["false", "true"]);
+    },
+    "not told",
+  ],
+] satisfies readonly (readonly [string, BoxAim, "kept" | "not told"])[]) {
+  test(`the box's picker, writing ${write}, says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await boxStoppedReviewerDetail(aim);
+    // The words are read for what they say as well as by the page's line, so a line that says
+    // the other thing fails here whatever its name.
+    if (words === "kept") {
+      expect(detail).toContain(
+        `${STOPPED_ROLE.role} · not running: a mention waits an hour for it`
+      );
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain(`${STOPPED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`);
+      expect(detail).toContain("not told");
+      expect(detail).not.toContain("waits");
+    }
+  });
+}
 
 // The Design's "focused row": the box publishes how far up from the screen's foot it reaches
 // (`FOOT_HEIGHT_PROPERTY`) while it is drawn, keeps it as the box changes size, and takes it
@@ -2332,29 +2418,32 @@ test("a reply open when its comment is deleted is refused before Send, and a pre
 // presses it, is said of the address the press was made at. A row's `r` moves the box to another
 // address, where the reader pressed nothing, so no reason is drawn there, nor once the box's own
 // end of the reply brings it back, though Send refuses the empty draft for the same reason at
-// each - until Send is pressed again. Review 6081271841, its first thread: an edit of the reader's
-// comment is another address too, which the edit line writes while the write line waits under
-// it, hidden, so a reason pressed on the write line is not drawn there once Escape ends the edit.
+// each - until Send is pressed again. Send's description says that reason at each address all
+// the same. An edit of the reader's comment is another address too, which the edit line writes
+// while the write line waits under it, hidden, so a reason pressed on the write line is not drawn
+// there once Escape ends the edit.
 test("Send's reason drawn after a press goes when the box moves to another target", async () => {
   const user = userEvent.setup();
   const { empty } = COMPOSER_ANSWER_WORDS.send_refusals;
   const send = () => within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   const page = renderPage();
   await user.click(send());
-  await waitFor(() => expect(send()).toHaveAccessibleDescription(empty));
+  await waitFor(() => expect(shownText(composerBox())).toContain(empty));
+  expect(send()).toHaveAccessibleDescription(empty);
 
   await page.press(user, "comment-1", "r");
   await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
   await waitFor(() => expect(writeField()).toHaveFocus());
-  expect(send()).toHaveAccessibleDescription("");
-  expect(composerBox().textContent ?? "").not.toContain(empty);
+  expect(send()).toHaveAccessibleDescription(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
-  expect(send()).toHaveAccessibleDescription("");
-  expect(composerBox().textContent ?? "").not.toContain(empty);
+  expect(send()).toHaveAccessibleDescription(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
 
   await user.click(send());
-  await waitFor(() => expect(send()).toHaveAccessibleDescription(empty));
+  await waitFor(() => expect(shownText(composerBox())).toContain(empty));
+  expect(send()).toHaveAccessibleDescription(empty);
 
   await editHoldingFrames(page, "comment-2", "My own words");
   await waitFor(() =>
@@ -2364,8 +2453,8 @@ test("Send's reason drawn after a press goes when the box moves to another targe
   );
   await user.keyboard("{Escape}");
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
-  expect(send()).toHaveAccessibleDescription("");
-  expect(composerBox().textContent ?? "").not.toContain(empty);
+  expect(send()).toHaveAccessibleDescription(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
 });
 
 // R3: the target line names the entry a reply answers by its author and the page's word for its
@@ -3057,7 +3146,7 @@ const JUST_NOW = "just now";
 // around the names and words the case drew it with, fails the case by its words, and so do
 // Dispatch's own text of a refusal wherever the box draws it and a kind named by a word the page
 // does not use (`KIND_WORDS_REFUSED`). Send's reason is drawn only once the reader presses Send
-// or Enter: at rest no line and no description says it.
+// or Enter: at rest no line on screen says it, and Send's description says it from the start.
 test("every string the box draws, in each of its states, is a word or sentence of the page's lists", async () => {
   const found: string[] = [];
   const user = userEvent.setup();
@@ -3092,15 +3181,16 @@ test("every string the box draws, in each of its states, is a word or sentence o
   }
   cleanup();
 
-  // At rest, Send refuses the empty draft and says nothing of why until the reader presses it;
-  // the press says it on the box's own line, which Send names as its description.
+  // At rest, Send refuses the empty draft and draws nothing of why until the reader presses it,
+  // while its description says why; the press draws it on the box's own line, which Send then
+  // names as its description.
   let page = renderPage();
   await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
-  expect(composerBox().textContent ?? "").not.toContain(refusals.empty);
-  expect(send()).toHaveAccessibleDescription("");
+  expect(shownText(composerBox())).not.toContain(refusals.empty);
+  expect(send()).toHaveAccessibleDescription(refusals.empty);
   found.push(...unlisted("at rest"));
   await user.click(send());
-  await drawn(refusals.empty);
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.empty));
   expect(send()).toHaveAccessibleDescription(refusals.empty);
   found.push(...unlisted("at rest, Send pressed"));
 
@@ -3108,12 +3198,13 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const question = composerBox().querySelector<HTMLElement>('[data-composer-kind="ask"]');
   if (question === null) throw new Error("the box drew no Question chip");
   await user.click(question);
-  await waitFor(() => expect(composerBox().textContent ?? "").not.toContain(refusals.empty));
-  expect(composerBox().textContent ?? "").not.toContain(refusals.emptyQuestion);
+  await waitFor(() => expect(shownText(composerBox())).not.toContain(refusals.empty));
+  expect(shownText(composerBox())).not.toContain(refusals.emptyQuestion);
+  expect(send()).toHaveAccessibleDescription(refusals.emptyQuestion);
   found.push(...unlisted("writing a question"));
   await user.click(writeField());
   await user.keyboard("{Enter}");
-  await drawn(refusals.emptyQuestion);
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.emptyQuestion));
   found.push(...unlisted("writing a question, Enter pressed"));
   await user.keyboard("Half a thought");
   await page.press(user, "comment-1", "r");
@@ -3190,7 +3281,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   };
   await user.click(writeField());
   await opened("@");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(BOX_PICKER_LINES.stopped_role_kept);
   // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
   // searches.
   expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);
@@ -3359,9 +3450,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await page.press(user, "message-1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
   await user.keyboard("/btw ");
-  expect(composerBox().textContent ?? "").not.toContain(refusals.afterCommand.before);
+  expect(shownText(composerBox())).not.toContain(refusals.afterCommand.before);
   await user.keyboard("{Enter}");
-  await drawn(refusals.afterCommand.before);
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.afterCommand.before));
   found.push(...unlisted("a reply in a thread with a command and nothing after it"));
   cleanup();
 

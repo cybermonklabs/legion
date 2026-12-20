@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +24,19 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// GolangciVersion is the golangci-lint release the report installs and runs on both sides.
+// GolangciVersion is the golangci-lint release the report installs and runs on both sides. The
+// module golangciModuleDir builds it from requires this release, and an install refuses that
+// module where it requires another.
 const GolangciVersion = "v2.15.0"
 
-// golangciPackage is the command go install builds at GolangciVersion.
-const golangciPackage = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
+const golangciModule = "github.com/golangci/golangci-lint/v2"
+
+// golangciPackage is the command the report installs at GolangciVersion.
+const golangciPackage = golangciModule + "/cmd/golangci-lint"
+
+// golangciModuleDir is the module, under the head's root, that golangci-lint is built from: its
+// go.mod and go.sum hold the release and every module the command links.
+const golangciModuleDir = "tools/pinned/golangci-lint"
 
 // golangciConfig is golangci-lint's configuration, which the report reads from the base.
 const golangciConfig = ".golangci.yml"
@@ -651,8 +660,15 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 	return findings, nil
 }
 
-// golangciInstall returns golangci-lint from <env.Cache>/golangci-lint-<version>-<goversion>.
-// It uses go install outside any workspace and with no GOFLAGS when that binary does not exist.
+// golangciInstall returns golangci-lint from
+// <env.Cache>/golangci-lint-<version>-<goversion>-<module>, where <module> is the first 12 hex
+// digits of the sha256 of the head's golangciModuleDir/go.mod, so a change to any module that
+// file names installs anew. When that binary does not exist, it refuses a module whose
+// golangci-lint release is not GolangciVersion and builds the command from that module, with
+// GOWORK=off and no GOFLAGS, with the toolchain the module selects, whose version is <goversion>.
+// The build reads the module's go.mod and go.sum and no list of versions from the module proxy:
+// `go install <package>@<version>` loads the newest release's go.mod, and fails while that
+// release is on the proxy and not yet in the checksum database.
 // The install builds into a directory of its own and renames it into place, so a binary there
 // is always a whole one.
 // It logs whether it found or installed the binary, so a job's log shows whether an earlier
@@ -661,6 +677,14 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	cache, err := filepath.Abs(env.Cache)
 	if err != nil {
 		return "", err
+	}
+	module, err := filepath.Abs(filepath.Join(env.HeadRoot, filepath.FromSlash(golangciModuleDir)))
+	if err != nil {
+		return "", err
+	}
+	modFile, err := os.ReadFile(filepath.Join(module, "go.mod"))
+	if err != nil {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("golangci-lint is built from %s, whose go.mod does not read: %v", golangciModuleDir, err)}
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return "", err
@@ -674,8 +698,8 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 			log.Printf("quality: remove linter staging directory %s: %v", staging, err)
 		}
 	}()
-	goEnv := []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}
-	out, err := command(ctx, staging, goEnv, "go", "env", "GOVERSION")
+	goEnv := []string{"GOWORK=off", "GOFLAGS="}
+	out, err := command(ctx, module, goEnv, "go", "env", "GOVERSION")
 	if err != nil {
 		return "", err
 	}
@@ -683,18 +707,29 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("go env GOVERSION exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
 	}
 	goVersion := strings.TrimSpace(string(out.Stdout))
-	dir := filepath.Join(cache, "golangci-lint-"+GolangciVersion+"-"+goVersion)
+	digest := sha256.Sum256(modFile)
+	dir := filepath.Join(cache, fmt.Sprintf("golangci-lint-%s-%s-%x", GolangciVersion, goVersion, digest[:6]))
 	bin := filepath.Join(dir, "golangci-lint")
 	if golangciIsFile(bin) {
 		log.Printf("quality: golangci-lint %s built with %s found at %s; installed none", GolangciVersion, goVersion, bin)
 		return bin, nil
 	}
-	out, err = command(ctx, staging, goEnv, "go", "install", golangciPackage+"@"+GolangciVersion)
+	out, err = command(ctx, module, goEnv, "go", "list", "-m", "-f", "{{.Version}}", golangciModule)
 	if err != nil {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go install %s@%s exited %d: %s", golangciPackage, GolangciVersion, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go list -m %s in %s exited %d: %s", golangciModule, golangciModuleDir, out.Exit, lastLines(out.Stderr, 20))}
+	}
+	if pinned := strings.TrimSpace(string(out.Stdout)); pinned != GolangciVersion {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("%s builds golangci-lint %s, and GolangciVersion is %s: move the two together", golangciModuleDir, pinned, GolangciVersion)}
+	}
+	out, err = command(ctx, module, goEnv, "go", "build", "-o", filepath.Join(staging, "golangci-lint"), golangciPackage)
+	if err != nil {
+		return "", err
+	}
+	if out.Exit != 0 {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go build %s in %s exited %d: %s", golangciPackage, golangciModuleDir, out.Exit, lastLines(out.Stderr, 20))}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Under a cut, the database itself holds each statement of the pool to reading. Bind refuses a
@@ -78,12 +79,10 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 		endRead(ctx, tx)
 		return nil, err
 	}
-	release := hold(ctx)
+	release := poolguard.Hold(ctx)
 	return &trackedRows{Rows: rows, release: func() {
 		endRead(ctx, tx)
-		if release != nil {
-			release()
-		}
+		release()
 	}}, nil
 }
 

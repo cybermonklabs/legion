@@ -181,21 +181,33 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the h2 service's certificate: %v", err)
 		}
+		// TCP endpoints can be reused after close; keep the connection itself and
+		// read its caller before answering, while that endpoint still belongs to it.
+		type socketKey struct{}
 		type arrival struct {
-			socket, caller string
-			major          int
+			socket             net.Conn
+			caller, dialledFor string
+			major              int
 		}
 		var arrivedMu sync.Mutex
 		var arrived []arrival
 		service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			socket := request.Context().Value(socketKey{}).(net.Conn)
+			dialledFor := r.socketCaller(socket.RemoteAddr().String())
 			arrivedMu.Lock()
-			arrived = append(arrived, arrival{request.RemoteAddr, request.Header.Get("X-Caller"), request.ProtoMajor})
+			arrived = append(arrived, arrival{
+				socket: socket, caller: request.Header.Get("X-Caller"),
+				dialledFor: dialledFor, major: request.ProtoMajor,
+			})
 			arrivedMu.Unlock()
 			time.Sleep(20 * time.Millisecond)
 			io.WriteString(w, "the h2 service answered")
 		}))
 		service.EnableHTTP2 = true
 		service.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}, NextProtos: []string{"h2", "http/1.1"}}
+		service.Config.ConnContext = func(ctx context.Context, socket net.Conn) context.Context {
+			return context.WithValue(ctx, socketKey{}, socket)
+		}
 		service.StartTLS()
 		t.Cleanup(service.Close)
 		r.addresses[h2Host] = []netip.Addr{netip.MustParseAddr("93.184.216.39")}
@@ -252,11 +264,11 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 		if len(got) != 2*perCaller {
 			t.Fatalf("the service was sent %d requests; want %d", len(got), 2*perCaller)
 		}
-		perSocket := map[string]int{}
+		perSocket := map[net.Conn]int{}
 		crossed, overHTTP2 := 0, 0
 		for _, each := range got {
 			perSocket[each.socket]++
-			if dialledFor := r.socketCaller(each.socket); dialledFor != each.caller {
+			if each.dialledFor != each.caller {
 				crossed++
 			}
 			if each.major != 1 {

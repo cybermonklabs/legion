@@ -131,6 +131,11 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"waitId", req.WaitID}) {
 		return
 	}
+	if strings.Contains(req.WaitID, "/") {
+		s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_ID_INVALID",
+			"waitId holds /, and a wait id may not hold /: the daemon names a wait <agent token>/<wait id>; nothing was recorded")
+		return
+	}
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
 	if !ok {
 		return

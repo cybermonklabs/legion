@@ -6,6 +6,7 @@ import {
   isParallelWorker,
   markRow,
   psCommandLine,
+  restartRowGuard,
   runnerFrom,
   useRowGuard,
 } from "./deadline";
@@ -125,6 +126,22 @@ test("useRowGuard gives a row its own deadline; a row without it gets the comman
   markRow();
   expect(deadlineFor(performance.now(), "the next row").source).toContain("(bun test --timeout)");
   expect(() => useRowGuard(0)).toThrow("useRowGuard needs whole milliseconds above zero");
+});
+
+test("restartRowGuard counts a guard of its own from the call, not from the row's mark", () => {
+  markRow();
+  useRowGuard(25_000);
+  const fromMark = deadlineFor(performance.now(), "a row's setup").at;
+  const called = performance.now();
+  restartRowGuard(25_000);
+  const { at, source } = deadlineFor(performance.now(), "the row's subject");
+  expect(source).toContain("1250 ms before the row's guard of 25000 ms (useRowGuard)");
+  expect(at).toBeGreaterThan(fromMark);
+  expect(at).toBeGreaterThanOrEqual(called + 25_000 - 1_250);
+  expect(at).toBeLessThanOrEqual(performance.now() + 25_000 - 1_250);
+  markRow();
+  expect(deadlineFor(performance.now(), "the next row").source).toContain("(bun test --timeout)");
+  expect(() => restartRowGuard(0)).toThrow("restartRowGuard needs whole milliseconds above zero");
 });
 
 // `psCommandLine` is the reading of a host with no `/proc` (macOS). Here it asks a stand-in for

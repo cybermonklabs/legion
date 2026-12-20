@@ -61,6 +61,8 @@ func openingFor(conn *pgx.Conn, read bool) string {
 }
 
 func TestOpeningVersionParserRefusesWhatItCannotRead(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun sets GOMAXPROCS for the whole process and counts the
+	// process's allocations, so a test running beside it would add its allocations to the count.
 	for _, row := range []struct {
 		status string
 		want   openingVersion
@@ -214,6 +216,7 @@ func (s *metadataBackend) holdNoSQL(t *testing.T) {
 }
 
 func TestOpeningMetadataRefusalSendsNoSQL(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"", "not-a-version"} {
 		t.Run(status, func(t *testing.T) {
 			ctx := context.Background()
@@ -249,6 +252,7 @@ func TestOpeningMetadataRefusalSendsNoSQL(t *testing.T) {
 }
 
 func TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"", "not-a-version"} {
 		t.Run(status, func(t *testing.T) {
 			ctx := context.Background()
@@ -361,8 +365,9 @@ func readOwnedLog(t *testing.T, server leftServer, mark string) []byte {
 }
 
 func TestTheOpeningRunsTheTimerStopFirst(t *testing.T) {
+	t.Parallel()
 	docker := dockerFor(t, noDockerForLeftSettings)
-	server := startLeftServers(t, docker, postgres18)
+	server := startLeftServers(t, docker, postgres18)[0]
 	holdOpeningOrder(t, server, server.client, OpenRead17, OpenWrite17)
 }
 

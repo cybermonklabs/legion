@@ -994,8 +994,8 @@ func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string,
 	return Response{OK: true, RequestObject: compact}
 }
 
-// signLauncher signs a launcher proof with the machine credential for the operator's own machine
-// and grant commands: the four operator routes under this helper's broker (operatorRoute; Broker.URL
+// signLauncher signs a launcher proof with the machine credential for the operator's own machine,
+// grant and container commands: the five operator routes under this helper's broker (operatorRoute; Broker.URL
 // is never a value the peer supplies, as signRequest's audience is not), and nothing else. It is
 // refused (IN_SESSION) to a process inside a registered session's process tree, and to one whose
 // ancestry walk cannot show it is outside every such tree (Registry.RootOrUnknown), so a session's
@@ -1043,12 +1043,12 @@ func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response 
 		MachineIdentity: s.Broker.Identity != nil, IdentityStopped: s.Broker.identityStopped.Load()}
 }
 
-// operatorRoute reports whether method and url are one of the broker's four operator routes
+// operatorRoute reports whether method and url are one of the broker's five operator routes
 // under broker: GET /v1/operator/machines, POST /v1/operator/machines/{id}/revoke,
-// GET /v1/operator/grants or POST /v1/operator/grants/{id}/revoke, with no query or fragment
-// (the broker binds a proof to its path alone) and {id} one path segment that does not unescape
-// to empty, ".", ".." or a "/". The id need not be a UUID: the broker's own answer names one
-// that is not.
+// GET /v1/operator/grants, POST /v1/operator/grants/{id}/revoke or
+// PUT /v1/operator/containers/{name}, with no query or fragment (the broker binds a proof to its
+// path alone) and {id} or {name} one path segment that does not unescape to empty, ".", ".." or a
+// "/". The id need not be a UUID: the broker's own answer names one that is not.
 func operatorRoute(broker, method, url string) bool {
 	path, ok := strings.CutPrefix(url, broker)
 	if !ok {
@@ -1057,6 +1057,9 @@ func operatorRoute(broker, method, url string) bool {
 	switch path {
 	case "/v1/operator/machines", "/v1/operator/grants":
 		return method == http.MethodGet
+	}
+	if name, ok := strings.CutPrefix(path, "/v1/operator/containers/"); ok {
+		return method == http.MethodPut && pathSegment(name)
 	}
 	if method != http.MethodPost {
 		return false
@@ -1070,19 +1073,19 @@ func operatorRoute(broker, method, url string) bool {
 	return false
 }
 
-// operatorRouteRefusal is the refusal of a sign-launcher call to url that is not one of the four
+// operatorRouteRefusal is the refusal of a sign-launcher call to url that is not one of the five
 // operator routes under this helper's broker (operatorRoute). It names the routes the helper
 // signs and which check the call failed - another address than the broker's, or a method and
-// route that are none of the four - and never the method or the url the caller sent: the url ends
-// in the id a person typed to `machine revoke` or `grant revoke`, which is where a credential
-// pasted in the wrong place lands, the caller's AGENT_SECRETS_URL can carry a user, a password or
-// a query, and the CLI prints this text as it is.
+// route that are none of the five - and never the method or the url the caller sent: the url ends
+// in the id a person typed to `machine revoke` or `grant revoke`, or the container they named to
+// `container set`, which is where a credential pasted in the wrong place lands, the caller's
+// AGENT_SECRETS_URL can carry a user, a password or a query, and the CLI prints this text as it is.
 func (s *Server) operatorRouteRefusal(url string) string {
 	failed := "the call's method and route are none of them"
 	if !strings.HasPrefix(url, s.Broker.URL.Raw()) {
 		failed = "the call is to another address than this helper's broker (AGENT_SECRETS_URL may name another broker than the helper serves)"
 	}
-	return fmt.Sprintf("sign-launcher signs only GET %[1]s/v1/operator/machines, POST %[1]s/v1/operator/machines/{id}/revoke, GET %[1]s/v1/operator/grants and POST %[1]s/v1/operator/grants/{id}/revoke; %[2]s (the call's method and URL are not printed: the URL can end in an id a person typed)", s.Broker.URL, failed)
+	return fmt.Sprintf("sign-launcher signs only GET %[1]s/v1/operator/machines, POST %[1]s/v1/operator/machines/{id}/revoke, GET %[1]s/v1/operator/grants, POST %[1]s/v1/operator/grants/{id}/revoke and PUT %[1]s/v1/operator/containers/{name}; %[2]s (the call's method and URL are not printed: the URL can end in an id a person typed)", s.Broker.URL, failed)
 }
 
 // pathSegment reports whether seg is one path segment naming something: no '/', '?' or '#', and

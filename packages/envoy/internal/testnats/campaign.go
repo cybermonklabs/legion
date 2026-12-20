@@ -68,7 +68,7 @@ func (c *Cluster) MoveMetaLeader(t testing.TB, i int) {
 // start one clears the leader of each copy its vote request reaches, observer or not
 // (processVoteRequest). A copy that has lost the leader, on a member that still holds the
 // assignment, answers a read of the consumer with the 503 of error code 10008 rather than nothing
-// (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless). It fails t when a running member
+// (nats-server v2.15.4 jsConsumerInfoRequest, isGroupLeaderless). It fails t when a running member
 // that does not lead the consumer holds no copy of its group.
 func (c *Cluster) ObserveFollowers(t testing.TB, stream, consumer string) []string {
 	t.Helper()

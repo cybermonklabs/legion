@@ -169,6 +169,22 @@ export function roomCounters(artifactId: string, process: DispatchProcess): Prom
   return processHook(process, "GET", `/api/v1/artifacts/${artifactId}/_test/room-counters`);
 }
 
+/** Runs one pass of `process`'s schema-admission re-check now (`POST .../_test/schema-recheck`),
+ *  the pass its ticker makes every live window of the registry, and answers how many writable
+ *  document sockets the pass closed. Each of them is still closing when this answers. A build
+ *  before that hook has no such route, which its router answers 404 or 405, and a server whose
+ *  test hooks are off answers 404: either way no pass ran, and this answers null. */
+export async function recheckSchemaAdmission(process: DispatchProcess): Promise<number | null> {
+  const answer = await processHook(process, "POST", "/api/v1/artifacts/_test/schema-recheck");
+  if (answer.status === 404 || answer.status === 405) return null;
+  const closed = (answer.body as { closed?: unknown } | null)?.closed;
+  if (answer.status !== 200 || typeof closed !== "number") {
+    const body = JSON.stringify(answer.body);
+    throw new Error(`${process}'s schema-admission re-check answered ${answer.status}: ${body}`);
+  }
+  return closed;
+}
+
 /** One read of the document's live text on one process: its status, the error code of a refusal,
  *  and the Markdown and version of an answer. */
 export interface TextRead {

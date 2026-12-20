@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -100,6 +101,22 @@ func Commit(ctx context.Context, repo, rev string) (string, error) {
 		return "", fmt.Errorf("%s names no commit in %s: %w", rev, repo, err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// HoldsCommit reports whether repo's own object store holds rev as a commit. It runs with
+// GIT_NO_LAZY_FETCH=1, since in a partial clone git otherwise fetches from the promisor remote any
+// object it lacks the moment a read names it, and would answer true for a commit only origin
+// holds. Git honours that variable from the 2024-04 security releases on (2.39.4, 2.43.4, 2.45.0
+// and Ubuntu's 2.43.0-1ubuntu7.x among them).
+func HoldsCommit(ctx context.Context, repo, rev string) bool {
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		return false
+	}
+	cmd := process.CommandContext(ctx, "git", "-C", abs, "cat-file", "-e", rev+"^{commit}")
+	cmd.Dir = abs
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	return cmd.Run() == nil
 }
 
 // Blobs reads the content of each path at rev, in one git cat-file --batch. A path that rev does

@@ -1,0 +1,42 @@
+-- packages/envoy/internal/cipher/store/migrations/0064_drop_launcher_credentials_live_subject.up.sql
+-- From this migration on, each pod of one Kubernetes ServiceAccount holds a machine login of its
+-- own. Migration 0015's launcher_credentials_live_subject allows one live launcher credential per
+-- subject whatever its pod, so each login of any pod of an account moved that one row onto the
+-- login's key and pod. The pod that held the row before was refused 401 LAUNCHER_INVALID at its
+-- next call, and a revoke of the row, meant for one pod, ended the enrollments of every pod that
+-- had enrolled under it. Migration 0029 added the two indexes that take its place:
+-- launcher_credentials_live_account_login, one live login per subject among the logins bound to
+-- no pod, and launcher_credentials_live_pod_login, one per subject and pod.
+--
+-- Why now. 0029 kept this index because a roll serves two broker generations against one
+-- database (packages/envoy/internal/dispatch/store/README.md, "Rolling releases"), and the broker
+-- before 0029 names `on conflict (subject) where subject is not null and revoked_at is null`,
+-- which Postgres resolves against this index alone. Every broker from 0029 on reads at each token
+-- login whether this index exists, and names the conflict target of the schema it finds. So the
+-- release before this one serves beside this one on the schema this leaves, and this release's
+-- broker names only the targets of 0029's two indexes (enroll.Service.IssueTokenLoginTx).
+--
+-- Rolling back. The image before this one reads the schema at each login, so rolling the image
+-- back needs no index. An image from before 0029 needs this index again, and re-creating it fails
+-- with a unique violation (23505) while one subject holds two live rows, as each account with more
+-- than one logged-in pod does once this has run. Before re-creating it, an operator revokes all
+-- but the newest live row of each subject:
+--
+--   update launcher_credentials c set revoked_at = now()
+--    where c.subject is not null and c.revoked_at is null
+--      and exists (select 1 from launcher_credentials n
+--                   where n.subject = c.subject and n.revoked_at is null
+--                     and (n.created_at, n.id) > (c.created_at, c.id));
+--   create unique index launcher_credentials_live_subject on launcher_credentials (subject)
+--     where subject is not null and revoked_at is null;
+--
+-- That update ends no enrollment the revoked rows made and writes no audit row, so those
+-- enrollments go on renewing until their pods stop. A revoke on Dispatch's machine-login page
+-- (enroll.Service.RevokeCredential) ends them too.
+--
+-- The drop takes ACCESS EXCLUSIVE on launcher_credentials to the commit: it waits for the
+-- transactions already using the table under the runner's lock_timeout, and a timeout fails the
+-- broker's start. The runner applies this migration in a transaction, where CONCURRENTLY is
+-- refused, and the drop changes the catalog alone, so the lock is held for no scan of the table.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists launcher_credentials_live_subject;

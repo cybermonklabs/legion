@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `dispatch_issue_update` spec's `before` and `after` take an issue of any project in the one
+  board order, and `dispatch_issues` lists every project's issues in that order when it names no
+  project. `WrittenIssueEventPayloadSchema` also accepts the optional `cause: {kind: "rank",
+  issue: string}` of an issue whose rank another issue's move rewrote without changing its place.
+time: 2026-12-17T14:10:29Z
+custom:
+  Issue: INFRA-8196

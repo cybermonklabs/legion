@@ -19,11 +19,12 @@ const (
 	twoHolders = "Held by #7439, #7464"
 )
 
-// heldTwice is the harness with H, #1, an ACME P2 whose change edits s.txt and t.txt; A, #7439, a
-// P1 whose change edits s.txt; and B, #7464, a P1 whose change edits t.txt. Each is opened on main
-// with its checks settled clean, and H and A are approved, so A holds H; B is not approved yet, so
-// it holds nothing. A's and B's changes share no file, so neither holds the other once both are
-// ready. The first pass has posted H's hold, run, and A's pass.
+// heldTwice is the harness with H, #1, an ACME issue at board rank M whose change edits s.txt and
+// t.txt; A, #7439, at board rank A, whose change edits s.txt; and B, #7464, at board rank B, whose
+// change edits t.txt. A and B are above H on the board. Each is opened on main with its checks
+// settled clean, and H and A are approved, so A holds H; B is not approved yet, so it holds
+// nothing. A's and B's changes share no file, so neither holds the other once both are ready. The
+// first pass has posted H's hold, run, and A's pass.
 type heldTwice struct {
 	h          *mergewindowtest.Harness
 	w          *writes
