@@ -522,10 +522,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			r.moves(startsChild, phase.Planning, claim.RolePlanner, "")
 			return phaseStart(claim.RolePlanner, phase.Planning)
 		}},
-		{name: "a return from awaiting_children", key: startsRoot, start: func(r *startsRig) record.SuperviseRequest {
-			r.moves(startsRoot, phase.Implementing, claim.RoleImplementer, phase.AwaitingChildren)
-			return phaseStart(claim.RoleImplementer, phase.Implementing)
-		}},
 	} {
 		t.Run(tc.name+" reads nothing", func(t *testing.T) {
 			t.Parallel()

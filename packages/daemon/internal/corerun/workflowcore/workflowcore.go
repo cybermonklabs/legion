@@ -63,8 +63,8 @@ type Engine interface {
 	// step, a step of role.
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
-	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
-	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
+	// pair among it, and fires the deployment's hooks that count it.
+	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase) error
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
@@ -106,13 +106,6 @@ type Engine interface {
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
-	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
-	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
-	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
-	// for a merge run while the tree lingers (State.MergeCannotLand).
-	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -187,12 +180,15 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle,
 // Events.AgentAvailable and Events.Start: settle, agent_available and await_agent) spend none:
 // each decides from the record as it stands, which keeps what it decided (an ended run is open no
-// more, a released retro is held no more, a queued join is queued, a wait for an agent is the
-// core's), so the same event again decides nothing more, and a later one under the same key
-// decides what the record holds then. Every other event always spends its key.
+// more, a queued join is queued, a wait for an agent is the core's), so the same event again
+// decides nothing more, and a later one under the same key
+// decides what the record holds then. The boot's conversion of a merge held for children
+// (convert_legacy_merge) spends none for the same reason: the merger's start it owed, or its open
+// run, makes the next one decide nothing. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent,
+		workflow.EventConvertLegacyMerge:
 		return false
 	case workflow.EventReport:
 	default:

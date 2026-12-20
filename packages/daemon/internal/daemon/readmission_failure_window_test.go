@@ -457,12 +457,11 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	wantLaunchedAfresh(t, machine)
 }
 
-// A held root moved back to todo while an open Dispatch child holds the phase its hold is from goes
-// to awaiting_children holding that phase's start, and starts no worker (workflow's retryPhase,
-// awaitChildren). Once no child is open, admission's pass takes it back (ReturnFromChildren) on a
-// later fact, and that start is the todo's own: the planner whose failed launches held the root is
-// launched at once, without waiting out the hour.
-func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t *testing.T) {
+// A held root moved back to todo while an open Dispatch child stands under it releases its hold and
+// queues its held phase's start, as with no child: an open child holds none of its parent's phases.
+// That start is the todo's own: the planner whose failed launches held the root is launched at once,
+// without waiting out the hour.
+func TestAHeldRootMovedBackToTodoUnderAnOpenChildLaunchesItsWorkerAtOnce(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	root := heldRoot()
@@ -474,29 +473,21 @@ func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t
 	r.mirrored(child, r.root.Key, "backlog")
 
 	r.moved(r.root.Key, "", "todo")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Planning || waiting.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s holding %+v at generation %d, want awaiting_children holding planning at generation 1",
-			waiting.Phase, waiting.ChildrenWait, waiting.Generation)
-	}
-	r.mirrored(child, r.root.Key, "done")
-	if back := readIssue(t, r.pool, r.root.Key); back.Phase != phase.Planning {
-		t.Fatalf("the root after its last child closed stands %s, want planning, back from awaiting_children", back.Phase)
+	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Generation != 1 {
+		t.Fatalf("the root after the todo stands %s at generation %d, want planning at generation 1", released.Phase, released.Generation)
 	}
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's start made at once", got)
 	}
 	wantLaunchedAfresh(t, machine)
 }
 
-// A held root moved back to todo with no open child releases its hold and queues its held phase's
-// start, and a Dispatch child that opens under it before the outbox runs that start has admission's
-// pass hold the start for the child (workflow's StopForChildren). The return out of
-// awaiting_children, once the child closes, writes the start in its place, and that start is the
-// todo's own: the planner whose failed launches held the root is launched at once.
-func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTheReturn(t *testing.T) {
+// A held root moved back to todo with no open child queues its held phase's start, and a Dispatch
+// child that opens under it before the outbox runs that start holds nothing of it: the start runs,
+// and it is the todo's own, so the planner whose failed launches held the root is launched at once.
+func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtOnce(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	root := heldRoot()
@@ -509,19 +500,16 @@ func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTh
 	r.moved(r.root.Key, "", "todo")
 	released := r.startRow(r.root.Key, claim.RolePlanner)
 	r.mirrored(child, r.root.Key, "backlog")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Planning {
-		t.Fatalf("the root after its child opened stands %s holding %+v, want awaiting_children holding planning", waiting.Phase, waiting.ChildrenWait)
+	if stands := readIssue(t, r.pool, r.root.Key); stands.Phase != phase.Planning {
+		t.Fatalf("the root after its child opened stands %s, want planning still", stands.Phase)
 	}
-	r.mirrored(child, r.root.Key, "done")
-	returned := r.startRow(r.root.Key, claim.RolePlanner)
-	if returned.ID == released.ID {
-		t.Fatalf("the root's return out of awaiting_children queued no start of its planner, want one")
+	if again := r.startRow(r.root.Key, claim.RolePlanner); again.ID != released.ID {
+		t.Fatalf("the child's opening replaced the planner's start %d with %d, want it standing", released.ID, again.ID)
 	}
-	r.run(returned, 0, machine)
+	r.run(released, 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's start made at once", got)
 	}
 	wantLaunchedAfresh(t, machine)
 }

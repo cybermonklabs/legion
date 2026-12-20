@@ -51,7 +51,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
-	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
+	tasks[0].State, tasks[0].StoppedReason, tasks[0].StopCause = TaskStopped, "task a of LEGION-208 was stopped by its owner", StopOwner
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 	steps[1].Together = true
@@ -63,7 +63,13 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := readPlan(t, tx, planIssue, issue.Generation), storedOf(v, tasks, steps); !reflect.DeepEqual(got, want) {
+		got, want := readPlan(t, tx, planIssue, issue.Generation), storedOf(v, tasks, steps)
+		// The stop's episode is the sequence's next value, which only the stored row names.
+		if got == nil || len(got.Tasks) == 0 || got.Tasks[0].StopCause != StopOwner || got.Tasks[0].StopCauseEpisode <= 0 {
+			t.Fatalf("the plan of %s = %#v, want task a stopped by its owner at a positive episode", planIssue, got)
+		}
+		want.Tasks[0].StopCauseEpisode = got.Tasks[0].StopCauseEpisode
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of %s = %#v, want %#v", planIssue, got, want)
 		}
 		if got := readPlan(t, tx, planIssue, issue.Generation+1); got != nil {
@@ -300,6 +306,26 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 		}
 		if got := readPlan(t, tx, "LEGION-OLD", 2); got != nil {
 			t.Fatalf("the carry of an issue with no plan rows wrote %#v, want nothing", got)
+		}
+	})
+}
+
+func TestCarryPlanKeepsOrClearsStopCause(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	tasks[0].State = TaskStopped
+	tasks[0].StopCause = StopLostRole
+	tasks[0].StoppedReason = "a reason whose text does not identify the cause"
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, steps)
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
+		if got := readPlan(t, tx, planIssue, 2).Tasks[0]; got.State != TaskStopped || got.StopCause != StopLostRole {
+			t.Errorf("the carried task reads %s by %q, want stopped by %q", got.State, got.StopCause, StopLostRole)
+		}
+		if got := readPlan(t, tx, planIssue, 3).Tasks[0]; got.State != TaskWaiting || got.StopCause != "" {
+			t.Errorf("the fresh task reads %s by %q, want waiting with no cause", got.State, got.StopCause)
 		}
 	})
 }
@@ -674,7 +700,7 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 			t.Fatalf("task a after its move = %s at %+v, want running at step 2", got.State, got.Place)
 		}
 		const why = "task a of LEGION-208 was stopped by its owner"
-		must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why, StopOwner))
 		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
 		}
@@ -705,10 +731,13 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
 		}},
 		{"a stop without its reason", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "")
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "", StopOwner)
+		}},
+		{"a stop of no cause a stop has", func(tx pgx.Tx) error {
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped", "")
 		}},
 		{"a stop of a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "stopped")
+			return records.StopTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "stopped", StopOwner)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -742,7 +771,7 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 		act  func(tx pgx.Tx) error
 	}{
 		{"a stop", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped by its owner")
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped by its owner", StopOwner)
 		}},
 		{"a restart at its first step", func(tx pgx.Tx) error {
 			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
@@ -802,7 +831,7 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 				putPlan(t, tx, v, tasks, steps)
 				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
 				if tc.stopped {
-					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
+					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why, StopOwner))
 				}
 				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
 				if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.StoppedReason != tc.want || got.Place != step2 {

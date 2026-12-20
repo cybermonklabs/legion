@@ -26,6 +26,34 @@ func closeWaitsState() State {
 	}
 }
 
+// phasesAndHeldWords is what a state body carries of each issue's `phase`, by key, and each held
+// row's `reason`, by the issue it names.
+func phasesAndHeldWords(t *testing.T, body []byte) (phases, reasons map[string]string) {
+	t.Helper()
+	var served struct {
+		Issues map[string]struct {
+			Phase string `json:"phase"`
+		} `json:"issues"`
+		Admission struct {
+			Held []struct {
+				Issue  string `json:"issue"`
+				Reason string `json:"reason"`
+			} `json:"held"`
+		} `json:"admission"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	phases, reasons = map[string]string{}, map[string]string{}
+	for key, issue := range served.Issues {
+		phases[key] = issue.Phase
+	}
+	for _, row := range served.Admission.Held {
+		reasons[row.Issue] = row.Reason
+	}
+	return phases, reasons
+}
+
 // A caller below defectCallsContract knows no close_waits held word, so the value strip serves the
 // held row's reason as at_work (219's withoutUnadmittedHeldWords, whose heldReasonStandIn names the
 // word), the word a merged issue whose close waits carried before defectCallsContract gave the wait

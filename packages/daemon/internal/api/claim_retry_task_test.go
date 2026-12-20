@@ -119,7 +119,7 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 				return err
 			}
 			if at.stopped {
-				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner"); err != nil {
+				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner", record.StopOwner); err != nil {
 					return err
 				}
 				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {

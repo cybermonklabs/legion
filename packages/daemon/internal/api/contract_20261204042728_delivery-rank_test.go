@@ -61,7 +61,7 @@ func TestDeliveryRankContractServesTheRankAndRetiresRootRank(t *testing.T) {
 // served the reading without the key, and a caller at the slots-reading entry, which requires it,
 // is served `{"count": 0}`, as that entry's daemon served it. The source's reading stays as it was.
 func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t *testing.T) {
-	reading := record.SlotsReadingOf(2, nil, nil, nil, nil)
+	reading := record.SlotsReadingOf(2, nil, nil, nil)
 	if reading.BelowFirstWaiting != nil {
 		t.Fatalf("the reading with no current decision carries belowFirstWaiting %+v, want none", reading.BelowFirstWaiting)
 	}

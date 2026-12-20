@@ -593,7 +593,7 @@ func valueStripCases() map[string]valueStripCase {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
 				for _, word := range phaseWordsServed(t, body) {
-					if word == string(phase.AwaitingChildren) {
+					if word == formerAwaitingChildren {
 						return true
 					}
 				}
@@ -608,13 +608,13 @@ func valueStripCases() map[string]valueStripCase {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
 							pauseContract, entryNumber(gateBasisContract), place, got)
 					case word == string(phase.Step):
-					case word != string(phase.AwaitingChildren) && got != word:
+					case word != formerAwaitingChildren && got != word:
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
 							pauseContract, entryNumber(gateBasisContract), place, got, word)
-					case word == string(phase.AwaitingChildren) && strings.HasSuffix(place, " phase") && got != string(phase.Admitted):
+					case word == formerAwaitingChildren && strings.HasSuffix(place, " phase") && got != string(phase.Admitted):
 						t.Errorf("the {%d, %d} pod is served %s as %q, want admitted: the issue's own phase is a key every reader requires",
 							pauseContract, entryNumber(gateBasisContract), place, got)
-					case word == string(phase.AwaitingChildren) && !strings.HasSuffix(place, " phase") && carried:
+					case word == formerAwaitingChildren && !strings.HasSuffix(place, " phase") && carried:
 						t.Errorf("the {%d, %d} pod is served %s as %q, want the key left off",
 							pauseContract, entryNumber(gateBasisContract), place, got)
 					}
@@ -626,8 +626,8 @@ func valueStripCases() map[string]valueStripCase {
 				Architect: &ClaimView{Session: "ses_architect_215", PendingTask: &PendingTaskView{Phase: phase.Phase(undeclaredValue), QueuedAt: answeredAt}}},
 		},
 		// A pod recording the contract before shapedAnswersContract is served every issue held for
-		// `task-stopped` or `children` without its `holdReason`: the two arrived at
-		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
+		// `task-stopped` without its `holdReason`: it arrived at OwnerPlanContract, and the pod's
+		// process reads the key with `z.literal("escalated")`.
 		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
 		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
@@ -638,7 +638,7 @@ func valueStripCases() map[string]valueStripCase {
 			state: heldIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, hold := range holdsServed(t, body) {
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldTaskStopped) {
 						return true
 					}
 				}
@@ -648,7 +648,7 @@ func valueStripCases() map[string]valueStripCase {
 				served := holdsServed(t, mixed)
 				for key, hold := range holdsServed(t, whole) {
 					want := hold
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldTaskStopped) {
 						want[0] = ""
 					}
 					// The pod is below deploymentRolesContract too, so a hold from step is served as
@@ -666,19 +666,16 @@ func valueStripCases() map[string]valueStripCase {
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
 		// A pod recording the contract before shapedAnswersContract is served each row of
-		// `admission.held` under `children_before_retro` or `task_stopped` as `unclassified` with
-		// no `heldBy`: the two arrived at OwnerPlanContract, after the field, and the pod's process
-		// reads `reason` with a `z.enum` of the eleven words before them, and a row of the
-		// `awaiting_children` gateBasisContract added as `children_first`, the word that wait took
-		// over, with its `heldBy`, which names what that word names (heldReasonStandIn). Every
-		// other row stays as it stands. The pod's claim at OwnerPlanContract moves neither half,
-		// as above. The eleven words arrived with the field at heldContract and ride its band,
-		// which follows the pod's highest contract; no pod whose highest reads the new words is a
-		// pod at all, so that half is read on a pod recording the floor and the contract before
-		// shapedAnswersContract (TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified) rather than
-		// here.
+		// `admission.held` under `task_stopped` as `unclassified` with no `heldBy`: it arrived at
+		// OwnerPlanContract, after the field, and the pod's process reads `reason` with a `z.enum` of
+		// the eleven words before it. Every other row stays as it stands. The pod's claim at
+		// OwnerPlanContract moves neither half, as above. The eleven words arrived with the field at
+		// heldContract and ride its band, which follows the pod's highest contract; no pod whose
+		// highest reads the new words is a pod at all, so that half is read on a pod recording the
+		// floor and the contract before shapedAnswersContract
+		// (TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified) rather than here.
 		droppedHeldWord: {
-			state: heldWordAndWaitIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
+			state: heldWordIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, row := range heldRowsServed(t, body) {
 					if arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), shapedAnswersContract-1) {
@@ -691,10 +688,7 @@ func valueStripCases() map[string]valueStripCase {
 				served := heldRowsServed(t, mixed)
 				for key, row := range heldRowsServed(t, whole) {
 					want := row
-					switch {
-					case row["reason"] == string(record.HeldAwaitingChildren):
-						want = map[string]any{"issue": key, "reason": string(record.HeldChildrenFirst), "heldBy": row["heldBy"]}
-					case arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), shapedAnswersContract-1):
+					if arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), shapedAnswersContract-1) {
 						want = map[string]any{"issue": key, "reason": string(record.HeldUnclassified)}
 					}
 					if !reflect.DeepEqual(served[key], want) {

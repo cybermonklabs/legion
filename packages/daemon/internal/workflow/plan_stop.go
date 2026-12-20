@@ -23,7 +23,7 @@ import (
 //
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
-// hold), and the task becomes stopped with why (record.Store.StopTask), which holds it for its stop
+// hold), and the task becomes stopped with why, by cause (record.Store.StopTask), which holds it for its stop
 // (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt), as a failed claim's
 // hold is written (claimFailed); the issue is written where its tasks then put it (putScope): held
 // for the stop only while no other task runs, so the stop of one task of several holds the tasks
@@ -39,9 +39,11 @@ import (
 // record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
 // process of the step's role is stopped with its session kept (the op step_stop, whose source is
 // daemon's, said as its reason), except for accepting, whose architect is the owner itself and
-// runs no process of Legion's for the step, and a phase no role works. The task's state is the
-// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
-func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
+// runs no process of Legion's for the step, and a phase no role works. cause is who stopped it
+// (record.StopOwner, record.StopLostRole), which the record keeps for the core's reading of the
+// hold. The task's state is the caller's to have read: a task done or left is no task to stop
+// (StopTask refuses it).
+func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, cause record.StopCause, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s); refusal != nil {
 		return refusal, nil
 	}
@@ -87,7 +89,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
+	if err := e.store.StopTask(ctx, tx, s.taskID, why, cause); err != nil {
 		return nil, err
 	}
 	// Where the issue stood before the stop, which holdBegan reads: the copy the one writer last
@@ -211,7 +213,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	place, _ := w.placeIn(at)
 	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end)
+	refusal, err := e.stopTask(ctx, tx, s, why, said, record.StopOwner, end)
 	if err != nil {
 		return err
 	}
@@ -319,7 +321,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	from := target.standsAt()
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
-	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped)
+	refusal, err := e.stopTask(ctx, tx, target, why, why, record.StopOwner, stepStopped)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}

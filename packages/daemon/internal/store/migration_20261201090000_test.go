@@ -188,7 +188,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			}
 			switch seed.hold.Reason {
 			case record.HoldTaskStopped:
-				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
+				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge.", record.StopOwner); err != nil {
 					return err
 				}
 			default:

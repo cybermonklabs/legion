@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"context"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // keptReleasedRows are kinds of kept role message as a released-role test enqueues and reads them:

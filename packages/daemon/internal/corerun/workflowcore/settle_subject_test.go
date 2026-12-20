@@ -25,7 +25,6 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		Wait: workflow.WaitAttestation}
 	running := atGate
 	running.Wait = ""
-	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
@@ -33,8 +32,6 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		ok    bool
 	}{
 		{name: "a task at its merge gate", tasks: []workflow.Task{done, atGate}, want: "m", ok: true},
-		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
-		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -49,8 +46,8 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 // The same decision on the record: a Settle of an issue whose task waits for attestation at its
 // owner's acceptance, the last step before its retro and merge, loads that task's own pull request
 // as the state's, merged to main, and the task reads it merged to main (not into another issue's
-// branch). Before the decision the Settle loaded a pull request only for a task held for its
-// children, so the state held none here.
+// branch). Before the decision the Settle loaded no pull request for a task waiting at its merge's
+// gate, so the state held none here.
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)

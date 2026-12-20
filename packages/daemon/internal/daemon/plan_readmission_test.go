@@ -80,16 +80,15 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			launched := len(r.launchesOfRole(claim.RoleArchitect))
 			r.todoAgain()
 			// The root's work merged, so the person's todo starts one next change of it at generation 2
-			// (D17), whose first phase waits on the child open in backlog (D10): held at admitted, or in
-			// awaiting_children holding that start. D17's opposite of the re-admission: no clear runs,
-			// so the gate stays approved and needs no new opening, and the change is the one next
-			// change of the root.
+			// (D17); the child open in backlog holds none of its phases. D17's opposite of the
+			// re-admission: no clear runs, so the gate stays approved and needs no new opening, and the
+			// change is the one next change of the root.
 			var stands api.Issue
 			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 				stands = r.d.state().Issues[root]
-				return stands.Generation == 2 && (stands.Phase == phase.AwaitingChildren || stands.Phase == phase.Admitted)
+				return stands.Generation == 2 && (stands.Phase == phase.Planning || stands.Phase == phase.Admitted)
 			}) {
-				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
+				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2", root, stands.Phase, stands.Generation)
 			}
 			r.wantOneNextChangeOnItsKeptGate(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {

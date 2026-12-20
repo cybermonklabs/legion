@@ -1323,8 +1323,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"P losing the legion label", []string{"Pothole report triage", "Pavement repair initiative"}, "", func(run pendingRun) {
 			r.patch(run.parent.Key, asPerson, map[string]any{"labels": []string{"waves"}})
 		}},
-		{"P in Dispatch's retro after the daemon refused its sign-off", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
-			r.refuseSignOff(run)
+		{"P in Dispatch's retro", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
 			r.setStatus(run.parent.Key, "retro")
 		}},
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {

@@ -259,7 +259,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			if children {
 				checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
-				r.waitPhase(phase.AwaitingChildren)
 			}
 			parent := checks.issueRow(r.key)
 			taskState := func(key string, gen uint64) string {
@@ -291,7 +290,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				now := checks.issueRow(r.key)
 				if now.Generation != generation || now.NextChange != generation || now.NextChanges != 1 ||
 					now.Phase != parent.Phase || !reflect.DeepEqual(now.Merge, parent.Merge) ||
-					!reflect.DeepEqual(now.ChildrenWait, parent.ChildrenWait) || taskState(r.key, generation) != work {
+					taskState(r.key, generation) != work {
 					t.Fatalf("%s: unchanged production failure cancelled work: phase %s, generation %d, change %d, tasks %s; want %s, %d, %d, %s",
 						assertion, now.Phase, now.Generation, now.NextChange, taskState(r.key, generation), parent.Phase, generation, generation, work)
 				}
@@ -950,7 +949,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 				nextLook = 3
 			}
 			if current := checks.issueRow(r.key); current.Phase != work.Phase || current.Generation != work.Generation ||
-				current.NextChange != work.NextChange || !reflect.DeepEqual(current.ChildrenWait, work.ChildrenWait) ||
+				current.NextChange != work.NextChange ||
 				!reflect.DeepEqual(r.storedPlan(r.key, work.Generation), plan) {
 				t.Fatalf("the concurrent result cancelled phase work: before %+v, after %+v", work, current)
 			}

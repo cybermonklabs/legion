@@ -858,8 +858,7 @@ type queued struct {
 }
 
 // deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
-// place from into the place at, in state, which runStarts writes where no carrier entered the
-// place.
+// place from into the place at, in state, which runStarts writes where no carrier entered the place.
 type deferred struct {
 	subject string
 	line    line
@@ -875,10 +874,6 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 // deferMove leaves the move of l's task of subject from the core's place from into at, in state,
 // to the carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
 func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
-}
-
-func deferTask(ctx context.Context, d deferred) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -886,7 +881,7 @@ func deferTask(ctx context.Context, d deferred) bool {
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[d.line.task.Task] = d
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, from: from, at: at, state: state}
 	return true
 }
 
@@ -1004,9 +999,9 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, f
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
 // apply's queue in order and empties both. A move into verifying it leaves in the queue, neither
 // written nor dropped: only the core's take of a merge already made stands a task in verifying
-// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move,
-// to the take (saveTasks, deferMove). The take's carrier claims it (queueTakeMerge), however many carriers
-// ahead of the take in the step run the queued starts: a carrier that is not early (Carry), or the
+// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move to
+// the take (saveTasks, deferMove). The take's carrier claims it (queueTakeMerge), however many
+// carriers ahead of the take in the step run the queued starts: a carrier that is not early (Carry), or the
 // end of a step (endStep, endOverRun). Written here before that claim, the move would leave the take
 // no move to enter, and the take fails (Core.takeMerge); a move no take claims fails the apply
 // (Core.SettleFact).
