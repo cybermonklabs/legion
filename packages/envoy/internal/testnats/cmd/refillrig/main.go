@@ -5,8 +5,7 @@
 // gives them, and starts and signals them; this does what a shell cannot do fast or exactly:
 //
 //   - seed writes session and interest records straight into their buckets, and register writes
-//     them through the listener's own registration route (POST /v1/interests/subscribe), sending
-//     a registration the listener refused with a 5xx again, as an agent's client does;
+//     them through the listener's own registration route (POST /v1/interests/subscribe);
 //   - recreate deletes a bucket and creates it again with the same stream config, then fills it,
 //     and can write when each record of the fill was acknowledged, so a judge knows what the new
 //     bucket held at any moment of a fill that a read overlapped;

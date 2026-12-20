@@ -139,11 +139,10 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs, with the class the consumer declares for it:
-// a slow suite is held back from pull requests. The class is declared, not read from ci.yaml.
+// suiteInput is a suite the consumer's check needs: a ci.yaml test job, named without its matrix
+// suffix.
 type suiteInput struct {
 	Suite string `json:"suite"`
-	Slow  bool   `json:"slow"`
 }
 
 // inputException names reports whose base and head runs may differ in the named dispatch inputs.
@@ -333,7 +332,7 @@ func (m *proofManifest) validate() error {
 				return fmt.Errorf("an input exception names its reports and input keys")
 			}
 			for _, k := range e.Keys {
-				if k != "as-pull-request-labels" && k != "migration-base" {
+				if k != "migration-base" {
 					return fmt.Errorf("input %q may not differ between base and head", k)
 				}
 			}
