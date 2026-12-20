@@ -763,6 +763,11 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
+		// The seed's own plan goes first, as putTwoImplementerTasks does, so z stays the one task
+		// that no task needs.
+		if err := records.DeletePlan(t.Context(), tx, member, 1); err != nil {
+			t.Fatal(err)
+		}
 		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
