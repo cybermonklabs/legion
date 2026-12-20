@@ -773,15 +773,24 @@ export class BranchCalls<T extends ChildTimes> {
 
   /** Gives the work a child's own session's newest record (`AgentWork.replied`): a reply that
    *  ended a turn, by its stop and the time the release stamped at its end
-   *  (`session/agent-session.ts:7161-7163`), else none. */
+   *  (`session/agent-session.ts:7161-7163`), else none. A reply that stopped normally with calls
+   *  goes on to run them (`packages/agent/src/agent-loop.ts:2527-2529`), so it ended no turn. */
   #replied(entry: Record<string, unknown> | undefined, at: number | undefined): void {
     const child = this.#scope?.at(-1);
     if (child === undefined) return;
     const message = entry?.type === "message" ? fields(entry.message) : undefined;
     const stop = message?.role === "assistant" ? text(message.stopReason) : undefined;
-    const state = stop !== undefined && Object.hasOwn(REPLY_ENDS, stop) ? REPLY_ENDS[stop] : undefined;
+    const calls =
+      Array.isArray(message?.content) &&
+      message.content.some((part) => fields(part)?.type === "toolCall");
+    const turnEnd =
+      stop !== undefined && Object.hasOwn(REPLY_ENDS, stop) && !(stop === "stop" && calls);
+    const state = turnEnd && stop !== undefined ? REPLY_ENDS[stop] : undefined;
     const ended = isTime(message?.completedAt) ? message.completedAt : at;
-    this.#work.replied(child, state === undefined || ended === undefined ? undefined : { at: ended, state });
+    this.#work.replied(
+      child,
+      state === undefined || ended === undefined ? undefined : { at: ended, state }
+    );
   }
 
   /** A call's result the session's binding heard end before the branch holds it: added as the

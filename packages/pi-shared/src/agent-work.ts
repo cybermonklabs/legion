@@ -377,7 +377,10 @@ export class AgentWork<T> {
    * the child with no record of how, its run ended at that reply as it stopped; a later record of
    * its own takes the reply's place. An end its own events or records gave stays.
    */
-  replied(id: string, reply: { readonly at: number; readonly state: AgentWorkEnd } | undefined): void {
+  replied(
+    id: string,
+    reply: { readonly at: number; readonly state: AgentWorkEnd } | undefined
+  ): void {
     const work = this.#work(id);
     if (work?.child !== true) return;
     work.lastReply = reply;
@@ -471,22 +474,9 @@ export class AgentWork<T> {
       this.#report();
       return changed;
     }
-    const child = this.#work(scope);
-    const own =
-      child?.child === true && !agentStreamSubagentEnded(child.state) && !older(child, at);
-    if (own && !this.#endWithReply(child, at ?? Number.POSITIVE_INFINITY)) {
-      this.#endByProcess(child, at);
-      child.goneAt = at ?? Number.POSITIVE_INFINITY;
-    }
-    const changed = this.#endRan(
-      at,
-      (path) => path.includes(scope),
-      [scope],
-      () => at,
-      true
-    );
+    const changed = this.#childProcessGone(scope, at);
     this.#report();
-    return own || changed;
+    return changed;
   }
 
   /**
@@ -582,21 +572,18 @@ export class AgentWork<T> {
   /**
    * The host cancelled every job the session's own calls started at `at`, as a move to another
    * session does: each such job that is no child ends `incomplete` with no record of how, and
-   * each such child that has no end is cut there, `incomplete` at `at`, the time the cut arrived,
-   * which no later record or event of its run moves, with all the work its own records started,
-   * as its run ended at the cut.
+   * each such child that has no end is cut there as the end of its process ends it
+   * (`processGone`), with all the work its own records started, so an end of its own replaces
+   * that end and a later cut, take-up or exit does not.
    */
   jobsCancelled(at: number): void {
-    const cut: Work[] = [];
+    const cut: string[] = [];
     for (const work of this.#known()) {
       if (work.scope.length > 0 || agentStreamSubagentEnded(work.state)) continue;
-      this.#end(work, "incomplete", at, undefined, work.child);
-      if (work.child) cut.push(work);
+      if (work.child) cut.push(work.id);
+      else this.#end(work, "incomplete", at, undefined, false);
     }
-    for (const child of cut) {
-      child.goneAt = at;
-      this.#endRan(at, (path) => path.includes(child.id), [child.id], () => at, true);
-    }
+    for (const id of cut) this.#childProcessGone(id, at);
     this.#report();
   }
 
@@ -788,6 +775,26 @@ export class AgentWork<T> {
     call.forgottenEnded = true;
     this.#revision += 1;
     return true;
+  }
+
+  /** Ends what the process of the child `id` ran, that process having ended at `at`
+   *  (`processGone`). Whether any of it had no end. */
+  #childProcessGone(id: string, at: number | undefined): boolean {
+    const child = this.#work(id);
+    const own =
+      child?.child === true && !agentStreamSubagentEnded(child.state) && !older(child, at);
+    if (own && !this.#endWithReply(child, at ?? Number.POSITIVE_INFINITY)) {
+      this.#endByProcess(child, at);
+      child.goneAt = at ?? Number.POSITIVE_INFINITY;
+    }
+    const changed = this.#endRan(
+      at,
+      (path) => path.includes(id),
+      [id],
+      () => at,
+      true
+    );
+    return own || changed;
   }
 
   /**
@@ -995,6 +1002,9 @@ export class AgentWork<T> {
     const open = !agentStreamSubagentEnded(work.state);
     const byProcess = work.state === "incomplete" && !work.recorded && work.goneAt !== undefined;
     if (open ? goneAt === undefined : !byProcess) return false;
+    // A reply that ended a turn while work of its own still ran paused the run on that work
+    // (`session/agent-session.ts:8834-8840` at the pinned release), so it ended no run.
+    if (this.#unsettledBelow(work.id).length > 0 || this.openScopes().has(work.id)) return false;
     const gone = goneAt ?? work.goneAt;
     this.#end(work, reply.state, reply.at, undefined, true);
     work.goneAt = gone;
@@ -1005,19 +1015,24 @@ export class AgentWork<T> {
   }
 
   /** Ends the work the child `id`'s own records started at `at`, the end of the run that reaped
-   *  it: work with no end, and work a later end of a process or a take-up ended with no record of
-   *  how. */
+   *  it (`#unsettledBelow`). */
   #reapAt(id: string, at: number): void {
     this.#ends.scopeGone(id, at);
-    for (const below of this.#known()) {
-      if (!below.scope.includes(id)) continue;
-      const open = !agentStreamSubagentEnded(below.state);
-      const byProcess =
-        below.state === "incomplete" && !below.recorded && below.goneAt !== undefined;
-      if (!open && !byProcess) continue;
+    for (const below of this.#unsettledBelow(id)) {
       this.#endByProcess(below, at);
       below.goneAt = at;
     }
+  }
+
+  /** The work the child `id`'s own records started that no end of its own ended: work with no
+   *  end, and work an end of a process or a take-up ended with no record of how. */
+  #unsettledBelow(id: string): Work[] {
+    return this.#known().filter(
+      (below) =>
+        below.scope.includes(id) &&
+        (!agentStreamSubagentEnded(below.state) ||
+          (below.state === "incomplete" && !below.recorded && below.goneAt !== undefined))
+    );
   }
 
   /** Forgets the children past the limit, each as `agentStreamSubagentToEvict` picks it. */

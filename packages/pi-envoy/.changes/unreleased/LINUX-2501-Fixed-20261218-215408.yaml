@@ -54,10 +54,14 @@ body: |-
   `agent_end`. A subagent
   whose own session records its process's end, or whose session Oh My Pi disposes, with its run
   still open, ends incomplete then, with what it started, each at that time, until the end Oh My
-  Pi gives its run, a failed one after the dispose too, replaces it. A subagent Oh My Pi runs in
-  a worker thread starts and ends by the lifecycle frames on its parent's bus, and no start or
-  end is worked out from a run time. Taking a session up, after a restart, a crash in another
-  process, a heal of its id or a return with `/resume` past the job list's retention, ends only
+  Pi gives its run, a failed one after the dispose too, replaces it. After a restart a subagent
+  whose last record is a reply that ended its turn ends at that reply, as the reply stopped,
+  unless work of its own still ran, which the reply waited on. A subagent whose job Oh My Pi
+  cancelled reads incomplete, as Oh My Pi's own job list reads it cancelled, never failed. A
+  subagent Oh My Pi runs in a worker thread starts and ends by the lifecycle frames on its
+  parent's bus, and no start or end is worked out from a run time. Taking a session up, after a
+  restart, a crash in another process, a heal of its id or a return with `/resume` past the job
+  list's retention, ends only
   the work the process now serving the session never saw start: at that process's exit where it
   recorded one, else each at the later of its own last record and that process's last record in
   any of the session's files, a subagent's included, never at a record this process wrote on
@@ -68,9 +72,10 @@ body: |-
   process left running. A background job a move away with `/new`, `/resume` or a branch
   cancelled reads incomplete when the move came, also where the session's id moved during the
   move or a turn started while a branch's hook waited, and after a restart at that process's
-  last record; a subagent the move cut ends incomplete at the cut though a background task's
-  progress comes during the move, and a heal of the session's id, or a reload of the session,
-  keeps every subagent bound before it showing its calls and its end.
+  last record; a subagent the move cut ends incomplete at the cut, with what it started, though a
+  background task's progress comes during the move, until its own end, the abort's reply, replaces
+  that end, and a heal of the session's id, or a reload of the session, keeps every subagent bound
+  before it showing its calls and its end.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

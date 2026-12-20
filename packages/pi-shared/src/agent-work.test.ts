@@ -1265,6 +1265,49 @@ describe("the state of a session's work, from its lifecycle events", () => {
     work.jobStarted("late", "L", { at: 5 });
     expect(work.state("late")).toEqual({ startedAt: 5, state: "incomplete" });
   });
+
+  test("a cut ends a child with no end as the end of its process does, with the work below it, and the child's own end, an aborted one too, replaces that end, which no later cut, take-up or exit moves", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.jobStarted("job", "J", { at: 2, scope: ["kid"] });
+    work.jobsCancelled(10);
+    const cut = [work.state("kid"), work.state("job")];
+    work.ended("kid", { at: 12, state: "incomplete" });
+    work.jobsCancelled(20);
+    work.takeUp([], 30, () => false, 25);
+    work.processExited(40);
+    expect([cut, work.state("kid"), work.state("job")]).toEqual([
+      [
+        { endedAt: 10, startedAt: 1, state: "incomplete" },
+        { endedAt: 10, startedAt: 2, state: "incomplete" },
+      ],
+      { endedAt: 12, startedAt: 1, state: "incomplete" },
+      { endedAt: 10, startedAt: 2, state: "incomplete" },
+    ]);
+  });
+
+  test("a child whose last record is a reply that ended a turn while work of its own ran was paused on that work, so a take-up ends it as its process's end, read before or after the reply, and a child with no such work at that reply", () => {
+    const reads = (replyFirst: boolean) => {
+      const work = new AgentWork<Facts>();
+      work.child("paused", "P", () => ({ title: "paused" }), { at: 1 });
+      work.jobStarted("job", "J", { at: 2, scope: ["paused"] });
+      work.child("done", "D", () => ({ title: "done" }), { at: 1 });
+      const replies = () => {
+        work.replied("paused", { at: 5, state: "completed" });
+        work.replied("done", { at: 6, state: "completed" });
+      };
+      if (replyFirst) replies();
+      work.takeUp([], 100, () => false, 50);
+      if (!replyFirst) replies();
+      return ["paused", "job", "done"].map((id) => work.state(id));
+    };
+    const ended: AgentWorkState[] = [
+      { endedAt: 50, startedAt: 1, state: "incomplete" },
+      { endedAt: 50, startedAt: 2, state: "incomplete" },
+      { endedAt: 6, startedAt: 1, state: "completed" },
+    ];
+    expect([reads(true), reads(false)]).toEqual([ended, ended]);
+  });
 });
 
 describe("the status and end of a call's result", () => {

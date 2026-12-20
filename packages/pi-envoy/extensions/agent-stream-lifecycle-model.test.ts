@@ -10,7 +10,9 @@
 // alone, reads the time it arrived within the process that saw it, live and on every replay; each
 // restart that takes it up moves it to the newest record of its session written before that
 // restart, every file of the session counted, never earlier, and the `session_exit` a cleanly
-// exited process wrote in the session holds it from then. An end a record holds never moves.
+// exited process wrote in the session holds it from then. An end a record holds never moves, but
+// for a boundary's: the end a cut, a take-up, an exit or a stop gives a run is the release's word
+// only until the run's own end comes, its `agent_end` or its end frame, which replaces it.
 //
 // `LIFECYCLE_SEED` and `LIFECYCLE_RUNS` set the seed and the count of sequences, for a longer run
 // with a new seed than the fixed one below.
@@ -138,12 +140,15 @@ interface ModelRun {
    *  only its frame or a switch's cancel ended has none, since a frame carries no time
    *  (`session-observer-registry.ts:23-40`) and a cancel writes nothing. */
   recorded?: boolean;
+  /** Whether its end is a cut's, a boundary's that its own end replaces when it comes. */
+  cut?: boolean;
   stop?: Stop;
   judged?: Judgment;
   /** Its last reply that ended a turn, its `agent_end`'s, and how it stopped, while that reply is
    *  still its own session's newest record: a reader after its process ended reads it as the
-   *  run's end, since no record tells a pause on its own work from an end
-   *  (`session/agent-session.ts:8834-8856`). */
+   *  run's end, but for a run paused on work of its own, which that work keeps open
+   *  (`session/agent-session.ts:8834-8840`), since the end of a run reaps that work
+   *  (`task/executor.ts:5417`). */
   reply?: { readonly at: number; readonly stop: Stop } | undefined;
 }
 
@@ -457,6 +462,7 @@ function cancel(model: Model, agent: ModelAgent, at: number, cut?: Cut): void {
     if (cut !== undefined) {
       run.end = at;
       run.recorded = cut.recorded;
+      run.cut = true;
     }
   }
   if (run.first && run.stop === undefined && (cut !== undefined || run.paused)) {
@@ -617,9 +623,10 @@ function advance(model: Model, event: Event, at: number): void {
         run.paused = true;
         return;
       }
-      if (run.end === undefined) {
+      if (run.end === undefined || run.cut === true) {
         run.end = at;
         run.recorded = true;
+        run.cut = false;
       }
       run.stop = step.stop;
       if (run.first) reap(model, agent, run.end ?? at, run.recorded === true);
@@ -637,9 +644,10 @@ function advance(model: Model, event: Event, at: number): void {
         return;
       }
       run.judged = step.status;
-      if (run.end === undefined) {
+      if (run.end === undefined || run.cut === true) {
         run.end = heard;
         run.recorded = agent.foreground;
+        run.cut = false;
       }
       if (agent.job === "running") agent.job = "settled";
       return;
@@ -756,13 +764,9 @@ function advance(model: Model, event: Event, at: number): void {
         }
         if (agent.process !== model.process) continue;
         const open = run === undefined ? agent.job === "running" : run.end === undefined;
-        if (open && run?.paused === true && reply !== undefined) {
-          // A run paused on its own work leaves the records of one that ended at that reply.
-          run.end = reply.at;
-          run.stop = reply.stop;
-          run.recorded = true;
-          if (run.first) reap(model, agent, reply.at, true);
-        } else if (open) {
+        // A run paused on work of its own still waits on it, which keeps it open, as its last
+        // reply ended no run (`session/agent-session.ts:8834-8840`).
+        if (open) {
           agent.gone = newest ?? run?.start;
           agent.goneFixed = fixed;
         } else if (run?.recorded === true && agent.job !== "delivered" && !agent.foreground) {
@@ -1366,10 +1370,17 @@ function check(trial: Trial, views: { readonly live: View; readonly replayed: Vi
         const kind = agent.gone === undefined ? "end moved" : "take-up end moved";
         flag(5, kind, agent.key, detail);
       }
-      // (6) Nothing is ended twice: the end a run first showed keeps its time, but for an end no
-      // record holds within the process that shows it, since a restart may move it.
-      const unrecorded = (agent.gone !== undefined && agent.goneFixed !== true) || run.recorded === false;
-      const shownKey = `${agent.key}#${agent.runs.length}#${unrecorded ? model.process : 0}`;
+      // (6) A shown end's time changes by two rules alone. A boundary's end (a cut, a take-up, an
+      // exit or a stop) gives way to the run's own end, which no boundary's end replaces: the key
+      // holds whether the end is still a cut's. And an end no record holds keeps its time while
+      // the process that showed it lives, a restart moving it to the newest record before that
+      // restart, never earlier (decision (i)): the key holds the process for such an end. Any
+      // other change of a shown end's time breaks it; a run's own judgments correcting each
+      // other, its end frame over its last reply's stop, change its state, which (3) reads.
+      const unrecorded =
+        (agent.gone !== undefined && agent.goneFixed !== true) || run.recorded === false;
+      const boundary = run.cut === true ? "cut" : "own";
+      const shownKey = `${agent.key}#${agent.runs.length}#${unrecorded ? model.process : 0}#${boundary}`;
       const first = trial.shown.get(shownKey);
       if (!trial.shown.has(shownKey) && agentStreamSubagentEnded(card.state)) {
         trial.shown.set(shownKey, card.endedAt);
@@ -1794,6 +1805,49 @@ const KEPT: readonly (readonly [string, readonly Event[]])[] = [
 
 describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it at 85f52678", () => {
   for (const [name, events] of KEPT) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** The sequences of a boundary end's rule: the run's own end replaces a cut's end, and no later
+ *  boundary replaces that own end. */
+const BOUNDARY: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a reap's cut of a running grandchild gives way to the grandchild's own aborted end",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "C@a" }),
+      row({ agent: "G@a", k: "launch" }),
+      row({ agent: "G@a", k: "bind" }),
+      row({ agent: "G@a", k: "begin" }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "G@a", k: "end", pause: false, stop: "aborted" }),
+    ],
+  ],
+  [
+    "a later switch and a restart after a child's own end replaced a cut's keep that own end",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "aborted" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a boundary end's rules", () => {
+  for (const [name, events] of BOUNDARY) {
     test(name, async () => {
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
     });

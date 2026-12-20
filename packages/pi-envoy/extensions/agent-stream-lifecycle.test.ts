@@ -146,6 +146,9 @@ class Binding {
    *  (`agentStreamKey`), and a host stamps each of one session's messages apart. */
   #stamped = 0;
 
+  /** The file each of this binding's `task` calls was journaled in, by call id. */
+  readonly taskFiles = new Map<string, string>();
+
   hook(name: string, event: unknown = {}): Promise<unknown> {
     return Promise.resolve(this.handlers.get(name)?.(event, this.context()));
   }
@@ -176,6 +179,7 @@ class Binding {
   }
 
   async call(toolCallId: string, toolName: string, args: Fields = {}): Promise<void> {
+    if (toolName === "task") this.taskFiles.set(toolCallId, this.journal().file);
     const intent = `Running ${toolName}`;
     await this.message({
       content: [{ arguments: args, id: toolCallId, intent, name: toolName, type: "toolCall" }],
@@ -514,8 +518,13 @@ async function bind(
 }
 
 /** The release's lifecycle frame of the subagent `id` on the session's bus
- *  (`SubagentLifecyclePayload`, `session-observer-registry.ts:23-40`). */
+ *  (`SubagentLifecyclePayload`, `session-observer-registry.ts:23-40`). It names the subagent's own
+ *  file, beside the file of the session whose call spawned it, wherever the host is now: the file
+ *  its spawn was given (`task/executor.ts:3241`), or for a wake turn the one the registry kept of
+ *  it (`:3539`, `:3623`). A call no binding of the row made is one an earlier process wrote in the
+ *  session the host is on. */
 function lifecycle(host: Host, id: string, status: string, parentToolCallId: string): void {
+  const spawner = host.main.taskFiles.get(parentToolCallId) ?? host.fileOf(host.current);
   host.fixture.pi.events.emit(LIFECYCLE, {
     agent: "task",
     agentSource: "bundled",
@@ -524,7 +533,7 @@ function lifecycle(host: Host, id: string, status: string, parentToolCallId: str
     id,
     index: 0,
     parentToolCallId,
-    sessionFile: path.join(host.fileOf(host.current).slice(0, -".jsonl".length), `${id}.jsonl`),
+    sessionFile: path.join(spawner.slice(0, -".jsonl".length), `${id}.jsonl`),
     status,
   });
 }
@@ -2871,15 +2880,28 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
           host.write
         );
         written(grandchild, "user", "Task X.Y", t0 + 20);
-        written(grandchild, "assistant", [{ text: "deep", type: "text" }], t0 + 52);
+        // X.Y runs a call when the crash cuts it: a reply that runs calls ends no turn
+        // (`packages/agent/src/agent-loop.ts:2527-2529`).
+        grandchild.add(
+          {
+            message: {
+              content: [{ arguments: {}, id: "y1", name: "bash", type: "toolCall" }],
+              role: "assistant",
+              stopReason: "toolUse",
+              timestamp: t0 + 52,
+            },
+            type: "message",
+          },
+          t0 + 52
+        );
         written(cut, "assistant", [{ text: "working", type: "text" }], t0 + 55);
         await host.main.hook("session_start");
         await replay(host);
         const read = await until("each child's own session read", async () => {
           const at = await view(host);
-          return card(at, "R")?.startedAt === t0 + 40 && card(at, "X.Y")?.endedAt === t0 + 55
-            ? at
-            : undefined;
+          const own =
+            card(at, "X.Y")?.startedAt === t0 + 20 && card(at, "X.Y")?.endedAt === t0 + 55;
+          return card(at, "R")?.startedAt === t0 + 40 && own ? at : undefined;
         });
         const times = (id: string) => [
           stateOf(read, id),
@@ -3676,15 +3698,24 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         return stateOf(read, "X") === "running" ? read : undefined;
       });
       seen.push([stateOf(running, "X"), card(running, "X")?.startedAt]);
-      await host.main.jobsEnded([deliveredTask("X", "cancelled", 5)]);
+      // The release delivers no result of a cancelled job (`async/job-manager.ts:596-598`,
+      // `:609-613`); a `wait` on it lists it cancelled (`tools/wait.ts:394`).
+      await host.main.call("w1", "wait");
+      await host.main.result("w1", "wait", {
+        jobs: [deliveredTask("X", "cancelled", 5)],
+        op: "wait",
+      });
       const ended = await view(host);
       seen.push([stateOf(ended, "X"), card(ended, "X")?.startedAt]);
     } finally {
       await stop(host);
     }
+    // The release's own views read a cancelled job's run as cut, never failed: its job list
+    // (`modes/controllers/command-controller.ts:2509-2514`) and its task result
+    // (`task/result-summary.ts:56-57`).
     expect(seen).toEqual([
       ["running", undefined],
-      ["failed", undefined],
+      ["incomplete", undefined],
     ]);
   });
 

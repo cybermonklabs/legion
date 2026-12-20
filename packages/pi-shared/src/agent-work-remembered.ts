@@ -89,12 +89,13 @@ export function ownedEnd(end: AgentWorkEnd): AgentWorkEnd {
 }
 
 /** Whether `end` may end `work`: work with no end, or work that ended `incomplete` with no record
- *  of how (the process's end, or a failed child's), which a recorded end replaces. A stop a record
- *  says (`incomplete` by `ended`) is final as any recorded end is. */
+ *  of how (the end of a process or a take-up, a cut, or a failed child's), which a recorded end
+ *  replaces, and for a child an end of its own of any kind, that boundary saying nothing of how its
+ *  run ended. A stop a record says (`incomplete` by `ended`) is final as any recorded end is. */
 export function ends(work: Work, end: AgentWorkEnd): boolean {
   return (
     !agentStreamSubagentEnded(work.state) ||
-    (work.state === "incomplete" && !work.recorded && end !== "incomplete")
+    (work.state === "incomplete" && !work.recorded && (end !== "incomplete" || work.child))
   );
 }
 
