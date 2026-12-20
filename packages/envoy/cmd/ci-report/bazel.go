@@ -681,7 +681,7 @@ func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, er
 			return nil, fmt.Errorf("selection snapshot %d needs explicit universe, reached and not_selected arrays", index+1)
 		}
 		if input.Producer == nil || input.Producer.CheckRunID <= 0 {
-			return nil, fmt.Errorf("selection snapshot %d names no producer check run: the changes job writes its own as producer.check_run_id", index+1)
+			return nil, fmt.Errorf("selection snapshot %d names no producer check run: the targets job writes its own as producer.check_run_id", index+1)
 		}
 		if err := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); err != nil {
 			return nil, fmt.Errorf("selection snapshot %d: %w", index+1, err)
