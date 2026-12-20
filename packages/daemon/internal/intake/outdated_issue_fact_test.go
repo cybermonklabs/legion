@@ -97,7 +97,7 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 				}
 				return Result{}, nil
 			})
-			result, err := ApplyFact(ctx, pool, "dispatch", "fact-of-"+row.key, row.fact, recorder)
+			result, err := ApplyFact(ctx, countedFixturePool(pool), "dispatch", "fact-of-"+row.key, row.fact, recorder)
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -145,7 +145,7 @@ func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 		handed = append(handed, fact)
 		return Result{}, nil
 	})
-	if _, err := ApplyFact(ctx, pool, "api", "own-write-of-"+key, view, recorder); err != nil {
+	if _, err := ApplyFact(ctx, countedFixturePool(pool), "api", "own-write-of-"+key, view, recorder); err != nil {
 		t.Fatalf("ApplyFact of the recorded issue's view: %v", err)
 	}
 	if len(handed) != 1 || handed[0].(DispatchIssue).Observed || handed[0].(DispatchIssue).Seq != 6 {

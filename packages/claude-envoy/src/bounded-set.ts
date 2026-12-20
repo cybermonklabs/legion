@@ -32,15 +32,13 @@ export function rememberBounded(remembered: Set<string>, value: string, max: num
 /**
  * Remember `key` as `value`, dropping the oldest entries until the record is back inside `max`.
  *
- * The `Map`-shaped record's rule, for one that holds a value beside its key: the Dispatch
- * message each delivered row is (`./user-turn-state`). A `Map` iterates in insertion order as a
- * `Set` does, and setting a key the map already holds leaves that order alone, so the oldest
- * entry is the one its first key names.
+ * A `Map` iterates in insertion order as a `Set` does, and setting a key the map already
+ * holds leaves that order alone, so the oldest entry is the one its first key names.
  */
-export function rememberBoundedEntry(
-  remembered: Map<string, string>,
+export function rememberBoundedEntry<T>(
+  remembered: Map<string, T>,
   key: string,
-  value: string,
+  value: T,
   max: number,
 ): void {
   remembered.set(key, value)

@@ -496,9 +496,11 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 				"--experimental_remote_failure_rate_threshold=10",
 				"--experimental_remote_failure_window_interval=60s",
 				"--experimental_remote_min_call_count_to_compute_failure_rate=10",
+				"--remote_max_connections=1",
+				"--remote_max_concurrency_per_connection=100",
 			} {
 				if !strings.Contains(rc, "common "+option+"\n") {
-					t.Errorf("missing read/write or fallback setting %s", option)
+					t.Errorf("missing read/write, fallback or concurrency setting %s", option)
 				}
 			}
 			// Bazel's defaults stay: top-level downloads, and 5 retries of a command that lost an input.

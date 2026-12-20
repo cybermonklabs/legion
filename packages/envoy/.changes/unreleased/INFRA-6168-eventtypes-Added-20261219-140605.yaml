@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The code rule `eventtypes` (`internal/lint/eventtypes`) holds every type the Dispatch server
+  gives an event it writes (`model.Event`'s `Type`) to `contracts.DispatchEventTypes`, the list an
+  event feed reads `exclude_types` against. It follows each value back to its strings: constants,
+  local variables, parameters, fields and package variables of the same package, function results,
+  conversions and concatenations, and, through facts, an exported function's parameter or an
+  exported field another package passes or stores a type in. It reports each type the list lacks
+  where it becomes the event's type, and each value it cannot follow at its place. It is judged in
+  the pass of `cmd/dispatch`, over the packages its non-test files reach, and
+  `eventtypes.Writers` names the writers it must keep finding.
+time: 2026-12-19T14:06:05.119636803Z
+custom:
+    Issue: INFRA-6168

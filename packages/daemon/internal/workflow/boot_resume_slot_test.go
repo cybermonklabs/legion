@@ -62,7 +62,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -129,7 +129,7 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -197,7 +197,7 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				t.Fatalf("the boot's owners = %+v, want %+v: each distinct task claim once", got, want)
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 

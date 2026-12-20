@@ -315,8 +315,9 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 // refuseRoleNoSourceSession answers a role publish whose keep would tell nobody
-// (roleSend.keepTellsNobody: it names no source session, delivers no Dispatch post and asks for
-// no keep time), to a role with no live holder while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
+// (roleSend.keepTellsNobody: it names no source session, delivers no Dispatch post and is no
+// keep time under Dispatch's source; a Legion daemon's keep time that names no session among them),
+// to a role with no live holder while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
 // unset, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also says that
 // nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.

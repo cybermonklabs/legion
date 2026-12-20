@@ -9,7 +9,7 @@ import (
 
 // The row a role's next entry on a task builds on is that task's own: where task a's implementer
 // raised the role's highest entry, the row now on task b is b's step's row, never a's, so b's step
-// takes neither the record a's agent named last nor a's counts of rounds.
+// takes neither the record a's agent named last nor a's count of passes.
 func TestTheRowNowOfARoleOnATaskIsThatTasksOwnRow(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -20,13 +20,13 @@ func TestTheRowNowOfARoleOnATaskIsThatTasksOwnRow(t *testing.T) {
 	a.Entry.Entry, b.Entry.Entry = 2, 1
 	runs := []Run{a, b}
 	rows := []PhaseRow{
-		{Issue: issue, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "head-a", Rounds: 3},
+		{Issue: issue, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "head-a", Pass: 3},
 		{Issue: issue, Role: claim.RoleImplementer, StepTask: "b", StepPlace: 1, HandoffCommit: "head-b"},
 	}
 	if now := rowNow(rows, runs, issue, claim.RoleImplementer); now.StepTask != "a" {
 		t.Fatalf("premise: the implementer's row now over every task = %+v, want a's, the task of its highest entry", now)
 	}
-	if got := TaskRowNow(rows, runs, issue, "b", claim.RoleImplementer); got.StepTask != "b" || got.HandoffCommit != "head-b" || got.Rounds != 0 {
+	if got := TaskRowNow(rows, runs, issue, "b", claim.RoleImplementer); got.StepTask != "b" || got.HandoffCommit != "head-b" || got.Pass != 0 {
 		t.Fatalf("the implementer's row now on task b = %+v, want b's own row", got)
 	}
 	if got := TaskRowNow(rows, runs, issue, "a", claim.RoleImplementer); got.StepTask != "a" || got.HandoffCommit != "head-a" {

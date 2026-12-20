@@ -22,8 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -271,9 +274,13 @@ type harness struct {
 	// the claims: the sweep that fills it in production is the daemon's, which this package has
 	// none of.
 	podUpdateRounds *PodUpdateRounds
-	// handoffs is the Dispatch a completion route's harness reads handoff records from
-	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
+	// handoffs is the Dispatch a completion route's harness writes handoff records to
+	// (newHandoffHarness), which keeps each record it wrote; nil for a harness serving no completion.
 	handoffs *statusRecorder
+	// completions is the workflow core's runner the harness's server applies a completion through
+	// (Options.Completions), which a test that applies a completion itself applies it through too
+	// (applyCompletion); nil for a harness whose server has none.
+	completions workflowcore.CompletionRunner
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
 }
@@ -395,10 +402,36 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	return h
 }
 
-// serveWith installs a server whose rank asks the harness also answers.
+// serveWith installs a server whose rank asks the harness also answers, and whose completion
+// runner a test applies its own completions through (applyCompletion).
 func (h *harness) serveWith(options Options) {
 	h.rankHandlers = options.Handlers
+	h.completions = options.Completions
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
+// workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
+// as the daemon wires it into Options.Completions.
+func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return coreRunner(h.store.Pool(), records, engine)
+}
+
+// coreRunner is the workflow core's runner over engine's writes and records on pool. engine raises
+// its own events through the door it was built with (workflowtest.Core), which applies the same core
+// in the fact's transaction.
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(records, engine))
+}
+
+// applyCompletion applies fact under key as the completion route applies it (answerCompletion):
+// through h's completion runner (workflowcore.Completion), then handlers, in one fact.
+func (h *harness) applyCompletion(key string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	h.t.Helper()
+	if h.completions == nil {
+		h.t.Fatal("the harness's server has no completion runner to apply a completion through")
+	}
+	return intake.ApplyFact(context.Background(), h.store.Pool(), "api", key, fact,
+		append([]intake.Handler{workflowcore.Completion(h.completions, key)}, handlers...)...)
 }
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
@@ -669,8 +702,8 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, tree, treelifecycle.AuthorityWorkflow)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
@@ -696,7 +729,7 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handle
 				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
 			}
 			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(store.ForConcurrentWorker(t.Context()), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 		}

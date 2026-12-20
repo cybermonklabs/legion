@@ -6,16 +6,20 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamReplayNeededFrame,
   agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 
 import {
   type AgentStreamContextTiming,
+  type AgentStreamEvent,
   AgentStreamPublisher,
   type AgentStreamSettingsState,
+  agentStreamCard,
 } from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import { messageTag } from "./injected-user-turns";
@@ -50,6 +54,28 @@ function harness(startAt = 1_000) {
     published,
     publisher,
   };
+}
+
+/** A publisher reading a journal, as Oh My Pi's does, which keeps every frame it publishes. */
+function journalHarness() {
+  const published: LiveFrame[] = [];
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      published.push(JSON.parse(payload) as LiveFrame);
+    },
+  });
+  return { published, publisher };
+}
+
+/** Live frames as a replay serves them: only a live send carries `publishedAt`. */
+function unstamped(frames: readonly LiveFrame[]): LiveFrame[] {
+  return frames.map((frame) => {
+    if (frame.kind !== "message" && frame.kind !== "tool-result") return frame;
+    const { publishedAt: _publishedAt, ...rest } = frame;
+    return rest;
+  });
 }
 
 /** An assistant message as the host hands it over: `timestamp` is stable for its whole stream. */
@@ -97,6 +123,85 @@ describe("AgentStreamPublisher", () => {
     expect(replayed).toMatchObject({ kind: "message", message: { at: 50 }, seq: last?.seq });
     expect(replayed).not.toHaveProperty("publishedAt");
   });
+
+  test("equal timestamps keep the first insertion order through delayed snapshots and backfill", () => {
+    const { advance, published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, assistant(50, []), true);
+    const event = {
+      id: "z",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, event, false);
+    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Hello", type: "text" }]), true);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Hello there", type: "text" }]), false);
+    // The event recorded after the reply in the reply's millisecond stands a millisecond after it.
+    expect(published.map((frame) => frame.kind === "message" && frame.message.at)).toEqual([
+      50, 51, 50, 50,
+    ]);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
+      unstamped([published[3], published[1]])
+    );
+
+    const resumed = harness();
+    resumed.publisher.record(SUBJECT, assistant(50, []), true);
+    resumed.publisher.restore([event]);
+    resumed.publisher.noteViewer();
+    expect(
+      resumed.publisher
+        .replay("s1")
+        .frames.map((frame) => frame.kind === "message" && frame.message.id)
+    ).toEqual(["e:z", "a50"]);
+  });
+
+  test("the journal commits a settled snapshot without republishing an unchanged position", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const reply = assistant(50, [{ text: "The settled reply.", type: "text" }]);
+    const next = user(60, "A later prompt.");
+    publisher.record(SUBJECT, reply, false);
+    publisher.record(SUBJECT, next, false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+    // The host can now prune its journal copy without changing the settled snapshot.
+    publisher.record(SUBJECT, assistant(50, []), false);
+    expect(published.map(textOf)).toEqual(["The settled reply.", "A later prompt."]);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
+  });
+
+  // A reply stamped at 40 stands before the row at 50 until its commit moves it after; one stamped
+  // at 50 would share that row's place, so it moves first, before the row takes the place.
+  for (const [earlier, wire] of [
+    [40, ["The settled reply.", "Oh My Pi background result:", "The settled reply."]],
+    [50, ["The settled reply.", "The settled reply.", "Oh My Pi background result:"]],
+  ] as const) {
+    test(`the journal moves a settled snapshot at ${earlier} written after a row at 50 to a millisecond after that row`, () => {
+      const { published, publisher } = journalHarness();
+      publisher.noteViewer();
+      const reply = assistant(earlier, [{ text: "The settled reply.", type: "text" }]);
+      const event = {
+        id: "z",
+        origin: "Oh My Pi background result",
+        role: "event",
+        timestamp: 50,
+      } satisfies AgentStreamEvent;
+      publisher.record(SUBJECT, reply, false);
+      publisher.record(SUBJECT, event, false, undefined, "journal");
+      publisher.record(SUBJECT, reply, false, undefined, "journal");
+
+      expect(published.map(textOf)).toEqual([...wire]);
+      const corrected = [...published]
+        .reverse()
+        .find((frame) => frame.kind === "message" && frame.message.id === `a${earlier}`);
+      const row = published.find((frame) => frame.kind === "message" && frame.message.id === "e:z");
+      expect(corrected?.kind === "message" && corrected.message.at).toBe(51);
+      expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
+        unstamped([row, corrected].filter((frame) => frame !== undefined))
+      );
+    });
+  }
 
   // The Agents page's guard on what a streamed row may say of a person's message reads this one
   // spelling (`turnSaysBody`, `packages/dispatch/web/src/features/agent-view/conversation.ts`),
@@ -289,12 +394,25 @@ describe("AgentStreamPublisher", () => {
     expect(times.at(-1)).toBe(60);
   });
 
-  test("a message the host did not stamp carries no identity and is dropped", () => {
+  test("a message the host did not stamp stands a millisecond after the row before it", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    expect(publisher.record(SUBJECT, { content: "hi", role: "user" }, false)).toBe(false);
+    // The first row of a conversation has no row before it.
+    expect(publisher.record(SUBJECT, { content: "hi", role: "user" }, false)).toBe(true);
+    publisher.record(SUBJECT, assistant(50, [{ text: "A reply.", type: "text" }]), false);
+    expect(publisher.record(SUBJECT, { content: "and then", role: "user" }, false)).toBe(true);
     expect(publisher.record(SUBJECT, "not a message", false)).toBe(false);
-    expect(published).toEqual([]);
+    const placed = (frames: readonly LiveFrame[]) =>
+      frames.flatMap((frame) =>
+        frame.kind === "message" ? [[frame.message.id, frame.message.at]] : []
+      );
+    const expected = [
+      ["u0", 0],
+      ["a50", 50],
+      ["u51", 51],
+    ];
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
   });
 
   // The composer offers what the last commands frame lists: it must reach a viewer who opens the
@@ -1392,6 +1510,32 @@ describe("a user turn a Dispatch message became", () => {
   });
 });
 
+// A host's `streamId` keys a message across its live and persisted copies. An empty one names no
+// message: two that carry it take the timestamp slot a message with no id takes, so the second
+// does not replace the first.
+describe("a message whose host stream id is empty", () => {
+  test.each(["user", "assistant"] as const)(
+    "keeps two %s messages of different times apart",
+    (role) => {
+      const { publisher } = harness();
+      publisher.noteViewer();
+      const message = (timestamp: number, text: string) => ({
+        content: [{ text, type: "text" }],
+        role,
+        streamId: "",
+        timestamp,
+      });
+      publisher.record(SUBJECT, message(10, "first"), false);
+      publisher.record(SUBJECT, message(20, "second"), false);
+
+      const frames = publisher.replay("s1").frames.filter((frame) => frame.kind === "message");
+      expect(frames.map(textOf)).toEqual(["first", "second"]);
+      const ids = frames.map((frame) => (frame.kind === "message" ? frame.message.id : undefined));
+      expect(new Set(ids).size).toBe(2);
+    }
+  );
+});
+
 // The provider/model that produced an assistant turn (LEGION-548), read off the host's own
 // assistant message, so the live view's header and transcript can show it without guessing.
 describe("the model that produced an assistant turn", () => {
@@ -1584,6 +1728,15 @@ describe("an Envoy card the session displays", () => {
     expect(JSON.stringify(replayed)).toContain(BRIEF.split(";")[0] ?? BRIEF);
   });
 
+  test("keeps a long Envoy card intact inside the replay byte budget", () => {
+    const { published, publisher } = harness();
+    const words = "context ".repeat(3_000) + "The last words.";
+    publisher.noteViewer();
+    publisher.record(SUBJECT, card(20, rendered({ payload: words })), false);
+    expect(textOf(published[0])).toBe(`Envoy message from agent:\n\n${words}`);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
+  });
+
   test("names the agent that sent it, and a short message's words from its summary", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
@@ -1691,9 +1844,7 @@ describe("an Envoy card the session displays", () => {
     const ids = published.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
     expect(ids[0]).not.toBe(ids[1]);
     expect(ids[2]).toBe(ids[0]);
-    // The replay orders cards of one millisecond by their newest record, which the second
-    // record of the first one moved, so the two are compared as a set.
-    expect(publisher.replay("s1").frames.map(textOf).sort()).toEqual([
+    expect(publisher.replay("s1").frames.map(textOf)).toEqual([
       "Envoy message:\n\n```\nfirst notice\n```",
       "Envoy message:\n\n```\nsecond notice\n```",
     ]);
@@ -1718,42 +1869,617 @@ describe("an Envoy card the session displays", () => {
     ]);
   });
 
-  // Dispatch stores every message it delivers to a session for that session, and the live view
-  // draws it from there: a card that delivers one, streamed too, would show the message twice.
-  test("is left out when it delivers a Dispatch message, which the live view draws from Dispatch's store", () => {
+  test("an agent's copy of a shell report supplies no second Dispatch take", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    const delivered = card(10, rendered({ source: "dispatch" }), {
-      dispatchMessageId: "44444444-4444-4444-8444-444444444444",
-      event_id: "dispatch-1",
+    const copy = card(20, "A report already carried by its own frame", {
+      ...LOCAL_ENVOY_NOTICE,
+      dispatchMessageId: "command",
     });
-
-    expect(publisher.record(SUBJECT, delivered, true)).toBe(false);
-    expect(publisher.record(SUBJECT, delivered, false)).toBe(false);
+    expect(publisher.record(SUBJECT, copy, false)).toBe(false);
+    publisher.restore([copy]);
     expect(published).toEqual([]);
     expect(publisher.replay("s1").frames).toEqual([]);
   });
 
-  test("is left out when the session does not display it, as is any other custom message", () => {
+  test("a runtime event is a single version-1 text message with a separate origin", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
+    const toolSecret = fixtureSecret("tool");
+    const event = {
+      content: [
+        { type: "text", text: "Background job finished." },
+        { type: "image", data: "private-image-bytes" },
+        { type: "private-block-name", text: "opaque-private-bytes" },
+        { type: "toolCall", id: "not-a-conversation-call", arguments: { secret: toolSecret } },
+      ],
+      id: "omp:21c4a3d5",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    expect(publisher.record(SUBJECT, event, false, "stored-message")).toBe(true);
+    expect(publisher.record(SUBJECT, { ...event }, false)).toBe(false);
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      kind: "message",
+      message: {
+        at: 50,
+        id: "e:omp:21c4a3d5",
+        parts: [
+          { text: "Oh My Pi background result:", type: "text" },
+          { text: "Background job finished.", type: "text" },
+          { text: PICTURE_PLACEHOLDER, type: "text" },
+          { text: expect.any(String), type: "text" },
+          { text: expect.any(String), type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+      v: 1,
+    });
+    const serialized = JSON.stringify(published[0]);
+    for (const privateValue of [
+      "private-image-bytes",
+      "private-block-name",
+      "opaque-private-bytes",
+      "not-a-conversation-call",
+      toolSecret,
+      "stored-message",
+    ]) {
+      expect(serialized).not.toContain(privateValue);
+    }
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
+  });
+});
 
-    expect(publisher.record(SUBJECT, card(10, "hidden", {}, false), false)).toBe(false);
-    expect(
+/** The Dispatch message every delivered card below brings. */
+const DELIVERED_ID = "44444444-4444-4444-8444-444444444444";
+
+/** The card pi-envoy shows a Dispatch message `body` to session `s1` in (`renderInbound`), written
+ *  by `actor` on `issue` (none for a direct message); `bodyTruncated` says the event carried the
+ *  body's first part alone. */
+function dispatchMessageCard(
+  body: string,
+  actor: { readonly id: string; readonly kind: string; readonly origin?: object },
+  bodyTruncated = false,
+  issue: string | null = "CORE-1"
+): string {
+  return renderInbound(
+    JSON.stringify({
+      dedupe_key: "dispatch-1",
+      event_id: "dispatch-1",
+      issued_at: 1,
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: issue,
+          payload: {
+            author: actor,
+            body,
+            ...(bodyTruncated && { body_truncated: true }),
+            created_at: "2026-09-12T00:00:00Z",
+            deliveries: [],
+            id: DELIVERED_ID,
+            in_reply_to: null,
+            issue_key: issue,
+            target: "session:s1",
+          },
+          type: "message.created",
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+      payload_summary: body,
+      source: "dispatch",
+      ...(actor.kind === "session" && { source_session: actor.id }),
+      source_event_id: "1",
+      topic: "notifications.agent.s1",
+      trace_id: "dispatch-1",
+    }),
+    "s1"
+  ).content;
+}
+
+const ARCHITECT = {
+  id: "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee",
+  kind: "session",
+  origin: { session_title: "Architect" },
+};
+
+// A card that delivers a Dispatch message is published as Claude Code and Codex publish one: the
+// heading that names who wrote the message as a part of its own, then the body, tagged with the
+// message and naming its sender. The view checks the body part against its stored copy and draws
+// that copy where the session took it, whoever wrote it.
+describe("a card that delivers a Dispatch message", () => {
+  const body = "Ship the fix.\n\nThen tell me what changed.";
+
+  test("is tagged, its heading then its body, live, replayed and restored", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const delivered = card(
+      20,
+      [
+        { text: dispatchMessageCard(body, ARCHITECT), type: "text" },
+        { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+      ],
+      { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }
+    );
+    const before = assistant(10, [{ text: "Before the card", type: "text" }]);
+    const after = assistant(30, [{ text: "After the card", type: "text" }]);
+    publisher.record(SUBJECT, before, false);
+    publisher.record(SUBJECT, delivered, true);
+    publisher.record(SUBJECT, structuredClone(delivered), false);
+    publisher.record(SUBJECT, after, false);
+
+    const turn: AgentStreamMessage = {
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "c20:dispatch-1",
+      parts: [
+        { text: "Envoy message from Architect · CORE-1:", type: "text" },
+        { text: body, type: "text" },
+        { text: PICTURE_PLACEHOLDER, type: "text" },
+      ],
+      role: "user",
+      sender: "Architect · CORE-1",
+      streaming: false,
+    };
+    expect(published[1]?.kind === "message" && published[1].message).toEqual(turn);
+    expect(published[2]?.kind === "message" && published[2].message).toEqual(turn);
+    const messages = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+    const replay = messages(publisher.replay("s1").frames);
+    expect(replay.map(({ id }) => id)).toEqual(["a10", "c20:dispatch-1", "a30"]);
+    expect(replay[1]).toEqual(turn);
+    const restored = harness().publisher;
+    restored.restore([before, delivered, after]);
+    restored.noteViewer();
+    expect(messages(restored.replay("s1").frames)).toEqual(replay);
+  });
+
+  test.each([
+    ["a person's", { id: "alice", kind: "user" }, null, "alice"],
+    ["another session's", ARCHITECT, "CORE-1", "Architect · CORE-1"],
+    ["an untitled session's", { id: ARCHITECT.id, kind: "session" }, null, "session:01a0aaaa…"],
+    ["an issue's", { id: "legion", kind: "system" }, "CORE-1", "legion · CORE-1"],
+  ])("names %s message by who wrote it", (_, actor, issue, sender) => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(20, dispatchMessageCard(body, actor, false, issue), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+      dispatchMessageId: DELIVERED_ID,
+      parts: [
+        { text: `Envoy message from ${sender}:`, type: "text" },
+        { text: body, type: "text" },
+      ],
+      sender,
+    });
+  });
+
+  // The layout is the one `formatAgentStreamDeliveredMessage` writes: a picture the card carries
+  // before its text still goes after the body, so the body stays the second part.
+  test("whose picture comes before its text keeps the body the second part", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(
+        20,
+        [
+          { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+          { text: dispatchMessageCard(body, ARCHITECT), type: "text" },
+        ],
+        { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }
+      ),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message.parts).toEqual([
+      { text: "Envoy message from Architect · CORE-1:", type: "text" },
+      { text: body, type: "text" },
+      { text: PICTURE_PLACEHOLDER, type: "text" },
+    ]);
+  });
+
+  // The session could not read the body its event carried in part: the card still delivers the
+  // message, with the part the server cut as its body and the note that says so as a part of its
+  // own, so the view compares the body part alone with its own cut of the stored body.
+  test("whose body Dispatch cut is tagged, the cut words its body and the note a part of its own", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(20, dispatchMessageCard("Ship the", ARCHITECT, true), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "c20:dispatch-1",
+      parts: [
+        { text: "Envoy message from Architect · CORE-1:", type: "text" },
+        { text: "Ship the", type: "text" },
+        {
+          text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+          type: "text",
+        },
+      ],
+      role: "user",
+      sender: "Architect · CORE-1",
+      streaming: false,
+    });
+  });
+
+  test("that holds no Dispatch message is the card it is, untagged", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(20, rendered({ payload: "The person's message." }), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      id: "c20:dispatch-1",
+      parts: [{ text: "Envoy message from agent:\n\nThe person's message.", type: "text" }],
+      role: "user",
+      streaming: false,
+    });
+  });
+
+  test("of a million characters is published within a second", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const written = dispatchMessageCard(long, ARCHITECT);
+    expect(written.length).toBeGreaterThan(1_000_000);
+    const delivered = card(20, written, {
+      dispatchMessageId: DELIVERED_ID,
+      event_id: "dispatch-1",
+    });
+
+    const started = performance.now();
+    publisher.record(SUBJECT, delivered, false);
+    const elapsed = performance.now() - started;
+
+    const frame = published[0];
+    expect(frame?.kind === "message" && frame.message.dispatchMessageId).toBe(DELIVERED_ID);
+    const parts = frame?.kind === "message" ? frame.message.parts : [];
+    expect(parts[0]).toEqual({ text: "Envoy message from Architect · CORE-1:", type: "text" });
+    const text = parts[1]?.type === "text" ? parts[1].text : "";
+    expect(text.startsWith("xxxxxxxx")).toBe(true);
+    expect(text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+  });
+});
+
+// Claude Code and Codex hand a card that delivers a Dispatch message over as a user message that
+// carries the message whole (`delivered`): the publisher writes the same frame Oh My Pi's card
+// becomes, bounded by the frame's bytes rather than by a user part's cap, and reads nothing of the
+// message's content for it.
+describe("a runtime's user message that carries a delivered message", () => {
+  test("is the card frame, its heading first, tagged as the caller says", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const note = "body_note: the body is its first part only";
+    publisher.record(
+      SUBJECT,
+      {
+        content: [],
+        delivered: { body: "Ship the", notes: [note], sender: "alice" },
+        role: "user",
+        streamId: "u:row-1",
+        tag: "row-1",
+        timestamp: 20,
+      },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "u:row-1",
+      parts: [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: "Ship the", type: "text" },
+        { text: note, type: "text" },
+      ],
+      role: "user",
+      sender: "alice",
+      streaming: false,
+    });
+  });
+
+  test("keeps an empty body the second part, and reads none of the content", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [
+          { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+          { text: "Words the content holds.", type: "text" },
+        ],
+        delivered: { body: "", notes: ["note: n"], sender: "alice" },
+        role: "user",
+        timestamp: 20,
+      },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message.parts).toEqual(
+      ["Envoy message from alice:", "", "note: n"].map((text) => ({ text, type: "text" }))
+    );
+  });
+
+  test.each([
+    ["no sender", { body: "Ship it.", notes: [] }],
+    ["an empty sender", { body: "Ship it.", notes: [], sender: "" }],
+    ["a body that is no text", { body: 7, notes: [], sender: "alice" }],
+    ["a note that is no text", { body: "Ship it.", notes: [7], sender: "alice" }],
+  ] as const)("is a plain user message where the delivered message has %s", (_, delivered) => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "Ship it.", type: "text" }], delivered, role: "user", timestamp: 20 },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+      parts: [{ text: "Ship it.", type: "text" }],
+    });
+    expect(published[0]?.kind === "message" && published[0].message.sender).toBeUndefined();
+  });
+
+  test("keeps a body past a user part's cap whole, and a million characters within a second", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const body = "y".repeat(AGENT_STREAM_LIMITS.partChars * 2);
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const started = performance.now();
+    for (const [at, text] of [
+      [20, body],
+      [30, long],
+    ] as const) {
       publisher.record(
         SUBJECT,
         {
-          content: "a rule",
-          customType: "ttsr-injection",
-          display: true,
-          role: "custom",
-          timestamp: 20,
+          content: [],
+          delivered: { body: text, notes: [], sender: "alice" },
+          role: "user",
+          timestamp: at,
         },
-        false
-      )
-    ).toBe(false);
-    expect(published).toEqual([]);
+        false,
+        DELIVERED_ID
+      );
+    }
+    expect(performance.now() - started).toBeLessThan(1_000);
+
+    const bodies = published.map((frame) =>
+      frame.kind === "message" && frame.message.parts[1]?.type === "text"
+        ? frame.message.parts[1].text
+        : undefined
+    );
+    expect(bodies[0]).toBe(body);
+    expect(bodies[1]?.startsWith("xxxxxxxx")).toBe(true);
+    expect(bodies[1]?.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
   });
+
+  test("names no sender on a user message that is no card", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "Ship it.", type: "text" }], role: "user", tag: "t1", timestamp: 20 },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "u20:t1",
+      parts: [{ text: "Ship it.", type: "text" }],
+      role: "user",
+      streaming: false,
+    });
+  });
+});
+
+// What the live view shows of an Envoy card, which Oh My Pi's publisher, Claude Code's and
+// Codex's read alike: who sent it, the words of a sender with the card's notes, or the Dispatch
+// message the card brings, with who wrote it, its body and the card's notes, each on its own.
+describe("the projection of an Envoy card", () => {
+  test("names an agent's message by its sender, with its words and its note under them", () => {
+    const peer = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const named = "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee";
+    expect(agentStreamCard(rendered({ payload: `Ask ${named}.`, source_session: peer }))).toEqual({
+      from: peer,
+      message: undefined,
+      words: `Ask ${named}.\n\nnote: body names session ${named}; the sender is ${peer}`,
+    });
+  });
+
+  test("gives a Dispatch message's author and body, and no sender's words, for its card", () => {
+    expect(
+      agentStreamCard(dispatchMessageCard("Line one\nline two", { id: "bob", kind: "user" }))
+    ).toEqual({
+      from: "dispatch",
+      message: { body: "Line one\nline two", notes: [], sender: "bob · CORE-1" },
+      words: undefined,
+    });
+  });
+
+  test("gives the part a Dispatch message's card holds, with the note that says so", () => {
+    const cut = agentStreamCard(dispatchMessageCard("Line", { id: "bob", kind: "user" }, true));
+    expect(cut?.message).toEqual({
+      body: "Line",
+      notes: [
+        `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+      ],
+      sender: "bob · CORE-1",
+    });
+    expect(cut?.words).toBeUndefined();
+  });
+
+  test("reads a card of a million characters within a second", () => {
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const written = dispatchMessageCard(long, { id: "bob", kind: "user" });
+    const started = performance.now();
+    const read = agentStreamCard(written);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(read?.message?.body).toBe(long);
+  });
+
+  test("reads no card in text that opens with no card", () => {
+    expect(agentStreamCard("The session id changed.")).toBeUndefined();
+  });
+});
+
+test("keeps a 109,033-character native event body whole live and on restored replay", () => {
+  const lead = "result: ";
+  const tail = " final words.";
+  const body = lead + "x".repeat(109_033 - lead.length - tail.length) + tail;
+  const event = {
+    content: [
+      { text: body, type: "text" },
+      { data: "not public", type: "image" },
+      { text: "After the image.", type: "text" },
+    ],
+    id: "omp:background",
+    origin: "Oh My Pi background result",
+    role: "event",
+    timestamp: 50,
+  } satisfies AgentStreamEvent;
+  const { published, publisher } = harness();
+  publisher.noteViewer();
+  publisher.record(SUBJECT, event, false);
+  expect(published).toEqual([
+    expect.objectContaining({
+      kind: "message",
+      message: expect.objectContaining({
+        id: "e:omp:background",
+        parts: [
+          { text: "Oh My Pi background result:", type: "text" },
+          { text: body, type: "text" },
+          { text: PICTURE_PLACEHOLDER, type: "text" },
+          { text: "After the image.", type: "text" },
+        ],
+      }),
+    }),
+  ]);
+  expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
+  const restored = harness().publisher;
+  restored.restore([event]);
+  restored.noteViewer();
+  expect<readonly LiveFrame[]>(restored.replay("s1").frames).toEqual(unstamped(published));
+});
+
+test("caps native events only at the serialized replay byte limit", () => {
+  const encoder = new TextEncoder();
+  const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+  const publish = (text: string, following?: string) => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [
+          { text, type: "text" },
+          ...(following === undefined ? [] : [{ text: following, type: "text" }]),
+        ],
+        id: "omp:large",
+        origin: "Oh My Pi background result",
+        role: "event",
+        timestamp: 50,
+      } satisfies AgentStreamEvent,
+      false
+    );
+    const { frames } = publisher.replay("s1");
+    expect<readonly LiveFrame[]>(frames).toEqual(unstamped(published));
+    const frame = frames[0];
+    if (frame?.kind !== "message") throw new Error("no native event frame");
+    return frame;
+  };
+  const sample = '\u0000\b\t\n\f\r"\\\ud800界🚀'.repeat(12_000);
+  const limit = AGENT_STREAM_LIMITS.historyBytes;
+  const full = sample + "x".repeat(limit - bytes([publish(sample)]));
+  const fits = publish(full);
+  expect(bytes([fits])).toBe(limit);
+  expect(fits.message.parts[1]).toEqual({ text: full, type: "text" });
+
+  const marker = AGENT_STREAM_TRUNCATION_SUFFIX;
+  const markerBytes = bytes(marker) - 2;
+  const prefix = full.slice(0, -markerBytes - 1);
+  const overflow = publish(`${prefix}🚀 plus more text`);
+  expect(bytes([overflow])).toBe(limit - 1);
+  expect(overflow.message.parts).toEqual([
+    { text: "Oh My Pi background result:", type: "text" },
+    { text: prefix + marker, type: "text" },
+  ]);
+
+  const afterFull = publish(full, "This part no longer fits.");
+  expect(bytes([afterFull])).toBe(limit);
+  expect(afterFull.message.parts[1]).toEqual({
+    text: full.slice(0, -markerBytes) + marker,
+    type: "text",
+  });
+});
+
+test("a large newest event stays in replay alongside the session header", () => {
+  const { published, publisher } = harness();
+  publisher.noteViewer();
+  publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
+  const body = "a".repeat(2 * AGENT_STREAM_LIMITS.historyBytes);
+  publisher.record(
+    SUBJECT,
+    {
+      content: body,
+      id: "omp:large",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent,
+    false
+  );
+  const { frames } = publisher.replay("s1");
+  expect(frames.map((frame) => frame.kind)).toEqual(["message", "commands"]);
+  const live = published.find((frame) => frame.kind === "message");
+  const replayed = frames.find((frame) => frame.kind === "message");
+  const whole = live?.message.parts[1];
+  const prefix = replayed?.message.parts[1];
+  if (whole?.type !== "text" || prefix?.type !== "text") {
+    throw new Error("missing the bounded event text");
+  }
+  expect(replayed?.message.id).toBe(live?.message.id);
+  expect(prefix.text.length).toBeLessThan(whole.text.length);
+  expect(prefix.text).toBe(
+    body.slice(0, prefix.text.length - AGENT_STREAM_TRUNCATION_SUFFIX.length) +
+      AGENT_STREAM_TRUNCATION_SUFFIX
+  );
+  expect(new TextEncoder().encode(JSON.stringify(frames)).length).toBe(
+    AGENT_STREAM_LIMITS.historyBytes
+  );
 });
 
 /**
@@ -1798,10 +2524,9 @@ describe("a session this process takes up with turns already in its transcript",
     resumed.publisher.noteViewer();
     const after = resumed.publisher.replay("s1").frames;
 
-    // Each process numbers its own frames, so the two are compared without their numbers.
-    expect(after.map(({ seq: _seq, ...frame }) => frame)).toEqual(
-      before.map(({ seq: _seq, ...frame }) => frame)
-    );
+    // Each process numbers frames independently. The order within a replay is the same.
+    const withoutSequence = ({ seq: _seq, ...frame }: AgentStreamFrame) => frame;
+    expect(after.map(withoutSequence)).toEqual(before.map(withoutSequence));
     expect(dispatchIds(after)[0]).toBe("m-1");
   });
 
@@ -2054,5 +2779,485 @@ describe("a session this process takes up with turns already in its transcript",
 
     expect(resumed.publisher.replay("s1")).toEqual(fresh.publisher.replay("s1"));
     expect(resumed.published).toEqual(fresh.published);
+  });
+});
+
+test("journal event positions and displayed times survive an earlier history page", async () => {
+  const messages = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 5 }, (_, index) => ({
+    role: "event",
+    id: `journal-${index}`,
+    origin: "Oh My Pi",
+    timestamp: 100 - index,
+    content: `event ${index}`,
+  }));
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    journalOrder: true,
+    publish: () => undefined,
+  });
+  publisher.replaceConversation(SUBJECT);
+  publisher.attachHistory("s1", {
+    read: () => ({
+      messages,
+      withMessageBodies: (use) => use(async (message) => message),
+    }),
+  });
+  publisher.restore(messages);
+  publisher.noteViewer();
+  const replay = publisher.replay("s1");
+  if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+  const earlier = await publisher.history("s1", replay.earlier);
+  const shown = [...(earlier?.frames ?? []), ...replay.frames].flatMap((frame) =>
+    frame.kind === "message" ? [frame.message] : []
+  );
+  expect(shown.map(({ id }) => id)).toEqual(messages.map(({ id }) => `e:${id}`));
+  expect(shown.map(({ at }) => at)).toEqual(messages.map((_message, index) => 100 + index));
+  expect(earlier?.earlier).toBeUndefined();
+  expect(
+    earlier?.frames.every(
+      (frame) =>
+        (frame.kind !== "message" && frame.kind !== "tool-result") ||
+        frame.conversationSeq === undefined
+    )
+  ).toBe(true);
+});
+
+test("a full journal walk after compaction places a row cut off from the rows before it after them", () => {
+  const before = { role: "event", id: "before-cut", origin: "Oh My Pi", timestamp: 100 };
+  const after = { role: "event", id: "after-cut", origin: "Oh My Pi", timestamp: 50 };
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    journalOrder: true,
+    publish: () => undefined,
+  });
+  publisher.attachHistory("s1", { read: () => undefined }, () => true);
+  publisher.restore([after], undefined, () => [before, after]);
+  publisher.noteViewer();
+  const frame = publisher.replay("s1").frames[0];
+  expect(frame?.kind === "message" && frame.message.at).toBe(101);
+});
+
+describe("a row's place in the conversation", () => {
+  /** Each message and tool result frame's id and `at`, in the order the frames came. */
+  const placed = (frames: readonly LiveFrame[]) =>
+    frames.flatMap((frame) => {
+      if (frame.kind === "message") return [[frame.message.id, frame.message.at] as const];
+      if (frame.kind === "tool-result") {
+        return [[`t:${frame.result.toolCallId}`, frame.result.at] as const];
+      }
+      return [];
+    });
+
+  /** A request, a reply that calls a tool, the tool's result and an event, all stamped in one
+   *  millisecond, and where the conversation order stands each. */
+  const sameMillisecond = () => ({
+    rows: [
+      user(100, "A request."),
+      assistant(100, [
+        { arguments: { command: "ls" }, id: "call-1", name: "bash", type: "toolCall" },
+      ]),
+      {
+        content: [{ text: "a.ts", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp: 100,
+        toolCallId: "call-1",
+        toolName: "bash",
+      },
+      { id: "done", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+    ],
+    expected: [
+      ["u100", 100],
+      ["a100", 101],
+      ["t:call-1", 102],
+      ["e:done", 103],
+    ] as [string, number][],
+  });
+
+  test("rows a host without a journal hands over in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart", () => {
+    const { rows, expected } = sameMillisecond();
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    for (const row of rows) publisher.record(SUBJECT, row, false);
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = harness().publisher;
+    restarted.restore(rows);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a tool result the journal holds carries the place the conversation order gives it, not its stamp, live, in a replay and after a restart", () => {
+    const { rows, expected } = sameMillisecond();
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const row of rows) publisher.record(SUBJECT, row, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(rows);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row the journal holds with no time stands a millisecond after the row before it, live, in a replay and after a restart", () => {
+    const journal = [
+      user(100, "A request."),
+      { id: "unstamped", origin: "Oh My Pi background result", role: "event" },
+      { content: [{ text: "A follow-up.", type: "text" }], role: "user" },
+    ];
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["e:unstamped", 101],
+      ["u102", 102],
+    ];
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const message of journal) publisher.record(SUBJECT, message, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(journal);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("rows a journal holds in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart", () => {
+    const journal = [
+      user(100, "A request."),
+      assistant(100, [{ text: "An answer.", type: "text" }]),
+      { id: "done", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      user(99, "A request the host stamped before the answer."),
+    ];
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["a100", 101],
+      ["e:done", 102],
+      ["u99", 103],
+    ];
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const message of journal) publisher.record(SUBJECT, message, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    const replayed = publisher.replay("s1").frames;
+    expect(placed(replayed)).toEqual(expected);
+    // `at` is the one position a frame carries.
+    expect(JSON.stringify([...published, ...replayed])).not.toMatch(/"sortAt"|"order"/);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(journal);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  /** Whether no two rows stand at one `at` on the wire: each row at the place its newest frame
+   *  gives it, as a viewer keeps it. */
+  const oneRowEachPlace = (frames: readonly LiveFrame[]): boolean => {
+    const places = new Map(placed(frames));
+    return new Set(places.values()).size === places.size;
+  };
+
+  test("a row the host hands over before its journal holds it moves to the place its commit gives it, as a restart places it", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    const request = user(100, "A request.");
+    const draft = assistant(100, []);
+    const reply = assistant(100, [{ text: "The reply.", type: "text" }]);
+    const written = {
+      id: "written-while-it-streamed",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 100,
+    };
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    // Handed over as it starts, before the journal holds it: it stands after the request.
+    publisher.record(SUBJECT, draft, true);
+    // The journal holds this row before the reply, which it writes as the reply ends: the row
+    // takes its journal place, and the reply, which its commit will place after it, moves there
+    // first, so the two never share a place on the wire.
+    publisher.record(SUBJECT, written, false, undefined, "journal");
+    publisher.record(SUBJECT, reply, false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+
+    expect(placed(published)).toEqual([
+      ["u100", 100],
+      ["a100", 101],
+      ["a100", 102],
+      ["e:written-while-it-streamed", 101],
+      ["a100", 102],
+    ]);
+    expect(oneRowEachPlace(published)).toBe(true);
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["e:written-while-it-streamed", 101],
+      ["a100", 102],
+    ];
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+    const restarted = journalHarness().publisher;
+    restarted.restore([request, written, reply]);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("rows handed over before the journal holds them stand one after another, never at one place", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    publisher.record(
+      SUBJECT,
+      { id: "noted", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      { id: "held", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false,
+      undefined,
+      "journal"
+    );
+
+    expect(oneRowEachPlace(published)).toBe(true);
+    expect(new Map(placed(published))).toEqual(
+      new Map([
+        ["u100", 100],
+        ["e:held", 101],
+        ["a100", 102],
+        ["e:noted", 103],
+      ])
+    );
+  });
+
+  // A report the host never writes is in no page, so the rows the transcript holds keep the places
+  // a page gives them, and the report stands within the millisecond before the place a row of its
+  // time takes, where no such row stands.
+  test("a report the host never writes shares its place with no row, before the rows after it", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    const event = (id: string) => ({ id, origin: "Oh My Pi", role: "event", timestamp: 100 });
+    const report = (tag: string) => ({ content: "!ls\n\na.ts", role: "user", tag, timestamp: 100 });
+    publisher.record(SUBJECT, event("before"), false, undefined, "journal");
+    publisher.record(SUBJECT, report("m-1"), false, "m-1", undefined, false);
+    publisher.record(SUBJECT, report("m-2"), false, "m-2", undefined, false);
+    publisher.record(SUBJECT, event("after"), false, undefined, "journal");
+
+    const places = placed(published);
+    expect(places.map(([id]) => id)).toEqual(["e:before", "u100:m-1", "u100:m-2", "e:after"]);
+    expect(oneRowEachPlace(published)).toBe(true);
+    const ats = places.map(([, at]) => at);
+    expect(ats).toEqual([...ats].sort((left, right) => left - right));
+    expect([ats[0], ats[3]]).toEqual([100, 101]);
+  });
+
+  // A row with no time of its own is known by the place its slot names, so it is the same row
+  // again only where it is read at that place.
+  test("a row with no time the journal does not hold yet keeps its slot when it is recorded again", () => {
+    const { publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    const draft = { content: [{ text: "A reply.", type: "text" }], role: "assistant" };
+    publisher.record(SUBJECT, draft, true);
+    publisher.record(SUBJECT, draft, false);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["a101", 101],
+    ]);
+  });
+
+  test("a report with no time keeps its slot when it is recorded again", () => {
+    const { publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    const report = { content: "!ls\n\na.ts", role: "user", tag: "m-1" };
+    publisher.record(SUBJECT, report, false, "m-1", undefined, false);
+    publisher.record(SUBJECT, report, false, "m-1", undefined, false);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["u100.5:m-1", 100.5],
+    ]);
+  });
+
+  test("a draft a partial restore's walk places stands after a draft a viewer has read", () => {
+    let clock = 1_000;
+    const publisher = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => clock,
+      publish: () => undefined,
+    });
+    const request = user(100, "A request.");
+    publisher.attachHistory("s1", { read: () => undefined }, () => true);
+    publisher.noteViewer();
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    // Handed over before the journal holds it while a viewer watches, so the viewer has its place.
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    clock += AGENT_STREAM_WATCH_TTL_MS;
+    publisher.record(
+      SUBJECT,
+      { id: "noted", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false
+    );
+    publisher.restore([request], undefined, () => [request]);
+    publisher.noteViewer();
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["a100", 101],
+      ["e:noted", 102],
+    ]);
+  });
+
+  test("a partial restore while a viewer watches moves a draft the viewer has read past the transcript rows the walk places at its place", () => {
+    const { published, publisher } = journalHarness();
+    publisher.attachHistory("s1", { read: () => undefined }, () => true);
+    publisher.noteViewer();
+    const request = user(100, "A request.");
+    const restored = {
+      id: "restored",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 100,
+    };
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    publisher.restore([restored], undefined, () => [request, restored]);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["e:restored", 101],
+      ["a100", 102],
+    ]);
+    // The viewer holds the draft's first frame, so its move goes out under a newer `seq`.
+    const draft = published.filter(
+      (frame) => frame.kind === "message" && frame.message.id === "a100"
+    );
+    expect(placed(draft)).toEqual([
+      ["a100", 101],
+      ["a100", 102],
+    ]);
+    expect(draft[1]?.seq).toBeGreaterThan(draft[0]?.seq ?? Number.POSITIVE_INFINITY);
+  });
+
+  test.each(["placed by its host", "moved by its host"])(
+    "a draft its host places moves past a row the journal then places at its place (%s)",
+    (how) => {
+      const { published, publisher } = journalHarness();
+      publisher.noteViewer();
+      publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+      const draft = assistant(100, [{ text: "A reply.", type: "text" }]);
+      if (how === "placed by its host") {
+        publisher.record(SUBJECT, draft, false, undefined, { at: 110 });
+      } else {
+        publisher.record(SUBJECT, draft, false);
+        publisher.reposition(SUBJECT, "m:a100", { at: 110 });
+      }
+      publisher.record(
+        SUBJECT,
+        { id: "held", origin: "Oh My Pi background result", role: "event", timestamp: 110 },
+        false,
+        undefined,
+        "journal"
+      );
+
+      expect(new Map(placed(published))).toEqual(
+        new Map([
+          ["u100", 100],
+          ["e:held", 110],
+          ["a100", 111],
+        ])
+      );
+    }
+  );
+
+  test("a correction made while nobody watches marks the replay stale through it", () => {
+    const { advance, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const prompt = { content: "A prompt.", role: "user", streamId: "u:prompt", timestamp: 50 };
+    publisher.record(SUBJECT, prompt, false);
+    advance(AGENT_STREAM_WATCH_TTL_MS);
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    publisher.noteViewer();
+
+    const replay = publisher.replay("s1");
+    const corrected = replay.frames.find((frame) => frame.kind === "message");
+    expect(placed(replay.frames)).toEqual([["u:prompt", 53]]);
+    expect(replay.unwatchedThrough).toBe(corrected?.seq);
+  });
+
+  test("a row a millisecond after a row of its own millisecond is published once when its commit leaves it there", () => {
+    const { published, publisher } = journalHarness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const turn = { id: "daemon-turn", origin: "Legion daemon", role: "event", timestamp: 101 };
+    const send = { ...user(101, "Take the assigned review."), tag: "m-1" };
+    publisher.record(SUBJECT, turn, false, undefined, "journal");
+    // Handed over before its journal holds it, a millisecond after the turn of its millisecond.
+    publisher.record(SUBJECT, send, false, "m-1");
+    // Its commit places it there too, so the frame already published stands.
+    publisher.record(SUBJECT, send, false, "m-1", "journal");
+
+    const expected: [string, number][] = [
+      ["e:daemon-turn", 101],
+      ["u101:m-1", 102],
+    ];
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row its host placed itself carries that place as `at`, a row it has not placed yet stands after it, and a correction moves that place", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const context = { origin: "Claude Code date context", role: "event", timestamp: 50 };
+    const first = { ...context, id: "first" };
+    const second = { ...context, id: "second" };
+    publisher.record(SUBJECT, first, false, undefined, { at: 50 });
+    publisher.record(SUBJECT, second, false, undefined, { at: 51 });
+    // Drawn before the host has placed it, a millisecond after the rows the host placed.
+    const prompt = { content: "A prompt.", role: "user", streamId: "u:prompt", timestamp: 50 };
+    publisher.record(SUBJECT, prompt, false);
+    // Placed once the host reads its row, after a row of the host's that the stream does not draw.
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    // A row the host has not placed yet stands after the corrected place.
+    const reply = {
+      content: [{ text: "A reply.", type: "text" }],
+      role: "assistant",
+      streamId: "a:reply",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, reply, false);
+
+    expect(placed(published)).toEqual([
+      ["e:first", 50],
+      ["e:second", 51],
+      ["u:prompt", 52],
+      ["u:prompt", 53],
+      ["a:reply", 54],
+    ]);
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["e:first", 50],
+      ["e:second", 51],
+      ["u:prompt", 53],
+      ["a:reply", 54],
+    ]);
+  });
+
+  test("a row a live frame carried gets no second frame when a catch-up reads it again", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const dated = {
+      id: "dated",
+      origin: "Claude Code date context",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, dated, false, undefined, { at: 50 });
+    publisher.backfill(SUBJECT, [{ event: dated, position: { at: 50 } }]);
+    expect(placed(published)).toEqual([["e:dated", 50]]);
   });
 });

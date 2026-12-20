@@ -223,12 +223,20 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 	// asks whose claim the name is held for.
 	return &bootClaimRig{t: t, pool: pool, w: w, client: client, clock: clock,
 		runner: &outbox{pool: pool, dispatchProject: "CAPTURE", project: "CAPTURE", records: records, dispatch: client,
-			log: quietLogger(), now: clock.Now}}
+			log: quietLogger(), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
 }
 
 // bootClaimConsumers opens this test's own durable consumers, which the reconcile reads the
 // notification stream's target and the Dispatch consumer's position from.
 func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
+	t.Helper()
+	consumers, _ := bootClaimConsumersOn(t, pool)
+	return consumers
+}
+
+// bootClaimConsumersOn is bootClaimConsumers with the JetStream handle of its NATS server, for a
+// test that puts a message on the notification stream that no consumer has read.
+func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, jetstream.JetStream) {
 	t.Helper()
 	conn := testnats.Connect(t, workflowNATS(t))
 	js, err := jetstream.New(conn)
@@ -243,7 +251,7 @@ func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	return consumers
+	return consumers, js
 }
 
 // boot runs the daemon's boot reconcile over the fixtures' listing.
@@ -385,7 +393,7 @@ func testTheRecoveryStartsNoClaimReleasePass(t *testing.T) {
 	fixtures := bootClaimListing()
 	rig := newBootClaimRig(t, fixtures, nil)
 	keep := func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }
-	if _, _, err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false); err != nil {
+	if _, _, err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false, nil); err != nil {
 		t.Fatalf("recovery reconcile: %v", err)
 	}
 	if got := rig.queued(); len(got) != 0 {

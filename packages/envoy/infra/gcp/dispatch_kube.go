@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -491,7 +492,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.hostname + "-dispatch"
-	databaseURL := pulumi.Sprintf("postgres://dispatch:%s@127.0.0.1:5432/dispatch?sslmode=disable", database.password.Result)
+	// DATABASE_URL names the login databaseUser and the database databaseName, each dispatch when
+	// its input is unset, through the proxy on loopback. The password is databasePassword, which
+	// only beside existingDatabaseInstance is taken, or else the generated one. url.UserPassword
+	// escapes what a URL's userinfo reserves and leaves a letter or a digit as it is, so the
+	// generated password, all letters and digits, renders as it always did, and a deployment that
+	// sets none of the three keeps the exact Secret data it has. The names are Postgres identifiers
+	// (dispatchDatabaseIdentifier), which need no escaping.
+	password := database.password.Result
+	if args.DatabasePassword != nil {
+		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
+	}
+	databaseURL := password.ApplyT(func(password string) string {
+		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
+	}).(pulumi.StringOutput)
 	// DISPATCH_SIGNING_KEY is the key set auth.ParseSigningKeys reads: the generations' results
 	// in the list's order, one space between them. One generation joins to that result alone,
 	// unchanged, so a deployment already running one key keeps the exact Secret data it has and
@@ -899,8 +913,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
-	if args.MergeBotCI != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	if len(args.MergeBotStacks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -1009,12 +1023,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
 		}}})
 	}
+	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
+	appEnv = append(appEnv, brokerEnv...)
+	appMounts = append(appMounts, brokerMounts...)
+	appVolumes = append(appVolumes, brokerVolumes...)
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()

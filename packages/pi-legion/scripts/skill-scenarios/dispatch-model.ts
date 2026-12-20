@@ -75,7 +75,6 @@ export function artifactSlug(name: string): string {
 const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   "plan-md": "plan",
   "verification-md": "verification",
-  "decisions-md": "decisions",
 });
 
 /** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads

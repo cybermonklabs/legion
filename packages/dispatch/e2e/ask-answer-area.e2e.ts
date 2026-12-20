@@ -17,6 +17,7 @@ import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
+import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
@@ -511,6 +512,9 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    // Each refused press's half second is spent on the page's clock at once (`spendPageClock`):
+    // installed before the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const expectRefused = async (button: Locator, reason: string) => {
@@ -553,9 +557,16 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await expect(askBackItem).toBeFocused();
     await expect(page.locator("[data-ask-menu]")).toBeVisible();
     await page.keyboard.press("Escape");
-    // Nothing being sent cannot be awaited: half a second is the window either press would have
-    // reached the server in, and every write this row makes lands well inside it.
-    await page.waitForTimeout(500);
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window either
+    // press would have reached the server in, and every write this row makes lands well inside
+    // it. The round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify({ answers, comments }),
+      JSON.stringify({ answers: [], comments: [] }),
+      "a refused Answer or Ask back sent a write"
+    );
     expect(answers).toEqual([]);
     expect(comments).toEqual([]);
 
@@ -609,9 +620,16 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
-    // Nothing being sent cannot be awaited: half a second is the window a press that was going
-    // to post this reply would have posted it in.
-    await page.waitForTimeout(500);
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window a
+    // press that was going to post this reply would have posted it in. The round trip after it
+    // has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify(comments),
+      JSON.stringify([]),
+      "a refused Reply sent a write"
+    );
     expect(comments).toEqual([]);
 
     // And the box, given words, posts its reply: `comments` is the list this page's comments

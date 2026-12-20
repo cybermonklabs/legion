@@ -152,7 +152,7 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 }
 
 // holdingDecision holds the decision for holder's token until release, even if its budget ends.
-func holdingDecision(holder *session) (decide decideFunc, entered <-chan struct{}, release func()) {
+func holdingDecision(holder *session) (decide DecideFunc, entered <-chan struct{}, release func()) {
 	signal, gate := make(chan struct{}), make(chan struct{})
 	decide = func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == holder.token {
@@ -635,7 +635,7 @@ func newClosingWatch(server *testnats.Server, sessions []*session) *closingWatch
 
 // wrap is decide, first recording each of the sessions' requests that reaches it. It records no
 // other request, so the request the replica holds from before the sessions connect is not counted.
-func (w *closingWatch) wrap(decide decideFunc) decideFunc {
+func (w *closingWatch) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if id, ok := w.ids[req.Token]; ok {
 			w.mu.Lock()
