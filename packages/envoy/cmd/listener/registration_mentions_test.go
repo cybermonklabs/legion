@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // repairMentionPackages are the packages whose production files the mention search reads, as
@@ -167,9 +165,11 @@ var repairMentions = []repairMention{
 // registration or heartbeat is either a cause of a full registration (registrationCauses), which
 // sends that registration to the full path, or says why it leaves no repair.
 //
-// It runs both mention searches over the non-test Go files of cmd/listener, internal/session,
-// internal/store and internal/bus, read from the checkout (testcheckout), as the files are under
-// Bazel too: the phrase on one line, and the phrase wrapped across a // line break. It keys each
+// It runs both mention searches, the phrase on one line and the phrase wrapped across a // line
+// break, over the non-test Go files of cmd/listener, internal/session, internal/store and
+// internal/bus in the module directory above this package's. Under Bazel that is the target's
+// runfiles, which hold only the files its data declares (//packages/envoy:tree), so it reads no
+// file of the checkout the target does not declare. It keys each
 // mention as repairMention does, by its file, the declaration that encloses it (a function,
 // Type.Method, a type, Type.Field, or a const or var) and its sentence: the comment's lines with
 // the comment markers taken off, joined and with their runs of white space made one space, cut at
@@ -181,7 +181,10 @@ var repairMentions = []repairMention{
 // parsed file holds, so a mention the keying misses cannot pass unseen.
 func TestEveryRepairLeftToTheNextRegistrationHasACause(t *testing.T) {
 	t.Parallel()
-	root := testcheckout.In(t, filepath.Join("..", ".."))
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
 	found := map[repairMentionKey][]string{}
 	read := 0
 	for _, pkg := range repairMentionPackages {
