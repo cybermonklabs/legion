@@ -13,7 +13,8 @@ body: |-
     `SIGNOFF_JOIN_WAITING`, changing nothing and recording no sign-off; the owner signs it off once
     the join lands. Taken, it would have moved the task out of its join wait, and its merge and
     retro would have started on a branch that never took its needs' work (daemon API contract entry
-    `20261219113849`, signoff-joined-head).
+    `20261219113849`, signoff-joined-head). Each refused sign-off writes one log line naming the
+    issue, the task and the code.
 time: 2026-12-19T07:34:55Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11136
