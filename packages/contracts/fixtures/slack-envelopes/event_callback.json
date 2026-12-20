@@ -1,0 +1,13 @@
+[
+  {
+    "topic": "notifications.slack.T123ABC456.unknown.message",
+    "payload_summary": "slack message in unknown from U123ABC456: ",
+    "payload": {
+      "event_ts": "1465244570.336841",
+      "event_type": "reaction_added",
+      "kind": "message",
+      "team_id": "T123ABC456",
+      "user_id": "U123ABC456"
+    }
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.repository",
+      "payload_summary": "repository renamed: scrubbed-login-1/Hello-World",
+      "payload": {
+        "action": "renamed",
+        "installation_id": "1000004",
+        "kind": "repository",
+        "repo": "scrubbed-login-1/Hello-World",
+        "repository_id": "1000001"
+      }
+    }
+  ],
+  "ci_observations": []
+}

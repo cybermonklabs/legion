@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
@@ -348,7 +350,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
 // process, so those rigs set a value past every guard that runs their rows: the 30-minute deadline
-// of cmd/listener's race targets, listener_test and listener_group1_test, which run its untagged
+// of cmd/listener's race targets, listener_test and its parts, which run its untagged
 // tests (deadline = 1800 in its BUILD.bazel); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
@@ -1162,14 +1164,14 @@ func dependencyUnavailable(dependency string, err error) string {
 // webhookRoute is one configured webhook path and the handler it serves over the only
 // dependencies a webhook uses: the publisher it publishes through, the CI lane the GitHub route
 // stores each workflow_job and workflow_run delivery on (nil while ENVOY_CI_LANE is unset), and
-// the CI store the GitHub route records checks in, which main opens only when that route is
-// configured.
+// the CI store the GitHub route records checks in and the merge-state observer it tells of each
+// published delivery, which main makes only when that route is configured.
 //
 // The handler is built here, and not before webhookRoutes is called, because none is open when
 // main registers the paths: the routes answer 503 until they are.
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, webhook.CILane, *cistore.Store) http.Handler
+	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver) http.Handler
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
@@ -1192,12 +1194,12 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, webhook.WithCILane(lane, ciLane))
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, webhook.WithCILane(lane, ciLane), webhook.WithMergeState(mergeState))
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies, opts...)
 		}})
 	}
@@ -1235,13 +1237,14 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 const listenerIdleTimeout = 650 * time.Second
 
 // openWebhooks builds the webhook routes over the publisher they publish through, the CI lane
-// (nil while ENVOY_CI_LANE is unset) and the CI store (nil without the GitHub route), and opens
-// the webhook gate onto them. A webhook waits on nothing else, not even the interest and session
-// caches /v1 waits on, and GitHub does not redeliver a delivery refused while they warm.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store) {
+// (nil while ENVOY_CI_LANE is unset), the CI store and the merge-state observer (both nil without
+// the GitHub route), and opens the webhook gate onto them. A webhook waits on nothing else, not
+// even the interest and session caches /v1 waits on, nor the merge-state store, and GitHub does
+// not redeliver a delivery refused while they warm.
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore))
+		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState))
 	}
 	gate.open(routes)
 }
@@ -1348,10 +1351,25 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 // listenerSilentCutPingInterval is the test-build ping interval, or zero to keep the bus default.
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
+// ciAggregateChecksEnv names each repository's aggregate check, the check run whose finish says its
+// CI on a head is done, as comma-separated `<owner>/<name>=<check name>` entries
+// (cistore.ParseAggregateChecks): the CI store settles a head of a named repository once that check
+// has finished, and a head of any other once it has had no check event for a minute
+// (cistore.WithAggregateChecks). Unset or empty, it names none, and every head settles on
+// ENVOY_CI_DEBOUNCE alone, as before the setting. It is read when the GitHub webhook route is
+// enabled, and a malformed entry refuses the start, naming the entry.
+const ciAggregateChecksEnv = "ENVOY_CI_AGGREGATE_CHECKS"
+
 // copiedBucketNoGrantBackoffBuild shortens the wait in the test binary that waits for a grant.
 var copiedBucketNoGrantBackoffBuild string
 
 var listenerCopiedBucketNoGrantBackoff = listenerBuildDuration("copiedBucketNoGrantBackoffBuild", copiedBucketNoGrantBackoffBuild, bus.CopiedBucketNoGrantBackoff)
+
+// selfHealthIntervalBuild shortens only the monitor tick in a test listener. An unset value keeps
+// the production interval; the process test waits for completed probes rather than a wall span.
+var selfHealthIntervalBuild string
+
+var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
@@ -1626,6 +1644,26 @@ func main() {
 		logger.Info("github repository renames: every envelope of the current repository is published a second time under the former name",
 			slog.String("renames", github.RepositoryRenames.String()))
 	}
+	// The aggregate check of each repository (ENVOY_CI_AGGREGATE_CHECKS), which the CI store the
+	// GitHub route opens below settles a head of that repository on, is read here beside the other
+	// settings, so a malformed entry refuses the start before the listener binds or connects,
+	// naming the entry. The line says which repositories wait for a check and that every other
+	// waits for the minute's quiet, or, with none named, that every head settles on the debounce as
+	// before, so an operator reads from it alone whether the setting took.
+	var ciAggregateChecks cistore.AggregateChecks
+	if webhookCfg.GitHub != nil {
+		ciAggregateChecks, err = cistore.ParseAggregateChecks(os.Getenv(ciAggregateChecksEnv))
+		if err != nil {
+			log.Fatalf("%s: %v", ciAggregateChecksEnv, err)
+		}
+		if ciAggregateChecks.String() == "" {
+			logger.Info(ciAggregateChecksEnv+" names no repository: every head settles once it has had no check event for ENVOY_CI_DEBOUNCE, as before the setting",
+				slog.String("aggregate_checks", ""))
+		} else {
+			logger.Info(ciAggregateChecksEnv+": a head of a repository named settles once its aggregate check has finished, and a head of any other repository once it has had no check event for a minute",
+				slog.String("aggregate_checks", ciAggregateChecks.String()))
+		}
+	}
 
 	// Phase 2: Serve on the socket the listener inherited (ENVOY_LISTEN_FD) or bind its address,
 	// in the main goroutine before any NATS work begins, so /healthz is reachable as soon as Serve
@@ -1653,6 +1691,12 @@ func main() {
 
 	// Metrics registry — /metrics available during startup (like /healthz).
 	met := metrics.New()
+	censusConfig, err := absenceCensusSetting(os.Getenv(absenceCensusEnv))
+	if err != nil {
+		log.Fatal(err)
+	}
+	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
+	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
 	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
 	// main client reads the stream and owns none, no role lane opens, no wake report is published,
@@ -1689,6 +1733,7 @@ func main() {
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
+	sessionGithubWithheld := newSessionGithubWithheldCounter(met)
 	// The wake reports of no project this listener knows, each series declared at 0 from the
 	// start (newWakesWithoutProjectCounter), counted by the routes and the delivery paths alike.
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
@@ -1894,7 +1939,7 @@ func main() {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
+			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithAggregateChecks(ciAggregateChecks), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -1921,7 +1966,25 @@ func main() {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore)
+	// Beside the GitHub route, deliveries that move a subscribed pull request's head or base owe a
+	// merge-state read (internal/mergestate). The route's observer accepts each delivery before the
+	// merge-state store opens (mergeStateReadiness), so a hub grant that lacks the bucket keeps every
+	// webhook serving; the store's readiness owes the reads those deliveries would have.
+	var mergeState *mergestate.Listener
+	mergeStateSubs := &mergeStateSubscribers{renames: renames}
+	var mergeStateObserver webhook.MergeStateObserver
+	var mergeStateReady *mergeStateReadiness
+	if ciStore != nil {
+		mergeState = &mergestate.Listener{
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Subscribers: mergeStateSubs,
+			Publisher:   publisher,
+			Log:         logger.Slog(),
+		}
+		mergeStateReady = &mergeStateReadiness{}
+		mergeStateObserver = mergeStateReady
+	}
+	openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver)
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
@@ -1934,6 +1997,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	mergeStateSubs.set(registry)
 
 	// Wait for both of the registry's views before accepting NATS messages or HTTP requests.
 	// Without this gate, real events that arrive in the warm-up window get "no matching interests"
@@ -2092,6 +2156,7 @@ func main() {
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
+		session.WithKnownSessionCensusView(censusConfig.Enabled),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -2154,6 +2219,9 @@ func main() {
 	client.AddDisconnectHook(known.Disconnected)
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
+	censusCtx, stopCensus := context.WithCancel(context.Background())
+	go absence.Run(censusCtx, sessions, known)
+	client.AddDrainHook(func(context.Context) { stopCensus() })
 
 	dedupeCache := dedupe.New(10 * time.Minute)
 
@@ -2221,6 +2289,7 @@ func main() {
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
+		sessionGithubWithheld:   sessionGithubWithheld,
 		wakesWithoutProject:     wakesWithoutProject,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
@@ -2592,15 +2661,35 @@ func main() {
 
 	// Phase 6b2: Start the CI summary loop, on a listener that opened the CI store. It emits one
 	// pr.<n>.checks event once a commit's checks settle, for every commit of a pull request, its
-	// head or not; new runs re-arm settlement. The debounce window is ENVOY_CI_DEBOUNCE (default
-	// 5s). The loop runs a pass only on a tick (listenerCISummaryTick, one second) by which a cached
-	// record changed or fell due. It publishes through the same publisher the webhook routes do: a
-	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
-	// former name waits on its checks as much as on its comments.
+	// head or not; new runs re-arm settlement. A commit of a repository that ENVOY_CI_AGGREGATE_CHECKS
+	// names settles once that repository's aggregate check has finished and the debounce window,
+	// ENVOY_CI_DEBOUNCE (default 5s), has passed with no check event; a commit of any other
+	// repository once a minute has; and with the setting unset, every commit once the debounce
+	// window has, as before the setting (cistore.WithAggregateChecks). A settlement that repeats the last
+	// one published for its commit is not published. The loop runs a pass only on a tick
+	// (listenerCISummaryTick, one second) by which a cached record changed or fell due. It publishes
+	// through the same publisher the webhook routes do: a settlement is a GitHub envelope like any
+	// other, and a subscriber of a renamed repository's former name waits on its checks as much as
+	// on its comments.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
+	}
+
+	// Phase 6b2a: Open the merge-state store, retrying while the grant or the bucket is missing, then
+	// publish each conflict Dispatch's reader confirmed to its sessions and scan for subscribers
+	// (mergeStateReadiness.run). Its passes read the merge-state bucket, so it stops with the KV
+	// loops and the shutdown waits for a pass in flight before NATS drains.
+	if mergeStateReady != nil {
+		mergeStateDone := make(chan struct{})
+		go func() {
+			defer close(mergeStateDone)
+			mergeStateReady.run(kvLoopsCtx, mergeState, func(ctx context.Context) error {
+				return mergestate.Open(ctx, client, cfg.NATSReplicas)
+			}, logger.Slog())
+		}()
+		kvLoopsDone = append(kvLoopsDone, mergeStateDone)
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the shared
@@ -2666,7 +2755,7 @@ func main() {
 				)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
-			30*time.Second,
+			listenerSelfHealthInterval,
 			3,
 		)
 	}()

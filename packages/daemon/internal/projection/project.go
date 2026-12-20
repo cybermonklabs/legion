@@ -131,7 +131,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
 	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
-	// linger deadline, and re-admission clears it.
+	// linger deadline, and a re-admission or a request on the root clears it.
 	lingering := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}

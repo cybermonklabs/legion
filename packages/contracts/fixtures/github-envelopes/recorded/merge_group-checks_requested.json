@@ -1,0 +1,18 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.octo-repo.merge_group",
+      "payload_summary": "merge_group checks_requested",
+      "payload": {
+        "action": "checks_requested",
+        "base_ref": "refs/heads/main",
+        "base_sha": "380387fbc80638b734a49e1be1c4dfec1c01b33c",
+        "head_ref": "refs/heads/gh-readonly-queue/main/pr-104-929f8209d40f77f4abc622a499c93a83babdbe64",
+        "head_sha": "2ffea6db159f6b6c47a24e778fb9ef40cf6b1c7d",
+        "kind": "merge_group",
+        "repo": "scrubbed-login-1/octo-repo"
+      }
+    }
+  ],
+  "ci_observations": []
+}

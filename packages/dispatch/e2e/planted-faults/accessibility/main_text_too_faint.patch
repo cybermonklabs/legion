@@ -1,0 +1,15 @@
+Every page's main text is too faint to read in light. It fails accessibility.e2e.ts "<route> has
+no serious or critical accessibility violation in light or dark" for 30 of the 31 scanned routes,
+each at "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
+(color-contrast). agent-workspace passes: that page's text is outside <main>, and
+open_agents_heading_too_dark.patch fails it. It also fails issue-page-dashboard.e2e.ts
+"Dashboard draws only the page's colours, in light and in dark" (a colour off the page's
+palette).
+
+--- a/packages/dispatch/web/src/styles.css
++++ b/packages/dispatch/web/src/styles.css
+@@ -1962,0 +1963,4 @@
++/* Planted fault (INFRA-8839 B5): every page's main text is too faint to read in light. */
++main, main * {
++  color: #e5e5e5 !important;
++}
