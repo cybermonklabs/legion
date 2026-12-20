@@ -96,7 +96,8 @@ jobs:
         working-directory: packages/daemon
 
       # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is the daemon module's forced-order targets in ci.yaml's test-x86_64 legs
+      # reader is the daemon module's forced-order target (forced_order_intake_test) in ci.yaml's
+      # test-x86_64 legs
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       - name: Build the daemon module's test binaries and race build
         if: runner.arch == 'X64'

@@ -647,6 +647,33 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
+# The forced-order runs of the daemon's and envoy's forced-order packages:
+# forced-order.sh copies nats-server out of the module cache, patches it with
+# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
+# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
+# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
+# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
+# refuses it and the run fails until the hooks are ported.
+# The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
+# envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
+# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
+# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
+# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
+# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
+# package's own start, so for every package that starts within the first 300 s it ends inside the
+# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
+# reading of when each starts is in .github/ci-notes/forced-order.md.
+# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
+# refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
+# a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
+# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
+# of both packages would all skip there, and forced-order.sh fails a package whose every
+# forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
+# on the linked server.
+
 # The daemon intake's forced-order rows (durable_names_forced_order_test.go and
 # durable_names_reader_close_test.go). Each row opens a database cloned from the
 # package's migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is
@@ -683,31 +710,6 @@ harness_test(
     ],
 )
 
-# The forced-order runs of envoy's forced-order packages:
-# forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
-# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
-# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
-# refuses it and the run fails until the hooks are ported.
-# envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
-# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
-# package's own start, so for every package that starts within the first 300 s it ends inside the
-# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
-# reading of when each starts is in .github/ci-notes/forced-order.md.
-# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
-# refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
-# a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
-# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
-# of both packages would all skip there, and forced-order.sh fails a package whose every
-# forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
-# on the linked server.
 # keep
 harness_test(
     name = "forced_order_linked_test",
