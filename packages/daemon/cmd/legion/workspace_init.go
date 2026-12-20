@@ -179,9 +179,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	// The pod's watchman, which its launcher runs once this container has ended, becomes jj's file
 	// monitor for the issue's clone, after every jj command of the provision has run without it. A
 	// failure here fails no start: jj without the setting walks the tree, as it did before watchman.
-	steps.Begin("jj-fsmonitor")
-	if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
-		log("jj-fsmonitor did not make watchman jj's file monitor (" + strings.Join(workspace.OutputLines(err.Error()), "; ") + "); jj in the workspace walks the whole tree, as it does with no watchman")
+	// A --virtual provision, its fallback checkout included, sets none: a virtual workspace's working
+	// copy runs no file monitor, and the launcher of a virtual-mode pod serves no watchman.
+	if !mode.virtual {
+		steps.Begin("jj-fsmonitor")
+		if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
+			log("jj-fsmonitor did not make watchman jj's file monitor (" + strings.Join(workspace.OutputLines(err.Error()), "; ") + "); jj in the workspace walks the whole tree, as it does with no watchman")
+		}
 	}
 	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)

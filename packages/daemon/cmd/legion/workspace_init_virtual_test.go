@@ -51,6 +51,12 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 			if last, want := lines[len(lines)-1], "workspace-init: "+v.workspace("LEGION-42")+" on legion/LEGION-42 from main"; last != want {
 				t.Errorf("the last line is %q, want %q", last, want)
 			}
+			// A --virtual provision, its fallback checkout included, sets no file monitor; the
+			// control, without --virtual, sets watchman's (workspace.UseWatchman).
+			calls := v.jjCalls(t)
+			if sets := slices.ContainsFunc(calls, func(call string) bool { return strings.Contains(call, "fsmonitor") }); sets == virtual {
+				t.Errorf("the provision (--virtual %t) set the file monitor: %t; want it set only without --virtual. Its jj commands:\n%s", virtual, sets, strings.Join(calls, "\n"))
+			}
 			if !virtual {
 				if len(vwsd.Requests()) != 0 || slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "vws-status") }) {
 					t.Errorf("a provision without --virtual asked vwsd %v and logged %q", vwsd.Requests(), lines)

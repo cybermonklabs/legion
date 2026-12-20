@@ -77,7 +77,9 @@ A link there to anywhere else is refused by the guards, and the daemon keeps the
 
 ## File monitor
 
-A virtual workspace runs no file monitor: `workspace-init` writes no `fsmonitor.backend` for it.
+A virtual workspace runs no file monitor. `workspace-init provision --virtual` skips step `jj-fsmonitor` and writes no `fsmonitor.backend`, also where it checks the issue out instead (`cmd/legion/workspace_init.go`).
+The pod's launcher serves no watchman: where the workspace it was told is under `/vws/workspaces`, it writes `launcher: watchman: off reason=the workspace "<dir>" is a virtual workspace, whose working copy runs no file monitor` and tells no role `WATCHMAN_SOCK` (`serveWatchman`, `internal/launcher/watchman.go`).
+A crawl would walk the tree through vwsd's mount, and the `vws` working copy reads only the paths it was told changed, so watchman ([Watchman in the pod](watchman-in-the-pod.md)) runs in checkout pods alone.
 
 ## Turning it off
 
