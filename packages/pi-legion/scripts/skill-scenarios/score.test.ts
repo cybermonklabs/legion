@@ -14,6 +14,7 @@ import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
@@ -273,10 +274,12 @@ recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
 stagings.push(async () => {
+  // The git that `git` on PATH runs, so no wrapper a machine puts first on PATH answers for it.
+  const binary = await gitBinary(pushWork);
   const git = async (...args: string[]) => {
     const result = await exitOf(
       `git ${args.join(" ")} in the pushed-code repository to exit`,
-      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
+      [binary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
