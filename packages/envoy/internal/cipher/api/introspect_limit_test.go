@@ -47,6 +47,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions", body: `{}`},
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions/release", body: `{}`},
 		{method: "GET", pattern: "/v1/project-repositories", query: "?project=PRIV"},
+		{method: "POST", pattern: "/v1/github/app-operations", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold"},
 		{method: "PUT", pattern: "/v1/nats-hold", body: `{}`},
 		{method: "POST", pattern: "/v1/nats-hold/restore", body: `{}`},
