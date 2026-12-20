@@ -3,9 +3,8 @@ body: |-
   The merge bot takes its pauses from a value it reads at run time, where a build tag chose
   between two sets of them. One new test-only setting requires `DISPATCH_TEST_HOOKS=1`: set
   `DISPATCH_TEST_MERGE_BOT_FAST` to `1` and the bot ticks every second, claims its staging step
-  every 2 seconds, cancels a staging whose run has not started after 10 seconds and binds a CI
-  send's run after 2 seconds, in place of a deployment's minute, 2 minutes, 10 minutes and 2
-  minutes. A deployment that does not set it runs as before.
+  every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a
+  deployment's minute, 2 minutes and 10 minutes. A deployment that does not set it runs as before.
 time: 2026-12-15T19:36:43Z
 custom:
     Issue: INFRA-8838

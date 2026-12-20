@@ -385,7 +385,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s=true: MergeBotFast true, want only 1 to set it", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, the bot's pauses under the setting, is TestMergeBotStagingRuntime's fast cases.
+		// Its reader, the bot's pauses under the setting, is every whole-process merge bot proof
+		// (startMergeBotRuntime).
 	},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
