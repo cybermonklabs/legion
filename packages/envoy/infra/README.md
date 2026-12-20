@@ -138,8 +138,8 @@ A test or a dev rig that starts a listener on a NATS server of its own provision
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
 a connection marked with `Connect`/`Fixture` for a store opened in the test's own process), and the
 `internal/testnats/cmd/fixturebuckets` command in a script, which refuses a server that is not on
-loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create
-or recreate a copied bucket refuse a server without that mark.
+loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create,
+recreate, restore or delete a copied bucket's stream refuse a server without that mark.
 
 The command, `envoy-infra`, writes a NATS user's nkey seed into a secret store and checks the seed
 stored there ([NATS seeds](#nats-seeds)), prints what the AWS components register for a program
@@ -6157,9 +6157,28 @@ and `Subscribe`, each an allow list and a deny list. The grants themselves are `
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each. The
 NATS auth service answers each connection it admits with a grant of the same table
-([The auth service](docs/nats-hub.md#the-auth-service)),
-so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
+([The auth service](docs/nats-hub.md#the-auth-service)), deny lists included.
+For `listener` and `webhook-listener` admissions only, it uses `natsgrant.AdmittedListener` and
+`natsgrant.AdmittedWebhookListener`: their rendered base grants plus exactly
+`$JS.API.STREAM.PURGE.KV_envoy_roles`.
+That purge is granted by stream, not by the subject or sequence in its request.
+The reaper's marker collector uses it for old role markers; a refused or unanswered purge stops
+the batch and leaves the next pass to retry. The collector warns once per process, and every
+batch's result line records its error.
+The rendered grants `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`,
+`Host`, `Dispatch` and `Edge` do not hold this purge.
+A listener whose NATS user is rendered rather than admitted, such as a VM hub's listener, a
+`ListenerHost` or `WebhookListenerHost` user, or an `aws:WebhookListener` with a seed, lacks that
+purge grant. While old role markers remain, each reaper pass sends one refused purge, every
+5 minutes by default (`ENVOY_ROLE_CLAIM_REAP_INTERVAL`).
+The connection logs the publish refusal once at WARN per copied or kept bucket and request kind
+until the server answers a request of that kind for that bucket.
+The collector warns once per process, but nats-server records a `Publish Violation` for every
+refused request.
+An `aws:NatsService`'s `auth-error` metric filter counts each server line into `AuthErrors`
+(`aws/rendering/metricfilters.go`), so these refusals keep that metric from staying at 0 on such
+deployments.
+Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
@@ -6313,7 +6332,7 @@ server refuses each to every other set built on these entries:
 - `notifications.github.>`, GitHub's lane. Only the user of the listener that receives GitHub's
   webhook publishes it: that listener's webhook route and CI summary loop publish every GitHub
   event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
-  service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
+  service's `webhook-listener` kind (`natsgrant.AdmittedWebhookListener`). Its `listener` kind keeps the
   deny.
 - `notifications.ci.>`, the CI lane. Only the user of the listener that receives GitHub's webhook
   publishes it: that listener's webhook route publishes each `workflow_job` and `workflow_run` delivery there, and
@@ -6497,8 +6516,8 @@ no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`,
 adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
 `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
-`BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
-`natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
+`BROKER_NATS_SERVICES`, with `natsgrant.AdmittedWebhookListener`: `natsgrant.WebhookListener` plus
+`$JS.API.STREAM.PURGE.KV_envoy_roles`. A listener that receives GitHub's webhook under any other set or
 kind has every GitHub event it publishes refused, its webhook deliveries, its CI settlements and
 its CI-lane publishes alike.
 
@@ -7034,6 +7053,48 @@ admits it, and the rerun repeats the whole abort from its start, the disk check 
 done prove and then the reconcile over every store, trusting nothing the killed run wrote.
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
+
+**Restoring a snapshot of a watched stream.** A key-value watcher (`internal/kvwatch`) cannot
+always see a snapshot restore of the stream it watches.
+A restore on a standalone server can keep the snapshot's creation time (`Created`).
+A standalone server's stream also has no Raft group.
+So the restored stream can have the identity that the watcher's copy followed.
+The watcher's continuity check (`packages/envoy/docs/architecture.md`, "Listener API") then finds
+no change.
+Once writes take the restored stream's last sequence past the revision the copy is complete
+through, a reconnect or a self-health rebuild resumes that copy on the restored stream.
+The copy then keeps the values and keys that the restore took away.
+A fresh process holds no copy, and its start reads each bucket it watches in full.
+So a restore of a stream that a process watches follows these steps, in this order:
+
+1. Make the inventory of every process that watches a stream you restore.
+   Include each listener Deployment, the CI verify watch inside Dispatch's server, and each VM and
+   edge listener.
+
+2. Stop the controller or supervisor of each process in the inventory, so that nothing starts the
+   process again.
+
+3. Wait until every old process has exited.
+
+4. Restore the snapshot.
+
+5. Confirm the restored state while every process stays stopped.
+
+6. Start a fresh process for each entry of the inventory.
+
+7. Confirm that each replacement runs with a new process identity, such as a new pod or a new
+   process id.
+   Confirm that it logged its initial full read of each bucket it watches.
+   That is its first `<watcher> cache warm-up` line for the bucket, such as
+   `role claims cache warm-up`, with `outcome` `completed`.
+
+The restore is complete only when step 7 holds for every replacement.
+The deployment supplies the inventory and the stop and start controls, and this procedure names
+none of them.
+A held row, a rolling restart or `replaceUnderHold` alone does not prove this order.
+This procedure is for a snapshot restore only.
+It adds no stop to an ordinary NATS restart or upgrade, which keeps each stream, so the continuity
+check reads what changed.
 
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified

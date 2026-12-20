@@ -107,8 +107,7 @@ const backgroundReadsHeld = time.Hour
 //     replaced by one that reads the same bucket into the same cache (replaceWatcher) and arms its
 //     stream probe backgroundReadsHeld after each read (kvwatch.WithStreamProbeInterval), which
 //     spaces by as much the reads the gate on delivered records may send; the completed read's own
-//     check is its last. The role claim watcher's scheduled read of its bucket, a minute after each
-//     read, is left out.
+//     check is its last.
 //   - the bus client reads the event stream's info every 30 s (its keeper) and every 60 s (its read
 //     of the deployed subjects), which bus.WithKeepInterval and bus.WithStreamSubjectsRefresh hold
 //     off.

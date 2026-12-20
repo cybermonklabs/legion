@@ -364,12 +364,11 @@ type RoleClaimSweep struct {
 // context (StartRoleClaimReaper): the listener's shutdown ends that context and then waits for
 // this loop to return, up to its shared 10 s shutdown bound, before it drains the bus, so a pass
 // that returns inside that bound fails each call it has left on the ended context alone, against
-// a bus that is still answering. The scan itself (roleClaimsUntil) is not under bus.BoundedOn: it
-// reads ctx at each record delivered to it and ends at the first one after ctx has ended, so a
-// scan the bucket delivers nothing to ends at its own idle bound (kvwatch.ScanIdleTimeout) instead.
-// The pass owns that scan's Stop, the delete of the consumer nats.go made for the scan's watch,
-// and waits for it before it reads the scan's claims or returns its error (kvwatch.ScanStops), so
-// a loop that has returned leaves no such delete in flight for the drain to race.
+// a bus that is still answering. The scan (roleRecordsUntil) checks ctx at each record and
+// keeps its watch's context uncancelled until its explicit Stop returns, so nats.go cannot
+// start a consumer delete outside that Stop. The pass owns that scan's Stop, the delete of the
+// consumer nats.go made for the scan's watch, and waits for it before reading the records or error
+// (kvwatch.ScanStops). A loop that has returned leaves no such delete in flight for the drain.
 //
 // The delete of a key this build cannot read carries nats.LastRevision, the revision the pass's
 // scan saw the record at, as releaseReadRoleClaim and releaseReadExpiredRoleClaim do.
@@ -429,12 +428,21 @@ type RoleClaimSweep struct {
 // than that window answers no reader of it (RenewalFailedWithin).
 func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration) (RoleClaimSweep, error) {
 	r.renewalFailures.prune(r.now(), liveWindow)
-	var stops kvwatch.ScanStops
-	claims, err := r.roleClaimsUntil(stops.Context(ctx))
-	stops.Wait()
+	records, err := r.scanRoleReap(ctx, r.roles())
 	if err != nil {
 		return RoleClaimSweep{}, err
 	}
+	return r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, records.claims)
+}
+
+func (r *Registry) scanRoleReap(ctx context.Context, kv bus.KeyValue) (roleRecords, error) {
+	var stops kvwatch.ScanStops
+	records, err := r.roleRecordsUntil(stops.Context(ctx), kv)
+	stops.Wait()
+	return records, err
+}
+
+func (r *Registry) reapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration, claims []scannedRoleClaim) (RoleClaimSweep, error) {
 	var sweep RoleClaimSweep
 	for _, scanned := range claims {
 		role := scanned.Role
@@ -562,16 +570,31 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // it: the listener ends that ctx to shut down, and the pass that fails because the listener is
 // stopping is part of an ordered shutdown rather than a failure of the reaper's, so it is logged
 // at INFO with the same reaped and skipped. The level turns on this loop's ctx rather than on
-// the error's identity because neither direction of that identity holds. A scan the shutdown cut
-// short answers the scan's own idle bound when the bucket delivered it nothing
-// (kvwatch.ScanIdleTimeout, roleClaimsUntil), which is no context error; and the per-call deadline
-// inside that scan answers context.DeadlineExceeded against a bus too slow to serve it
-// (bus.KeyValue.ReadStreamState) while this loop runs on, which is the outage an operator must
-// see. What makes a failed pass an ordered shutdown is that this loop's ctx has ended, so that
-// is what the level reads.
+// the error's identity because an idle scan timeout and a request deadline can both mean a live
+// loop's bus outage. Shutdown instead ends the loop's own context.
+//
+// Read 1 precedes the one all-record scan. Its live records alone decide the reap; its markers
+// go to one asynchronous collector batch after the pass. A busy batch skips that handoff, not
+// the next reap. The done channel waits for the batch's last request, report and cleanup before
+// the listener drains NATS. Neither the scan nor the collector fills the role copy.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
-	return everyInterval(ctx, r.timerClock(), interval, func() {
-		sweep, err := r.ReapRoleClaims(ctx, isAlive, sessionTTL, liveWindow)
+	collector := &roleMarkerCollector{log: r.logger(), clock: r.timerClock(), purgeAge: roleMarkerPurgeAge}
+	reap := func() (RoleClaimSweep, error) {
+		r.renewalFailures.prune(r.now(), liveWindow)
+		kv := r.roles()
+		read1, err := kv.ReadStreamState(ctx)
+		if err != nil {
+			return RoleClaimSweep{}, err
+		}
+		records, err := r.scanRoleReap(ctx, kv)
+		if err != nil {
+			return RoleClaimSweep{}, err
+		}
+		defer collector.startRoleBatch(ctx, kv, read1, records)
+		return r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, records.claims)
+	}
+	pass := func() {
+		sweep, err := reap()
 		if err != nil {
 			if ctx.Err() != nil {
 				r.logger().Info("role claim reaper cycle ended with its loop",
@@ -593,7 +616,15 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 			cycle = r.logger().Warn
 		}
 		cycle("role claim reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("skipped", sweep.Skipped))
-	})
+	}
+	loop := everyInterval(ctx, r.timerClock(), interval, pass)
+	done := make(chan struct{})
+	go func() {
+		<-loop
+		collector.waitForBatch()
+		close(done)
+	}()
+	return done
 }
 
 // everyInterval runs pass in a background goroutine at each tick of interval on c until ctx ends,

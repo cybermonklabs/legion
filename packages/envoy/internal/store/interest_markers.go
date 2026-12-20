@@ -30,10 +30,10 @@ import (
 // the marker: a pass runs as each listener starts and every five minutes after.
 const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 
-// interestMarkerCollector removes the delete markers the interest bucket accumulates, one pass at
-// a time.
+// interestMarkerCollector collects interest markers from the stream rather than the cache:
+// an undecodable live record must protect its revision just like a readable one.
 //
-// Every delete path leaves one: a reaper delete, an unsubscribe-all, the admin delete. A stop
+// Every delete path leaves a marker: a reaper delete, an unsubscribe-all, the admin delete. A stop
 // leaves none. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
 // something removes it, and every listener restart streams all of them before its cache is ready,
 // delivering nothing meanwhile.
@@ -61,15 +61,15 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // age older than the newest live write. The newest live write stands for the server's clock now
 // and is never later than it, so a bucket written seldom keeps its markers longer, never shorter.
 //
-// The creation time bounds the stream's identity and the sequences bound its space, and neither
-// alone bounds both. A bucket deleted and created again is a new stream with a new creation time,
-// and it does not always lower a sequence: when the original's first sequence was still 1 (a young
-// bucket), a replacement written as far as the original moves neither. A JetStream restore keeps
-// the snapshot's creation time, so only a sequence space that moved backward shows it. A creation
-// time can also move with no replacement -- nats-server 2.10 re-stamps it after an in-place config
-// update and a restart -- which refuses that one pass; a refusal costs
-// only the next five minutes, so the gate errs that way. A floor above LastSeq is the one value
-// that makes the server's unfiltered purge compact the whole stream.
+// Created and RaftGroup together identify the stream, and its sequences bound its space.
+// A bucket deleted and created again has a new creation time, but need not lower a sequence:
+// a replacement written as far as a young original whose first sequence was still 1 moves
+// neither sequence. A restore through the cluster allocates a new Raft group and can keep the
+// snapshot's creation time. Only a restore that keeps both identity fields depends on a sequence
+// space that moved backward to show it. A creation time can also move with no replacement --
+// nats-server 2.10 re-stamps it after an in-place config update and a restart -- which refuses
+// that one pass; a refusal costs only the next five minutes, so the gate errs that way.
+// A floor above LastSeq makes the server's unfiltered purge compact the whole stream.
 //
 // One window cannot be guarded: STREAM.PURGE at 2.10 takes no expected-stream precondition (its
 // request carries a subject, a sequence and a keep count, and nothing else), so a bucket deleted and
@@ -80,16 +80,14 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // The purge is idempotent -- a repeat purges 0 -- so every listener runs this on its own cadence
 // with no lock and no leader.
 type interestMarkerCollector struct {
-	registry *Registry
+	bucket   func() bus.KeyValue
 	interval time.Duration
 	log      *slog.Logger
-	// purgeAge is how much older than the newest live write the floor's own write must be before
-	// a pass purges below it: interestMarkerPurgeAge, or none in the package's own tests, whose
-	// markers are seconds old.
+	// clock carries the pass ticks and the scan's idle bound.
+	clock clock.Clock
+	// purgeAge is compared with the newest live write, the pass's server-time proxy.
 	purgeAge time.Duration
-	// purgeRefused is set once a purge the server refused has been logged, so a NATS user without
-	// STREAM.PURGE on the interest bucket says so once per process rather than every pass. Passes
-	// run one at a time on the collector's goroutine, so it needs no lock.
+	// purgeRefused is cleared after a successful purge, so a restored grant can warn again later.
 	purgeRefused bool
 }
 
@@ -123,7 +121,8 @@ func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() n
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&interestMarkerCollector{registry: r, interval: interval, log: r.logger(), purgeAge: interestMarkerPurgeAge}).run(ctx, js)
+		(&interestMarkerCollector{bucket: r.interests,
+			interval: interval, log: r.logger(), clock: r.timerClock(), purgeAge: interestMarkerPurgeAge}).run(ctx, js)
 	}()
 	return done
 }
@@ -132,7 +131,7 @@ func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() n
 // tick after a pass is armed only once that pass has returned (clock.Ticker), so a test that sees it
 // armed on its fake knows the pass is done.
 func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStreamContext) {
-	ticks := clock.NewTicker(c.registry.timerClock(), c.interval, true)
+	ticks := clock.NewTicker(c.clock, c.interval, true)
 	defer ticks.Stop()
 	// The first tick is the start's, on C at once, so the first pass runs whether or not ctx has
 	// already ended.
@@ -162,7 +161,7 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 // after the scan, before it reads the scan's error or read 2 (kvwatch.ScanStops). The scan's
 // context never ends, so nats.go cannot unsubscribe the watch before that Stop.
 func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
-	kv := c.registry.interests()
+	kv := c.bucket()
 	var pass interestPass
 	read1, err := kv.ReadStreamState(context.Background())
 	if err != nil {
@@ -171,7 +170,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	}
 	pass.read1 = &read1
 	var stops kvwatch.ScanStops
-	scan, err := kvwatch.ScanExistingKeysOn(stops.Context(context.Background()), kv, jetstream.AllKeys, "interest markers", kvwatch.ScanIdleTimeout, c.registry.timerClock(), c.log, func(entry kvwatch.Entry) error {
+	scan, err := kvwatch.ScanExistingKeysOn(stops.Context(context.Background()), kv, jetstream.AllKeys, "interest markers", kvwatch.ScanIdleTimeout, c.clock, c.log, func(entry kvwatch.Entry) error {
 		if pass.floor == 0 || entry.Revision < pass.floor {
 			pass.floor, pass.floorWritten = entry.Revision, entry.Created
 		}
@@ -197,16 +196,17 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		return 0, fmt.Errorf("interest markers: read the bucket's stream again: %w", err)
 	}
 	pass.read2 = &read2
+	streamChange := markerStreamCheck(*pass.read1, *pass.read1, read2)
 	switch {
 	case pass.scan.Puts == 0:
 		// A bucket with no live key is never collected, on purpose: a fleet-wide outage leaves
 		// every marker where it is, which is safe, and a later reader must not "fix" it.
 		c.refuse(slog.LevelDebug, "the bucket holds no live key", &pass)
 		return 0, nil
-	case !pass.read2.Created.Equal(pass.read1.Created):
+	case streamChange == markerStreamReplaced:
 		c.refuse(slog.LevelWarn, "the bucket's stream was replaced between the two reads", &pass)
 		return 0, nil
-	case pass.read2.LastSeq < pass.read1.LastSeq || pass.read2.FirstSeq < pass.read1.FirstSeq:
+	case streamChange == markerStreamBackward:
 		c.refuse(slog.LevelWarn, "the bucket's sequence space moved backward between the two reads", &pass)
 		return 0, nil
 	case pass.floor > pass.read2.LastSeq:
@@ -272,12 +272,13 @@ func (c *interestMarkerCollector) refuse(level slog.Level, reason string, pass *
 // unexpected purge or refusal is diagnosable from the line alone. A read or scan the pass never
 // took is absent from the line rather than zero.
 func (c *interestMarkerCollector) logPass(level slog.Level, msg string, pass *interestPass, extra ...slog.Attr) {
-	attrs := []slog.Attr{slog.String("bucket", c.registry.interests().Bucket())}
+	attrs := []slog.Attr{slog.String("bucket", c.bucket().Bucket())}
 	if pass.read1 != nil {
 		attrs = append(attrs,
 			slog.Uint64("read1_first_seq", pass.read1.FirstSeq),
 			slog.Uint64("read1_last_seq", pass.read1.LastSeq),
 			slog.Time("read1_created", pass.read1.Created),
+			slog.String("read1_raft_group", pass.read1.RaftGroup),
 		)
 	}
 	if pass.scan != nil {
@@ -295,6 +296,7 @@ func (c *interestMarkerCollector) logPass(level slog.Level, msg string, pass *in
 			slog.Uint64("read2_first_seq", pass.read2.FirstSeq),
 			slog.Uint64("read2_last_seq", pass.read2.LastSeq),
 			slog.Time("read2_created", pass.read2.Created),
+			slog.String("read2_raft_group", pass.read2.RaftGroup),
 		)
 	}
 	c.log.LogAttrs(context.Background(), level, msg, append(attrs, extra...)...)

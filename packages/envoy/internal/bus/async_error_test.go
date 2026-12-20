@@ -50,6 +50,10 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 }
 
+// violation is a server's permissions violation of text, built as nats.go builds the one it hands
+// the async error callback for a server's -ERR (processErr).
+func violation(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
+
 // A server that closes or resets the connection during a reconnect's handshake - one restarting,
 // as in TestListenerFollowsTheInterestRegistryAcrossNATSRestarts - makes nats.go report the read's
 // error (io.EOF, or "connection reset by peer") to the async error callback with no subscription,
@@ -389,7 +393,6 @@ func (c *writeFailingConn) Write(b []byte) (int, error) {
 // server's -ERR (processErr).
 func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) {
 	t.Parallel()
-	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
 	own := violation(`Permissions Violation for Subscription to "notifications.>" using queue "live"`)
 	current := &nats.Conn{}
 	for _, tc := range []struct {

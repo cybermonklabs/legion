@@ -66,12 +66,12 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	eventually(t, "the read on the live connection to complete", w.Following)
 }
 
-// A watcher with a re-read backoff whose scheduled read fails to start keeps the watcher that
-// follows its bucket, as one without a backoff does
-// (TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows): the copy is still served, so
+// A watcher with a re-read backoff whose caller-requested read fails to start keeps the watcher
+// that follows its bucket, as one without a backoff does
+// (TestAReReadWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows): the copy is still served, so
 // what the bucket takes meanwhile must reach it. Only a copy that does not follow its bucket has
 // its watcher retired while a re-read waits.
-func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.T) {
+func TestABackoffWatchersFailedReReadKeepsItsFollowingWatcher(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
@@ -80,24 +80,25 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 	timers := &pending{}
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
 
-	timers.last(t, scheduledEvery).fire()
+	askRead(t, w)
+	timers.last(t, backoff.Wait(0)).fire()
 	if got := handle.watches(); got != 2 {
-		t.Fatalf("the handle was watched %d times, want the start's and the scheduled read's", got)
+		t.Fatalf("the handle was watched %d times, want the start's and the re-read's", got)
 	}
-	if retries := len(timers.armed(backoff.Wait(0))); retries != 1 {
-		t.Fatalf("the failed scheduled read armed %d retries of %v, want one", retries, backoff.Wait(0))
+	if retries := len(timers.armed(backoff.Wait(1))); retries != 1 {
+		t.Fatalf("the failed re-read armed %d retries of %v, want one", retries, backoff.Wait(1))
 	}
 	putKeys(t, kv, "after-the-failed-setup")
 	eventually(t, "the following watcher's delivery of a record written after the failed setup", func() bool {
 		return into.has("after-the-failed-setup")
 	})
 	if !w.Following() || w.Err() != nil {
-		t.Fatalf("after the scheduled read's setup failed: Following %v, Err %v; want following and no error", w.Following(), w.Err())
+		t.Fatalf("after the re-read's setup failed: Following %v, Err %v; want following and no error", w.Following(), w.Err())
 	}
 }
 
@@ -111,8 +112,8 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 	if _, err := kv.Put("one", []byte("1")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	whole := func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		return kv.WatchAll(ctx)
+	whole := func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		return kv.WatchAll(ctx, opts...)
 	}
 	handle := scripted(kv, stallsAfter(0), stallsAfter(0), stallsAfter(0), stallsAfter(0), whole, stallsAfter(0))
 	into := newSeen()

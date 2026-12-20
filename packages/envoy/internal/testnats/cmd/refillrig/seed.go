@@ -19,10 +19,10 @@ import (
 // with (bus.CopiedBucketConfig), at one copy, so a bucket seeded before the listener starts is the
 // bucket a deployment's operator would have created.
 func bucketConfig(kind string) (*nats.KeyValueConfig, error) {
-	buckets := map[string]string{"sessions": bus.SessionBucket, "interests": bus.InterestBucket}
+	buckets := map[string]string{"sessions": bus.SessionBucket, "interests": bus.InterestBucket, "known": bus.KnownSessionBucket}
 	bucket, ok := buckets[kind]
 	if !ok {
-		return nil, fmt.Errorf("bucket %q: want sessions or interests", kind)
+		return nil, fmt.Errorf("bucket %q: want sessions, interests or known", kind)
 	}
 	config, _ := bus.CopiedBucketConfig(bucket, 1)
 	return &config, nil
@@ -122,6 +122,9 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 			if kind == "interests" {
 				record = interestRecord(set, index, now, role)
 			}
+			if kind == "known" {
+				record = knownRecord(set, index, now)
+			}
 			value, err := json.Marshal(record)
 			if err != nil {
 				return 0, err
@@ -161,11 +164,12 @@ func kinds(spec string) ([]string, error) {
 func runSeed(args []string) error {
 	flags := flag.NewFlagSet("seed", flag.ContinueOnError)
 	url := flags.String("nats", "", "NATS URL")
-	buckets := flags.String("buckets", "sessions,interests", "buckets to write: sessions, interests or both, comma-separated")
+	buckets := flags.String("buckets", "sessions,interests", "buckets to write: sessions, interests or known, comma-separated")
 	spec := flags.String("sets", "", "record sets, name=count[:variant],...")
 	role := flags.String("role", "", "role the first session of each set holds")
 	create := flags.Bool("create", false, "create a missing bucket with the config envoy-infra buckets creates it with")
 	ttl := flags.Duration("ttl", 0, "with -create, the session bucket's MaxAge in place of the copied bucket's "+bus.SessionBucketMaxAge.String())
+	replicas := flags.Int("replicas", 1, "with -create, the bucket's replica count")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -195,6 +199,7 @@ func runSeed(args []string) error {
 	}
 	for _, kind := range list {
 		config, _ := bucketConfig(kind)
+		config.Replicas = *replicas
 		if kind == "sessions" && *ttl > 0 {
 			config.TTL = *ttl
 		}

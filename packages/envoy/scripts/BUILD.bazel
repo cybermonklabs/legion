@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -431,14 +432,16 @@ step_test(
 
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
-# the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
+# the NATS server's loopback address with that loopbackhost, lib/listener-rig.sh, which starts
 # and stops NATS and the listener on fixed ports, in the network namespace of the test's own
-# sandbox. Every other program it runs (curl, flock, jq, setsid and the shell's utilities) is a
-# host program whose bytes LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its
-# evidence directory is in the target's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR), which the
-# job's step uploads.
+# sandbox, and e2e-refill-live.sh for the clustered and restore scenarios. restore-restart's
+# legacy producer is the pinned NATS 2.14.10 release of the nats_servers tool
+# (TESTNATS_SERVER_2_14_10). Every other program it runs (curl, flock, jq, setsid, sha256sum and
+# the shell's utilities) is a host program whose bytes LEGION_RUNNER_TOOLS holds, in every test's
+# key under --config=ci. Its evidence directory is in the target's undeclared outputs
+# (TEST_UNDECLARED_OUTPUTS_DIR), which the job's step uploads.
 # keep
-harness_test(
+tool_harness_test(
     name = "e2e_refill",
     src = "e2e-refill.sh",
     args = [
@@ -446,11 +449,13 @@ harness_test(
         "$(rootpath :e2e_refill_binaries)",
     ],
     data = [
+        "e2e-refill-live.sh",
         "lib/listener-rig.sh",
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
     ],
     deadline = 3600,
+    tools = ["nats_servers"],
 )
 
 # The programs e2e-refill.sh runs, in one directory under the names it runs them by: the refill
@@ -480,6 +485,17 @@ filegroup(
         "lib/pg-url.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# What //packages/envoy/internal/testnats/cmd/refillrig's tests run: cli_test.go runs
+# e2e-refill.sh's argument check, and live_script_test.go sources e2e-refill-live.sh.
+filegroup(
+    name = "reads_refillrig",
+    srcs = [
+        "e2e-refill.sh",
+        "e2e-refill-live.sh",
+    ],
+    visibility = ["//packages/envoy/internal/testnats/cmd/refillrig:__pkg__"],
 )
 
 # pi-legion's skill-scenario rig (scripts/skill-scenarios/rig.sh) sources both libraries.

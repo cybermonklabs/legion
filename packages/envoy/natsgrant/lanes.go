@@ -55,8 +55,8 @@ const (
 // names github), as machine machineID: Listener as webhookListener changes it for the stores
 // topology declares. That listener's webhook route and CI summary loop publish every GitHub event,
 // and its webhook route each workflow_job and workflow_run delivery on the CI lane; no other
-// listener may. The set still denies Dispatch's lane. The auth service answers a service of the
-// kind webhook-listener with it (internal/cipher/natscallout).
+// listener may. The set still denies Dispatch's lane. The auth service derives its
+// webhook-listener answer from this set through AdmittedWebhookListener.
 func WebhookListener(machineID string) Permissions {
 	return webhookListener(Listener(machineID), topology.Declared())
 }
@@ -100,5 +100,24 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 // publisher. listenerGrant builds the deny afresh at each call, so this changes no other grant.
 func publishing(grant Permissions, lanes ...string) Permissions {
 	grant.PublishDeny = slices.DeleteFunc(grant.PublishDeny, func(entry string) bool { return slices.Contains(lanes, entry) })
+	return grant
+}
+
+// AdmittedListener is the auth service's grant for an admitted listener: Listener plus the
+// role marker collector's STREAM.PURGE. NATS grants this by stream, not by the subject or
+// sequence in the request. No grant but this one and AdmittedWebhookListener holds the role
+// bucket's purge, so no set a hub renders does: Host and Dispatch build from listenerGrant and
+// Edge from Listener, none of them from this function.
+func AdmittedListener(machineID string) Permissions {
+	grant := Listener(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.RoleClaimBucket)
+	return grant
+}
+
+// AdmittedWebhookListener is the auth service's webhook-listener grant: WebhookListener
+// plus only the role bucket purge, for the same collector as AdmittedListener.
+func AdmittedWebhookListener(machineID string) Permissions {
+	grant := WebhookListener(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.RoleClaimBucket)
 	return grant
 }

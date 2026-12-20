@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,6 +34,8 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 
 	// writerSession is the session a round's write subscribes.
 	writerSession := func(round int) string { return "ses_restart_writer_" + strconv.Itoa(round) }
+	// written is the revision of each round's write, in round order.
+	var written []uint64
 	// subscribe writes an interest through another listener's registry and waits for this
 	// listener's cache to list it, failing as round's write when it never does.
 	subscribe := func(round int) {
@@ -45,6 +48,19 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-listener"}, []string{"notifications.agent." + sessionID}); err != nil {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
+		js, err := writer.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("restart %d: jetstream: %v", round, err)
+		}
+		interests, err := js.KeyValue(bus.InterestBucket)
+		if err != nil {
+			t.Fatalf("restart %d: open the interest bucket: %v", round, err)
+		}
+		entry, err := interests.Get(sessionID)
+		if err != nil {
+			t.Fatalf("restart %d: read the subscription back: %v", round, err)
+		}
+		written = append(written, entry.Revision())
 		writer.Close()
 		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
 			listed := listsInterest(t, ctx, listener.port, sessionID)
@@ -63,14 +79,16 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			return output, strings.Count(output, "envoy nats reconnected") >= restart
 		})
 
-		// Every watcher a watch installs reads the whole bucket again, and nothing empties the
-		// cache first (kvwatch.Cache): the reconnect hook's Rewatch does not resume after the last
-		// revision applied, so its warm-up is a completed read holding every interest written so
-		// far. The copy keeps its rows through that read and removes only what a completed read
-		// found no evidence of (kvwatch.Copy's BeginRead and CompleteRead), so
-		// GET /v1/interests/, which answers from the copy, lists every one of them throughout: a
-		// re-read that emptied the cache and refilled it would drop one. The write below waits for
-		// the warm-up line, so it cannot land inside the read and be counted in it.
+		// The reconnect hook's Rewatch resumes after the revision the copy is complete through,
+		// since each restart is far shorter than the interest registry's resume age, and nothing
+		// empties the cache first (kvwatch.Cache): the copy keeps its rows through the resumed
+		// read, which removes none (kvwatch.Copy.CompleteRead), so GET /v1/interests/, which
+		// answers from the copy, lists every interest throughout: a re-read that emptied the cache
+		// and refilled it would drop one. The resumed read replays only the writes at or past the
+		// revision it resumes from, and that revision is past every write but the last one before
+		// the restart: the copy listed that last write once its record was applied, and may stop
+		// before it counted that record as applied, so the replay holds it at most. The write below
+		// waits for the warm-up line, so it cannot land inside the read and be counted in it.
 		kept := func() {
 			for round := range restart {
 				if id := writerSession(round); !listsInterest(t, ctx, listener.port, id) {
@@ -79,8 +97,20 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			}
 		}
 		warmUp := interestWarmUp(t, listener, restart+1, kept)
-		if warmUp["outcome"] != "completed" || warmUp["entries"] != float64(restart) || warmUp["delete_markers"] != float64(0) {
-			t.Fatalf("restart %d: the interest cache's warm-up after the reconnect = %v, want a completed read of the whole bucket, its %d interests and no delete markers", restart, warmUp, restart)
+		from, _ := warmUp["from_revision"].(float64)
+		replayable := 0
+		for _, revision := range written {
+			if float64(revision) >= from {
+				replayable++
+			}
+		}
+		floor := float64(1)
+		if restart >= 2 {
+			floor = float64(written[restart-2] + 1)
+		}
+		if warmUp["outcome"] != "resumed" || from < floor || warmUp["entries"].(float64) > float64(replayable) || warmUp["delete_markers"] != float64(0) {
+			t.Fatalf("restart %d: the interest cache's warm-up after the reconnect = %v, want a read resumed from revision %v or later, replaying at most the %d writes at or past it, with no delete markers (writes at %v)",
+				restart, warmUp, floor, replayable, written)
 		}
 		kept()
 

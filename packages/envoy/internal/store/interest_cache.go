@@ -92,14 +92,32 @@ func (c interestCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every interest, chunk and fence entry the read found no evidence of: the
-// bucket no longer holds that key.
-func (c interestCache) CompleteRead(kvwatch.Read) {
+// CompleteRead removes every interest, chunk and fence entry a whole read found no evidence of: the
+// bucket no longer holds that key. A resumed read removes nothing (kvwatch.Copy.CompleteRead).
+func (c interestCache) CompleteRead(read kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.cache.CompleteRead()
-	r.chunks.CompleteRead()
+	r.cache.CompleteRead(read)
+	r.chunks.CompleteRead(read)
+}
+
+// CleanupFences forgets, in the copy of the interests and the copy of the chunks, the fence of
+// each key the bucket deleted that the copy is now complete through (kvwatch.Copy.CleanupFences).
+func (c interestCache) CleanupFences(w *kvwatch.Watcher) {
+	r := c.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cache.CleanupFences(w)
+	r.chunks.CleanupFences(w)
+}
+
+// FenceLen reads the real row and chunk fences under their owner's ordinary lock.
+// It is used by cross-package adapter lifecycle tests.
+func (c interestCache) FenceLen() int {
+	c.r.mu.RLock()
+	defer c.r.mu.RUnlock()
+	return c.r.cache.FenceLen() + c.r.chunks.Fenced()
 }
 
 // WaitForCacheReady blocks until both views answer, or until ctx is done. The interest watcher is

@@ -69,6 +69,7 @@ TOOLS = {
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
+        "TESTNATS_SERVER_2_14_10": "//bazel/tools:nats_server_2_14_10",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,

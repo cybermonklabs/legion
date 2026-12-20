@@ -22,7 +22,7 @@ import (
 func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	t.Parallel()
 	watcherClock := &heldClock{now: time.Now()}
-	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionWatch(kvwatch.WithNow(watcherClock.Now)))
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, WithKnownSessionWatch(kvwatch.WithNow(watcherClock.Now)))
 	const stale = "ses_stale_store"
 	const topic = "notifications.team.stale-store"
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: stale, Topics: []string{topic}}); err != nil {

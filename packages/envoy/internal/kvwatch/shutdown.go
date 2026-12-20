@@ -29,13 +29,15 @@ func (w *Watcher) Stop() {
 	w.watcher = nil
 	w.clearRepairArm()
 	w.clearRereadArm()
-	w.clearScheduledArm()
 	w.clearProbeArm()
 	w.clearIdleArm()
+	w.clearDeadlineArm()
+	w.clearCandidatesLocked()
 	w.generation++
 	// A stopped watcher completes no read, so a caller waiting for a copy it can serve stops
-	// waiting (WaitComplete).
+	// waiting (WaitComplete), and a barrier under way proves nothing (WaitCaughtUp).
 	w.wakeComplete()
+	w.wakeApplied()
 	w.mu.Unlock()
 }
 
@@ -229,15 +231,79 @@ func (w *Watcher) logUnfinished(message string, cause error) {
 	w.logger().Log(context.Background(), level, message, slog.String("bucket", w.bucket), slog.String("error", bus.Reconnecting(cause).Error()))
 }
 
-// watchDone counts a watch out (watching), and wakes End once none is left.
-func (w *Watcher) watchDone() {
+// watchDone counts a watch out (watching), and wakes End once none is left. move, expect and
+// reported are the watch's own (watch): a Rewatch that returned nil covers the disconnects the bus
+// reported before it began (rewatched), while one that failed leaves its caller to run the hook
+// again. The last setup to exit, installed, discarded or failed, has the cache forget the fences
+// that setup held back (cleanupFences): with no setup left, no read can still install that the
+// copy's gap evidence or a held fence was kept for. It also hands off a repair no one owns: a last
+// setup that leaves while the copy needs a read that none of its owners will make (unownedLocked)
+// arms one re-read of the current generation, through the handle of the latest Rewatch begun since
+// the last install (rewatchKV) when there is one. A setup whose error goes back to a caller that
+// runs it again (rerunsLocked) leaves the repair to that caller.
+func (w *Watcher) watchDone(move bool, expect, reported uint64, err error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.watching--
-	if w.watching == 0 && w.idle != nil {
+	last := w.watching == 0
+	if move && err == nil {
+		w.rewatched = max(w.rewatched, reported)
+	}
+	if last && (err == nil || !w.rerunsLocked(move, expect)) && w.unownedLocked() {
+		if w.rewatchKV != nil {
+			w.kv = *w.rewatchKV
+		}
+		w.armReread(w.generation, 0, unownedCause)
+	}
+	if last && w.idle != nil {
 		close(w.idle)
 		w.idle = nil
 	}
+	cleanup := last && !w.stopped
+	w.mu.Unlock()
+	if cleanup {
+		w.cleanupFences()
+	}
+}
+
+// rerunsLocked reports, under mu, whether the caller of a watch that failed runs it again: a
+// Rewatch's does (the bus's recovery after a reconnect hook, the self-health rebuild's next pass,
+// the CI verify watch's repair), a re-read's does while its generation is still current (reread
+// arms itself again), and Start's records the error for a Rewatch to repair while no watcher is
+// current. A re-read whose generation moved arms nothing, and Start only logs once a Rewatch
+// installed a watcher.
+func (w *Watcher) rerunsLocked(move bool, expect uint64) bool {
+	return move || (expect != 0 && expect == w.generation) || (expect == 0 && w.watcher == nil)
+}
+
+// unownedLocked reports, under mu, whether the copy needs a read that none of its owners holds:
+// the watcher runs and has no terminal error, which a Rewatch repairs (Err); the copy does not
+// follow its bucket; no installed read is under way that can still complete (completes); no
+// re-read is armed that has not fired; and every disconnect the bus reported is covered by a
+// Rewatch that began after it and returned nil, since the reconnect hook's Rewatch owns the
+// replacement of a reported disconnect until then. A disconnect only a read found (lifeEnded) is
+// not counted: the hook's Rewatch for that reconnect may have begun before it. Its caller holds no
+// setup in flight beside its own.
+func (w *Watcher) unownedLocked() bool {
+	return !w.stopped && w.err == nil && !w.following &&
+		!(w.reading && w.completes(w.generation)) &&
+		(w.rereadTimer == nil || w.rereadFired) &&
+		w.reported <= w.rewatched
+}
+
+// cleanupFences hands the cache its fence cleanup (Cache.CleanupFences) outside mu and under
+// applyMu, as every cache hook is called. A watch returns without waiting on a hook another
+// goroutine holds: when applyMu is taken, the cleanup runs once that hook lets it go.
+func (w *Watcher) cleanupFences() {
+	if !w.applyMu.TryLock() {
+		go func() {
+			w.applyMu.Lock()
+			defer w.applyMu.Unlock()
+			w.cache.CleanupFences(w)
+		}()
+		return
+	}
+	defer w.applyMu.Unlock()
+	w.cache.CleanupFences(w)
 }
 
 // subscription is one watcher of the bucket (bus.KeyValue.WatchKeys) and the cancel of the context
@@ -335,9 +401,9 @@ func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}
 	}
 }
 
-// ScanStops joins the watcher stops of the scans a caller runs under its Context
-// (ScanExistingKeys, ScanExistingKeysOn, ScanWritesSince). A scan returns without waiting for its
-// watcher's stop, which deletes the ordered consumer nats.go created for the watch: its retirement
+// ScanStops joins watcher stops from ScanExistingKeys, ScanExistingKeysOn, ScanExistingRecords
+// and ScanWritesSince run under its Context. A scan returns without waiting for its watcher's
+// stop, which deletes the ordered consumer nats.go created for the watch: its retirement
 // stops the watcher on a goroutine of its own. A caller that must outlast that delete, such as a
 // loop whose end the listener waits for before it drains NATS, runs its scans under Context and
 // then calls Wait. A scan registers its stop before it returns, and Wait returns once the stop of
@@ -347,10 +413,11 @@ func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}
 // idle clock. A scan that made no watch, or whose watch closed before the scan was done with it,
 // stops nothing and registers nothing.
 //
-// The context passed to a scan must not end before Wait returns. When it ends, nats.go
-// unsubscribes the watch itself, and the scan's Stop can then return before the delete is
-// answered. Use context.Background() or context.WithoutCancel for the context passed to the scan.
-// The caller may apply context.WithoutCancel before or after Context.
+// Except for certified ScanExistingRecords scans, the context passed to a scan must not end
+// before Wait returns. Otherwise nats.go can unsubscribe before Stop's consumer delete is
+// answered; use context.Background() or context.WithoutCancel, before or after Context.
+// A certified ScanExistingRecords scan keeps the caller's context as its request and delivery
+// budget but separates the watch's lifetime internally, so its caller may pass a deadline.
 //
 // Call Wait only after all associated scan calls return. Do not start another scan using this
 // owner until Wait returns. The zero value is ready to use, and a ScanStops must not be copied

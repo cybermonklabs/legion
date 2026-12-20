@@ -55,7 +55,7 @@ func ownJSONLogs(t *testing.T) (func() []map[string]any, *slog.Logger) {
 // Its scan's idle bound is the production one, on the registry's timer clock: openRegistry's
 // is a fake nothing moves, so a scan there ends at the bucket's end.
 func collectorOf(registry *Registry) *interestMarkerCollector {
-	return &interestMarkerCollector{registry: registry, log: registry.logger()}
+	return &interestMarkerCollector{bucket: registry.interests, log: registry.logger(), clock: registry.timerClock()}
 }
 
 // jsonRecord returns the one record whose msg is msg, failing when there is none or more than one.

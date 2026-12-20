@@ -931,10 +931,12 @@ and a hub with none of them keeps its VM. A clustered hub reloads its users inst
 receives GitHub's webhook sets `githubWebhook: true` on that user in the same change that moves
 the pin. If the pin moves without it, the user is rendered with GitHub's lane denied, and the
 server refuses every GitHub event that listener publishes, its webhook deliveries and its CI
-settlements alike, until the input is set. The auth service answers a connection with the same
-sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
-lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
-webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+settlements alike, until the input is set. The auth service and the hub's renderer both read
+`natsgrant`, including its deny lists. The auth service answers `listener` and `webhook-listener`
+entries with `natsgrant.AdmittedListener` and `natsgrant.AdmittedWebhookListener`: their rendered
+base grants plus `$JS.API.STREAM.PURGE.KV_envoy_roles`, which no rendered set holds.
+It denies GitHub's lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that
+receives GitHub's webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
 The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
 `HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to

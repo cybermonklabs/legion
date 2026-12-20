@@ -178,7 +178,7 @@ case $tool in
     prints "$release" uv --version
     ;;
   nats_servers)
-    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
+    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_14_10 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
       case $server in "$runfiles"/*) ;; *) fail "$variable is '$server', which is no runfile" ;; esac
       wanted=${variable#TESTNATS_SERVER_}

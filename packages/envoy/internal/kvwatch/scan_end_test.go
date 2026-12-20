@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -497,3 +498,112 @@ type bucketNameOnly struct {
 }
 
 func (bucketNameOnly) Bucket() string { return testBucketName }
+
+// A certified scan ends at its caller's deadline, while its watch context outlives that deadline
+// until the explicit Stop its owner joins: a cancelled watch would let nats.go delete the
+// consumer outside that join.
+func TestACertifiedScanKeepsItsDeadlineWhileItsOwnerJoinsStop(t *testing.T) {
+	t.Parallel()
+	fake, _, kv := requestWaitBucket(t)
+	reference, err := kv.ReadStreamState(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &heldCertifiedScan{KeyValue: kv.WatchHandle(), reading: make(chan struct{}),
+		stopping: make(chan struct{}), release: make(chan struct{})}
+	handle := bus.NewKeyValue(kv.Legacy(), held, kv.Streams())
+	ctx, cancel := fake.WithTimeout(testwait.Context(t), bus.RequestTimeout)
+	var owner kvwatch.ScanStops
+	type result struct {
+		scan kvwatch.KeyScan
+		err  error
+	}
+	returned := make(chan result, 1)
+	scanDone := make(chan struct{})
+	var released sync.Once
+	release := func() { released.Do(func() { close(held.release) }) }
+	t.Cleanup(func() {
+		cancel()
+		release()
+		testwait.Receive(t, "the certified scan to return during cleanup", scanDone)
+		owner.Wait()
+	})
+	idle := clocktest.New(fake.Now())
+	go func() {
+		defer close(scanDone)
+		scan, err := kvwatch.ScanExistingRecords(owner.Context(ctx), handle, jetstream.AllKeys,
+			"held certified scan", kvwatch.ScanIdleTimeout, idle, slog.New(slog.DiscardHandler),
+			func(kvwatch.Entry) error { return nil }, kvwatch.ScanCertified(reference))
+		returned <- result{scan: scan, err: err}
+	}()
+	testwait.Receive(t, "the certified scan's first delivery to wait", held.reading)
+	fake.Advance(bus.RequestTimeout)
+	answer := testwait.Receive(t, "the scan to end at its original deadline", returned)
+	if !errors.Is(answer.err, context.DeadlineExceeded) || answer.scan != (kvwatch.KeyScan{}) {
+		t.Fatalf("the expired scan returned %+v (%v), want no completed scan and its original deadline", answer.scan, answer.err)
+	}
+	testwait.Receive(t, "the expired scan's explicit Stop", held.stopping)
+	contexts := held.watchContexts()
+	if len(contexts) == 0 {
+		t.Fatal("the certified scan opened no watch")
+	}
+	for i, ctx := range contexts {
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("watch %d's context ended before its explicit Stop returned: %v", i, err)
+		}
+	}
+	release()
+	owner.Wait()
+	for i, ctx := range contexts {
+		if err := ctx.Err(); err != context.Canceled {
+			t.Fatalf("watch %d's context after the owner's join = %v, want canceled", i, err)
+		}
+	}
+}
+
+type heldCertifiedScan struct {
+	jetstream.KeyValue
+	mu       sync.Mutex
+	contexts []context.Context
+	reading  chan struct{}
+	readOnce sync.Once
+	stopping chan struct{}
+	stopOnce sync.Once
+	release  chan struct{}
+}
+
+func (k *heldCertifiedScan) watchContexts() []context.Context {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.contexts)
+}
+
+func (k *heldCertifiedScan) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
+	if err != nil {
+		return nil, err
+	}
+	k.mu.Lock()
+	k.contexts = append(k.contexts, ctx)
+	k.mu.Unlock()
+	return &heldCertifiedWatcher{KeyWatcher: watcher, held: k, updates: make(chan jetstream.KeyValueEntry)}, nil
+}
+
+type heldCertifiedWatcher struct {
+	jetstream.KeyWatcher
+	held    *heldCertifiedScan
+	updates chan jetstream.KeyValueEntry
+}
+
+func (w *heldCertifiedWatcher) Updates() <-chan jetstream.KeyValueEntry {
+	w.held.readOnce.Do(func() { close(w.held.reading) })
+	return w.updates
+}
+
+func (w *heldCertifiedWatcher) Stop() error {
+	w.held.stopOnce.Do(func() { close(w.held.stopping) })
+	<-w.held.release
+	err := w.KeyWatcher.Stop()
+	close(w.updates)
+	return err
+}

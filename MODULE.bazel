@@ -166,6 +166,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "nats_server_2_14_10_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "nats-server-2.14.10",
+    strip_prefix = "nats-server-v{version}-linux-amd64",
+)
+
+ci_tools_archive(
+    name = "nats_server_2_14_10_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "nats-server-2.14.10-aarch64",
+    strip_prefix = "nats-server-v{version}-linux-arm64",
+)
+
+ci_tools_archive(
     name = "jj_linux_amd64",
     build_file_content = 'exports_files(["jj"])',
     ci_tools = "//:.github/ci-tools.yaml",
