@@ -599,9 +599,9 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 // - on a history one client wrote, which is every document the server seeded, 65 ms and 36 MB of
 // each cold settlement of an 8,000-item document (sjawhar/legion#2519), and on a history of many
 // writers, the costliest decode there is, all of it again. A history of several clients declares
-// no single count (UpdateItems), so the room's decode alone judges it.
+// no single count (updateItems), so the room's decode alone judges it.
 func loadableHistory(update []byte) error {
-	if items, named := UpdateItems(update); named && items > maxUpdateItems {
+	if items, named := updateItems(update); named && items > maxUpdateItems {
 		return itemCapRefusal(items, maxUpdateItems)
 	}
 	return nil
