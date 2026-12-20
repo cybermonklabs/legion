@@ -370,7 +370,8 @@ func (c *Contender) InstallCopyFence(ctx context.Context) error {
 // InstallMailboxFence is the second half of step 2: it installs this term's mailbox fence,
 // notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES, which guards the owner's copies
 // and markers (install), a settling write from that stream's reserve. A fence that holds a higher
-// term's version refuses it.
+// term's version refuses it, and ENVOY_MAILBOXES under another identity than step 1's reads found,
+// which a delete of a version reads first, stops it restored (ErrRestored).
 func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	if c.cfg.Partition == RouterSlot {
 		return errors.New("store: the router holds no mailbox fence")
@@ -388,7 +389,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h, f, version, c.cfg.admission(f.Stream), &c.deletes, logger(c.cfg))
+	seq, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, c.cfg.admission(f.Stream), &c.deletes, logger(c.cfg))
 	if err != nil {
 		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
 	}
@@ -437,7 +438,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(fmt.Errorf("write the owner key active at revision %d: %w", c.revision, err))
 	}
 	owner := newOwner(c.cfg, c.h, record, revision, nonces)
-	owner.stateRead = c.stateRead
+	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
 	return owner, nil
 }
 

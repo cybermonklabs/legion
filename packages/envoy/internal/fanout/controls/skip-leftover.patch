@@ -8,10 +8,10 @@ It must fail TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersion
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -155,7 +155,9 @@ func versionOf(f Fence, msg bus.SubjectM
+@@ -162,7 +162,9 @@
  // answer before it decides nothing (ErrUndecided), and the install that called it stores nothing,
  // as after a delete no answer comes back for, so a fence never holds a third version.
- func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *deleteBudget) error {
+ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below uint64, budget *deleteBudget) error {
 -	for next := uint64(0); next < below; {
 +	// Control skip-leftover: no write deletes a version older than the fence's current one, a
 +	// former owner's leftover among them.

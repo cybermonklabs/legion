@@ -6,18 +6,10 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -14,6 +14,7 @@ import (
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/softlimit"
- 	"github.com/sjawhar/envoy/listenerwire"
-+	"github.com/sjawhar/envoy/listenerwire/native"
- )
- 
- // fenceVersion is one stored version of a fence: its sequence and body.
-@@ -177,6 +178,16 @@ func deleteOlder(ctx context.Context, h
+@@ -187,6 +187,16 @@
  // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
  // read at the stream's leader shows it still there; a version already gone needs nothing.
- func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64, budget *deleteBudget) error {
+ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 +	// Control cleanup-by-prefix: a prefix match replaces exact-subject and version validation.
 +	if f.Stream == native.MailboxStream {
 +		candidate, err := h.client.LastBySubject(ctx, f.Stream, "notifications.envoy.mailbox.writer.role-service.>")

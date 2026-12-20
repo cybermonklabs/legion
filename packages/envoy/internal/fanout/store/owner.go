@@ -54,6 +54,10 @@ type Owner struct {
 	// those its activation read, and those it recorded since.
 	nonces    map[string]recordedNonce
 	stateRead *takeoverRead
+	// mailboxes is ENVOY_MAILBOXES' identity the owner's fence deletes there are sent under: its
+	// contender's opening read's, or the one its copy writer took at a recovery in place, after
+	// both fences were found the owner's (CopyWriter.RecoverInPlace).
+	mailboxes string
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
 	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
 	// the owner's clock (ReadSkipped).
@@ -379,7 +383,9 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // after; and records both new sequences in the owner key. The same call repairs a fence whose
 // versions are gone, or whose current version is a former owner's late install. A write it cannot
 // make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
-// owner key that moved, stops it superseded.
+// owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
+// owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it
+// restored (ErrRestored).
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -399,7 +405,10 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
+		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
+		if errors.Is(err, ErrRestored) {
+			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
+		}
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
@@ -449,6 +458,14 @@ func (o *Owner) checkOwnerKey(ctx context.Context) error {
 		return o.stop(ErrRestored, fmt.Errorf("partition %d's owner key no longer holds the owner's revision %d after a restore", o.cfg.Partition, revision))
 	}
 	return nil
+}
+
+// takeMailboxes takes identity as ENVOY_MAILBOXES' identity the owner's fence deletes there are
+// sent under (Owner.mailboxes).
+func (o *Owner) takeMailboxes(identity string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.mailboxes = identity
 }
 
 // writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
