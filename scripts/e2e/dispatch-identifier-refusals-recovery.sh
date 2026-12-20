@@ -155,7 +155,7 @@ harness_main() {
     const ok = report.versions_exit_code === 0 && report.historical_identity_exact === true &&
       report.negative_controls_passed === true && report.sidecar_starts === 1 &&
       report.healthz_commit === process.env.RECOVERY_COMMIT && report.role === process.env.RECOVERY_ROLE &&
-      (report.rehearsal_notice ?? "") === process.env.NOTICE && report.records?.length === 79 &&
+      (report.rehearsal_notice ?? "") === process.env.BANNER && report.records?.length === 79 &&
       report.raw_bindings_complete === true && report.selection_record_sha256 === process.env.SELECTION_RECORD_SHA256;
     if (!ok) throw new Error("the recovery report does not hold every passed assertion");
     const raw = await Bun.file(`${root}/recovery-raw-exchanges.json`).json();
@@ -312,7 +312,7 @@ harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3
 go_image='ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb'
 postgres_image='ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7'
 warning_commit=6cece6d2631cdcae657df24b08c873a9acc6e08d
-deadline=7200 dry_run=0 notice=''
+deadline=7200 dry_run=0 notice='' banner=''
 labels=() annotations=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -356,7 +356,8 @@ case "$role" in
       refuse "--base-commit, --enforcement-commit, --target-commit, --p-commit and --rehearsal-parts go with --role rehearsal alone"
     ;;
   rehearsal)
-    notice='recovery route rehearsed, not actual future image proved'
+    banner='recovery route rehearsed, not actual future image proved'
+    notice=$banner
     rehearsal_parts=${rehearsal_parts:-all}
     case "$rehearsal_parts" in
       all) ;;
@@ -581,7 +582,7 @@ PY
 fi
 
 export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
-export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice SELECTION_RECORD_SHA256=$selection_record_sha256
+export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice BANNER=$banner SELECTION_RECORD_SHA256=$selection_record_sha256
 export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
 export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
 export BASE_COMMIT=$base_commit ENFORCEMENT_COMMIT=$enforcement_commit TARGET_COMMIT=$target_commit PRESTAGE_COMMIT=$prestage_commit P_COMMIT=$p_commit
@@ -689,7 +690,7 @@ if rehearsal:
                                              'P_COMMIT', 'REHEARSAL_PARTS', 'REHEARSAL_HISTORY_SHA256')})
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 env = {k: e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
-                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
+                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'BANNER', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
 # The record's exact bytes, so that the test's digest of the file it reads is the one recorded here.
 env.update({'SELECTION_RECORD': (p / 'selection-record.json').read_bytes().decode('utf-8'),
             'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
