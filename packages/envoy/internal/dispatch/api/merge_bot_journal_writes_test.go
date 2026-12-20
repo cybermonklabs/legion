@@ -134,7 +134,7 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)
 	for _, id := range []int64{today, earlier} {
-		if err := bot.PostedFailure(t.Context(), id, []string{""}); err != nil {
+		if err := bot.PostedFailure(t.Context(), id, []string{""}, []time.Time{{}}); err != nil {
 			t.Fatalf("record row %d's failure posted: %v", id, err)
 		}
 	}
