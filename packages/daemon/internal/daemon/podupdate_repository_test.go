@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -299,7 +300,7 @@ func TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplace
 	rig.podRepository(podUpdateRepo)
 
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, RepositoryRenames: renames,
-		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
 	stillOld := intake.DispatchIssue{Key: podUpdateIssue, ResolvedRepo: podUpdateRepo,
 		RepositoryRead: &ghbranch.Repository{Name: ghrepo.MustParse(podUpdateRepo), DefaultBranch: "main"}}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {

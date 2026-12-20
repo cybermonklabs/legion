@@ -116,6 +116,12 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // Each project's Legion outage (migration 20261217230838_core_outage_items), keyed by a project
+  // key and an item, which no foreign key reaches, so the closure below does not find it; the
+  // closure takes core_outage_effects, which references it, with it. A row a scenario left would
+  // answer the next scenario's outage join of the same project and item with an issue this reset
+  // deleted, and its open row would refuse that project's next outage.
+  "core_outage_items",
   // The delivery-rank revisions of each issue and each project (migrations
   // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
   // which triggers write when a rank input changes. No foreign key reaches either, so the closure
@@ -240,11 +246,21 @@ const tables = [
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
+  "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_code_owners",
+  "merge_window_decision_inputs",
+  "merge_window_decisions",
+  "merge_window_dispatch_changes",
+  "merge_window_events",
+  "merge_window_file_failures",
+  "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
+  "merge_window_reconcile_attempts",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
@@ -297,6 +313,7 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.

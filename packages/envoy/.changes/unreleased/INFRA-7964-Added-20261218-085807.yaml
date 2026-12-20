@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The merge bot's land mode posts no `merge-bot` check, in its landing or in its start sweep,
+  and merges nothing while the rules GitHub applies to the default branch, as the merge window
+  last read them, do not require `merge-bot` from App 5341240 alone or still hold a
+  `merge_queue` rule. A passed staging stays in flight meanwhile, and lands once the rules are
+  cut over; each land-mode group recorded meanwhile says `waits: ruleset_not_cut_over` at
+  `GET /api/v2/merge-bot/groups` (column `merge_bot_groups.waits`, migration `20261218084108`).
+  The window's rules read now records, by required check, the App each rule takes it from and
+  whether a `merge_queue` rule applies (`merge_window_repositories.required_check_apps` and
+  `merge_queue`, migration `20261218084107`); a row no read of this release wrote is rules the
+  bot does not know.
+time: 2026-12-18T08:58:07Z
+custom:
+  Issue: INFRA-7964
