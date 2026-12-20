@@ -137,8 +137,14 @@
       "Cores.Workflow.ProgressStated",
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
+      "Cores.Workflow.VerifyingStill",
+      "Cores.Workflow.VerifyingStillReach",
+      "Cores.Workflow.Witnesses.DoneRerunWindow",
+      "Cores.Workflow.Witnesses.DoneRerunWindowRed",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Witnesses.VerifyingRejoin",
+      "Cores.Workflow.Witnesses.WindowFullGuard"
     ],
     "archive": "Cores.Workflow.Link"
   },

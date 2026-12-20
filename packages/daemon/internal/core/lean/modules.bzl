@@ -1609,8 +1609,20 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.VerifyingStill": [
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.VerifyingStillReach": [
+        "Cores.Workflow.VerifyingStill",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.DoneRerunWindow": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.DoneRerunWindowRed": [
+        "Cores.Workflow.Witnesses.DoneRerunWindow",
     ],
     "Cores.Workflow.Witnesses.DoneUnattested": [
         "Cores.Workflow.DoneKept",
@@ -1671,6 +1683,12 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.VerifyingRejoin": [
+        "Cores.Workflow.ProgressStalls",
+    ],
+    "Cores.Workflow.Witnesses.WindowFullGuard": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",
@@ -1881,9 +1899,15 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
+            "Cores.Workflow.VerifyingStill",
+            "Cores.Workflow.VerifyingStillReach",
+            "Cores.Workflow.Witnesses.DoneRerunWindow",
+            "Cores.Workflow.Witnesses.DoneRerunWindowRed",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.VerifyingRejoin",
+            "Cores.Workflow.Witnesses.WindowFullGuard",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

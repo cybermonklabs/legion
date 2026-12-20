@@ -690,13 +690,15 @@ theorem rowsOf_rejoin (st : Stepping) (j : Nat) {id : String} (hid : (st.s.tasks
   dsimp only [Id.run, pure, bind]
   split
   · exact RowsOf.refl _ _
-  · intro p r
-    simp only [emit, clearRejoinedRound_eq, rows_mootOwed]
-    refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
-    · split <;> exact ⟨rfl, rfl, rfl⟩
-    · have hne : (row.task == (st.s.tasks.getD j default).id) = false := by
-        rw [hr]; exact beq_eq_false_iff_ne.mpr (Ne.symm hid)
-      simp only [hne, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  · split
+    · exact RowsOf.refl _ _
+    · intro p r
+      simp only [emit, clearRejoinedRound_eq, rows_mootOwed]
+      refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
+      · split <;> exact ⟨rfl, rfl, rfl⟩
+      · have hne : (row.task == (st.s.tasks.getD j default).id) = false := by
+          rw [hr]; exact beq_eq_false_iff_ne.mpr (Ne.symm hid)
+        simp only [hne, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 theorem rowAt_of {a b : List Row} {id : String} (h : ∀ p r, rowOf b id p r = rowOf a id p r) (p : Int64)
     (r : String) : rowAt b id p r = rowAt a id p r := by
@@ -1337,8 +1339,22 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
     unfold Keeps3 at hK
     rw [hK, hT]
     exact complete_upd st.s R F.told F.lastEffect t
+  have hb : ∀ t, gateInputBlocked F t = gateInputBlocked { st.s with tasks := R } t := fun t => by
+    unfold Keeps3 at hK
+    rw [hK, hT]
+    rfl
   rw [hT]
-  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
+  constructor
+  · rintro ⟨h1, h2⟩
+    refine ⟨?_, h2.imp id (hc _).mp⟩
+    intro u hu hne
+    rw [← hb u]
+    exact h1 u hu hne
+  · rintro ⟨h1, h2⟩
+    refine ⟨?_, h2.imp id (hc _).mpr⟩
+    intro u hu hne
+    rw [hb u]
+    exact h1 u hu hne
 
 /-! ## The stepping at a task's move -/
 
@@ -1371,7 +1387,9 @@ theorem rejoin_attests (st : Stepping) (j : Nat) : (rejoinAttester st j).s.attes
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · simp only [emit, mootOwed_eq, clearRejoinedRound_eq]
+  · split
+    · rfl
+    · simp only [emit, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests = st.s.attests := by
   refine finishRounds_inv (fun x => x.s.attests = st.s.attests) ?_ _ _ rfl
