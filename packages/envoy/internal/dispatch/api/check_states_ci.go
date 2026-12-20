@@ -176,7 +176,7 @@ const ciDispatchWritesNoProof = "Its only runs there are ones Dispatch writes it
 func ciRunOfRecord(run cievidence.CheckRun) *ciRun {
 	return &ciRun{
 		id: run.ID, name: run.Name, status: string(run.Status), conclusion: string(run.Conclusion),
-		completedAt: run.CompletedAt, htmlURL: run.URL, title: run.Output.Title, summary: run.Output.Summary,
+		completedAt: run.CompletedAt, htmlURL: run.URL, title: "", summary: run.Output.Summary,
 		app: ciApp{id: run.AppID, slug: run.AppSlug},
 	}
 }
