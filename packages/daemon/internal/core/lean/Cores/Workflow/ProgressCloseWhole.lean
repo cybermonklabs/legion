@@ -147,6 +147,32 @@ theorem CloseMoved.trans {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseMoved y
     · exact Or.inr ⟨hv1, hx1, hs1⟩
     · exact Or.inr ⟨hv1.trans hv2, hx1, hs2⟩
 
+/-- `CloseHeld` composes with a move after it. -/
+theorem CloseHeld.trans {V : Prop} {x y z : Task} (h1 : CloseHeld V x y) (h2 : CloseMoved y z) :
+    CloseHeld V x z := by
+  rcases h1 with h1 | ⟨hV, hp, h1⟩
+  · exact Or.inl (h1.trans h2)
+  · exact Or.inr ⟨hV, hp, h1.trans h2⟩
+
+/-- A move before `CloseHeld` composes with it: a move leaves no task passed but the one it read. -/
+theorem CloseMoved.trans_held {V : Prop} {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseHeld V y z) :
+    CloseHeld V x z := by
+  rcases h2 with h2 | ⟨hV, hp, h2⟩
+  · exact Or.inl (h1.trans h2)
+  · rcases h1 with rfl | ⟨-, -, ⟨hs, -⟩ | hs | ⟨hs, -⟩⟩
+    · exact Or.inr ⟨hV, hp, h2⟩
+    · rw [hs] at hp; exact absurd hp (by decide)
+    · rw [hs] at hp; exact absurd hp (by decide)
+    · rw [hs] at hp; exact absurd hp (by decide)
+
+/-- The last pass's hold of a task while a task verifies (`waitedTask`). -/
+theorem closeHeld_waited {V : Prop} (hV : V) (x : Task) : CloseHeld V x (SettleAttest.waitedTask x) := by
+  unfold SettleAttest.waitedTask
+  split
+  · rename_i hp
+    exact Or.inr ⟨hV, hp, Or.inl rfl⟩
+  · exact Or.inl (Or.inl rfl)
+
 /-! ## The engine's acts inside the close -/
 
 /-- What the engine's acts inside the close keep: the number of tasks, each task as it was or moved (`CloseMoved`), the
@@ -511,34 +537,40 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
   have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
   -- what the last pass leaves of each task
-  have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
+  have hlp : ∀ j, CloseHeld (A5.s.tasks.any (fun t => t.state == TaskVerifying) = true)
+      (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
         (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
           A5.s.tasks.any (fun t => t.state == TaskVerifying) = false →
-          (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2 = false)) := by
+          (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2 = false) ∧
+        (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
+          A5.s.tasks.any (fun t => t.state == TaskVerifying) = true →
+          (A5.s.tasks.getD j default).state = TaskPassed → (A6.tasks.getD j default).wait = WaitVerifying)) := by
     intro j
     by_cases hj : j < A5.s.tasks.length
     · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
       cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
       · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
         · rw [hK hrl hru]
-          exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun h => absurd h (by decide)⟩⟩
+          exact ⟨Or.inl (Or.inl rfl), fun _ => ⟨rfl, fun h => absurd h (by decide), fun h => absurd h (by decide)⟩⟩
         · obtain ⟨hJv, hJn⟩ := hJ hru
           cases hv : A5.s.tasks.any (fun t => t.state == TaskVerifying)
           · -- no task verifies: the rejoin moves the task where its first attesting place is a step
             obtain ⟨h1, h2⟩ := hJv hv
             cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
             · rw [h2 hok]
-              exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun _ _ => rfl⟩⟩
+              exact ⟨Or.inl (Or.inl rfl), fun _ => ⟨rfl, fun _ _ => rfl, fun _ h => absurd h (by decide)⟩⟩
             · rw [h1 hok]
               have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
-              exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩,
+              exact ⟨Or.inl (closeMoved_of_lastPass (Or.inr ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩)),
                 fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
-          · -- a task verifies: the rejoin moves nothing
+          · -- a task verifies: the rejoin holds the task waiting for that verifying, where it passed
             rw [hJn hv]
-            exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun _ h => absurd h (by decide)⟩⟩
+            refine ⟨closeHeld_waited rfl _, fun _ => ⟨rfl, fun _ h => absurd h (by decide), fun _ _ hp => ?_⟩⟩
+            unfold SettleAttest.waitedTask
+            rw [if_pos hp]
       · have hm := lastPassMoved_of_returned (hR hrl)
-        exact ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, hm.2⟩,
+        exact ⟨Or.inl (closeMoved_of_lastPass (Or.inr ⟨hm.1, state_of_returnsLacking hrl, hm.2⟩)),
           fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
     · have hj6 : ¬ j < A6.tasks.length := by rw [hlen6]; exact hj
       have e5 : A5.s.tasks.getD j default = default := by
@@ -546,26 +578,24 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       have e6 : A6.tasks.getD j default = default := by
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj6), Option.getD_none]
       rw [e5, e6]
-      refine ⟨Or.inl rfl, fun ha => ?_⟩
+      refine ⟨Or.inl (Or.inl rfl), fun ha => ?_⟩
       rcases ha with hp | ⟨hp, -⟩ <;> exact absurd hp (by decide)
   have hids6 : A6.tasks.map (·.id) = A5.s.tasks.map (·.id) :=
-    Rows.ids_of_getD hlen6 fun j _ => by
-      rcases (hlp j).1 with h | ⟨h, -⟩
-      · rw [h]
-      · exact h.1
+    Rows.ids_of_getD hlen6 fun j _ => (hlp j).1.view.1
   have hNX : (X.tasks.map (·.id)).Nodup := by rw [hMid.ids, hids6]; exact hc5.1
   -- the engine's acts, the release and the acts after it, as one `MidKeeps` from the last pass's result
   have hM6 := hMid.trans ((agentAvailable_midKeeps X «at» A6.generation hNX hb hr hc).trans hPost)
   generalize runActs step (agentAvailable X «at» A6.generation none).1 post = S at hS hM6 ⊢
   have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
   have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
-  refine ⟨⟨hM6.length.trans hlen6, fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
+  refine ⟨⟨hM6.length.trans hlen6, fun j => (hlp j).1.trans (hXS j),
     fun j ha => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
     hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
     fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha p r => ?_⟩
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
-    exact (hlp j).2 ha
+    obtain ⟨h1, h2, h3⟩ := (hlp j).2 ha
+    exact ⟨h1, h2, fun hu hv hp => by rw [he]; exact h3 hu hv hp⟩
   · -- the attesting task at `j` is the last pass's input's, and only it bears its id
     have hjS : j < S.tasks.length := by
       refine Classical.byContradiction fun hj => ?_
@@ -574,16 +604,13 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       rcases ha with hp | ⟨hp, -⟩ <;> exact absurd hp (by decide)
     have hSA6 : S.tasks.getD j default = A6.tasks.getD j default := closeMoved_attesting (hXS j) ha
     have haA6 : Attesting (A6.tasks.getD j default) := hSA6 ▸ ha
-    have hA65 : A6.tasks.getD j default = A5.s.tasks.getD j default := by
-      rcases (hlp j).1 with h | ⟨-, -, hs, hw⟩
-      · exact h
-      · exact absurd haA6 (not_attesting_of_running hs hw)
+    have hid65 : (A6.tasks.getD j default).id = (A5.s.tasks.getD j default).id := (hlp j).1.view.1
     have honly : ∀ u ∈ S.tasks, u.id = (S.tasks.getD j default).id → u = S.tasks.getD j default := fun u hu he =>
       C5Frames.eq_of_ids_nodup hNS hu (Rows.getD_mem hjS) he
     have h1 := hM6.rows (S.tasks.getD j default).id (fun u hu he => by rw [honly u hu he]; exact ha) p r
     have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
-    have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 ((hlp j).2 haA6).2 p r
-    rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
+    have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 ((hlp j).2 haA6).2.1 p r
+    rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hid65], h3]
 
 /-- The carried joins' task at each index, as `joinedTask` writes it. -/
 theorem getD_map_joined (l : List Task) (j : Nat) :
@@ -626,7 +653,16 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
       ((settleInput s «at»).s.tasks.getD j default) := fun j => by
     rw [ht, getD_map_joined]
     exact closeMoved_joined _
-  exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans (hR.moved j),
+  -- the carried joins keep each task's state, so a task verifies on the last pass's input where one does on `Z`
+  have hVA : ((settleInput s «at»).s.tasks.any fun t => t.state == TaskVerifying) =
+      ((settleFix s «at»).s.tasks.any fun t => t.state == TaskVerifying) := by
+    refine any_verifying_congr _ _ (by rw [ht, List.length_map]) fun j => ?_
+    rw [ht, getD_map_joined]
+    rcases joinedTask_cases ((settleFix s «at»).s.tasks.getD j default) with h | ⟨h, -, -⟩ <;> rw [h]
+  have hRm : ∀ j, CloseHeld (((settleFix s «at»).s.tasks.any fun t => t.state == TaskVerifying) = true)
+      ((settleInput s «at»).s.tasks.getD j default) ((closeFact step s «at» mid post).tasks.getD j default) :=
+    fun j => by rw [← hVA]; exact hR.moved j
+  exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans_held (hRm j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
     fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), hrerun, hfix⟩
 
@@ -697,9 +733,10 @@ theorem close_heldBlocked (s : State) («at» : Core.Time) (mid post : List Act)
 /-- **The reading of the close**: where the close's result holds none of the stalls #10082's copy leaves (`Excluded`),
 every open task of the result has a next move. Neither the rerun of the done attesters nor one more pass of the settle
 changes anything of its stepping (`settleFix_fixpoint`), so it leaves no finish, no rejoin, no rerun and no move but at
-a shut gate (`fix_rule`, read through `fixRel`); every pass of the result records a read head (`Kept.passReadHead`);
-while a task verifies, no task is one a rejoin or the rerun would take (`Kept.verifyingGuardIdle`); no held start's
-agent is free (`close_heldBlocked`). -/
+a shut gate, and while a task verifies a passed task the rejoin takes waits for that verifying (`fix_rule`, read
+through `fixRel`); every pass of the result records a read head (`Kept.passReadHead`); while a task verifies, no other
+task runs and no done attester is one the rerun would take (`Kept.verifyingGuardIdle`); a task a verifying holds has
+M10; no held start's agent is free (`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hX : Inv (runActs step (step s (NewSettle «at»)).1 mid))
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
@@ -738,13 +775,13 @@ theorem closeProgress_step : CloseProgressKept step := by
   by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post) ∨
       GateHeldStale (closeFact step s «at» mid post)
   · -- The residue of the done-attester rerun (row "Stale-evidence rerun"): the rerun and the passed rejoin close every
-    -- other case (`rerun_back`, `rejoinsIdle_none`), and an uncovered attester that implements nothing, whose join is
-    -- ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under `Inv` and
-    -- `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP `SelfCovered`,
-    -- which t-g1-tb removes; (ii) an input passed at no head (`cx_noHead`; at the merge's gate `cx_gateHeld`), which
-    -- t-g1-rhc's heads invariant removes; (iii) its join is not ready otherwise
-    -- (`cx_joinOpen`): `WaitsFor` has no edge through a finished attester to its open need, which t-g1-stmt adds;
-    -- (iv) the attester verifies (`cx_verifying`): t-g1-se removes it with LEGION's (B') next move `heldAttester`
+    -- other case (`rerun_back`, `rejoinsIdle_none`), an attester a verifying holds is the edge
+    -- `WaitsFor.verifyingAttester` with M10 (LEGION's (B')), and an uncovered attester that implements nothing, whose
+    -- join is ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under
+    -- `Inv` and `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP
+    -- `SelfCovered`, owner t-g1-tb; (ii) an input passed at no head (`cx_noHead`; at the merge's gate `cx_gateHeld`):
+    -- the heads invariant, owner t-g1-rhc; (iii) its join is not ready otherwise (`cx_joinOpen`): `WaitsFor` has no
+    -- edge through a finished attester to its open need, owner t-g1-stmt
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved

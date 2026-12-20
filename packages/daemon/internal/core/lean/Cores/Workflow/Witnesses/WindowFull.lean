@@ -213,24 +213,25 @@ def controlRoute (F : StepFn) : List State :=
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where none waits for nothing, for its agent or for a join, or has its read due
-(`Stalls.no_move_all`, restated over `Progress.lean` alone). -/
+/-- No task of `s` has a next move where none waits for nothing, for its agent, for a join or for a verifying, or has
+its read due (`Stalls.no_move_all`, restated over `Progress.lean` alone). -/
 theorem no_move {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
+  | waitsVerifying _ hw => exact fun hm => (h _ hm).2.2.2.2 hw
 
 /-- An issue that wants agents with an open task that has no next move does not progress
 (`Cx.not_progressing_of`). -/

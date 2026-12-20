@@ -10,10 +10,10 @@ every close and every fact, so a run that starts where it holds keeps it at ever
 
 - `passReadHead`: every pass in the evidence records a read head (`ProgressPassHead.lean`). With it, no attester's
   coverage fails on an empty read head alone (`not_noReadHead`, `coverBad_eq`).
-- `verifyingGuardIdle`: while a task verifies, no rejoin or rerun of the settle would take any task
-  (`VerifyingGuardIdle`). The copy's rejoin does nothing while a task verifies (`rejoinAttester`, LEGION 2026-12-19
-  22:55:48Z: nothing re-attests while a task verifies), and the done-attester rerun has the same guard (`rerunsDone`),
-  so the close reads every rejoin and rerun rule only where its guard cannot skip it.
+- `verifyingGuardIdle`: while a task verifies, every other task is done or passed, and the done-attester rerun, which
+  the verifying guard skips (`rerunsDone`), would take no task (`VerifyingGuardIdle`). The rejoin rules need no part:
+  while a task verifies the copy's rejoin holds a passed task waiting for that verifying (`waitVerifying`, LEGION's
+  (B') of 2026-12-20 00:57:40Z), which the next move M10 reads, and no other task runs.
 
 A write of #10082's engine review handler (`EngineWrite.reviewWrite`) and a write no constructor models
 (`EngineWrite.unlisted`) admit any state: `write_passReadHead`'s two cases for them are `sorry`s named by the stall row
@@ -37,14 +37,12 @@ def RerunsUnguarded (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (RerunsUnguarded s t) := by unfold RerunsUnguarded; infer_instance
 
-/-- While a task verifies, none of the settle's rejoin and rerun rules holds of any task, read without the guard that
-skips them while a task verifies: the rejoin of a passed or idle attester (`RejoinsIdle`: its join stale, or its own
-evidence stale), of a waiting one (`RejoinsWaiting`), of a passed or gate-waiting attester whose head no read can
-reach (`rejoinsUnread`), and the done-attester rerun (`RerunsUnguarded`). -/
+/-- While a task `v` verifies, every other task is done or passed, and the done-attester rerun's test, read without
+its guard that skips it while a task verifies, holds of no task (`RerunsUnguarded`): a done attester whose inputs went
+back is the stall the guard leaves (`VerifyingDoneInputs.pull_repass_breaks`). -/
 def VerifyingGuardIdle (s : State) : Prop :=
-  s.tasks.any (fun t => t.state == TaskVerifying) = true →
-    ∀ t ∈ s.tasks, ¬ SettleAttest.RejoinsIdle s t ∧ ¬ SettleAttest.RejoinsWaiting s t ∧ rejoinsUnread s t = false ∧
-      ¬ RerunsUnguarded s t
+  ∀ v ∈ s.tasks, v.state = TaskVerifying →
+    (∀ u ∈ s.tasks, u.id ≠ v.id → u.state = TaskDone ∨ u.state = TaskPassed) ∧ ∀ t ∈ s.tasks, ¬ RerunsUnguarded s t
 
 instance (s : State) : Decidable (VerifyingGuardIdle s) := by unfold VerifyingGuardIdle; infer_instance
 
@@ -56,7 +54,11 @@ structure Kept (s : State) : Prop where
 /-- A state with no evidence where no task verifies keeps `Kept`. -/
 theorem kept_empty {s : State} (h : s.evidence = [])
     (hv : s.tasks.any (fun t => t.state == TaskVerifying) = false) : Kept s :=
-  ⟨fun a ha => (by rw [h] at ha; cases ha), fun h' => nomatch hv.symm.trans h'⟩
+  ⟨fun a ha => (by rw [h] at ha; cases ha), fun v hvm hvs => by
+    have hany : (s.tasks.any fun t => t.state == TaskVerifying) = true :=
+      List.any_eq_true.mpr ⟨v, hvm, by simp [hvs]⟩
+    rw [hv] at hany
+    exact absurd hany (by decide)⟩
 
 /-- **Every fact keeps `Kept`.** -/
 theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : Kept s)

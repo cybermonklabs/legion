@@ -243,7 +243,7 @@ theorem cx_joinOpen :
     fun _ => NextMove.join (by decide +kernel) (by decide +kernel)⟩
   exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (stuck_of (s := needOpen) (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) _)
+      (by decide +kernel) (by decide +kernel) _ (by decide +kernel))
 
 /-! ## (iv) The finished attester verifies -/
 

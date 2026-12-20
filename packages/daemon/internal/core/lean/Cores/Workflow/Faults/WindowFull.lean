@@ -108,7 +108,7 @@ theorem window_stall :
       w7.tasks.getD 1 default ∈ w7.tasks ∧ Finished (w7.tasks.getD 1 default) = false ∧
       w7.tasks.getD 3 default ∈ w7.tasks ∧ Finished (w7.tasks.getD 3 default) = false ∧
       (∀ x ∈ w7.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue w7 x)) ∧
+        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue w7 x) ∧ x.wait ≠ WaitVerifying) ∧
       closeFact stepOld w7 600 [] [] = w7 := by
     decide +kernel
   obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
@@ -190,7 +190,7 @@ theorem gate_alone_stall :
       g6.tasks.getD 1 default ∈ g6.tasks ∧ Finished (g6.tasks.getD 1 default) = false ∧
       g6.tasks.getD 3 default ∈ g6.tasks ∧ Finished (g6.tasks.getD 3 default) = false ∧
       (∀ x ∈ g6.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x)) ∧
+        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x) ∧ x.wait ≠ WaitVerifying) ∧
       closeFact stepOldGate g6 600 [] [] = g6 := by
     decide +kernel
   obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
