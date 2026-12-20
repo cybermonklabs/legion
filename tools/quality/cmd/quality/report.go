@@ -17,9 +17,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/busy"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/jobstart"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
@@ -46,7 +46,7 @@ var nowFunc = time.Now
 
 // workerStart is the job's start read from its Runner.Worker process, for when the job's record
 // cannot be read. A test replaces it.
-var workerStart = func() (time.Time, error) { return busy.WorkerStart("/proc", os.Getpid()) }
+var workerStart = func() (time.Time, error) { return jobstart.WorkerStart("/proc", os.Getpid()) }
 
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
@@ -340,7 +340,7 @@ func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string
 
 // jobLimits narrows the report's ctx, under a job limit of jobTimeout, to where that limit leaves
 // the steps after it jobMargin. The limit counts from the job's start: the record's started_at,
-// else the start of the step's Runner.Worker process (busy.WorkerStart). With neither, nothing
+// else the start of the step's Runner.Worker process (jobstart.WorkerStart). With neither, nothing
 // keeps a late job inside its limit, so the selected whole-tree tools (tools.WholeTree) do not run.
 // How long the job waited for its runner sheds nothing: that wait says how full the shared pool
 // was, not anything about the change. With no job limit it reads nothing. It returns the narrowed
@@ -352,9 +352,9 @@ func jobLimits(ctx context.Context, jobTimeout time.Duration, getenv func(string
 		return ctx, func() {}, skipped, notes
 	}
 	var started time.Time
-	if q, ok := busy.FromEnv(getenv); ok {
+	if q, ok := jobstart.FromEnv(getenv); ok {
 		var err error
-		if started, err = busy.Read(ctx, client, q); err != nil {
+		if started, err = jobstart.Read(ctx, client, q); err != nil {
 			notes = append(notes, fmt.Sprintf("job record unknown: %v", err))
 		}
 	}
