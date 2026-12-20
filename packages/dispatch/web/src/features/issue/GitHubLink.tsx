@@ -125,10 +125,8 @@ export function isPullRequestLink(link: ExternalLink): boolean {
  * checks its label chips.
  *
  * `inline` draws the link on today's issue head and sidebar as words of its line, not as a
- * control (the design's Part 5, 21.2 rules 3 and 5): one inline link that wraps as words, named
- * `owner/repo#N` and the title beside it once read, or the whole address, with no cut, and the
- * state and the checks after it as quiet chips. It is a `dispatch-inline-link`, which the 44 px
- * floor of a finger leaves inline (`styles.css`).
+ * control (the design's Part 5, 21.2 rules 3 and 5). GitHub links wrap; other addresses are
+ * cut at the cell and keep their whole address in the link's title.
  */
 export function GitHubLink({
   inline = false,
@@ -204,11 +202,13 @@ export function GitHubLink({
     if (address === undefined) {
       return (
         <a
-          className={`dispatch-inline-link underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
           href={href}
           title={link.url}
         >
-          {link.url}
+          <span className="inline-block max-w-[min(18ch,100%)] truncate align-bottom sm:max-w-[min(32ch,100%)]">
+            {link.url}
+          </span>
         </a>
       );
     }

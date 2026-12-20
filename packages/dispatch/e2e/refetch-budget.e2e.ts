@@ -418,10 +418,8 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 20 reads the page and its shell send whatever the
- *  message cites, among them the Conversation's first page of comment threads
- *  (`?order=activity`) beside the review margin's list of the comments. */
+/** The page's previous first-load GETs, apart from timed polls: 50 summaries and 20 reads of the
+ *  page and shell. The Waiting on you count adds the two named reads checked below. */
 const FIRST_LOAD_GETS = 70;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
@@ -468,7 +466,16 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
-    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
+    const waitingReads = [
+      `/api/v1/issues/${source.key}/asks?state=open`,
+      `/api/v1/me/replies?issue=${source.key}&state=unread`,
+    ].sort();
+    expect(
+      firstLoad.filter((path) => waitingReads.includes(path)).sort(),
+      "the two reads for Waiting on you"
+    ).toEqual(waitingReads);
+    const otherReads = firstLoad.filter((path) => !waitingReads.includes(path));
+    expect(otherReads.length, `other GETs at the first load, by path:\n${byPath(otherReads)}`).toBe(
       FIRST_LOAD_GETS
     );
   } finally {
