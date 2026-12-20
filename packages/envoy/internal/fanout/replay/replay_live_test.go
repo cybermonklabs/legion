@@ -147,7 +147,9 @@ func replayAll(t *testing.T, kind string) {
 		t.Run(module, func(t *testing.T) {
 			t.Parallel()
 			began := time.Now()
+			pg := probe(t, "generate "+module)
 			all := traces(t, module)
+			pg()
 			t.Logf("loaded %d traces of %s in %s", len(all), module, time.Since(began).Round(time.Millisecond))
 			for i, trace := range all {
 				t.Run(strconv.Itoa(i)+"_"+trace.Name, func(t *testing.T) {
@@ -155,7 +157,9 @@ func replayAll(t *testing.T, kind string) {
 					states := traceStates(t, trace)
 					ran.Add(1)
 					began := time.Now()
+					pr := probe(t, "trace "+module+"/"+trace.Name)
 					replayStates(t, kind, trace.Name, states)
+					pr()
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
 				})
 			}
@@ -278,12 +282,13 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 		if err := row.apply(r, before, after); err != nil {
 			t.Fatalf("%s state %d (%s, picks %v): the arm's operation failed: %v", name, after.index, after.action, after.picks, err)
 		}
+		applied := time.Since(started)
 		r.snapshotAfter(after)
 		if diff := r.compare(after); diff != "" {
 			t.Fatalf("%s state %d (%s, picks %v): the arm's state differs from the model's:\n%s", name, after.index, after.action, after.picks, diff)
 		}
-		if elapsed := time.Since(started); elapsed >= time.Second {
-			t.Logf("state %d (%s) took %s", after.index, after.action, elapsed.Round(time.Millisecond))
+		if elapsed := time.Since(started); elapsed >= 300*time.Millisecond {
+			t.Logf("state %d (%s) took %s (apply %s)", after.index, after.action, elapsed.Round(time.Millisecond), applied.Round(time.Millisecond))
 		}
 	}
 }

@@ -119,17 +119,27 @@ type world struct {
 // its one partition on envoy_presence and envoy_session_positions.
 func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
 	t.Helper()
+	p := probe(t, "rig")
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}, Partitions: 1})
+	p()
+	p = probe(t, "operators")
 	ops := rig.ConnectOperators(t, 0)
+	p()
+	p = probe(t, "stores")
 	fanouttest.Stores(t, ops, fanouttest.Options{Partitions: 1})
+	p()
+	p = probe(t, "heads+writer+cipher")
 	w := &world{
 		t: t, rig: rig, ops: ops, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		heads: fanouttest.ContextHeads(t, ops), contexts: map[string]*fanouttest.HeadContext{},
 		cipher: startCipher(t), durable: durable,
 	}
+	p()
+	p = probe(t, "durable")
 	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, durable); err != nil {
 		t.Fatalf("create the arm's durable %s: %v", durable.Durable, err)
 	}
+	p()
 	return w
 }
 
