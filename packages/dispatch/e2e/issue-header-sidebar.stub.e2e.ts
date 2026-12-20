@@ -140,7 +140,8 @@ async function expectSidebarPlace(
   await openAt(page, `/issues/${scene.issue}`, width);
   const sidebar = issueSidebar(page);
   await expect(sidebar).toBeAttached();
-  const body = page.locator("#issue-dashboard-panel, [role='tabpanel']:not([hidden])").first();
+  // The body: the tab's panel the page shows, which the sidebar stands beside or after.
+  const body = page.locator("[role='tabpanel']:not([hidden])").first();
   const fold = issueSidebarFold(page);
   if (width >= 1280) {
     await expect(fold, "no fold beside the body").toHaveCount(0);
@@ -263,7 +264,7 @@ async function expectBlockers(page: Page, scene: HeaderSidebarScene, width: numb
   }
   await expect(
     sidebar.locator('[data-sidebar-row="Blocked by"]').getByRole("button", {
-      name: /^Edit (what blocks|blockers|Blocked by)/,
+      name: `Edit issues ${scene.issue} waits on`,
     }),
     `Blocked by at ${width} px keeps the control that opens its editor`
   ).toHaveCount(1);
