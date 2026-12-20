@@ -17,8 +17,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -446,6 +449,8 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 // bubble and gives no finding is clear. Where a test's evidence holds a piece outside the test's
 // own reach, the binary's shared evidence, what every test of it runs with, is read too. A base
 // pass's runner reads only the tests and the binaries it wants, and selects each of those tests.
+// The tests' own fixpoints share nothing but what the binary and the program built before them,
+// so they run at once, GOMAXPROCS at a time, and each answer is taken in the tests' order.
 func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []testEntry {
 	importPath := files[0].importPath
 	main := l.pkgs[importPath+".test"]
@@ -479,12 +484,23 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
 		}
 	}
-	var entries []testEntry
-	walked, refined := 0, 0
+	// walkedTest is one test as its walk left it, and as its own fixpoint left it where it needs
+	// one, whose groups then replace the walk's.
+	type walkedTest struct {
+		entry  testEntry
+		key    testKey
+		file   string
+		dir    string
+		info   logicInfo
+		node   *funcNode
+		groups []evidenceGroup
+		refine bool
+	}
+	var reads []walkedTest
+	walked := 0
 	var walks, fixpoints time.Duration
 	shared := r.wanted != nil && r.wanted[bin]
 	walk := r.activity("walk", unit, 0)
-	defer walk.end()
 	for _, tf := range files {
 		info := r.logic[tf.dir]
 		for _, declared := range tf.file.Decls {
@@ -522,27 +538,61 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			}
 			entry.setEvidence(found, info.logic && linksNATS)
 			groups := entry.evidence(info, found)
-			if found.bubbles || len(groups) > 0 {
-				started := time.Now()
-				activity := r.activity("refinement", unit+" test "+fn.Name.Name, 0)
-				found = b.testFixpoint(node)
-				activity.end()
-				entry.setEvidence(found, info.logic && linksNATS)
-				fixpoints += time.Since(started)
-				refined++
-				groups = entry.evidence(info, found)
+			needs := found.bubbles || len(groups) > 0
+			if needs {
+				groups = nil
 			}
-			if !l.broken {
-				r.read[key.unit()] = true
-			}
-			if len(groups) > 0 {
-				rec := testRecord{key: key, bin: bin, pkg: importPath, file: at.Filename, dir: tf.dir, groups: groups}
-				r.records = append(r.records, rec)
-				shared = shared || (r.wanted == nil && rec.holdsShared())
-			}
-			entries = append(entries, entry)
+			reads = append(reads, walkedTest{entry: entry, key: key, file: at.Filename, dir: tf.dir, info: info, node: node,
+				groups: groups, refine: needs})
 			walk.advance(walked)
 		}
+	}
+	walk.end()
+	var refine []int
+	for i := range reads {
+		if reads[i].refine {
+			refine = append(refine, i)
+		}
+	}
+	if len(refine) > 0 {
+		started := time.Now()
+		b.prepareTestFixpoints()
+		activity := r.activity("refinement", unit, len(refine))
+		var next, done atomic.Int64
+		var wg sync.WaitGroup
+		for range min(runtime.GOMAXPROCS(0), len(refine)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(next.Add(1)) - 1
+					if i >= len(refine) {
+						return
+					}
+					t := &reads[refine[i]]
+					found := b.testFixpoint(t.node)
+					t.entry.setEvidence(found, t.info.logic && linksNATS)
+					t.groups = t.entry.evidence(t.info, found)
+					activity.advance(int(done.Add(1)))
+				}
+			}()
+		}
+		wg.Wait()
+		activity.end()
+		fixpoints = time.Since(started)
+	}
+	var entries []testEntry
+	for i := range reads {
+		t := &reads[i]
+		if !l.broken {
+			r.read[t.key.unit()] = true
+		}
+		if len(t.groups) > 0 {
+			rec := testRecord{key: t.key, bin: bin, pkg: importPath, file: t.file, dir: t.dir, groups: t.groups}
+			r.records = append(r.records, rec)
+			shared = shared || (r.wanted == nil && rec.holdsShared())
+		}
+		entries = append(entries, t.entry)
 	}
 	if shared {
 		solve()
@@ -558,7 +608,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	r.phases["walks"] += walks
 	r.phases["per-test fixpoints"] += fixpoints
 	if b != nil {
-		r.progress("binary %s: %s walked in %s, %d selected, %s in %s", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(refined, "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints))
+		r.progress("binary %s: %s walked in %s, %d selected, %s in %s", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(len(refine), "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints))
 	}
 	return entries
 }

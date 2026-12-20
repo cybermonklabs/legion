@@ -249,6 +249,10 @@ The binary's fixpoint holds what each test's own fixpoint holds, so the boundary
 A bubble's verdict can be smaller in the walk: a connection counts as in-process only while every option it is given is `nats.InProcessServer`'s, and another test can fill the location a callback is read from.
 So a test whose walk starts no bubble and gives no finding has none in its own fixpoint either, and its evidence is the walk's.
 
+A binary's walks run one after another, and then its per-test fixpoints run at once, up to `GOMAXPROCS` at a time.
+Each reads only what the program and the binary built before them: every body's template, the binary's fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
+The tables of locations and values they still fill are shared under locks, and the answers are taken in the tests' order, so a run gives the same bytes as one that takes the tests one at a time.
+
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
 It follows every value of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
 Of every other interface but `error`, `context.Context` and `fmt.Stringer`, and of each pointer to a struct type declared outside the repository, it follows the socket values (see "clock") alone: a location of such a type holds socket values and NATS connections and nothing else.
@@ -302,7 +306,7 @@ The inventory writes timestamped phase-start, progress and phase-end lines to st
 Each line identifies the head or base, module and build, and the binary or test where the phase has one, with completed units, a total where known and elapsed time.
 Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs and compared commits, and the base pass records cache hits and misses.
 For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, and for each test binary the roots and bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
-Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
+Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's per-test fixpoints took running at once).
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
 ### Against the base
