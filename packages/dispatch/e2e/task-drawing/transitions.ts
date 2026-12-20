@@ -1,74 +1,78 @@
-/** The rows of "Drawing transitions" against pinned main: the same fixture's tree and block ids
- *  seeded in each build's own database and read back through that build's own document read
- *  (`./fleets.ts`), opened live on that build, and the steps a row takes on both pages, the head's
- *  first, each followed by `compareStep` (`./keys.ts`).
+/** The rows of "Drawing transitions": a fixture's own tree and block ids seeded in a document by
+ *  the stored-version hook of Dispatch A, read back from a fresh socket of that document, opened
+ *  live on A, and the steps a row takes on that page, each followed by `readStep` (below).
  *
  *  A step is a real key of the browser's keyboard, or a step of an input method, which Chromium's
- *  DevTools protocol drives on each page as a platform's input method drives the page: it sets the
+ *  DevTools protocol drives on the page as a platform's input method drives it: it sets the
  *  composition's text (`Input.imeSetComposition`), each set replacing the last, and then commits
  *  it (`Input.insertText`). The protocol answers a step before the page has necessarily taken it,
- *  so each page is read after it until its editor holds the step - composing, with the step's
- *  text in its document, or composing no more, with the committed text there - and the
- *  comparison then reads the step on both pages, never the state before it. The composed words
- *  are full-width and kana characters, which no fixture holds, so a document holds a step's text
- *  only once the step is in it.
+ *  so the page is read after it until its editor holds the step - composing, with the step's text
+ *  in its document, or composing no more, with the committed text there - and the reading then
+ *  reads the step, never the state before it. The composed words are full-width and kana
+ *  characters, which no fixture holds, so a document holds a step's text only once the step is in
+ *  it.
  *
- *  The selection rows (`SELECTIONS`) put the head's selection over the comment: ArrowRight from
+ *  The selection rows (`SELECTIONS`) put the editor's selection over the comment: ArrowRight from
  *  the caret before the comment and ArrowLeft from the caret after it put a node selection over
- *  it, and Shift+ArrowRight from before it a text selection, each as pinned main does, and a
- *  further arrow key then moves the caret past it. The comparison after each step holds the
- *  comment's box to drawing its mark (`DrawnMark`, `./surfaces.ts`) and the page's selection to
- *  covering it while that selection stands, and to neither at the start nor once the caret is
- *  past the comment (`expectMarksFollowSelection`); the box paints no glyph of the comment in
- *  any of them (`expectHtmlFollowsPredicate`). */
+ *  it, and Shift+ArrowRight from before it a text selection, and a further arrow key then moves
+ *  the caret past it. The reading after each step holds the comment's box to drawing its mark
+ *  (`DrawnMark`, `./surfaces.ts`) and the page's selection to covering it while that selection
+ *  stands, and to neither at the start nor once the caret is past the comment
+ *  (`expectMarksFollowSelection`); the box paints no glyph of the comment in any of them
+ *  (`expectHtmlFollowsPredicate`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarString, writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
+import { baseUrl, createProject } from "../api";
 import { documentEditor } from "../editor";
-import type { DispatchProcess } from "../harness-processes";
 import { type Browser, type BrowserContext, type CDPSession, expect, type Page } from "../test";
 import { type DocWire, installDocWire, updateOf, type WireFrame } from "../witness/doc-wire";
 import { frameOf, manifestOf, schemaQuery } from "../witness/room-probe";
 import { pendingIn, treeOf } from "../witness/shadow";
-import { buildContext, expectPageBuild } from "./builds";
+import { headContext } from "./builds";
 import type { DrawingFixture } from "./fixtures";
-import type { KeyedFleets } from "./fleets";
-import { compareStep, holdsForm, placeCaretInTask, type StepReading } from "./keys";
+import { holdsForm, placeCaretInTask, type StepReading } from "./keys";
 import { openLiveDocument } from "./mounts";
-import { type RowEvidence, settledEditor } from "./surfaces";
-import { blockIdsOf, comparable } from "./trees";
+import { PROJECT } from "./rows";
+import { seedDocument } from "./seed";
+import {
+  expectHtmlFollowsPredicate,
+  expectMarksFollowSelection,
+  type RowEvidence,
+  settledEditor,
+} from "./surfaces";
+import { capturingTransitions, expectationFor, recordStep } from "./transitions-hiding-off";
+import { blockIdsOf, comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
-/** Two documents holding one fixture's tree, each open live on its build, writable and settled. */
-export interface KeyedPair {
+/** A document holding one fixture's tree, open live on Dispatch A, writable and settled. */
+export interface SeededEditor {
   readonly head: Page;
-  readonly pinned: Page;
   /** The fixture's block ids, which `comparable` keeps. */
   readonly ids: ReadonlySet<string>;
-  /** The round-robin proxy in front of the builds' separate fleets. */
-  readonly origin: string;
-  /** The issue of each build's document. */
-  readonly keys: Record<DispatchProcess, string>;
+  /** The document's issue. */
+  readonly key: string;
+  /** The snapshot key of the next step read on this editor: `<form>/<row>/<step index>:<step
+   *  name>`, unique per row and step, since step names repeat across rows and within one. */
+  nextKey(name: string): string;
   close(): Promise<void>;
 }
 
-/** Reads the first sync answer of a fresh socket of `build`, with no editor and an empty state
- *  vector. A sync answer is Updates followed by its closing SyncStep2: the last frame alone can
- *  be empty, so all updates through that first SyncStep2 are applied, in order. The caller owns
- *  `context` and closes it on failure; a successful read closes its own script-free health page. */
+/** Reads the first sync answer of a fresh socket of the document on Dispatch A, with no editor
+ *  and an empty state vector. A sync answer is Updates followed by its closing SyncStep2: the last
+ *  frame alone can be empty, so all updates through that first SyncStep2 are applied, in order.
+ *  The caller owns `context`; a successful read closes its own script-free health page. */
 async function readSeed(
   context: BrowserContext,
-  origin: string,
-  build: DispatchProcess,
   artifactId: string
 ): Promise<{ frames: WireFrame[]; tree: DocumentJSON }> {
   const page = await context.newPage();
   const doc = new Y.Doc({ gc: false });
   try {
-    const wire = await installDocWire(page, `seed-${build}`);
-    await page.goto(new URL("/healthz", origin).href);
-    const schema = manifestOf(build);
+    const wire = await installDocWire(page, "seed-a");
+    await page.goto(new URL("/healthz", baseUrl).href);
+    const schema = manifestOf("a");
     const query = schemaQuery(schema);
     const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
       writeVarUint(encoder, 0);
@@ -89,7 +93,7 @@ async function readSeed(
         Object.assign(window, { taskDrawingSeedSocket: socket });
       },
       {
-        address: `${origin.replace(/^http/u, "ws")}/ws/doc/${encodeURIComponent(artifactId)}?${query}`,
+        address: `${baseUrl.replace(/^http/u, "ws")}/ws/doc/${encodeURIComponent(artifactId)}?${query}`,
         first: [token, stepOne],
       }
     );
@@ -102,13 +106,13 @@ async function readSeed(
           });
           return wire.closes.length > 0 || (synced && wire.admissions.length > 0);
         },
-        { message: `${build}'s fresh seed reader gets its admission and first sync answer` }
+        { message: "the fresh seed reader gets its admission and first sync answer" }
       )
       .toBe(true);
     const admission = wire.admissions.at(-1)?.scope;
     if (admission !== "read-write" && admission !== "readonly") {
       throw new Error(
-        `${build}'s seed socket was not admitted: ${admission ?? JSON.stringify(wire.closes)}`
+        `the seed socket was not admitted: ${admission ?? JSON.stringify(wire.closes)}`
       );
     }
     const frames: WireFrame[] = [];
@@ -117,7 +121,7 @@ async function readSeed(
       if (entry.direction !== "in") continue;
       frames.push(entry);
       if (entry.frame.kind === "malformed") {
-        throw new Error(`${build}'s seed socket sent a malformed frame: ${entry.frame.reason}`);
+        throw new Error(`the seed socket sent a malformed frame: ${entry.frame.reason}`);
       }
       const update = updateOf(entry.frame);
       if (update !== undefined) Y.applyUpdate(doc, update);
@@ -126,10 +130,8 @@ async function readSeed(
         break;
       }
     }
-    if (!synced) throw new Error(`${build}'s seed socket closed before its first sync answer`);
-    expect(pendingIn(doc), `${build}'s first sync answer is the document's whole state`).toBe(
-      false
-    );
+    if (!synced) throw new Error("the seed socket closed before its first sync answer");
+    expect(pendingIn(doc), "the first sync answer is the document's whole state").toBe(false);
     const tree = treeOf(doc);
     await page.close();
     return { frames, tree };
@@ -138,61 +140,43 @@ async function readSeed(
   }
 }
 
-/** Two documents holding `fixture`'s own tree and block ids, one in each build's isolated
- *  database, each read back as the fixture's tree, and opened in that build's live editor,
- *  writable and settled. How each was seeded and what each read answered go in `evidence`. */
-export async function keyedPair(
+/** A document holding `fixture`'s own tree and block ids, seeded by Dispatch A's stored-version
+ *  hook, read back from a fresh socket as the fixture's tree, and opened in A's live editor,
+ *  writable and settled. How it was seeded and what the socket answered go in `evidence`. */
+export async function seededEditor(
   browser: Browser,
   fixture: DrawingFixture,
-  fleets: KeyedFleets,
-  evidence: RowEvidence
-): Promise<KeyedPair> {
-  const reset = await fetch(new URL("/_proxy/reset", fleets.origin), { method: "POST" });
-  expect(reset.status).toBe(204);
-  const seeds = { a: await fleets.seed("a", fixture), b: await fleets.seed("b", fixture) };
-  evidence.add({ seed: seeds });
-  const headKey = seeds.a.issueKey;
-  const pinnedKey = seeds.b.issueKey;
-  const headContext = await buildContext(browser, "a", fleets.origin);
-  let pinnedContext: BrowserContext | undefined;
-  const close = async () => {
-    await headContext.close();
-    await pinnedContext?.close();
-  };
+  evidence: RowEvidence,
+  row: string
+): Promise<SeededEditor> {
+  await createProject({ key: PROJECT, name: "Drawing" });
+  const seeded = await seedDocument(fixture, PROJECT, "hook");
+  evidence.add({ seed: seeded });
+  const context = await headContext(browser);
   try {
-    pinnedContext = await buildContext(browser, "b", fleets.origin);
-    const head = await headContext.newPage();
-    const pinned = await pinnedContext.newPage();
+    const head = await context.newPage();
     const ids = blockIdsOf(fixture.tree);
-    for (const [page, key, build] of [
-      [head, headKey, "a"],
-      [pinned, pinnedKey, "b"],
-    ] as const) {
-      const readBack = await readSeed(
-        page.context(),
-        fleets.origin,
-        build,
-        seeds[build].artifactId
-      );
-      evidence.add({ seedReadBack: { build, ...readBack } });
-      expect(
-        comparable(readBack.tree, ids),
-        `${fixture.name}: ${build}'s first sync answer is the full fixture tree before any key`
-      ).toEqual(comparable(fixture.tree, ids));
-      await openLiveDocument(page, key);
-      await expectPageBuild(page, build);
-      await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-    }
+    const readBack = await readSeed(context, seeded.artifactId);
+    evidence.add({ seedReadBack: readBack });
+    expect(
+      comparable(readBack.tree, ids),
+      `${fixture.name}: the first sync answer is the full fixture tree before any key`
+    ).toEqual(comparable(fixture.tree, ids));
+    await openLiveDocument(head, seeded.issueKey);
+    await expect(documentEditor(head)).toHaveAttribute("contenteditable", "true");
+    let steps = 0;
     return {
-      close,
+      close: () => context.close(),
       head,
       ids,
-      keys: { a: headKey, b: pinnedKey },
-      origin: fleets.origin,
-      pinned,
+      key: seeded.issueKey,
+      nextKey: (name) => {
+        steps += 1;
+        return `${fixture.name}/${row}/${steps}:${name}`;
+      },
     };
   } catch (error) {
-    await close();
+    await context.close();
     throw error;
   }
 }
@@ -205,7 +189,7 @@ export type Step =
   | { readonly commit: string };
 
 /** A row of "Drawing transitions": its name, the caret's offset into the task's first paragraph,
- *  and its steps, the head and pinned main compared after every one. */
+ *  and its steps, the head's editor read after every one. */
 export interface Transition {
   readonly name: string;
   readonly offset: 0 | 1;
@@ -285,9 +269,9 @@ export const SELECTIONS: readonly Selecting[] = [
   { key: "ArrowLeft", kind: "node", name: "arrow-left-after", offset: 1, onward: "ArrowLeft" },
 ];
 
-/** What a transition's row title says it compares after: every key, every input method step,
- *  or both. */
-export function comparedAfter(transition: Transition): string {
+/** What a transition's row title says it reads after: every key, every input method step, or
+ *  both. */
+export function readAfter(transition: Transition): string {
   const steps = [...transition.steps, ...(transition.continuation?.steps ?? [])];
   const pressed = steps.some((step) => "key" in step);
   const composed = steps.some((step) => !("key" in step));
@@ -342,17 +326,48 @@ async function take(page: Page, step: Step, name: string): Promise<void> {
     .toEqual({ composing: "compose" in step, holds: true });
 }
 
-/** Takes `step` on both pages, the head's first, and compares them. */
-export async function takeBoth(pair: KeyedPair, step: Step, name: string): Promise<StepReading> {
-  await take(pair.head, step, `${name} on the head`);
-  await take(pair.pinned, step, `${name} on pinned main`);
-  return compareStep(name, pair.head, pair.pinned, pair.ids);
+/** Reads the head's editor after the step `step` names, under the next snapshot key
+ *  (`editor.nextKey`). In the capture (`capturingTransitions`, run with hiding switched off) it
+ *  asserts that every html node is drawn shown and records the step's comparable document,
+ *  selection and drawn nodes. Otherwise it holds each `html` node's drawing to the predicate read
+ *  off the editor's own tree and each hidden comment's mark to the selection, and holds the
+ *  document and the selection to the recorded entry (`transitions-hiding-off.json`), so a key that
+ *  edits differently while the comment is hidden fails here, naming its step. */
+export async function readStep(editor: SeededEditor, step: string): Promise<StepReading> {
+  const key = editor.nextKey(step);
+  const state = await settledEditor(editor.head, "document");
+  const tree = comparable(state.doc, editor.ids);
+  const shown = state.html.map((node) => node.shown);
+  if (capturingTransitions) {
+    expect(shown, `${step}: with hiding off, every html node is drawn shown`).toEqual(
+      shown.map(() => true)
+    );
+    recordStep(key, { selection: state.selection, shown, tree });
+    return { head: state, step };
+  }
+  const occurrences = htmlOccurrences(state.doc);
+  expectHtmlFollowsPredicate(state, occurrences, `${step} on the head`);
+  expectMarksFollowSelection(state, occurrences, `${step} on the head`);
+  const expected = expectationFor(key);
+  expect(tree, `${step}: the document after the step`).toEqual(expected.tree);
+  expect(state.selection, `${step}: the selection after the step`).toEqual(expected.selection);
+  return { head: state, step };
 }
 
-/** Records a compared step, with what `beside` answers after the reading, including both complete
- *  readings if taking or comparing it fails. */
+/** Takes `step` on the head's page and reads it. */
+export async function takeStep(
+  editor: SeededEditor,
+  step: Step,
+  name: string
+): Promise<StepReading> {
+  await take(editor.head, step, `${name} on the head`);
+  return readStep(editor, name);
+}
+
+/** Records a read step, with what `beside` answers after the reading, including the complete
+ *  reading if taking or reading it fails. */
 async function recordedStep(
-  pair: KeyedPair,
+  editor: SeededEditor,
   evidence: RowEvidence,
   name: string,
   step?: Step,
@@ -360,82 +375,80 @@ async function recordedStep(
 ): Promise<StepReading> {
   try {
     const reading =
-      step === undefined
-        ? await compareStep(name, pair.head, pair.pinned, pair.ids)
-        : await takeBoth(pair, step, name);
+      step === undefined ? await readStep(editor, name) : await takeStep(editor, step, name);
     evidence.add({ step: reading, ...beside?.() });
     return reading;
   } catch (error) {
     // A read that fails here, as on a page that is gone, is recorded rather than thrown, so the
     // step's own error is the one the row fails with.
-    const read = (page: Page) =>
-      settledEditor(page, "document").catch((failure) => ({ unreadable: String(failure) }));
-    evidence.add({
-      failed: true,
-      step: { head: await read(pair.head), pinned: await read(pair.pinned), step: name },
-      ...beside?.(),
-    });
+    const head = await settledEditor(editor.head, "document").catch((failure) => ({
+      unreadable: String(failure),
+    }));
+    evidence.add({ failed: true, step: { head, step: name }, ...beside?.() });
     throw error;
   }
 }
 
-/** Places both carets at `offset` into the task's first paragraph, compares the start of the run
+/** Places the caret at `offset` into the task's first paragraph, reads the start of the run
  *  `name` and records it in `evidence` with the caret's position, and answers both. */
 async function startAt(
-  pair: KeyedPair,
+  editor: SeededEditor,
   offset: 0 | 1,
   name: string,
   evidence: RowEvidence
 ): Promise<{ position: number; start: StepReading }> {
-  const position = await placeCaretInTask(pair.head, offset);
-  const pinned = await placeCaretInTask(pair.pinned, offset);
-  expect(position, "both carets start at one position").toBe(pinned);
-  const start = await recordedStep(pair, evidence, `${name}: start`);
+  const position = await placeCaretInTask(editor.head, offset);
+  const start = await recordedStep(editor, evidence, `${name}: start`);
   expect(holdsForm(start.head.doc), "the row starts from the task form").toBe(true);
   evidence.add({ caret: { offset, position } });
   return { position, start };
 }
 
-/** Runs `transition` on `pair`: places both carets at its offset, compares the start and every
+/** Runs `transition` on `editor`: places the caret at its offset, reads the start and every
  *  step, and records each reading in `evidence`. A row with a continuation ends on the tree it
  *  started from, with the comment hidden again. */
 export async function runTransition(
-  pair: KeyedPair,
+  editor: SeededEditor,
   transition: Transition,
   evidence: RowEvidence
 ): Promise<void> {
-  const { start } = await startAt(pair, transition.offset, transition.name, evidence);
+  const { start } = await startAt(editor, transition.offset, transition.name, evidence);
   for (const [index, step] of transition.steps.entries()) {
-    await recordedStep(pair, evidence, stepName(transition.name, index, step), step);
+    await recordedStep(editor, evidence, stepName(transition.name, index, step), step);
   }
   if (transition.continuation === undefined) return;
   const { name, steps } = transition.continuation;
   let last: StepReading | undefined;
   for (const [index, step] of steps.entries()) {
-    last = await recordedStep(pair, evidence, stepName(name, index, step), step);
+    last = await recordedStep(editor, evidence, stepName(name, index, step), step);
   }
   if (last === undefined) throw new Error(`${name} took no step`);
-  expect(comparable(last.head.doc, pair.ids), `${name}: the original sole atom remains`).toEqual(
-    comparable(start.head.doc, pair.ids)
+  expect(comparable(last.head.doc, editor.ids), `${name}: the original sole atom remains`).toEqual(
+    comparable(start.head.doc, editor.ids)
   );
   expect(holdsForm(last.head.doc), `${name}: the hiding returns`).toBe(true);
 }
 
-/** Runs `row` on `pair`: from the caret at the row's offset, compares and records the start, the
- *  row's key and its onward key, and asserts the head's selection after each key: the key's
- *  selection over the comment, and then the caret past it. Each comparison holds the comment's
- *  mark to that selection (`expectMarksFollowSelection`). */
+/** Runs `row` on `editor`: from the caret at the row's offset, reads and records the start, the
+ *  row's key and its onward key, and asserts the editor's selection after each key: the key's
+ *  selection over the comment, and then the caret past it. Each reading holds the comment's mark
+ *  to that selection (`expectMarksFollowSelection`). */
 export async function runSelection(
-  pair: KeyedPair,
+  editor: SeededEditor,
   row: Selecting,
   evidence: RowEvidence
 ): Promise<void> {
-  const { position } = await startAt(pair, row.offset, row.name, evidence);
+  const { position } = await startAt(editor, row.offset, row.name, evidence);
   // The comment is a leaf of size one: right after the caret at offset 0, right before it at 1.
   const comment = row.offset === 0 ? position : position - 1;
   const past = row.offset === 0 ? comment + 1 : comment;
   const selecting = { key: row.key };
-  const selected = await recordedStep(pair, evidence, stepName(row.name, 0, selecting), selecting);
+  const selected = await recordedStep(
+    editor,
+    evidence,
+    stepName(row.name, 0, selecting),
+    selecting
+  );
   expect(
     selected.head.selection,
     `${row.name}: ${row.key} puts a ${row.kind} selection over the comment`
@@ -445,23 +458,15 @@ export async function runSelection(
       : { anchor: position, head: past, type: "text" }
   );
   const onward = { key: row.onward };
-  const moved = await recordedStep(pair, evidence, stepName(row.name, 1, onward), onward);
+  const moved = await recordedStep(editor, evidence, stepName(row.name, 1, onward), onward);
   expect(
     moved.head.selection,
     `${row.name}: ${row.onward} moves the caret past the comment`
   ).toEqual({ anchor: past, head: past, type: "text" });
 }
 
-/** One build's peer page of the `remote-text` row, with the socket record of what it sent. */
-interface RemotePeer {
-  readonly build: DispatchProcess;
-  readonly context: BrowserContext;
-  readonly page: Page;
-  readonly wire: DocWire;
-}
-
 /** Each Yjs update `wire`'s page sent from frame `from` on: when, the update itself, and the text
- *  its structs insert, which names what the peer typed whatever client id its build gave it. */
+ *  its structs insert, which names what the peer typed whatever client id it was given. */
 function sentUpdates(wire: DocWire, from: number): Record<string, unknown>[] {
   return wire.frames.slice(from).flatMap((entry) => {
     const update = entry.direction === "out" ? updateOf(entry.frame) : undefined;
@@ -475,46 +480,52 @@ function sentUpdates(wire: DocWire, from: number): Record<string, unknown>[] {
   });
 }
 
-/** Runs the `remote-text` row on `pair`: a peer page of each build, on that build's server,
- *  types the word after the comment and takes it out again. Each fleet admits only its own
- *  build's editor, and both documents take the same keys. Both observers are compared at the
- *  start and after every key of the peers', and the head ends on its original tree with the
- *  comment hidden again. Each comparison is recorded with the updates each peer sent since its
- *  key, read off the peer's document socket (`installDocWire`), which records a frame before it
- *  forwards it, so a reading that shows a peer's edit is recorded with the update that made it. */
+/** Runs the `remote-text` row on `editor`: a peer page, bob's on the same server, types the word
+ *  after the comment and takes it out again. After each of the peer's keys the head's editor is
+ *  read once its tree is the peer's, and it is read at the start; the head ends on its original
+ *  tree with the comment hidden again. Each reading is recorded with the updates the peer sent
+ *  since its key, read off the peer's document socket (`installDocWire`), which records a frame
+ *  before it forwards it, so a reading that shows the peer's edit is recorded with the update that
+ *  made it. */
 export async function runRemoteText(
   browser: Browser,
-  pair: KeyedPair,
+  editor: SeededEditor,
   evidence: RowEvidence
 ): Promise<void> {
-  const peers: RemotePeer[] = [];
+  const context = await headContext(browser, "bob");
   try {
-    for (const build of ["a", "b"] as const) {
-      const context = await buildContext(browser, build, pair.origin, "bob");
-      const page = await context.newPage();
-      const wire = await installDocWire(page, `peer-${build}`);
-      peers.push({ build, context, page, wire });
-      await openLiveDocument(page, pair.keys[build]);
-    }
-    for (const peer of peers) await placeCaretInTask(peer.page, 1);
-    const start = await recordedStep(pair, evidence, "remote-text: start", undefined, () => ({
-      peers: Object.fromEntries(peers.map((peer) => [peer.build, sentUpdates(peer.wire, 0)])),
+    const peer = await context.newPage();
+    const wire = await installDocWire(peer, "peer-a");
+    await openLiveDocument(peer, editor.key);
+    await placeCaretInTask(peer, 1);
+    const start = await recordedStep(editor, evidence, "remote-text: start", undefined, () => ({
+      peer: sentUpdates(wire, 0),
     }));
     for (const step of [...WORD, ...REMOVE_WORD.steps]) {
-      const marks = peers.map((peer) => peer.wire.frames.length);
-      for (const peer of peers) await peer.page.keyboard.press(step.key);
-      await recordedStep(pair, evidence, `remote-text: peer key ${step.key}`, undefined, () => ({
-        peers: Object.fromEntries(
-          peers.map((peer, index) => [peer.build, sentUpdates(peer.wire, marks[index])])
-        ),
+      const mark = wire.frames.length;
+      await peer.keyboard.press(step.key);
+      const typed = (await settledEditor(peer, "document")).doc;
+      await expect
+        .poll(
+          async () =>
+            comparableDifferences(
+              typed,
+              (await settledEditor(editor.head, "document")).doc,
+              editor.ids
+            ),
+          { message: `remote-text: the head's tree takes the peer's key ${step.key}` }
+        )
+        .toEqual([]);
+      await recordedStep(editor, evidence, `remote-text: peer key ${step.key}`, undefined, () => ({
+        peer: sentUpdates(wire, mark),
       }));
     }
-    const end = await settledEditor(pair.head, "document");
-    expect(comparable(end.doc, pair.ids), "remote-text: the tree is the original again").toEqual(
-      comparable(start.head.doc, pair.ids)
+    const end = await settledEditor(editor.head, "document");
+    expect(comparable(end.doc, editor.ids), "remote-text: the tree is the original again").toEqual(
+      comparable(start.head.doc, editor.ids)
     );
     expect(holdsForm(end.doc), "remote-text: the hiding returns").toBe(true);
   } finally {
-    for (const peer of peers) await peer.context.close();
+    await context.close();
   }
 }
