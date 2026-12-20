@@ -17,8 +17,8 @@
 // person stays theirs, and asks Dispatch nothing here: their own machine logins, which a person
 // decides alone, and the grants of the sessions that act for them now, which they end as the
 // session's operator and which are all their grant list holds. No other grant is theirs: not a
-// grant that names them or their group as its approver, and not a grant of a pod
-// BROKER_POD_OPERATORS no longer maps to them.
+// grant that names them or their group as its approver, and not a grant of a person's pod that
+// no longer acts for them (operatorOf).
 //
 // The member kind is asked through m.Projects (projectaccess.Restricted) on no transaction, and
 // only where an approver arm would admit the person, so a route that admits or refuses them on
@@ -34,8 +34,9 @@
 // other failure, and every revoke through a group or as anyone, whatever session holds the grant,
 // refuses it as it refuses the rest. A grant on a person's session can still be ended by that
 // person as its operator, asking Dispatch nothing; a grant on a session that acts for no person (a
-// service's pod, a person's pod BROKER_POD_OPERATORS no longer maps, or a machine's own session) is
-// ended through the broker by nobody but its named approver until Dispatch answers. A machine with
+// service's pod, a person's pod that BROKER_POD_OPERATORS no longer maps or whose role namespace's
+// roster group no longer admits its person, or a machine's own session: operatorOf) is ended
+// through the broker by nobody but its named approver until Dispatch answers. A machine with
 // no client of Dispatch asks nothing, and every approver stands as the record names it. The
 // broker's client keeps each answer (projectaccess.Client.Keep), so while Dispatch does not answer
 // a person it last answered a full member reads as one, and stands as an approver on every route

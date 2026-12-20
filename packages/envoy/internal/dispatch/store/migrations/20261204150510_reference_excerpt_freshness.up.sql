@@ -21,9 +21,10 @@
 --
 -- It has no foreign key, as reference_excerpt_backoff (0152) has none: refs.ForgetDocument deletes
 -- the row of the document it removes, and rebuild-refs' orphan sweep (refs.sweepOrphans) the row of
--- a document that is gone, so the census sizes no table for it. The table holds one row per
+-- a document that is gone. The table holds one row per
 -- document a recorder of this build has checked and has no index but its key. The previous release
 -- never reads or writes it.
+-- replaces: 20261204150510_reference_excerpt_freshness.up.sql sha256:e4df472105bef89dc76e522028ed9c1431eb7440e2667ddf61668d9b11e974c2
 create table reference_excerpt_freshness (
   artifact_id uuid primary key,
   version integer not null
