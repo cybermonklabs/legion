@@ -432,11 +432,11 @@ step_test(
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
 # the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
-# and stops NATS and the listener on fixed ports, in the network namespace of the test's own
-# sandbox. Every other program it runs (curl, flock, jq, setsid and the shell's utilities) is a
-# host program whose bytes LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its
-# evidence directory is in the target's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR), which the
-# job's step uploads.
+# and stops NATS and the listener in the network namespace of the test's own sandbox. Two shards
+# run the refusal scenario beside the other scenarios; their listener ports differ. Every other
+# program it runs (curl, flock, jq, setsid and the shell's utilities) is a host program whose bytes
+# LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its evidence directory is in
+# each shard's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR).
 # keep
 harness_test(
     name = "e2e_refill",
@@ -451,6 +451,10 @@ harness_test(
         ":e2e_refill_binaries",
     ],
     deadline = 3600,
+    shard_count = 2,
+    # Linux only: the script needs setsid and flock, and on Linux each shard's NATS has its own
+    # loopback address.
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # The programs e2e-refill.sh runs, in one directory under the names it runs them by: the refill
