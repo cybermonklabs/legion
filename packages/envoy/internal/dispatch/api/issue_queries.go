@@ -2487,7 +2487,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.referencedByCount && !atCut {
 		definition, held := s.backlinkDefinition()
 		switch {
-		case held:
+		case held && parts.countForm != backlinkCountDefault:
 			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
 			storedRead = true
 		case parts.countForm != backlinkCountStored:
