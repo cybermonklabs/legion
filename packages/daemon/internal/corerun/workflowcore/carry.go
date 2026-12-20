@@ -94,7 +94,11 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack)
+		reports, err := c.groupRowsOf(ctx, tx, on, f.Owe.GroupReports)
+		if err != nil {
+			return err
+		}
+		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, reports, f.Owe.MovedBack)
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
@@ -115,11 +119,12 @@ var carriers = map[workflow.EffectKind]carrier{
 }
 
 // awaitAgent carries an await_agent. A joined step's wait for its agent (the core's waitMember) is
-// the core's own: the runner keeps its await_agent and the project's table its start obligation,
-// and the record keeps no row of it, so the task's own row neither waits nor keeps a start. Else the
-// busy start the engine handed the core (Events.AwaitAgent) keeps that start on the task's row
-// (keepAgentWait); every other await_agent is the start of a move's entry, which the engine's start
-// keeps as it finds the agent busy.
+// the core's own: the runner keeps its await_agent until the start obligation it opened closes or
+// is withdrawn, the project's table holds that obligation, and the record keeps no row of it, so
+// the task's own row neither waits nor keeps a start. The wait of a step of its own is the record's,
+// and the runner keeps its await_agent no longer: the busy start the engine handed the core
+// (Events.AwaitAgent) keeps that start on the task's row (keepAgentWait); every other await_agent is
+// the start of a move's entry, which the engine's start keeps as it finds the agent busy.
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 	if err != nil {
@@ -127,6 +132,9 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 	}
 	if on.line.groupPlaces(f.Owe.Place) != nil {
 		return nil
+	}
+	if _, err := tx.Exec(ctx, `delete from core_effects where core = $1 and subject = $2 and id = $3`, Name, subject, f.ID); err != nil {
+		return fmt.Errorf("drop the kept await_agent %d of %s: %w", f.ID, subject, err)
 	}
 	if h, ok := handedOff(ctx, subject, f.Owe); ok {
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
@@ -845,7 +853,35 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
+	// The phase-finished notice of the step a move into accepting ends, the step just before it,
+	// hands the architect its acceptance, so it names each open pull request of the issue's set at
+	// its head, as the engine's move adds it to its own notice (transition, acceptancePart). For a
+	// group of joined steps that is its last member's, the last of the group's ends the move tells.
+	if told.Kind == workflow.NoticePhaseFinished {
+		if into := movedInto(ctx, on, n.Task); into == n.Place+1 && into <= int64(len(on.line.phases)) &&
+			on.line.phases[into-1] == phase.Accepting {
+			pulls, err := c.flow.AcceptancePart(ctx, tx, on.issue, n.Task)
+			if err != nil {
+				return err
+			}
+			if told.Reason != "" && pulls != "" {
+				told.Reason = strings.TrimSuffix(told.Reason, ".") + "."
+			}
+			told.Reason = strings.TrimSpace(told.Reason + pulls)
+		}
+	}
 	return c.flow.Enqueue(ctx, tx, subject, told)
+}
+
+// movedInto is the core's place on's task stands at as this apply leaves it: the place of the move
+// Save left to a carrier where one waits (deferMove), else the place the record holds.
+func movedInto(ctx context.Context, on owed, task string) int64 {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		if d, ok := q.moves[task]; ok && !d.release {
+			return d.at
+		}
+	}
+	return on.line.place(on.line.task.Place)
 }
 
 // lateReview sends l's worker the report of the review whose request for changes returned its

@@ -400,24 +400,6 @@ def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
   else if s.agentWaiters.any (fun w => w.task == t.id && w.place == p && w.episode != 0) then true
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
 
-/-- Go's `handGroup` loop over the places `ps` of the group of the task at `ti`: each member the group has not started
-this round (`memberStarted`) starts at its own place, or waits where its agent is busy (`enterMember`), carrying
-`start`'s report, reason and failed input, as a hand-off of the engine's. -/
-def handMembers (ti : Nat) (start : Owe) : List Int64 → Stepping → Stepping
-  | [], st => st
-  | p :: ps, st =>
-    let t := st.s.tasks.getD ti default
-    if memberStarted st.s t p then handMembers ti start ps st
-    else handMembers ti start ps
-      (enterMember st t p start.movedBack start.report start.reason default true start.failed)
-
-/-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
-that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
-round, carrying the reports `start` carries. -/
-def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
-  let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
-  { st with carry := [] }
-
 /-- Go's `handoffOfRow` (`group.go`): `row`'s report as a next task carries it, its word that of `phase` where `row`'s
 role writes it. -/
 def handoffOfRow (row : Row) (phase : Phase) : Handoff :=
@@ -434,6 +416,29 @@ def workFromHandoff (s : State) (t : Task) : Handoff :=
   else
     let step := (stepAt t «from»).1
     handoffOfRow (rowAt s.rows t.id «from» step.role) step.phase
+
+/-- Go's `handGroup` loop over the places `ps` of the group of the task at `ti`: each member the group has not started
+this round (`memberStarted`) starts at its own place, or waits where its agent is busy (`enterMember`), carrying
+`start`'s report, reason and failed input, as a hand-off of the engine's. -/
+def handMembers (ti : Nat) (start : Owe) : List Int64 → Stepping → Stepping
+  | [], st => st
+  | p :: ps, st =>
+    let t := st.s.tasks.getD ti default
+    if memberStarted st.s t p then handMembers ti start ps st
+    else handMembers ti start ps
+      (enterMember st t p start.movedBack start.report start.reason default true start.failed)
+
+/-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
+that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
+round, carrying the reports `start` carries. A hand-off names no report: every member reads the work the group reads
+(`workFromHandoff`), as a member started in the group's entry does, where `start` carries no report of its own and no
+group's reports. -/
+def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
+  let start := if start.report == default && start.groupReports.isEmpty then
+      { start with report := workFromHandoff st.s (st.s.tasks.getD ti default) }
+    else start
+  let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
+  { st with carry := [] }
 
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
 the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
@@ -728,24 +733,30 @@ def groupHead (s : State) (t : Task) : String := Id.run do
   return ""
 
 /-- Go's `approvalWaits`: of the round of `view`'s reviewer at its place, whether an approval stands on the head of each
-pull request of the round that waits on GitHub's merge state (`waiting`) and whether a push is on its way from an
-approved head (`onItsWay`): the task's own pull request, and for the task that works the links each open linked one
-that merges in the round. -/
+pull request of the round and one of them waits on GitHub's merge state (`waiting`), and whether a push is on its way
+from an approved head (`onItsWay`): the task's own pull request, and for the task that works the links each open linked
+one that merges in the round. A pull request of the round with no approval standing on its head ends the wait. -/
 def approvalWaits (s : State) (view : Task) (row : Row) : Bool × Bool := Id.run do
   let mut waiting := false
   let mut onItsWay := false
+  let mut stands := true
   let mut checks : List (PullRequest × ReviewDecision) := []
   if s.pullRequest.state != "" then checks := [(s.pullRequest, row.decision)]
   if worksLinks view then
     for other in s.linked do
       if other.state == PullRequestOpen && mergesInRound other false then checks := checks ++ [(other, other.decision)]
   for (pr, d) in checks do
-    if d.state != DecisionApproved then continue
+    if d.state != DecisionApproved then
+      stands := false
+      continue
     if codeOnItsWay pr then
       onItsWay := true
       continue
+    if !approvalStands pr d.head then
+      stands := false
+      continue
     if roundWaitsOnMergeState d pr then waiting := true
-  return (waiting, onItsWay)
+  return (waiting && stands, onItsWay)
 
 /-- Go's `rowPasses`: the row of a member that is no reviewer holds a pass for its group: it completed with no fail. A
 completion that carries no verdict, the planner's or the implementer's, passes. -/

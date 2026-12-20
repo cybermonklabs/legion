@@ -268,15 +268,22 @@ func (st *stepping) startMemberWait(ti, i int) {
 // that the engine handed the core (awaitAgent), as the start of each active member the group has
 // not started this round (memberStarted): each starts at its own place, or waits where its agent
 // is busy (enterMember), carrying start's report, reason and failed input and the reports start
-// carries.
+// carries. A hand-off names the step's claim, role and phase and the move's reason, but no report
+// (Events.Start): the engine makes the handed member's start whole from what it began, and every
+// other member reads the work the group reads (workFromHandoff), as a member started in the group's
+// entry does; a start after a group carries that group's reports instead.
 func (st *stepping) handGroup(ti int, start Owe) {
 	st.carry = start.GroupReports
+	report := start.Report
+	if report == (Handoff{}) && len(start.GroupReports) == 0 {
+		report = workFromHandoff(st.s, st.s.Tasks[ti])
+	}
 	for _, p := range groupOf(st.s.Tasks[ti]) {
 		t := st.s.Tasks[ti]
 		if memberStarted(st.s, t, p) {
 			continue
 		}
-		st.enterMember(t, p, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
+		st.enterMember(t, p, start.MovedBack, report, start.Reason, Notice{}, true, start.Failed)
 	}
 	st.carry = nil
 }
@@ -459,16 +466,24 @@ func rowPasses(row Row) bool {
 }
 
 // approvalWaits says, of the round of view's reviewer at its place, whether an approval stands on
-// the head of each pull request of the round that waits on GitHub's merge state (waiting) and
-// whether a push is on its way from an approved head (onItsWay): the task's own pull request, and
-// for the task that works the links each open linked one that merges in the round.
+// the head of each pull request of the round and one of them waits on GitHub's merge state
+// (waiting), and whether a push is on its way from an approved head (onItsWay): the task's own pull
+// request, and for the task that works the links each open linked one that merges in the round. A
+// pull request of the round with no approval standing on its head ends the wait: an own approval
+// that waits on GitHub conceals no linked head or decision that invalidated the round.
 func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
+	stands := true
 	check := func(pr PullRequest, d ReviewDecision) {
 		if d.State != DecisionApproved {
+			stands = false
 			return
 		}
 		if codeOnItsWay(pr) {
 			onItsWay = true
+			return
+		}
+		if !approvalStands(pr, d.Head) {
+			stands = false
 			return
 		}
 		if roundWaitsOnMergeState(d, pr) {
@@ -485,7 +500,7 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 			}
 		}
 	}
-	return waiting, onItsWay
+	return waiting && stands, onItsWay
 }
 
 // settleGroup moves the task at ti, which stands at a group, once every active member has reported
