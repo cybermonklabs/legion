@@ -411,6 +411,9 @@ go_test(
 
 # The race legs' first group of the package's tests (test_groups.bzl); store_test runs the rest but
 # MEASUREMENTS.
+# Its postgresql tool puts PostgreSQL 18's pg_dump and pg_restore on PATH, which
+# TestADumpTakenBetweenC1AndC2RestoresInParallel runs (pgclienttest.Require): the runner's own
+# clients are older than the server, and a client older than its server refuses its dump.
 # keep
 go_test_part(
     name = "store_group1_test",

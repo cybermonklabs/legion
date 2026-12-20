@@ -61,7 +61,7 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// reasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
+	// A write can defer indexing to reconciliation when a version has more than 1,600 blocks
 	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
