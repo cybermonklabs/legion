@@ -353,3 +353,98 @@ func TestTheReviewersOwnApprovalWithNoCommitIDDecidesOnTheDaemonsRecord(t *testi
 		t.Errorf("logs = %s, want no line %q", logs.String(), headlessApprovalLine)
 	}
 }
+
+// A person's approval that names no commit decides nothing on a linked pull request either: the
+// linked pull request keeps the approval's refusal as its own decision, the reviewer's completion
+// leaves the round stuck with one notice that names that pull request and the approval set aside,
+// and a person's approval of the linked head, its commit_id given, then ends the round.
+func TestAPersonsApprovalThatNamesNoCommitOnALinkedPullRequestDecidesNothing(t *testing.T) {
+	t.Parallel()
+	pool, engine, apply, root := reviewingWithLink(t)
+	submitted := time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC)
+	mustTake(t, "a person's approval of the own head", apply("own", personApprovalAt(headOne, submitted)))
+	linked := personApprovalAt("", submitted.Add(time.Minute))
+	linked.Repo, linked.Number, linked.ID = deployLink.Repo, deployLink.Number, 2
+	mustTake(t, "a person's approval of "+linkedPR+" that names no commit", apply("linked-headless", linked))
+	if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
+		pr.ReviewDecision.Head != "" || pr.ReviewDecision.Person || !strings.Contains(pr.ReviewDecision.Refused, "a person's approval names no commit") {
+		t.Errorf("%s = %+v, want no decision and the approval's refusal", linkedPR, pr)
+	}
+	mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+	stillOpen(t, pool, root.Key, phase.Reviewing, "the reviewer's completion with no decision of "+linkedPR)
+	if told := reviewStuckNotices(t, pool); len(told) != 1 || !strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") ||
+		!strings.Contains(told[0].Reason, linkedPR) {
+		t.Errorf("review-stuck notices %+v, want one naming %s and the approval set aside", told, linkedPR)
+	}
+	linked.CommitID, linked.ID, linked.SubmittedAt = reviewLinkedHead, 3, submitted.Add(2*time.Minute)
+	mustTake(t, "a person's approval of "+linkedPR+"'s head", apply("linked-headed", linked))
+	stillOpen(t, pool, root.Key, phase.Accepting, "a person's approval of both heads")
+}
+
+// legacyHeadlessApproval is a person's approval with no commit_id as a release before this one
+// stored it on the round's decision: the cell the engine's review handler wrote, exported byte for
+// byte from a Job that ran that handler (the same cell as legion-v30.25.4's).
+const legacyHeadlessApproval = `{"body": "Approved by an agent on its owner's account.", "state": "approved", "person": true}`
+
+// A person's approval that an earlier release stored at no head decides nothing either: the record
+// reads it as the refusal the review handler writes today, on the reviewer's row and on a linked
+// pull request alike. So the reviewer's completion leaves the round stuck with the notice that
+// names the approval set aside, where the stored approval held it open and told nobody, and a
+// person's approval of the head, its commit_id given, then ends the round.
+func TestAPersonsApprovalAnEarlierReleaseStoredAtNoHeadDecidesNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("on the reviewer's row", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedReviewOf(t, pool, headOne, "green")
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		if tag, err := pool.Exec(t.Context(), `update phases set decision = $1::jsonb where issue = 'LEGION-208' and role = 'reviewer'`, legacyHeadlessApproval); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the earlier release's decision: %v, %d rows", err, tag.RowsAffected())
+		}
+		if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.Head != "" || got.Person || got.Body != "" ||
+			!strings.Contains(got.Refused, "a person's approval names no commit") {
+			t.Errorf("the round's decision = %+v, want no decision and the approval's refusal", got)
+		}
+		mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+		if at := issuePhase(t, pool); at != phase.Reviewing {
+			t.Fatalf("after the reviewer's completion the issue is in %s, want reviewing: nothing approved the head", at)
+		}
+		if told := reviewStuckNotices(t, pool); len(told) != 1 || !strings.Contains(told[0].Reason, "with no review that decides it") ||
+			!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") {
+			t.Errorf("review-stuck notices %+v, want one telling that no review decides the round and naming the approval set aside", told)
+		}
+		var left string
+		if err := pool.QueryRow(t.Context(), `select coalesce(decision::text, '') from phases where issue = 'LEGION-208' and role = 'reviewer'`).Scan(&left); err != nil {
+			t.Fatalf("read the decision the completion left: %v", err)
+		}
+		t.Logf("the reviewer's stored decision after the completion: %s", left)
+		again := personApprovalAt(headOne, time.Date(2026, 9, 23, 0, 2, 0, 0, time.UTC))
+		again.ID = 2
+		mustTake(t, "a person's approval of the head", applyFacts(t, pool, engine)("headed", again))
+		if at := issuePhase(t, pool); at != phase.Accepting {
+			t.Fatalf("after a person's approval of %s the issue is in %s, want accepting", headOne, at)
+		}
+	})
+	t.Run("on a linked pull request", func(t *testing.T) {
+		pool, engine, apply, root := reviewingWithLink(t)
+		submitted := time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC)
+		mustTake(t, "a person's approval of the own head", apply("own", personApprovalAt(headOne, submitted)))
+		if tag, err := pool.Exec(t.Context(), `update pull_requests set review_decision = $1::jsonb where lower(repo) = lower($2) and number = $3`,
+			legacyHeadlessApproval, deployLink.Repo, deployLink.Number); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the earlier release's decision of %s: %v, %d rows", linkedPR, err, tag.RowsAffected())
+		}
+		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
+			pr.ReviewDecision.Person || !strings.Contains(pr.ReviewDecision.Refused, "a person's approval names no commit") {
+			t.Errorf("%s = %+v, want no decision and the approval's refusal", linkedPR, pr)
+		}
+		mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "the reviewer's completion with no decision of "+linkedPR)
+		if told := reviewStuckNotices(t, pool); len(told) != 1 || !strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") ||
+			!strings.Contains(told[0].Reason, linkedPR) {
+			t.Errorf("review-stuck notices %+v, want one naming %s and the approval set aside", told, linkedPR)
+		}
+		headed := personApprovalAt(reviewLinkedHead, submitted.Add(time.Minute))
+		headed.Repo, headed.Number, headed.ID = deployLink.Repo, deployLink.Number, 2
+		mustTake(t, "a person's approval of "+linkedPR+"'s head", apply("linked-headed", headed))
+		stillOpen(t, pool, root.Key, phase.Accepting, "a person's approval of both heads")
+	})
+}
