@@ -260,15 +260,16 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 // its base since (base_moved_at), so each mergeable answer it holds is the old base's, or the slow
 // reconcile is due, windowColdReadPeriods periods (its repair passes,
 // merge_window_repositories.repair_passes) or windowColdReadAge by the database's clock after its
-// last complete read began.
+// last complete read began. Each disjunct answers true or false and never null: a null would make
+// the whole answer null, which the coalesce for a repository with no row reads as a cold start.
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
-				or w.base_moved_at >= w.complete_read_at
+				or coalesce(w.base_moved_at >= w.complete_read_at, false)
 				or w.repair_passes + 1 >= $2
-				or w.complete_read_at <= clock_timestamp() - $3::interval
+				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 			from merge_window_repositories w where w.repo = $1), true)`, full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
 	return cold, err
 }
