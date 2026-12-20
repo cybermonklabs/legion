@@ -104,7 +104,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
   own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
   one), each pull request's issue events (a move in GitHub's merge queue is no such event),
-  reviews (approvals and requests for changes) and required check runs at the heads it held, and
+  reviews (approvals and requests for changes) and the runs of the checks `main`'s rulesets
+  required at each run's time, at the heads it held, and
   Dispatch's event log, its writes of issues' plans and acceptance runs
   (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
@@ -117,10 +118,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
   one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
   a pull request only its links name, the journal's rows of those go unchecked. The required
-  checks are those of `main`'s branch rules when the check runs, so a day before those rules
-  changed is judged by the rules of today, not by the ones the journal read that day. A plan or
-  acceptance write's time comes from Dispatch's process and its row's time from the database's
-  clock, so a skew between them larger than the write itself reads as a row on another clock. The
+  checks come from GitHub's history of each ruleset (`GET .../rulesets/{id}/history`): the
+  version in force when the day began and each one written during it. That history needs a token
+  that can read the rulesets' administration: a GitHub App token without it was refused (HTTP 403,
+  2026-12-20), and such a token reads every day as UNKNOWN. A ruleset deleted since the day is in
+  no list, so the check cannot see it. A plan or acceptance write's time comes from Dispatch's
+  process and its row's time from the database's clock, so a skew between them larger than the
+  write itself reads as a row on another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
 

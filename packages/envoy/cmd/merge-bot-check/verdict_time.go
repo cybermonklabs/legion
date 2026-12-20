@@ -85,7 +85,7 @@ type verdictTimeRecord struct {
 	Activity        []repoActivity        `json:"activity"`
 	// HeadActivity is the activity of each other repository a pull request's head is in.
 	HeadActivity map[string][]repoActivity `json:"head_activity,omitempty"`
-	BranchRules  []branchRule              `json:"branch_rules"`
+	Rulesets     []dayRuleset              `json:"rulesets"`
 	PullRequests []dayPull                 `json:"pull_requests"`
 }
 
@@ -444,11 +444,10 @@ func (r *verdictTimeRecord) namedIssues() []string {
 
 func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeRecord, day time.Time) error {
 	end := day.AddDate(0, 0, 1)
-	rules, err := pageList[branchRule](ctx, c, "/repos/"+r.Repo+"/rules/branches/main", "")
-	if err != nil {
+	var err error
+	if r.Rulesets, err = c.dayRulesets(ctx, r.Repo, day, end); err != nil {
 		return err
 	}
-	r.BranchRules = orEmpty(rules)
 	if r.Activity, err = c.activitySince(ctx, r.Repo, day); err != nil {
 		return err
 	}
@@ -460,7 +459,6 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 	if err != nil {
 		return err
 	}
-	required := requiredChecks(r.BranchRules)
 	r.PullRequests = []dayPull{}
 	for _, found := range append(open, closed...) {
 		p, err := c.dayPull(ctx, r.Repo, found.Number)
@@ -499,7 +497,7 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 				return err
 			}
 			for _, run := range runs {
-				if required.holds(run) {
+				if within(run.CompletedAt, day, end) && r.requiredAt(run.CompletedAt).holds(run) {
 					p.CheckRuns = append(p.CheckRuns, run)
 				}
 			}
@@ -708,6 +706,9 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	for _, source := range r.unread() {
 		out.unread("%s unread", source)
 	}
+	for _, fault := range r.rulesetFaults(day) {
+		out.unread("%s", fault)
+	}
 	if len(out.unknown) > 0 {
 		return out
 	}
@@ -781,7 +782,7 @@ func (r *verdictTimeRecord) unread() []string {
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
-		{"branch rules", r.BranchRules != nil}, {"pull requests", r.PullRequests != nil},
+		{"rulesets", r.Rulesets != nil}, {"pull requests", r.PullRequests != nil},
 	} {
 		if !source.read {
 			unread = append(unread, source.name)
@@ -836,7 +837,6 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp})
 		}
 	}
-	required := requiredChecks(r.BranchRules)
 	for _, p := range r.PullRequests {
 		branch := pushes[p.Number]
 		push := func(head string, at time.Time) sourceEvent {
@@ -869,7 +869,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		}
 		for _, span := range p.heads(branch, day, end) {
 			for _, run := range p.CheckRuns {
-				if run.HeadSHA == span.sha && run.Status == "completed" && within(run.CompletedAt, span.from, span.until) && required.holds(run) {
+				if run.HeadSHA == span.sha && run.Status == "completed" && within(run.CompletedAt, span.from, span.until) && r.requiredAt(run.CompletedAt).holds(run) {
 					events = append(events, sourceEvent{source: "github", kind: "check_run", sourceID: strconv.FormatInt(run.ID, 10), head: span.sha, number: p.Number, at: run.CompletedAt})
 				}
 			}
