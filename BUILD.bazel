@@ -631,6 +631,7 @@ filegroup(
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/agentsession/agentdef:all_files",
+        "//packages/daemon/internal/agentsession/driver:all_files",
         "//packages/daemon/internal/agentsession/event:all_files",
         "//packages/daemon/internal/agentsession/executor:all_files",
         "//packages/daemon/internal/agentsession/gateway:all_files",
