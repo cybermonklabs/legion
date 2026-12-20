@@ -1717,7 +1717,7 @@ func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) 
 					t.Fatalf("jj never ran: %v", err)
 				}
 				identity := []string{"JJ_USER=" + tc.request.JJUser, "JJ_EMAIL=" + tc.request.JJEmail}
-				read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
+				read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace}, identity...)
 				metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
 				want := read
 				if tc.ok {
@@ -1827,7 +1827,7 @@ func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
 				t.Fatalf("the PATH's jj never ran: %v", err)
 			}
 			identity := []string{"JJ_USER=" + request.JJUser, "JJ_EMAIL=" + request.JJEmail}
-			read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
+			read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace}, identity...)
 			metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
 			if want := strings.Join(append(read, metaedit...), "\n") + "\n"; string(invocation) != want {
 				t.Fatalf("the PATH's jj ran as\n%s\nwant the read, then the shared metaedit, under the requested identity\n%s", invocation, want)
@@ -1944,6 +1944,55 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 				t.Fatalf("the adopted working copy's parent is %q, want the described commit %s kept, authored by implementer", parent, pushed)
 			}
 		})
+	}
+}
+
+// Each jj command run without --ignore-working-copy first snapshots the working copy, which on the
+// checkout of a large repository under a slow filesystem takes about a minute. The adoption's read
+// of whether the working copy is described needs no snapshot, since a snapshot changes no
+// description, so the adoption of the issue's own working copy snapshots only in the change it
+// runs. Here the shim's jj writes a file into the working copy before each command, so each command
+// that snapshots records an operation.
+func TestAdoptWorkingCopySnapshotsTheWorkingCopyOnlyToChangeIt(t *testing.T) {
+	useCommandBudget(t)
+	jj := fixturegit.CompiledJJ(t)
+	home, workspace := t.TempDir(), t.TempDir()
+	fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
+		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
+	snapshots := func() int {
+		t.Helper()
+		command := exec.Command(jj, "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "-R", workspace)
+		command.Dir = workspace
+		command.Env = fixtureenv.Isolated(home)
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("jj op log: %v", err)
+		}
+		return strings.Count(string(output), "snapshot working copy\n")
+	}
+	bin := t.TempDir()
+	edit := "mktemp " + shellprefix.Literal(filepath.Join(workspace, "edit-XXXXXX")) + " >/dev/null\n"
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\n"+edit+"PATH=\"${PATH#*:}\" exec "+shellprefix.Literal(jj)+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	before := snapshots()
+
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	cfg := config(t, path, child)
+	cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
+	if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
+		t.Fatalf("the shim answered %#v, want a successful adoption", got)
+	}
+	if got := snapshots() - before; got != 1 {
+		t.Fatalf("the adoption took %d snapshots of the working copy, want 1, its change's", got)
 	}
 }
 
