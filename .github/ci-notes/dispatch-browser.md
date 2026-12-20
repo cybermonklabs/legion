@@ -15,6 +15,12 @@ Every job of the Dispatch suite's full browser lane is in one place.
 .github/workflows/dispatch-browser-nightly.yaml calls it on main's tip every night, under the job
 id dispatch-browser, which it passes as `job`: GitHub puts it before every job name of this file
 (`dispatch-browser / shard (1)`), and it starts every artifact name.
+A dispatch of the nightly on any ref but main runs its re-record job alone: its `main-only` job holds the lane to main, and compares the ref in the shell, since an expression compares strings without regard to case.
+A branch runs the suite's Bazel targets with one job of ci.yaml instead, `gh workflow run ci.yaml --ref <branch> -f job=test-browser`, and `-f job=test-x86_64` for the targets that run Playwright on the host; neither runs this file's merge and flake-rate jobs.
+So a change to this file runs here only once it is on main.
+The nightly's concurrency group holds the event and the ref, and a dispatch's also its run id, so no dispatch takes the pending place of a scheduled run or of another dispatch; the two crons share the scheduled group.
+A ref in that group cannot keep main's dispatches together, since GitHub compares strings, in an expression and in a group name, without regard to case, so a dispatch of a branch named `Main` would join them.
+The dispatch-browser job, which runs only where main-only's shell compare found exactly main, holds a group of its own, `dispatch-browser-nightly-full-lane-<event>`: a second dispatch of main waits for the first one's full lane, and the scheduled lane never shares a group with a dispatch's.
 ci.yaml calls this file no longer. Its test legs run the same Bazel targets, each where the
 graph places it: the shard, alone, layout and reference targets, tagged `browser`, in the `test-browser`
 legs, and the two-process, verified GitHub, two-process witness, embedder, ask-card, visual and
