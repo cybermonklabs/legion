@@ -184,7 +184,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261215-204018 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261216-034156 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -196,7 +196,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=97dff383d2077d6435cf0907c4c75deaeff750cb209dbc7f801d37c5f67d21d3
+ARG OMP_SHA256=95c1dacd763c7ed1746c96ec668f45e4354b0f912189f63974eb0b740476adc2
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -231,7 +231,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v49
+ARG LEAK_CHECK_TAG=leak-check-v53
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -447,6 +447,7 @@ COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
+COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
@@ -938,6 +939,17 @@ RUN test -n "$LEGION_REVISION" \
 # variable the final stage's ENV sets is one `runtime.kubernetes.pod.env` may not set
 # (sandbox/operatorpod.go ImageEnv). A go.env default leaves GOPROXY to an operator, a role or a
 # command that names its own. The process environment outranks go.env, so each of those wins.
+# Because the file proxy comes first, this cache serves a module's bytes, but not its checksum (the
+# go-modules stage says why), so the first fetch of a module into a go.sum that lacks it asks
+# sum.golang.org, and a module the cache does not hold falls through proxy.golang.org to `direct`,
+# which fetches from the host the module's path names: github.com for a github.com path, and for
+# a vanity path such as golang.org/x that host and then the source host it points to
+# (go.googlesource.com). A download fault rig for the go command therefore faults
+# proxy.golang.org, sum.golang.org and the module's source host: with proxy.golang.org alone
+# faulted, the module comes through `direct` and the build goes on. It names a module the image's
+# cache does not hold, runs with an empty GOMODCACHE of its own (`GOMODCACHE=$(mktemp -d)`), since
+# a role's own GOMODCACHE keeps what an earlier run fetched, and judges its result by the fault
+# proxy's log as well as the exit status.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
@@ -1489,6 +1501,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # runs it, since a pod's cluster is initdb's under LEGION_TESTPG_DIR, under the runtime user. The
 # server programs stay off PATH — postgresql-common wraps the client programs alone — so
 # legion-testpg names initdb, pg_ctl and postgres by path.
+# locales, with en_US.UTF-8 generated from it: legion-testpg makes its cluster in that glibc locale,
+# the collation the deployment's databases (Cloud SQL's default en_US.UTF8) and CI's sort text in,
+# and the base image carries no en_US locale.
 # redis-tools (redis-cli): no repository of the project speaks Redis today. It is carried anyway,
 # at about a megabyte, because a second image roll costs more than a megabyte.
 # sqlite3: a repository's own SQLite fixture or database has no other way to open from a shell, and
@@ -1552,6 +1567,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line
 # say how).
+# No make and no g++ are on this list, while gcc, and with it cc, is, so a dependency whose
+# install falls back to node-gyp, which needs python3, make and g++, fails in a pod with
+# `gyp ERR! stack Error: not found: make`, and the exit status of that install says nothing about
+# its downloads: judge it by what it fetched (its download lines, a fault proxy's log, the
+# lockfile's sha512), or run it with --ignore-scripts on a cold cache, so its exit status is about
+# its downloads. The full install is CI's, on a runner that has make and g++.
 # python3-yaml: Debian's PyYAML for the image's python3, so `python3 -c "import yaml"` answers in a
 # pod. Six of this repository's own gates run python3 with `import yaml`:
 # .github/scripts/check-action-pins.sh, check-bun-version.sh, check-ci-images.sh,
@@ -1606,9 +1627,10 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libnspr4 libnss3 libopengl0 \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 libudev1 libvulkan1 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 libxcb1 \
-      libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
+      libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 locales netcat-openbsd openssh-client patch pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 \
       tmux unzip util-linux wget xdg-utils xz-utils zstd \
+    && echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen && locale-gen \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \

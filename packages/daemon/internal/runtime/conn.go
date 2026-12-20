@@ -144,8 +144,11 @@ type Conn interface {
 	// that passes before the prompt frame is written among them, such as a protocol
 	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
 	// The turn it may start is observed on the stream. The delivery id is the daemon's: an agent
-	// that receives the same id twice answers it without starting a second turn.
-	Prompt(ctx context.Context, deliveryID, message string) error
+	// that receives the same id twice answers it without starting a second turn. It answers the
+	// request id the prompt frame was built with, "" where it built none: every prompt of a task
+	// carries the task's one delivery id, so the request id is what tells one send's answers from
+	// another's (a late refusal names it).
+	Prompt(ctx context.Context, deliveryID, message string) (request string, err error)
 	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one
 	// that never arrived.

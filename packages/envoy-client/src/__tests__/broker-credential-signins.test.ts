@@ -32,6 +32,7 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
   TOKEN_TYPE_PROXY_PLACEHOLDER,
 } from "@legion/cipher-client/wire";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
@@ -433,6 +434,9 @@ test("a write whose person signs out between two attempts ends unsettled, presen
 });
 
 test("a new sign-in closes the client it replaces, so a client whose trades were failing trades no more", async () => {
+  // Its span below is 16 s, past the command line's guard in a bare `bun test`, so the row gives its
+  // waits the file's own guard, which setDefaultTimeout already gives Bun's kill.
+  useRowGuard(HANG_GUARD_MS);
   // A client's retry loop trades again for as long as the process runs. The credential replaces
   // a client when the sign-in it trades is no longer the one the machine chooses, after a sign-in
   // refused for good; the client it replaced would go on trading its sign-in, at 15 s doubling to

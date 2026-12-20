@@ -75,7 +75,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 		t.Fatalf("seed the run: %v", err)
 	}
 	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 700, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess,
 	}}, true); err != nil {
 		t.Fatalf("seed the job: %v", err)

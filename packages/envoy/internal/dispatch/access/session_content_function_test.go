@@ -18,7 +18,7 @@ import (
 // pg_temp, in a transaction it rolls back. The scratch function has the same name and argument
 // names, since the rendering qualifies an argument by its function's name, so the two renderings
 // are equal exactly when the two bodies parse to the same tree, whatever their whitespace and
-// comments. The rule is written once, in Go over store.PersonSeesProjectSQL, which it reads; a
+// comments. The rule is written once, in Go over accessrule.PersonSeesProjectSQL, which it reads; a
 // change of either that ships without a migration replacing the function fails here rather than
 // leaving the database answering the old rule. The function sets nothing for its calls (no SET
 // clause), as session_clause_visible does not, and is declared at the cost that keeps statements
