@@ -21,6 +21,18 @@ func TestModulesBzlIsWhatGenerateWrites(t *testing.T) {
 	}
 }
 
+// TestWriteProgressOverlayGraph exports the generator's output for the off-box diagnostic build.
+func TestWriteProgressOverlayGraph(t *testing.T) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	var out bytes.Buffer
+	if err := runGenerate(&out, []string{projectDir, filepath.Join(dir, "overlay-modules.bzl")}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
 // The check fails on a stale file: here a module whose imports changed after the file was written.
 func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 	dir := writeProject(t, map[string]string{

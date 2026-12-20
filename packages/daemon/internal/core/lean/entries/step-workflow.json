@@ -6,6 +6,7 @@
   "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
   "lean": {
     "modules": [
+      "Cores.ProgressLine.Workflow.ProgressFinal",
       "Cores.Workflow",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
