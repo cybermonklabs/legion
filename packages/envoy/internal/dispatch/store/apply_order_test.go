@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -588,6 +591,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"core_outage_effects.operation": {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -653,9 +657,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_outcomes.kind":      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
+	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -670,6 +676,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"action": "'checks_requested'", "decided_at": "null", "outcome": "null"},
 			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
+		},
+	},
+	"merge_window_decisions": {
+		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
+		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
+	},
+	"merge_window_stack_lending": {
+		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
+			"where the seed gives every integer column of a row the row's own number",
+		rows: []map[string]string{
+			{"lender_pr": "101"},
+			{"lender_pr": "102"},
 		},
 	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
@@ -1864,24 +1882,14 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 }
 
 // The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base CI names in
-// LEGION_BASE_SHA (.github/scripts/with-legion-base.sh), which the test leg holds in its checkout;
-// the head is DISPATCH_MIGRATION_HEAD where set, else the checkout's HEAD, the commit the leg
-// tests. Both sets are read with git from the real checkout, not Bazel's runfiles tree.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
+// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
+// where set, else the migrations this binary embeds, the tree the run tests. A commit either
+// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
+// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
+// commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
-	if commit == "" {
-		commit = os.Getenv("LEGION_BASE_SHA")
-	}
-	if commit == "" {
-		testdb.SkipOutsideCI(t, "neither DISPATCH_MIGRATION_BASE nor LEGION_BASE_SHA names a commit: set one to the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)")
-	}
-	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
-	if head == "" {
-		head = "HEAD"
-	}
-	ctx := context.Background()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
 	gitRevParse := func(dir string, args ...string) string {
@@ -1895,35 +1903,120 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
-	head = gitRevParse(root, "--verify", head+"^{commit}")
-	const dir = "packages/envoy/internal/dispatch/store"
-	migrationsAt := func(which, revision string, historical bool) fs.FS {
-		files, err := gitfs.Read(root, revision, dir+"/migrations")
+	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
+		root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
+		commit := gitRevParse(root, "--verify", revision+"^{commit}")
+		files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
 		if err != nil {
 			t.Fatalf("read the %s's migrations: %v", which, err)
 		}
-		// A base predating the census removal still holds companions its loader accepted.
-		// Leave only those historical companions out; the head must satisfy today's loader.
 		if historical {
-			for name := range files {
-				if strings.HasSuffix(name, ".census.sql") {
-					delete(files, name)
-				}
-			}
+			dropCensusCompanions(files)
 		}
-		set, err := fs.Sub(files, dir)
+		set, err := fs.Sub(files, applyOrderPackage)
 		if err != nil {
 			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
 		}
-		return set
+		return set, commit + ", read with git"
 	}
-	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
-	t.Logf("apply order: base %s, head %s; both sets read with git from %s/migrations", commit, head, dir)
-	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
+	var baseSet fs.FS
+	var base string
+	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
+		baseSet, base = migrationsAt("base", revision, true)
+	} else {
+		baseSet, base = changeBaseMigrations(t)
+	}
+	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
+	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
+		headSet, head = migrationsAt("head", revision, false)
+	}
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
+	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
+}
+
+// applyOrderPackage is this package's directory below the repository's root, where a commit and
+// the change base's repository hold its migrations/.
+const applyOrderPackage = "packages/envoy/internal/dispatch/store"
+
+// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
+// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
+// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
+func migrationSetDigest(t *testing.T, set fs.FS) string {
+	t.Helper()
+	entries, err := fs.ReadDir(set, "migrations")
+	if err != nil {
+		t.Fatalf("list the migrations whose digest the log names: %v", err)
+	}
+	var lines strings.Builder
+	for _, entry := range entries {
+		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+		}
+		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
+	}
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+}
+
+// dropCensusCompanions leaves out of a base's files the census companions that a base predating
+// their removal still holds, which its loader accepted; the head must satisfy today's loader.
+func dropCensusCompanions(files fstest.MapFS) {
+	for name := range files {
+		if strings.HasSuffix(name, ".census.sql") {
+			delete(files, name)
+		}
+	}
+}
+
+// changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
+// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
+// base CI names (.github/scripts/with-legion-base.sh), and whose state file
+// DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
+// base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
+// repository, or whose repository holds no base (state none or unset), named no base, which skips
+// the test outside CI and fails it in CI.
+func changeBaseMigrations(t *testing.T) (fs.FS, string) {
+	t.Helper()
+	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
+	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	switch {
+	case rel == "":
+		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
+	case !filepath.IsLocal(filepath.FromSlash(rel)):
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
+	case root == "":
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set")
+	}
+	stateFile := filepath.Join(root, filepath.FromSlash(rel))
+	text, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read @dispatch_migrations_base's state: %v", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base":
+	case "none", "unset":
+		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
+	default:
+		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
+	}
+	dir := filepath.Join(filepath.Dir(stateFile), "files", filepath.FromSlash(applyOrderPackage), "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+		}
+		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	dropCensusCompanions(files)
+	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
