@@ -35,6 +35,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import functools
 import importlib.util
 import json
 import os
@@ -1359,6 +1360,9 @@ class MergeBotPush(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
+    # Once per test, not once per verdict: a test runs the judge dozens of times, and each parse of
+    # ci.yaml costs more than the judge's own run.
+    @functools.cache
     def script(self):
         step = next(step for step in load(CI_TEXT)["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Judge every job of this run")
