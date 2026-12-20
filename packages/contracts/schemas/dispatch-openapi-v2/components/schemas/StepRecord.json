@@ -68,6 +68,12 @@
         "string"
       ]
     },
+    "pull_request": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "rating": {
       "type": [
         "null",
@@ -75,6 +81,12 @@
       ]
     },
     "rating_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
       "type": [
         "null",
         "string"
@@ -169,7 +181,9 @@
     "variant",
     "start_commit",
     "end_commit",
-    "fix_check"
+    "fix_check",
+    "repo",
+    "pull_request"
   ],
   "type": "object"
 }

@@ -1,0 +1,249 @@
+// Package kmssign signs the SHA-256 digest of a GitHub App JSON Web Token's signing input with a
+// Cloud KMS asymmetric signing key version, so the App's private key never leaves Cloud KMS, and
+// reads that version's public key for its fingerprint. The broker (cmd/cipherd) hands its Client
+// to the github-app-kms minter (secrets.KMS); nothing else links it, so agent-secrets, which
+// decodes a github-app-kms value and signs nothing, links no Cloud KMS client.
+//
+// Each signature carries the digest's CRC32C, and Cloud KMS's answer is used only where it says it
+// verified that checksum, names the key version the Signer is bound to, and carries a signature
+// whose own CRC32C matches: the integrity checks Cloud KMS documents for AsymmetricSign and
+// GetPublicKey (https://cloud.google.com/kms/docs/data-integrity-guidelines). Any other answer,
+// and every failed or late call, is an error naming Cloud KMS; there is no other way to sign.
+package kmssign
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"log/slog"
+	"sync"
+	"time"
+
+	kms "cloud.google.com/go/kms/apiv1"
+	"cloud.google.com/go/kms/apiv1/kmspb"
+	gax "github.com/googleapis/gax-go/v2"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/sjawhar/envoy/internal/githubappjwt"
+)
+
+// DefaultTimeout bounds one signature when Client.Timeout is zero: well inside the 30 s an
+// agent-secrets client gives a whole call (leasetime.RenewClientTimeout), which a mint's GitHub
+// calls share, and far past the tens of milliseconds an HSM signature takes.
+const DefaultTimeout = 10 * time.Second
+
+// ErrSign is every failure of a signature: Cloud KMS could not be reached, refused, failed or did
+// not answer in time, or answered in a way the integrity checks refuse.
+var ErrSign = errors.New("no signature from Cloud KMS")
+
+// ErrPublicKey is every failure of a public-key read: Cloud KMS could not be reached, refused,
+// failed or did not answer in time, or answered a public key the integrity checks refuse.
+var ErrPublicKey = errors.New("no public key from Cloud KMS")
+
+type keyManagement interface {
+	AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error)
+	GetPublicKey(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...gax.CallOption) (*kmspb.PublicKey, error)
+	Close() error
+}
+
+var errClosed = errors.New("the Cloud KMS client is closed")
+
+// Client hands out the Signer of each Cloud KMS key version. Its Cloud KMS client is made at the
+// first signature, not before, so a broker that serves no github-app-kms secret never dials Cloud
+// KMS nor needs a credential for it; a failed make is tried again at the next signature.
+type Client struct {
+	// Options are the options the Cloud KMS client is made with: none in production, where it
+	// reaches Cloud KMS's own endpoint with the pod's Workload Identity credential, and a test's
+	// endpoint of its own (kmssigntest).
+	Options []option.ClientOption
+	// Timeout bounds each signature, DefaultTimeout when zero.
+	Timeout time.Duration
+
+	mu     sync.Mutex
+	client keyManagement
+	// making is closed when the make in flight ends, and nil while none is; madeErr is the last
+	// make's failure.
+	making    chan struct{}
+	madeErr   error
+	closed    bool
+	newClient func(ctx context.Context, opts ...option.ClientOption) (keyManagement, error)
+}
+
+// Signer is the Signer of version, the full resource name of a Cloud KMS key version
+// (projects/…/cryptoKeyVersions/<n>). It signs with that version alone: an answer naming another
+// is refused.
+func (c *Client) Signer(version string) githubappjwt.Signer {
+	return signer{client: c, version: version}
+}
+
+// Close closes c's Cloud KMS client, and the one a make in flight ends with, which releases the
+// SDK's connections and goroutines. Every signature after it fails.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	client := c.client
+	c.client = nil
+	if client == nil {
+		return nil
+	}
+	return client.Close()
+}
+
+// keyManagement is c's Cloud KMS client, made by one make that every caller waits on until its own
+// context ends, so a slow make holds no signature past its timeout. The make runs on no caller's
+// context, since the client outlives the signature that started it.
+func (c *Client) keyManagement(ctx context.Context) (keyManagement, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errClosed
+	}
+	if c.client != nil {
+		client := c.client
+		c.mu.Unlock()
+		return client, nil
+	}
+	if c.making == nil {
+		c.making = make(chan struct{})
+		go c.makeClient(c.making)
+	}
+	making := c.making
+	c.mu.Unlock()
+	select {
+	case <-making:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.client != nil:
+		return c.client, nil
+	case c.closed:
+		return nil, errClosed
+	default:
+		return nil, c.madeErr
+	}
+}
+
+// makeClient makes c's Cloud KMS client and closes done; a client made after c's Close is closed at
+// once. option.WithLogger discards the SDK's own debug log (GOOGLE_SDK_GO_LOGGING_LEVEL), which at
+// debug level logs each request and answer as protojson, the signature among them; the broker's
+// Secret Manager clients take the same precaution.
+func (c *Client) makeClient(done chan struct{}) {
+	newClient := c.newClient
+	if newClient == nil {
+		newClient = func(ctx context.Context, opts ...option.ClientOption) (keyManagement, error) {
+			return kms.NewKeyManagementClient(ctx, opts...)
+		}
+	}
+	client, err := newClient(context.Background(), append([]option.ClientOption{option.WithLogger(slog.New(slog.DiscardHandler))}, c.Options...)...)
+	c.mu.Lock()
+	switch {
+	case err != nil:
+	case c.closed:
+		_ = client.Close()
+	default:
+		c.client = client
+	}
+	c.madeErr, c.making = err, nil
+	c.mu.Unlock()
+	close(done)
+}
+
+func (c *Client) timeout() time.Duration {
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return DefaultTimeout
+}
+
+// Fingerprint is the fingerprint of version's public key in the form GitHub lists an App's keys
+// in: SHA256: and the standard base64 of the SHA-256 of the key's DER SubjectPublicKeyInfo, which
+// is what GitHub's documented check computes
+// (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps#verifying-private-keys).
+// It reads the key within the client's timeout, and its errors wrap ErrPublicKey and name the key
+// version. Reading it needs cloudkms.cryptoKeyVersions.viewPublicKey, which signing does not.
+func (c *Client) Fingerprint(ctx context.Context, version string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	client, err := c.keyManagement(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%w: make the Cloud KMS client to read %s: %w", ErrPublicKey, version, err)
+	}
+	answer, err := client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: version})
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%w: get the public key of %s failed: %s", ErrPublicKey, version, codeOf(err))
+	case answer.GetName() != version:
+		return "", fmt.Errorf("%w: get the public key of %s: Cloud KMS answered %q, not the key version asked for", ErrPublicKey, version, answer.GetName())
+	case answer.GetPemCrc32C() == nil || answer.GetPemCrc32C().GetValue() != crc32c([]byte(answer.GetPem())):
+		return "", fmt.Errorf("%w: get the public key of %s: the PEM does not match its CRC32C, so it changed on the way", ErrPublicKey, version)
+	}
+	block, _ := pem.Decode([]byte(answer.GetPem()))
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return "", fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key", ErrPublicKey, version)
+	}
+	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
+		return "", fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key: %w", ErrPublicKey, version, err)
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return "SHA256:" + base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+type signer struct {
+	client  *Client
+	version string
+}
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+func crc32c(data []byte) int64 { return int64(crc32.Checksum(data, castagnoli)) }
+
+// codeOf is the gRPC code that names err, a failed AsymmetricSign. The client retries a call
+// Cloud KMS answered Unavailable or DeadlineExceeded, and a context that ends between two attempts
+// ends the call with the context's own error rather than a status, so that error is named by the
+// code it stands for.
+func codeOf(err error) codes.Code {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return status.FromContextError(err).Code()
+	}
+	return status.Code(err)
+}
+
+// SignRS256 asks Cloud KMS for the RSASSA-PKCS1-v1_5 SHA-256 signature of digest with s's key
+// version, within the client's timeout, which the wait for the Cloud KMS client counts against.
+// Its errors wrap ErrSign, name the key version, and name a failed call by its gRPC code alone.
+func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.client.timeout())
+	defer cancel()
+	client, err := s.client.keyManagement(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: make the Cloud KMS client to sign with %s: %w", ErrSign, s.version, err)
+	}
+	answer, err := client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
+		Name:         s.version,
+		Digest:       &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: digest[:]}},
+		DigestCrc32C: wrapperspb.Int64(crc32c(digest[:])),
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%w: asymmetric sign with %s failed: %s", ErrSign, s.version, codeOf(err))
+	case !answer.GetVerifiedDigestCrc32C():
+		return nil, fmt.Errorf("%w: asymmetric sign with %s: Cloud KMS did not verify the digest's CRC32C, so it may have signed another digest than the one sent", ErrSign, s.version)
+	case answer.GetName() != s.version:
+		return nil, fmt.Errorf("%w: asymmetric sign with %s: Cloud KMS signed with %q, not the bound key version", ErrSign, s.version, answer.GetName())
+	case answer.GetSignatureCrc32C() == nil || answer.GetSignatureCrc32C().GetValue() != crc32c(answer.GetSignature()):
+		return nil, fmt.Errorf("%w: asymmetric sign with %s: the signature does not match its CRC32C, so it changed on the way", ErrSign, s.version)
+	}
+	return answer.GetSignature(), nil
+}

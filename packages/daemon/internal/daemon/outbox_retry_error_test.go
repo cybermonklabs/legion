@@ -47,7 +47,8 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 	runner := &outbox{
 		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil))),
 		pool: pool, records: records, dispatch: client,
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 
 	if err := runner.RunOnce(ctx); err != nil {
