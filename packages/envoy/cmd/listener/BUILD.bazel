@@ -294,6 +294,7 @@ go_test(
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
+        "ci_copies_line_test.go",
         "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
