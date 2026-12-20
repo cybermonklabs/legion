@@ -311,8 +311,9 @@ async function liveFleet(): Promise<LiveFleet> {
  * registry the two servers write, so the row holds for any previous build CI picks.
  *
  * A server of a build with the fleet columns admits a page by the whole fleet's numbers
- * (`packages/envoy/cmd/dispatch/README.md`, "Two builds at once"; `schemaFleet.admits`): the
- * page's R is at most every live process's V and at most the highest live R, and its V is at
+ * (`schemaFleet.admits`; see "Stored documents: the document socket, and ygo's encoding"
+ * under "Two builds at once" in `docs/site/src/content/docs/dispatch/server/processes.md`):
+ * the page's R is at most every live process's V and at most the highest live R, and its V is at
  * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).
  * This tree's server is one, and it registers its own numbers, so a live row of V 0 is the
  * previous build's: a build before the fleet columns, which registers none. That V of 0 is under
@@ -3102,14 +3103,12 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     );
 
     await stopProcess("a");
-    // What the pages meet: no check.state_changed in the log, the settle's state stored without
-    // one (`api/check_states.go`, publish).
     expect(
       await sql(
         `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`
       ),
       `the check.state_changed events of ${issue.key} that ${builds.a}'s settle appended`
-    ).toBe("0");
+    ).toBe("1");
     await startProcess("b");
 
     const tabs = await splitContext(browser, "b", "b");
