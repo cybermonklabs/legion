@@ -30,7 +30,8 @@ import (
 
 // EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
 // embeddings queues behind its request while it waits, so it waits no longer than the migrations
-// that lock a written table for a moment do (500 ms, Database migrations in cmd/dispatch/README.md).
+// that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own
+// statements, as internal/pgmigrate/doc.go describes).
 const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
 // ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
