@@ -475,6 +475,15 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed, waits for the verifying that holds its rejoin
+(`WaitVerifying`). A running task keeps its wait: the settle reads `""` and `WaitAttestation` to rejoin it once the
+verifying ends (`settlePass`). The next rejoin, or the finish, ends the wait. -/
+def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.state == TaskPassed && t.wait != WaitVerifying then
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitVerifying } }
+  else st
+
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
@@ -482,10 +491,11 @@ round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the r
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
 person's approval waits for a report given on it. No attester is rejoined while a task verifies: its next change
-handles any new work. -/
+handles any new work, and a passed one records that the verifying holds it (`waitVerifying`; LEGION's (B'),
+2026-12-20 00:57:40Z). -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if st.s.tasks.any (fun t => t.state == TaskVerifying) then
-    return st
+    return waitVerifying st ti
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
@@ -575,13 +585,14 @@ def rerunDone (st : Stepping) : Stepping :=
 def settlePassDone (st : Stepping) : Stepping := settlePass (rerunDone st)
 
 /-- Go's loop in `settleAttestations`: the whole pass again until a pass changes nothing, at most `fuel` passes. A pass
-changes nothing where it emits no effect and makes no task done: every other write of a pass comes with an effect it
-emits (`settle_pass_quiet`). -/
+changes nothing where it emits no effect, makes no task done and sets no task waiting for a verifying
+(`verifyingWaits`): every other write of a pass comes with an effect it emits (`settle_pass_quiet`). -/
 def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassDone st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
 /-- Go's `settleAttestations`: the whole pass (`settlePassDone`) until a pass changes nothing, bounded by the task count, so

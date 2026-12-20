@@ -2154,6 +2154,16 @@ theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 
 theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 
+/-- The rejoin held while a task verifies (`waitVerifying`) writes only one task's wait: the effects, the owed tasks and
+every line stay. -/
+theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (waitVerifying st ti) := by
+  by_cases hw : RejoinVerifyingFrame.Writes st ti
+  · rw [RejoinVerifyingFrame.waitVerifying_eq st ti hw]
+    exact ok_update h
+      (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
+  · rw [RejoinVerifyingFrame.waitVerifying_noop st ti hw]
+    exact h
+
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
@@ -2162,7 +2172,7 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
-  · exact h
+  · exact Ok.waitVerifying h
   split
   · exact h
   · rename_i hg

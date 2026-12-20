@@ -22,6 +22,11 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+/-- Go's `WaitVerifying`: a passed task whose rejoin the verifying of another task holds (`rejoinAttester`'s guard,
+`waitVerifying`, `Step.lean`). Nothing re-attests while a task verifies (LEGION, 2026-12-18 15:08Z and 2026-12-19
+22:55:48Z); the task records that the verifying holds it, so its next move, the end of that verifying, is read from the
+task (LEGION's (B'), 2026-12-20 00:57:40Z). -/
+def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -850,6 +855,15 @@ def doneTasks (tasks : List Task) : Nat := Id.run do
   let mut n := 0
   for t in tasks do
     if t.state == TaskDone then
+      n := n + 1
+  return n
+
+/-- Go's `verifyingWaits`: the tasks that wait for a verifying (`WaitVerifying`), which the settle's loop reads beside
+`doneTasks` (`settleRounds`, `Step.lean`). -/
+def verifyingWaits (tasks : List Task) : Nat := Id.run do
+  let mut n := 0
+  for t in tasks do
+    if t.wait == WaitVerifying then
       n := n + 1
   return n
 
