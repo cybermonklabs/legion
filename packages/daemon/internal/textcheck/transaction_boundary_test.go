@@ -98,9 +98,9 @@ var allowances = []allowance{
 	// pooled connection goes back to the pool between transactions, and a LISTEN must stay on its
 	// session.
 	{"internal/agentsession/sessionlog", "listen", "R3", 1},
-	// sessionlog.Log.Acquire takes a session's lease, not a connection, but it shares a name with
-	// the connection takers, and a method of an interface is checked as one of a pool.
-	{"cmd/legion", "stubTurn", "R2", 1},
+	// sessionlog.Log.Acquire takes a session lease in the log, not a pool connection, but it shares
+	// a name with the connection takers, and a method of an interface is checked as one of a pool.
+	{"internal/agentsession/driver", "(*Driver).runSession", "R2", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
