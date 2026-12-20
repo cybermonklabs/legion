@@ -1942,6 +1942,14 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
 	})
 
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after registration", seeds, root.Key)
+	}
+
 	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
 	// events, which the daemon dropped; no tick has run, and the step still waits.
 	ticked := controllerTicks(t, r.pool)
