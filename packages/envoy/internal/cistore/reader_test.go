@@ -13,19 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // readerRig is one NATS server whose CI bucket the listener's own store opened (openListener, a
 // bucket of an hour's MaxAge), with that store, which writes records as a webhook does
-// (Store.Record), a writer, which writes them as Dispatch's reads of GitHub do (Writer), and the
-// readers a test opens on it. Nothing in it holds a GitHub client: no read below can reach GitHub.
+// (Store.Record), and the readers a test opens on it. A record no store of this module writes is
+// put into the bucket raw (put). Nothing in it holds a GitHub client: no read below can reach
+// GitHub.
 type readerRig struct {
-	t      *testing.T
-	conn   *natsgo.Conn
-	store  *cistore.Store
-	writer *cistore.Writer
+	t     *testing.T
+	conn  *natsgo.Conn
+	store *cistore.Store
 }
 
 func newReaderRig(t *testing.T) *readerRig {
@@ -34,17 +33,19 @@ func newReaderRig(t *testing.T) *readerRig {
 	conn := testnats.Connect(t, uri)
 	store := openListener(t, conn)
 	t.Cleanup(store.StopWatch)
-	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
-	return &readerRig{t: t, conn: conn, store: store, writer: writer}
+	return &readerRig{t: t, conn: conn, store: store}
 }
 
-// reader opens a reader of the bucket.
+// reader opens a reader of the bucket, on a legacy JetStream context whose requests wait as long as
+// testnats.MaxWait says, so a KV call of the reader's that takes no context is answered late on a
+// loaded machine rather than failed.
 func (r *readerRig) reader() *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn))
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatalf("jetstream: %v", err)
+	}
+	reader, err := cistore.OpenReader(r.conn, js)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -72,7 +73,7 @@ func (h readerHead) run(name string, id uint64, status, conclusion, observedAt s
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}
 }
 
-// webhook records run as the listener's webhook route does, which marks the record.
+// webhook records run as the listener's webhook route does.
 func (r *readerRig) webhook(run contracts.CIObservation) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
@@ -80,22 +81,38 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 	}
 }
 
-// read records runs as Dispatch's read of the head does, which leaves the record unmarked.
-func (r *readerRig) read(runs ...contracts.CIObservation) {
+// putRuns puts runs of one head as a record of its own that holds them alone (putRecord).
+func (r *readerRig) putRuns(runs ...contracts.CIObservation) {
 	r.t.Helper()
-	if _, err := r.writer.RecordRuns(testnats.Context(r.t), runs); err != nil {
-		r.t.Fatalf("record %d runs as a read: %v", len(runs), err)
+	checks := map[string]any{}
+	for _, run := range runs {
+		checks[run.CheckName] = map[string]any{"name": run.CheckName, "check_run_id": run.CheckRunID, "url": run.URL,
+			"status": run.Status, "conclusion": run.Conclusion, "observed_at": run.ObservedAt}
 	}
+	r.putRecord(readerHead{runs[0].Owner, runs[0].Repo, runs[0].Number}, checks, nil)
 }
 
-// status records a commit status of h alone as Dispatch's read does, which leaves the record
-// unmarked.
-func (r *readerRig) status(h readerHead) {
+// putStatus puts a commit status of h as a record of its own that holds it alone (putRecord).
+func (r *readerRig) putStatus(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
-		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
+	r.putRecord(h, map[string]any{}, map[string]any{"ci/preview": map[string]any{"context": "ci/preview", "state": "success",
+		"created_at": "2026-12-01T09:00:00Z", "url": "", "description": "", "observed_at": time.Now().UnixMilli()}})
+}
+
+// putRecord puts h's record holding checks and statuses as its JSON, raw, under h's key (put):
+// unsettled, at generation 1, its last event now, and with no statuses field where it holds none.
+func (r *readerRig) putRecord(h readerHead, checks, statuses map[string]any) {
+	r.t.Helper()
+	record := map[string]any{"owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha(), "checks": checks, "suites": map[string]any{},
+		"last_event_at": time.Now().UnixMilli(), "generation": 1, "emitted_count": 0, "settled_emitted": false, "schema": 1}
+	if len(statuses) > 0 {
+		record["statuses"] = statuses
 	}
+	value, err := json.Marshal(record)
+	if err != nil {
+		r.t.Fatalf("encode the record of %s: %v", h.key(), err)
+	}
+	r.put(h, string(value))
 }
 
 // overflow writes check runs of h through the listener's store until the store refuses one past
@@ -189,123 +206,6 @@ func TestAReaderReadsTheOneKeyTheAskedSpellingBuilds(t *testing.T) {
 	} {
 		if _, held, err := r.head(reader, row.head.owner, row.head.repo, row.head); held || err == nil {
 			t.Fatalf("%s: the reader answered held %t (%v), want a failed read", row.name, held, err)
-		}
-	}
-}
-
-// Of a head's keys under two spellings of its repository, the writer's CarriesHead answers the
-// newest put among the keys whose record carries the head, and HasRecord the newest put of any
-// key: an older webhook record under the lower-cased name beside a newer one under GitHub's
-// answers the newer put, asked under either spelling; a webhook's record beside a newer record of
-// a commit status alone, which carries nothing, answers the webhook record's put to CarriesHead
-// and the newer put to HasRecord; dotted names, asked lower-cased, carry their head; and a head
-// with no record carries nothing and has none. The writer's MaxAge is the bucket's hour. It fails
-// at main, where CarriesHead reads the asked spelling's key alone and Carriage holds no time, and
-// the writer has neither HasRecord nor MaxAge.
-func TestCarriesHeadUsesLatestCreatedAcrossSpellings(t *testing.T) {
-	r := newReaderRig(t)
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-	if maxAge, err := r.writer.MaxAge(); err != nil || maxAge != time.Hour {
-		t.Fatalf("the writer's MaxAge = %s (%v), want the bucket's hour", maxAge, err)
-	}
-
-	r.webhook(lower("90").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, older := r.stored(lower("90"))
-	r.webhook(upper("90").run("lint", 9, "completed", "success", "2026-12-01T09:01:00Z"))
-	_, newer := r.stored(upper("90"))
-	r.webhook(lower("91").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, carried := r.stored(lower("91"))
-	r.status(upper("91"))
-	_, statusOnly := r.stored(upper("91"))
-	if !newer.After(older) || !statusOnly.After(carried) {
-		t.Fatalf("the later puts (%s, %s) are not after the earlier ones (%s, %s)", newer, statusOnly, older, carried)
-	}
-	for _, row := range []struct {
-		name             string
-		number           string
-		carried, created time.Time
-	}{
-		{"an older record beside a newer one", "90", newer, newer},
-		{"a record beside a newer one that carries nothing", "91", carried, statusOnly},
-	} {
-		for _, asked := range spellings {
-			carriage, err := r.writer.CarriesHead(asked[0], asked[1], row.number, readerHead{number: row.number}.sha())
-			if err != nil || !carriage.Carried || !carriage.Created.Equal(row.carried) {
-				t.Fatalf("%s: CarriesHead under %s/%s = %+v (%v), want carried, put at %s", row.name, asked[0], asked[1], carriage, err, row.carried)
-			}
-			exists, created, err := r.writer.HasRecord(testnats.Context(t), asked[0], asked[1], row.number, readerHead{number: row.number}.sha())
-			if err != nil || !exists || !created.Equal(row.created) {
-				t.Fatalf("%s: HasRecord under %s/%s = %t at %s (%v), want a record put at %s", row.name, asked[0], asked[1], exists, created, err, row.created)
-			}
-		}
-	}
-
-	for _, h := range []readerHead{{"Acme", "example.repo", "92"}, {"Acme", ".github", "93"}} {
-		r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		_, put := r.stored(h)
-		carriage, err := r.writer.CarriesHead("acme", h.repo, h.number, h.sha())
-		if err != nil || !carriage.Carried || !carriage.Created.Equal(put) {
-			t.Fatalf("CarriesHead under acme/%s = %+v (%v), want carried, put at %s", h.repo, carriage, err, put)
-		}
-	}
-
-	if carriage, err := r.writer.CarriesHead("acme", "widgets", "94", lower("94").sha()); err != nil || carriage != (cistore.Carriage{}) {
-		t.Fatalf("CarriesHead of a head with no record = %+v (%v), want nothing carried", carriage, err)
-	}
-	if exists, created, err := r.writer.HasRecord(testnats.Context(t), "acme", "widgets", "94", lower("94").sha()); err != nil || exists || !created.IsZero() {
-		t.Fatalf("HasRecord of a head with no record = %t at %s (%v), want none", exists, created, err)
-	}
-}
-
-// A marked record of a finished run beside an unmarked record of a newer run of the same check
-// still running, under the other spelling of the repository's name that differs in case alone, as
-// a read written under that spelling leaves them, no longer carries the head (CarriesHead): the
-// fold holds the running run, and neither record is one the listener asks a read of, the marked
-// one waiting on nothing and the unmarked one marked by no webhook. Asked under either spelling,
-// CarriesHead answers nothing carried, no time and no overflow, while HasRecord still finds the
-// unmarked record's newer put. Once a read writes the newer run completed into the unmarked
-// record, the head is carried again at the marked record's put, not at the unmarked record's
-// later one. Where the newer run still runs in a marked record, which the listener asks a read of,
-// the head stays carried, at that record's put. The control is CarriesHead without the fold, which
-// carries the head while the folded run still runs.
-func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
-	r := newReaderRig(t)
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-
-	r.webhook(upper("120").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, carrierPut := r.stored(upper("120"))
-	r.read(lower("120").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	_, runningPut := r.stored(lower("120"))
-	for _, asked := range spellings {
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "120", upper("120").sha()); err != nil || carriage != (cistore.Carriage{}) {
-			t.Fatalf("CarriesHead under %s/%s while the newer run runs in the unmarked record = %+v (%v), want nothing carried, no time and no overflow",
-				asked[0], asked[1], carriage, err)
-		}
-		if exists, created, err := r.writer.HasRecord(testnats.Context(t), asked[0], asked[1], "120", upper("120").sha()); err != nil || !exists || !created.Equal(runningPut) {
-			t.Fatalf("HasRecord under %s/%s = %t at %s (%v), want a record put at %s", asked[0], asked[1], exists, created, err, runningPut)
-		}
-	}
-
-	r.read(lower("120").run("build", 8, "completed", "success", "2026-12-01T09:10:00Z"))
-	if _, completedPut := r.stored(lower("120")); !completedPut.After(carrierPut) {
-		t.Fatalf("the read of the completed run was put at %s, not after the marked record's put at %s", completedPut, carrierPut)
-	}
-	for _, asked := range spellings {
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "120", upper("120").sha()); err != nil || !carriage.Carried || carriage.Overflowed || !carriage.Created.Equal(carrierPut) {
-			t.Fatalf("CarriesHead under %s/%s once the newer run completed = %+v (%v), want carried at the marked record's put, %s",
-				asked[0], asked[1], carriage, err, carrierPut)
-		}
-	}
-
-	r.webhook(upper("121").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	r.webhook(lower("121").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	_, waitingPut := r.stored(lower("121"))
-	for _, asked := range spellings {
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "121", upper("121").sha()); err != nil || !carriage.Carried || !carriage.Created.Equal(waitingPut) {
-			t.Fatalf("CarriesHead under %s/%s while the newer run runs in a marked record = %+v (%v), want carried at that record's put, %s",
-				asked[0], asked[1], carriage, err, waitingPut)
 		}
 	}
 }

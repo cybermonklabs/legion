@@ -93,7 +93,7 @@ func (r *heldRig) record(observations ...contracts.CIObservation) {
 
 // pass runs one summarizer pass at now and returns how many records it held back.
 func (r *heldRig) pass(now int64) int {
-	held, _, _ := r.z.pass(r.t.Context(), r.pub, r.logger, now)
+	held, _, _ := r.z.pass(r.pub, r.logger, now)
 	return held
 }
 

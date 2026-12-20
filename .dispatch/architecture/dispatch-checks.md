@@ -5,12 +5,6 @@ depends_on: [dispatch-issues, dispatch-github, dispatch-legion, dispatch-lib, di
 paths:
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
-  - packages/envoy/internal/cistore/verify_watch.go
-  - packages/envoy/internal/cistore/verify_watch_test.go
-  - packages/envoy/internal/cistore/verify_watch_listing_test.go
-  - packages/envoy/internal/cistore/verify_watch_stall_test.go
-  - packages/envoy/internal/cistore/marks.go
-  - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---

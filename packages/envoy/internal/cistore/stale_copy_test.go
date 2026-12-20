@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -78,7 +77,7 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 	start := fake.Now()
 	for i := range n {
 		fake.Set(start.Add(time.Duration(i) * time.Minute))
-		z.pass(context.Background(), pub, logger, fake.Now().UnixMilli())
+		z.pass(pub, logger, fake.Now().UnixMilli())
 	}
 }
 

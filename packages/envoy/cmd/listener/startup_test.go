@@ -649,6 +649,54 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	}
 }
 
+// A listener started with ENVOY_CI_VERIFY=on, a setting it no longer reads, warns once that it
+// ignores the setting and settles a head from its webhooks alone. The head's one check suite
+// completed naming one check run, and that run completed: the settlement follows the quiet period
+// with no answer from Dispatch, which runs nowhere here.
+func TestAListenerStartedWithENVOY_CI_VERIFYOnWarnsOnceAndSettlesWholeSuites(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "ci-verify-ignored",
+		ciLaneListenerEnv("ENVOY_CI_VERIFY=on", "ENVOY_CI_DEBOUNCE=200ms")...)
+	listener.waitHealthy(t)
+
+	sha := strings.Repeat("e", 40)
+	suite := []byte(`{"action":"completed","check_suite":{"id":4242,"status":"completed","conclusion":"success",` +
+		`"latest_check_runs_count":1,"updated_at":"2026-12-20T03:01:00Z","head_sha":"` + sha + `","app":{"id":15368},` +
+		`"pull_requests":[{"number":7}]},"repository":{"name":"widgets","owner":{"login":"acme"}}}`)
+	run := []byte(`{"action":"completed","check_run":{"id":424242,"name":"build","status":"completed","conclusion":"success",` +
+		`"started_at":"2026-12-20T02:58:00Z","completed_at":"2026-12-20T03:00:00Z","head_sha":"` + sha + `",` +
+		`"check_suite":{"id":4242},"app":{"id":15368},"pull_requests":[{"number":7}]},` +
+		`"repository":{"name":"widgets","owner":{"login":"acme"}}}`)
+	requireDelivered(t, listener, "check_suite", "delivery-ci-verify-ignored-suite", suite)
+	requireDelivered(t, listener, "check_run", "delivery-ci-verify-ignored-run", run)
+
+	settlement := testwait.Until(t, "a settlement of the head on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
+		return ciSettlement(t, client)
+	})
+	var settled contracts.Envelope
+	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
+		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
+	}
+	var summary cistore.Summary
+	if err := json.Unmarshal([]byte(settled.Payload), &summary); err != nil {
+		t.Fatalf("decode the settlement's summary %q: %v", settled.Payload, err)
+	}
+	if summary.SHA != sha || summary.Passed.Count != 1 || summary.Failed.Count != 0 || len(summary.CheckRuns) != 1 || summary.CheckRuns[0].ID != 424242 {
+		t.Fatalf("the settlement is %+v, want head %s with its one run 424242 passed\n%s", summary, sha, listener.Output.String())
+	}
+
+	var warnings int
+	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+		if strings.Contains(line, "ENVOY_CI_VERIFY is set and ignored") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("the listener logged %d warnings naming ENVOY_CI_VERIFY, want exactly one:\n%s", warnings, listener.Output.String())
+	}
+}
+
 // mustRequest builds an unauthenticated request.
 func mustRequest(t *testing.T, method, url string) *http.Request {
 	t.Helper()
