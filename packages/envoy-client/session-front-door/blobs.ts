@@ -43,6 +43,16 @@ export function tooLargeNotice(hash: string, bytes: number): string {
   return `Session image ${hash} (${bytes} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.`;
 }
 
+/** The line a session's user is shown for a stored image the front door will not read back for its size. */
+export function unservedNotice(hash: string, bytes: number): string {
+  return `Session image ${hash} (${bytes} bytes) is larger than the session front door serves, so it is not restored on this machine.`;
+}
+
+/** Whether `value` is a blob's key, a SHA-256 in hex: the only name a hash the store answers may give a file. */
+export function isBlobHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
 /** omp's `SessionBlobSweep`, which this tier never answers. */
 interface BlobSweep {
   candidates: number;
@@ -246,35 +256,60 @@ export class FrontDoorBlobTier {
     hashes: readonly string[],
     visit: (hash: string, data: Buffer) => Promise<void>
   ): Promise<void> {
+    const sizes = await this.sizes(hashes);
     let batch: string[] = [];
     let bytes = 0;
-    const readBatch = async (): Promise<void> => {
-      let asked = batch;
-      batch = [];
-      bytes = 0;
-      while (asked.length > 0) {
-        const answer = await this.calls.call<{
-          blobs: { hash: string; data: string }[];
-          unread?: string[];
-        }>("blob-read", { hashes: asked, maxBytes: BLOB_READ_BYTES });
-        for (const blob of answer.blobs) await visit(blob.hash, Buffer.from(blob.data, "base64"));
-        const unread = answer.unread ?? [];
-        if (answer.blobs.length === 0 && unread.length > 0) {
-          throw new Error(
-            `the session store read none of the ${unread.length} session images it holds`
-          );
-        }
-        asked = unread;
-      }
-    };
-    for (const [hash, size] of await this.sizes(hashes)) {
+    for (const [hash, size] of sizes) {
       if (batch.length > 0 && (bytes + size > BLOB_READ_BYTES || batch.length >= BLOB_READ_BATCH)) {
-        await readBatch();
+        await this.#readSome(batch, sizes, visit);
+        batch = [];
+        bytes = 0;
       }
       batch.push(hash);
       bytes += size;
     }
-    if (batch.length > 0) await readBatch();
+    if (batch.length > 0) await this.#readSome(batch, sizes, visit);
+  }
+
+  /**
+   * Read `asked`, asking again for the blobs the store held back. A batch the store refuses for an
+   * image's size is read one image at a time, and an image refused alone is left out of the read:
+   * the database holds images larger than the front door serves. Its user is told, once.
+   */
+  async #readSome(
+    asked: readonly string[],
+    sizes: ReadonlyMap<string, number>,
+    visit: (hash: string, data: Buffer) => Promise<void>
+  ): Promise<void> {
+    let left = asked;
+    while (left.length > 0) {
+      let answer: { blobs: { hash: string; data: string }[]; unread?: string[] };
+      try {
+        answer = await this.calls.call("blob-read", { hashes: left, maxBytes: BLOB_READ_BYTES });
+      } catch (error) {
+        if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
+        const [only] = left;
+        if (left.length > 1 || only === undefined) {
+          for (const hash of left) await this.#readSome([hash], sizes, visit);
+          return;
+        }
+        const bytes = sizes.get(only) ?? 0;
+        this.calls.logger.warn("The session store refused to read a session image for its size", {
+          hash: only,
+          bytes,
+        });
+        this.calls.warnUser(unservedNotice(only, bytes));
+        return;
+      }
+      for (const blob of answer.blobs) await visit(blob.hash, Buffer.from(blob.data, "base64"));
+      const unread = answer.unread ?? [];
+      if (answer.blobs.length === 0 && unread.length > 0) {
+        throw new Error(
+          `the session store read none of the ${unread.length} session images it holds`
+        );
+      }
+      left = unread;
+    }
   }
 
   /**

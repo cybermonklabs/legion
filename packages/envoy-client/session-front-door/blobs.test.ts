@@ -30,6 +30,10 @@ function blobStore() {
   /** The largest blob the store takes, and the most blobs one read answers (the rest come back unread). */
   let blobLimit = Number.POSITIVE_INFINITY;
   let readCap = Number.POSITIVE_INFINITY;
+  /** The largest blob a read serves: a read asking for a larger one is refused whole (413). */
+  let readLimit = Number.POSITIVE_INFINITY;
+  /** A refusal the next write answers instead of its own, as a faulty or hostile store might. */
+  let plantedRefusal: Body | undefined;
   const owned = (hash: string) => [...refs.values()].some((named) => named.has(hash));
   const answer = (call: Call, response: Response) => {
     call.status = response.status;
@@ -79,6 +83,9 @@ function blobStore() {
         );
       case "blob-read": {
         const held = hashes.filter((hash) => owned(hash) && blobs.has(hash));
+        if (held.some((hash) => (blobs.get(hash)?.length ?? 0) > readLimit)) {
+          return refuse(call, 413, "TOO_LARGE");
+        }
         return answer(
           call,
           Response.json({
@@ -95,6 +102,11 @@ function blobStore() {
       case "write":
       case "append": {
         const path = body.path as string;
+        if (plantedRefusal) {
+          const { code, ...detail } = plantedRefusal;
+          plantedRefusal = undefined;
+          return refuse(call, 409, code as string, detail);
+        }
         const text =
           op === "write"
             ? (body.content as string)
@@ -154,6 +166,12 @@ function blobStore() {
     },
     capReads(count: number) {
       readCap = count;
+    },
+    limitReads(bytes: number) {
+      readLimit = bytes;
+    },
+    refuseNextWrite(refusal: Body) {
+      plantedRefusal = refusal;
     },
     /** The ops the store answered, in order, with their status and refusal code. */
     sequence() {
@@ -373,6 +391,69 @@ describe("front-door blob tier", () => {
         fields: { hash: big.hash, bytes: big.data.length },
       },
     ]);
+  });
+
+  test("an image the front door will not read back for its size is skipped with a warning, and the rest are read", async () => {
+    const store = blobStore();
+    const { tier, host } = await store.storage();
+    const small = [image("first"), image("second")];
+    const big = image(`a large screenshot ${"x".repeat(200)}`);
+    for (const { data, hash } of [...small, big]) store.blobs.set(hash, data);
+    store.refs.set("/sessions/a.jsonl", new Set([...small, big].map(({ hash }) => hash)));
+    store.limitReads(big.data.length - 1);
+    const read = new Map<string, Buffer>();
+    await tier.read(
+      [...small, big].map(({ hash }) => hash),
+      async (hash, data) => {
+        read.set(hash, data);
+      }
+    );
+    expect(read).toEqual(new Map(small.map(({ hash, data }) => [hash, data])));
+    expect(host.warned).toEqual([
+      `Session image ${big.hash} (${big.data.length} bytes) is larger than the session front door serves, so it is not restored on this machine.`,
+    ]);
+    expect(host.logged).toEqual([
+      {
+        message: "The session store refused to read a session image for its size",
+        fields: { hash: big.hash, bytes: big.data.length },
+      },
+    ]);
+  });
+
+  test("a refusal naming anything but image hashes is not retried", async () => {
+    const store = blobStore();
+    const { storage } = await store.storage();
+    const { hash } = image();
+    store.refuseNextWrite({ code: "BLOB_PROOF_REQUIRED", hashes: ["../outside"] });
+    const refused = await storage
+      .writeFull("/sessions/a.jsonl", naming(hash), 1)
+      .catch((error: unknown) => error);
+    expect(refused).toMatchObject({ status: 409, code: "BLOB_PROOF_REQUIRED" });
+    expect(store.sequence()).toEqual(["write 409 BLOB_PROOF_REQUIRED"]);
+  });
+
+  test("an image gone from the store and from this machine is logged, and the write lands without it", async () => {
+    const store = blobStore();
+    const { storage, tier, host } = await store.storage();
+    const { data, hash } = image();
+    tier.store(hash, data, undefined);
+    await tier.reference("/sessions/a.jsonl", [hash]);
+    store.blobs.delete(hash);
+    await storage.writeFull("/sessions/b.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "blob-reference 200",
+      "write 409 BLOBS_GONE",
+      "write 200",
+    ]);
+    expect(host.logged).toEqual([
+      {
+        message:
+          "Session images this transcript names are gone from the session store and from this machine",
+        fields: { path: "/sessions/b.jsonl", hashes: [hash] },
+      },
+    ]);
+    expect(store.refs.get("/sessions/b.jsonl")).toEqual(new Set());
   });
 
   test("a resume's restore gets back the image it lacks after repairing the one it holds", async () => {

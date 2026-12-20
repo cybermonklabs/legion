@@ -1,5 +1,5 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
-import { FrontDoorBlobTier, namedBlobHashes } from "./blobs";
+import { FrontDoorBlobTier, isBlobHash, namedBlobHashes } from "./blobs";
 import { FrontDoorClient, FrontDoorError } from "./client";
 import {
   type ClaimingStorage,
@@ -61,12 +61,10 @@ function isConflictSize(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 }
 
-/** The hashes a BLOBS_GONE or BLOB_PROOF_REQUIRED refusal names, or none when it names them wrongly. */
+/** The hashes a BLOBS_GONE or BLOB_PROOF_REQUIRED refusal names, or none when it names anything else. */
 function refusedHashes(error: FrontDoorError): string[] | undefined {
   const { hashes } = error.detail;
-  return Array.isArray(hashes) && hashes.every((hash) => typeof hash === "string")
-    ? hashes
-    : undefined;
+  return Array.isArray(hashes) && hashes.every(isBlobHash) ? hashes : undefined;
 }
 
 class FrontDoorBackend {
@@ -171,7 +169,15 @@ class FrontDoorBackend {
         if (!(error instanceof FrontDoorError) || error.status !== 409 || !hashes) throw error;
         if (error.code === "BLOBS_GONE" && !relanded) {
           relanded = true;
-          await this.blobs.land(await this.blobs.reland(hashes));
+          const relanding = await this.blobs.reland(hashes);
+          const gone = hashes.filter((hash) => !relanding.includes(hash));
+          if (gone.length > 0) {
+            this.host.logger.warn(
+              "Session images this transcript names are gone from the session store and from this machine",
+              { path: refusal.path ?? paths[0], hashes: gone }
+            );
+          }
+          await this.blobs.land(relanding);
           requireBlobs = undefined;
         } else if (error.code === "BLOB_PROOF_REQUIRED" && !proved) {
           proved = true;

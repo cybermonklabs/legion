@@ -1,7 +1,7 @@
 import { constants, createReadStream } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { tooLargeNotice } from "./blobs";
+import { isBlobHash, tooLargeNotice } from "./blobs";
 import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
 
 type ImportFile = {
@@ -101,6 +101,21 @@ async function send(
   return client.post<unknown>("import", body, "application/x-ndjson");
 }
 
+/** The bytes of `hash` in omp's blob store at `blobsDir`: a regular file there that hashes to it, else none. */
+async function heldBlob(blobsDir: string | undefined, hash: string): Promise<Buffer | undefined> {
+  if (blobsDir === undefined) return undefined;
+  const path = join(blobsDir, hash);
+  try {
+    // A FIFO or a device there would hold the read open or run it out of memory; omp writes files.
+    if (!(await stat(path)).isFile()) return undefined;
+    const data = await readFile(path);
+    return new Bun.SHA256().update(data).digest("hex") === hash ? data : undefined;
+  } catch {
+    // Missing or unreadable, as omp's localBlob treats it: this box does not hold it.
+    return undefined;
+  }
+}
+
 /**
  * Prove to the store that this box holds the blobs `hashes` names: send each whose bytes `blobsDir`
  * (omp's blob store on this box) holds. Answers the hashes it could not prove, naming on stderr each
@@ -113,9 +128,8 @@ async function prove(
 ): Promise<string[]> {
   const unproven: string[] = [];
   for (const hash of hashes) {
-    const file = blobsDir === undefined ? undefined : Bun.file(join(blobsDir, hash));
-    const data = file && (await file.exists()) ? Buffer.from(await file.arrayBuffer()) : undefined;
-    if (!data || new Bun.SHA256().update(data).digest("hex") !== hash) {
+    const data = await heldBlob(blobsDir, hash);
+    if (!data) {
       unproven.push(hash);
       continue;
     }
@@ -130,28 +144,37 @@ async function prove(
   return unproven;
 }
 
+/** The hashes a BLOB_PROOF_REQUIRED refusal names, or none when `error` is any other or names anything but hashes. */
+function proofAsked(error: unknown): string[] | undefined {
+  if (!(error instanceof FrontDoorError) || error.status !== 409) return undefined;
+  if (error.code !== "BLOB_PROOF_REQUIRED") return undefined;
+  const { hashes } = error.detail;
+  return Array.isArray(hashes) && hashes.every(isBlobHash) ? hashes : undefined;
+}
+
 async function run(): Promise<void> {
   const manifest = readManifest(await Bun.stdin.text());
   const client = new FrontDoorClient(manifest.url, process.env);
-  let answer: unknown;
-  try {
-    answer = await send(client, manifest, undefined);
-  } catch (error) {
-    const { hashes } = error instanceof FrontDoorError ? error.detail : {};
-    if (
-      !(error instanceof FrontDoorError) ||
-      error.status !== 409 ||
-      error.code !== "BLOB_PROOF_REQUIRED" ||
-      !Array.isArray(hashes) ||
-      !hashes.every((hash) => typeof hash === "string")
-    ) {
-      throw error;
+  const tried = new Set<string>();
+  let allowUnproven: string[] | undefined;
+  for (;;) {
+    try {
+      const answer = await send(client, manifest, allowUnproven);
+      process.stdout.write(`${JSON.stringify(answer)}\n`);
+      return;
+    } catch (error) {
+      // Sent again only while the store asks proof of images not yet tried, so it ends.
+      const fresh = proofAsked(error)?.filter((hash) => !tried.has(hash));
+      if (!fresh?.length) throw error;
+      // The store refused the import whole, so until it is sent again the store holds none of it.
+      sending = false;
+      for (const hash of fresh) tried.add(hash);
+      allowUnproven = [
+        ...(allowUnproven ?? []),
+        ...(await prove(client, manifest.blobsDir, fresh)),
+      ];
     }
-    // The store refused the import whole, so until it is sent again the store holds none of it.
-    sending = false;
-    answer = await send(client, manifest, await prove(client, manifest.blobsDir, hashes));
   }
-  process.stdout.write(`${JSON.stringify(answer)}\n`);
 }
 
 try {

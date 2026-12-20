@@ -26,7 +26,8 @@ It acts as the signed-in person on a box, or as the enrolled identity in a pod.
 It claims the sessions it writes as Oh My Pi's SQL store does: a second process that opens a held
 session moves to a new one, and a process whose lease another took over has its writes refused.
 It keeps a session's images in the store, so a session resumed on another machine gets them back;
-an image larger than the store takes is not stored, and a warning names it and its size.
+an image larger than the store takes or serves is not stored or not restored, and a warning names
+it and its size.
 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
 Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,
@@ -39,8 +40,9 @@ transport failure after the request started reports that the import outcome is u
 
 When the files name images the store asks proof of holding, the command sends each image it finds
 in the manifest's optional `blobsDir` (Oh My Pi's blob store on the box), then sends the import
-once more; the store keeps no reference to the images it could not prove. An image larger than
-the store takes is named with its size on standard error.
+again, for as long as the store names images it has not yet tried; the store keeps no reference to
+the images it could not prove. An image larger than the store takes is named with its size on
+standard error.
 
 ## Envoy messaging
 
