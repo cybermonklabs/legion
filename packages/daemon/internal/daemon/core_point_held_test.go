@@ -24,10 +24,12 @@ import (
 // seedWaitingPlan seeds key at testing with tasks x and y, each one tester's step of agent k: x
 // running at its step, y running there and waiting for k as an earlier release wrote that wait
 // (record.StepWaitAgent with no held start of the core's, which the migration 20261218200127 then
-// opens with its three points). Where sink is set, a third task of that name needs x and y, so the
-// plan has one task that no task needs; with none, x and y are both such tasks and the issue is
-// held for them (record.HoldPlanSinks).
-func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key, sink string) {
+// opens with its three points). The plan's third task z needs x and y, so it is the plan's one task
+// that no task needs and the issue stands at testing, as the release before this one wrote it.
+// Where held is set, z is then removed, which leaves x and y both such tasks: the copy still stands
+// at testing, as that release left it, and the next write of the issue holds it
+// (record.HoldPlanSinks).
+func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string, held bool) {
 	t.Helper()
 	ctx := context.Background()
 	project, err := claim.ProjectToken("LEGION")
@@ -50,12 +52,10 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
 		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
 	}
-	if sink != "" {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: sink, PlanVersion: 1, BlockText: "Do " + sink + ".",
-			Needs: []string{"x", "y"}, State: record.TaskWaiting})
-		plannedSteps = append(plannedSteps, record.PlanStep{Issue: key, Generation: 1, Task: sink, Position: 1, Role: "reviewer",
-			Type: planmodel.TypeReview})
-	}
+	tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		Needs: []string{"x", "y"}, State: record.TaskWaiting})
+	plannedSteps = append(plannedSteps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer",
+		Type: planmodel.TypeReview})
 	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, plannedSteps)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
@@ -66,7 +66,13 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 			phase.Testing); err != nil {
 			return err
 		}
-		return records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited)
+		if err := records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited); err != nil {
+			return err
+		}
+		if !held {
+			return nil
+		}
+		return records.DeleteTasks(ctx, tx, key, 1, []string{"z"})
 	}); err != nil {
 		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
 	}
@@ -117,7 +123,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-208"
-		seedWaitingPlan(t, pool, record.NewStore(), key, "")
+		seedWaitingPlan(t, pool, record.NewStore(), key, true)
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
@@ -141,7 +147,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-209"
-		seedWaitingPlan(t, pool, record.NewStore(), key, "z")
+		seedWaitingPlan(t, pool, record.NewStore(), key, false)
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
@@ -158,7 +164,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-210"
 		records := record.NewStore()
-		seedWaitingPlan(t, pool, records, key, "z")
+		seedWaitingPlan(t, pool, records, key, false)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: "another", Project: "LEGION", ID: 1,
 			Due: time.Now().Add(-time.Hour).UnixMilli(), Obligation: record.ObligationRef{Kind: "step", Subject: key + "/x/1/tester", Episode: 1},
 			Point: "work"}, time.Now().Add(-time.Hour)))
