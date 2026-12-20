@@ -6,6 +6,7 @@ go_library(
         "children.go",
         "driver.go",
         "effects.go",
+        "facts.go",
         "lease.go",
         "model.go",
         "session.go",

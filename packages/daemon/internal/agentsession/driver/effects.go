@@ -114,6 +114,11 @@ func (s *session) planTool(e core.PlanTool) error {
 // runTool runs a planned call where it was placed: a workspace call through the executor, which
 // returns once its tool_started committed or failed, a driver-side call here.
 func (s *session) runTool(call core.CallID) error {
+	if s.callStatus(call) != core.Planned || s.state.Cancel != core.CancelNone {
+		// A cancel fed after the RunTool was queued withdrew it; its cancel_applied closes the
+		// call, which never started.
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
@@ -158,8 +163,7 @@ func (s *session) afterFailedRun(ex executor.Commander, call core.CallID, runErr
 	s.d.cfg.Logger.Warn("driver: run failed; asking the executor where the open calls stand", "session", s.id, "call", call, "error", runErr)
 	open := []string{string(call)}
 	for _, c := range s.state.Calls {
-		if c.ID != call && c.Placement == core.PlaceExecutor && (c.Status == core.Planned || c.Status == core.Started) &&
-			s.startedOn[c.ID] == s.workspace.ExecutorID {
+		if c.ID != call && c.Placement == core.PlaceExecutor && c.Status == core.Started && s.startedOn[c.ID] == s.workspace.ExecutorID {
 			open = append(open, string(c.ID))
 		}
 	}
@@ -269,25 +273,12 @@ func (s *session) killTool(call core.CallID) error {
 }
 
 // turnFacts is the model that served a turn's last reply, as the provider named it, and what the
-// turn's replies consumed, as the window holds them.
+// turn spent, its compactions included: the running sums, which a checkpoint carries over.
 func (s *session) turnFacts(turn int) (string, event.Usage) {
-	var model string
-	var usage event.Usage
-	for _, ev := range s.window.Events {
-		if ev.Kind != event.KindModelReply {
-			continue
-		}
-		r, err := event.Decode[event.ModelReply](ev.Body)
-		if err != nil || r.Turn != turn {
-			continue
-		}
-		model = r.Model
-		if r.ServedModel != "" {
-			model = r.ServedModel
-		}
-		usage = addUsage(usage, r.Usage)
+	if t := s.facts.turn; t.Turn == turn {
+		return t.Model, t.Usage
 	}
-	return model, usage
+	return "", event.Usage{}
 }
 
 func addUsage(a, b event.Usage) event.Usage {

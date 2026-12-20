@@ -561,3 +561,37 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
 	}
 }
+
+// A turn ends with one of event.TurnCodes, each of which the log takes and reads back; it refuses
+// closed, a session's code, and an empty code.
+func TestATurnEndsWithATurnCode(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	codes := event.TurnCodes()
+	codes[0] = "changed by a caller"
+	if event.TurnCodes()[0] != event.CodeDone || event.TurnCode("changed by a caller").Valid() {
+		t.Fatal("a caller's change to its copy reached the turn codes")
+	}
+	for i, code := range event.TurnCodes() {
+		turn := i + 1
+		seqs := mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
+		evs, err := l.Range(ctx, sid, seqs[1], seqs[1])
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("range turn %d's end: %v, %v", turn, evs, err)
+		}
+		if back, err := event.Decode[event.TurnEnded](evs[0].Body); err != nil || back.Code != code {
+			t.Fatalf("turn %d ended with %q and read back %+v, %v", turn, code, back, err)
+		}
+	}
+	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
+			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
+		}
+	}
+}

@@ -3,8 +3,8 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -79,54 +79,33 @@ func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]by
 	return s.log().Chunks(ctx, s.id, callID, from, to)
 }
 
-// sessionEnded is the session_ended body of a child that ends with code: its last reply's
-// messages and a summary of recorded facts.
+// sessionEnded is the session_ended body of a session that ends with code: its last answered
+// reply's messages, and a summary of recorded facts, the session's sums since it opened, which
+// each checkpoint carries over.
 func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
-	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{},
-		Summary: event.Summary{ChangedFiles: []string{}}}
-	results := map[string]event.ResultStatus{}
-	var plans []event.ToolPlanned
+	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{}, Summary: event.Summary{
+		Model: s.facts.turn.Model, Tokens: s.facts.totals.Tokens,
+		ChangedFiles: append([]string{}, s.facts.totals.ChangedFiles...),
+		DurationMS:   s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds(),
+	}}
 	for _, ev := range s.window.Events {
-		switch ev.Kind {
-		case event.KindModelReply:
-			r, err := event.Decode[event.ModelReply](ev.Body)
-			if err != nil {
-				continue
-			}
-			body.Summary.Model = r.Model
-			body.Summary.Tokens += int64(r.Usage.Input + r.Usage.Output)
-			if r.Fault == nil {
-				var msgs []event.Item
-				for _, item := range r.Items {
-					if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
-						msgs = append(msgs, item)
-					}
-				}
-				if msgs != nil {
-					body.FinalMessage = msgs
-				}
-			}
-		case event.KindToolPlanned:
-			if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
-				plans = append(plans, p)
-			}
-		case event.KindToolResult:
-			if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
-				results[r.CallID] = r.Status
-			}
-		}
-	}
-	for _, p := range plans {
-		if results[p.CallID] != event.StatusOK {
+		if ev.Kind != event.KindModelReply {
 			continue
 		}
-		for _, path := range changedPaths(p) {
-			if !slices.Contains(body.Summary.ChangedFiles, path) {
-				body.Summary.ChangedFiles = append(body.Summary.ChangedFiles, path)
+		r, err := event.Decode[event.ModelReply](ev.Body)
+		if err != nil || r.Fault != nil {
+			continue
+		}
+		var msgs []event.Item
+		for _, item := range r.Items {
+			if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
+				msgs = append(msgs, item)
 			}
 		}
+		if msgs != nil {
+			body.FinalMessage = msgs
+		}
 	}
-	body.Summary.DurationMS = s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds()
 	return body
 }
 
@@ -161,7 +140,9 @@ func changedPaths(p event.ToolPlanned) []string {
 // publishChildEnd is the outbox of a child's end: it appends the end to the parent's log as an
 // input that wakes it, kept once by its delivery id, hands it to the deployment's publisher, then
 // marks the end published in the child's log. A driver that dies before the mark does both again
-// on its next acquire, and the parent's log keeps the first input.
+// on its next acquire, and the parent's log keeps the first input. A parent that has ended takes
+// no input and nobody reads the end there, so the end is marked published all the same: else the
+// child keeps owing it and is picked up again every lease.
 func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	parent, err := uuid.Parse(e.Parent)
 	if err != nil {
@@ -183,17 +164,22 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := s.log().AppendInput(s.ctx(), parent, in, sessionlog.AppendOpts{}); err != nil {
+	switch _, _, err := s.log().AppendInput(s.ctx(), parent, in, sessionlog.AppendOpts{}); {
+	case errors.Is(err, sessionlog.ErrEnded):
+		s.d.cfg.Logger.Info("driver: the parent has ended; the child's end is marked published", "session", s.id, "parent", parent)
+	case err != nil:
 		return fmt.Errorf("append the end to parent %s: %w", parent, err)
-	}
-	if err := s.d.publisher.PublishChildEnd(s.ctx(), ChildEnd{Parent: parent, Child: s.id, DeliveryID: delivery, Ended: end}); err != nil {
-		return fmt.Errorf("publish the end to parent %s: %w", parent, err)
+	default:
+		if err := s.d.publisher.PublishChildEnd(s.ctx(), ChildEnd{Parent: parent, Child: s.id, DeliveryID: delivery, Ended: end}); err != nil {
+			return fmt.Errorf("publish the end to parent %s: %w", parent, err)
+		}
 	}
 	return s.write(event.KindChildEndPublished, event.ChildEndPublished{Parent: parent, DeliveryID: delivery})
 }
 
 // closeChildren asks every child of an ended session that was not started detached to end, once
-// per child by the delivery id that names this session's end.
+// per child by the delivery id that names this session's end. A child that has ended already is
+// skipped.
 func (s *session) closeChildren() error {
 	children, err := s.log().Children(s.ctx(), s.id)
 	if err != nil {
@@ -205,7 +191,7 @@ func (s *session) closeChildren() error {
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.log().AppendInput(s.ctx(), child, req, sessionlog.AppendOpts{}); err != nil {
+		if _, _, err := s.log().AppendInput(s.ctx(), child, req, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
 			return fmt.Errorf("ask child %s to end: %w", child, err)
 		}
 	}
