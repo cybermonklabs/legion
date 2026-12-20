@@ -1108,12 +1108,21 @@ func carriesRun(p phase.Phase) bool {
 // answers the issue as written, its copy at at and hold. Every write of an issue goes through it:
 // a step handler's (putScope) and the aggregate write of the workflow and of admission
 // (WriteIssue). No caller hands it a phase of its own: each moves a task or sets the issue's own
-// states, and the function reads those.
+// states, and the function reads those. A write that puts an issue into the hold of its plan's
+// tasks that no task needs (record.HoldPlanSinks) out of a copy not so held begins that hold
+// (sinksHoldBegan), whichever writer first derives it: a load, the boot, a first step, a carry, or
+// the move of a task that leaves its plan with no one task that merges.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}
+	prior := issue
 	issue.Phase, issue.Hold = at, hold
+	if record.HeldFor(issue, record.HoldPlanSinks) && !record.HeldFor(prior, record.HoldPlanSinks) {
+		if err := e.sinksHoldBegan(ctx, tx, prior, issue); err != nil {
+			return record.Issue{}, err
+		}
+	}
 	return issue, nil
 }
 

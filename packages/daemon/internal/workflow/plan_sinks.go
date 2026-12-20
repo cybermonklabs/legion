@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,9 +11,9 @@ import (
 )
 
 // planSinksHeldLine is the log line of the beginning of the hold of an issue for the tasks of its
-// plan that no task needs (HoldForSinks), one for each issue each time its hold begins: at the
-// boot, at the workflow core's load, at a carry or at a first step. The first boot of the release
-// that holds such issues counts them by it.
+// plan that no task needs (sinksHoldBegan), one for each issue each time its hold begins, whichever
+// write first derives it: at the boot, at the workflow core's load, at a carry, at a first step or
+// at the move of a task. The first boot of the release that holds such issues counts them by it.
 const planSinksHeldLine = "workflow: a plan with other than one task that no task needs holds its issue, and the workflow core steps none of its work"
 
 // planSinksRefusedLine is the log line of each completion refused PLAN_SINKS_HELD
@@ -23,14 +24,11 @@ const planSinksRefusedLine = "workflow: a completion of an issue held for its pl
 // generation that no task needs (record.SinksHold, record.HoldPlanSinks), and answers the hold's
 // words (record.PlanSinksWords) and whether issue is so held. The issue is written where its rows
 // put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
-// moved past the hold leave it. An issue newly held has the hold's beginning marked (holdBegan) and
-// logged (planSinksHeldLine), and its architect is told the words, once, with what the hold does to
-// its agents' reports (record.PlanSinksNoticeWords); an issue held already is answered as it stands,
-// with no line, since every event of the issue the workflow core loads comes here. It is the one
-// hold of such an issue: the workflow core's load refuses to step one (workflowcore's Load), and so
-// do the boot (holdSinksAtBoot), the carry of a plan to a re-admitted orphan's generation (admit's
-// readmit) and the first step (gateOpened). A version that leaves one such task ends it
-// (endSinksHold).
+// moved past the hold leave it, and the write that first puts it in the hold begins it
+// (putStanding, sinksHoldBegan); an issue held already is answered as it stands. It is the hold's
+// check at the workflow core's load, which refuses to step such an issue (workflowcore's Load), at
+// the boot (holdSinksAtBoot) and at the first step (gateOpened). A version that leaves one such task
+// ends it (endSinksHold).
 func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -49,17 +47,31 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if !record.HeldFor(written, record.HoldPlanSinks) {
 		return "", false, nil
 	}
-	words := record.PlanSinksWords(issue.Key, stored, sinks)
-	if record.HeldFor(issue, record.HoldPlanSinks) {
-		return words, true, nil
+	return record.PlanSinksWords(issue.Key, stored, sinks), true, nil
+}
+
+// sinksHoldBegan begins the hold of written for the tasks of its plan that no task needs, which
+// the write of prior, its copy before, has just put it in (putStanding): it logs the hold's line
+// once (planSinksHeldLine), naming the issue and the plan's version, dates the hold (holdBegan, out
+// of prior's phase), and tells the architect, once, the hold's words with what the hold does to the
+// agents' reports (record.PlanSinksNoticeWords). The architect of the tree the issue is in when the
+// hold begins is the one told, as for any held notice.
+func (e *Engine) sinksHoldBegan(ctx context.Context, tx pgx.Tx, prior, written record.Issue) error {
+	stored, err := e.store.Plan(ctx, tx, prior.Key, prior.Generation)
+	if err != nil {
+		return err
 	}
-	e.logOnCommit(ctx, planSinksHeldLine, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version,
+	if stored == nil {
+		return fmt.Errorf("begin the plan-sinks hold of %s at generation %d: it has no plan rows", prior.Key, prior.Generation)
+	}
+	sinks := stored.Sinks()
+	e.logOnCommit(ctx, planSinksHeldLine, "issue", prior.Key, "generation", prior.Generation, "version", stored.Version.Version,
 		"sinks", sinks, "from", written.Hold.From)
-	if err := e.holdBegan(ctx, tx, issue.Key, issue.Phase); err != nil {
-		return "", false, err
+	if err := e.holdBegan(ctx, tx, prior.Key, prior.Phase); err != nil {
+		return err
 	}
-	return words, true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Phase: written.Hold.From,
-		Reason: string(record.HoldPlanSinks), Summary: record.PlanSinksNoticeWords(words)})
+	return e.notice(ctx, tx, prior.Key, record.Notice{Kind: "held", Phase: written.Hold.From,
+		Reason: string(record.HoldPlanSinks), Summary: record.PlanSinksNoticeWords(record.PlanSinksWords(prior.Key, stored, sinks))})
 }
 
 // RefusedForSinks logs, once its transaction commits, the one line of a completion of issue refused

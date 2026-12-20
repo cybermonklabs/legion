@@ -268,6 +268,38 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 }
 
+// Whichever write first puts an issue in the hold of its plan's tasks that no task needs begins it:
+// a write of the issue that is no load, boot or first step (the aggregate write, WriteIssue, as
+// admission's re-admission of an orphan with a carried plan and the engine's moves of a task make
+// it) holds the issue of TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded's earlier rule, tells
+// its architect once and logs one line of the hold's beginning; a second write finds it held and
+// does neither again. Before, only the check of the load, the boot and the first step began the
+// hold, so a hold another write derived first was written with no notice and no line.
+func TestTheWriteThatFirstDerivesTheHoldBeginsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, logged, root, _ := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone})
+	for range 2 {
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := engine.store.Issue(ctx, tx, root.Key)
+			if err != nil || issue == nil {
+				return fmt.Errorf("read %s: %v", root.Key, err)
+			}
+			return engine.WriteIssue(ctx, tx, *issue)
+		})
+	}
+	stands := issueOf(t, pool, engine, root.Key)
+	if stands.Phase != phase.Held || stands.Hold == nil || stands.Hold.Reason != sinksHoldReason {
+		t.Fatalf("%s after two writes stands %s, want held for its plan's tasks that no task needs", root.Key, sinksSeen(t, pool, engine, root.Key))
+	}
+	if held := noticesOf(t, pool, root.Key, "held"); len(held) != 1 || held[0].Reason != sinksHoldReason {
+		t.Errorf("two writes told %s's architect %+v, want one held notice of its plan's tasks that no task needs", root.Key, held)
+	}
+	if n := logged.lines(sinksHeldLine); n != 1 {
+		t.Errorf("two writes logged %d lines of the hold's beginning, want 1", n)
+	}
+}
+
 // The hold of a plan's tasks that no task needs stands only while the issue's change has not
 // merged (record.ChangeUnmerged), and never where one of them takes the issue's merge
 // (record.MergingTaskOf). An issue in verifying has merged its change, and a version registered

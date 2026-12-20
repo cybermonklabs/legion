@@ -43,10 +43,10 @@ import (
 // with the hold's words (corerun.HeldSubject), so the core steps no event of it and starts no
 // merger: the loader gives the core a plan of other than one such task only of an issue whose one
 // such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), or of an issue in
-// verifying or at done (the copy's Progress.OneSink). The engine writes the hold and tells the
-// architect once (Engine.HoldForSinks);
-// the load of a completion's report, the one event a caller sends, logs the refusal of that call
-// once (Engine.RefusedForSinks), and the load of any other event logs nothing.
+// verifying or at done (the copy's Progress.OneSink). The engine writes the hold, and the write
+// that begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report,
+// the one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and
+// the load of any other event logs nothing.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
