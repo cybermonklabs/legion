@@ -524,8 +524,8 @@ and installations (`AIRLOCK_GITHUB_OWNER`, `AIRLOCK_GITHUB_INSTALLATION`,
 (`AIRLOCK_GITHUB_REPOSITORY`, `AIRLOCK_GITHUB_REPOSITORY_ID`, `AIRLOCK_SECOND_GITHUB_REPOSITORY`,
 `AIRLOCK_SECOND_GITHUB_REPOSITORY_ID`, `AIRLOCK_PUBLIC_GITHUB_REPOSITORY`), and
 `AIRLOCK_GITHUB_DROP_URL`, where a POST has the stand cut the answer of the next comment it makes,
-and `AIRLOCK_GITHUB_HOLD_URL`, where a POST with `?seconds=N` has it hold the next comment N seconds
-before it makes it.
+and `AIRLOCK_GITHUB_HOLD_URL`, where a POST has it hold the next comment before it makes it, a GET
+answers `{"held": n}`, how many wait, and a DELETE releases them.
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
@@ -696,11 +696,13 @@ marks a write (the profile asks for `issues` at write, which both owners' instal
 posts a comment to `acme-org/a` issue 1 after a POST to `AIRLOCK_GITHUB_DROP_URL`, so the stand
 makes it and cuts the answer, and runs the same `gh api` again, which waits out the proxy's 15 s
 settle and must be answered 201 with that one comment, ending with its attempt's marker; it posts
-one comment to issue 2 twice at once, after a POST to `AIRLOCK_GITHUB_HOLD_URL` has the stand hold
-the first it takes 3 s so both are in flight together, and both must be answered with one comment; and, its
-negative control, one comment to issue 3 twice in turn, which must make two, so its counts can read
-more than one. It reads each issue's comments back through the proxy and the POSTs the stand took
-of each from its record of every call.
+one comment to issue 2 twice at once: the first after a POST to `AIRLOCK_GITHUB_HOLD_URL` has the
+stand hold it, which a GET of that route then shows, and the second once it does, and the check
+releases the first (DELETE) only once a broker logs that the second waits for its attempt (or,
+where no key holds the second, once the stand has made it); both must be answered with one
+comment. Its negative control posts one comment to issue 3 twice in turn, which must make two, so
+its counts can read more than one. It reads each issue's comments back through the proxy and the
+POSTs the stand took of each from its record of every call.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
