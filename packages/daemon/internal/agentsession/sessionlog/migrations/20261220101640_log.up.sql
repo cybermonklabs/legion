@@ -40,11 +40,15 @@ create table sessions (
         or cardinality(open_calls) > 0
         or (state = 'ended' and parent_id is not null and not child_end_published)
     ) stored,
-    created_at timestamptz not null default clock_timestamp()
+    created_at timestamptz not null default clock_timestamp(),
+    create_key text check (create_key is null or parent_id is not null)
 );
 
 create index sessions_unfinished on sessions (lease_expires_at) where unfinished;
 create index sessions_parent on sessions (parent_id) where parent_id is not null;
+
+-- One child per key among a parent's children, so a retried Create of one task call makes one child.
+create unique index sessions_create_key on sessions (parent_id, create_key) where create_key is not null;
 
 create table events (
     session_id uuid not null references sessions (id),

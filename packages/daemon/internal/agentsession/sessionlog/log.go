@@ -56,11 +56,15 @@ type Log interface {
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
-// (uuid.Nil asks Create to use the new id); a child names its parent's root. Detached children are
-// not cancelled when their parent closes.
+// (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
+// not cancelled when their parent closes. Key, which needs a Parent, names a child uniquely among
+// its parent's children: Create with a key the parent already holds creates nothing and answers
+// that child, so a driver that sets it to the task call's id makes one child however often it
+// retries.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
+	Key         string
 	Detached    bool
 	Agent       string
 	AgentDigest string

@@ -400,6 +400,55 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	}
 }
 
+// Creates of one parent's child under one key, at once from many drivers, make one child and
+// answer its id to each; another key makes another child, and a key with no parent is refused.
+func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	child := SessionSpec{Parent: &parent, Key: "task-call-1", Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1}
+
+	const drivers = 8
+	ids := make([]uuid.UUID, drivers)
+	var wg sync.WaitGroup
+	for i := range drivers {
+		wg.Go(func() {
+			id, err := l.Create(ctx, child)
+			if err != nil {
+				t.Errorf("create %d: %v", i, err)
+			}
+			ids[i] = id
+		})
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != ids[0] || id == uuid.Nil {
+			t.Fatalf("concurrent creates under one key answered %v, want one id", ids)
+		}
+	}
+	other := child
+	other.Key = "task-call-2"
+	second, err := l.Create(ctx, other)
+	if err != nil || second == ids[0] {
+		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
+	}
+	var children int
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where parent_id = $1`, parent)).Scan(&children)
+	})
+	if err != nil || children != 2 {
+		t.Fatalf("the parent has %d children, %v; want 2", children, err)
+	}
+	snap, err := l.Load(ctx, ids[0])
+	if err != nil || snap.Head.Spec.Key != "task-call-1" || snap.Head.Spec.Root != parent {
+		t.Fatalf("the child's head: key %q, root %s, %v", snap.Head.Spec.Key, snap.Head.Spec.Root, err)
+	}
+	if _, err := l.Create(ctx, SessionSpec{Key: "orphan", Agent: "a", AgentDigest: "d"}); err == nil {
+		t.Fatal("a key with no parent was taken")
+	}
+}
+
 // A resume after a long history reads the newest checkpoint, the events after the seq it covers,
 // and the unfinished input and call before it: not the history. The log holds 200 MiB of events;
 // Load must read under a fiftieth of it. Control: a Load that ignores the checkpoint reads it all.
@@ -425,20 +474,22 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	)
 	rng := rand.New(rand.NewPCG(1, 2))
 	letters := []byte("abcdefghijklmnopqrstuvwxyz ")
-	text := make([]byte, eventSize/2)
-	raw := make([]byte, eventSize/2)
+	textPool := make([]byte, 1<<20)
+	rawPool := make([]byte, 1<<20)
+	for i := range textPool {
+		textPool[i] = letters[rng.IntN(len(letters))]
+		rawPool[i] = byte(rng.Uint32())
+	}
+	slice := func(pool []byte) []byte {
+		at := rng.IntN(len(pool) - eventSize/2)
+		return pool[at : at+eventSize/2]
+	}
 	reply := func() event.Event {
-		for i := range text {
-			text[i] = letters[rng.IntN(len(letters))]
-		}
-		for i := range raw {
-			raw[i] = byte(rng.Uint32())
-		}
 		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
 			Turn: 1, Step: 1, Model: "m",
-			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(text)}}}},
+			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(slice(textPool))}}}},
 		})
-		ev.Raw = slices.Clone(raw)
+		ev.Raw = slice(rawPool)
 		return ev
 	}
 	start := time.Now()
@@ -698,4 +749,39 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+
+	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childEpoch := acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
+		event.SessionEnded{Code: event.CodeDone})); err != nil {
+		t.Fatal(err)
+	}
+	next("the child's end", func(id uuid.UUID) bool { return id == child })
+	if err := l.Release(ctx, child, childEpoch); err != nil {
+		t.Fatal(err)
+	}
+	next("the ended child again, from a sweep, while its end is unpublished", func(id uuid.UUID) bool { return id == child })
+	childEpoch = acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unfinished bool
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
+		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
+			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
 }
