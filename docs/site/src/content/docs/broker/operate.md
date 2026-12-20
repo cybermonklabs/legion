@@ -868,7 +868,7 @@ name keeps it. The broker logs the refusal at WARN, `broker: a pod's session reg
 refused: another registrar holds the session name`, naming the registrar, the holder, the pod and
 the session.
 
-An applied registration also records the pod token's verified account in the nullable `verified_account` column of that permanent binding, and the URL of the issuer that signed the token in its nullable `verified_issuer` column (migration 0064).
+An applied registration also records the pod token's verified account in the nullable `verified_account` column of that permanent binding, and the URL of the issuer that signed the token in its nullable `verified_issuer` column (migration 0065).
 The URL is the one `BROKER_K8S_OIDC_ISSUER` gives that issuer, as a launcher credential and an enrollment record their issuer.
 A delegation reads it back as that issuer's current name, so renaming an issuer, or moving from one bare issuer URL to named issuers, keeps the stored evidence's meaning, and a name moved to another URL takes none of it.
 The broker writes both columns in one statement of the same read-committed transaction, after the generation/key write applies.
@@ -1706,7 +1706,7 @@ On the broker's own address, the token route spends its address's bucket before 
 Neither does its `400 REQUEST_INVALID` for a form that does not parse.
 Each refusal the provider makes once it has read the form writes the line above.
 
-A permanent binding written before migration 0064 has a NULL verified account and issuer.
+A permanent binding written before migration 0065 has a NULL verified account and issuer.
 A binding whose account is set and whose issuer is NULL, and one whose last applied registration's issuer the broker could not name, hold no evidence either.
 `DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
 token the existing offline verifier verifies; that registration fills both columns.
