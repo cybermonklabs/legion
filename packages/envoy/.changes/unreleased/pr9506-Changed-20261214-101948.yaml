@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The merge bot's group names a new left-out reason, design_gate_not_open: a
+  head whose issue's design gate does not read open in stage, drain or land
+  mode while main's ruleset does not require Legion verification (that check
+  carries the gate once it is required, and an unreadable gate fact holds the
+  head), so the next staging omits it instead of ending not_ready.
+time: 2026-12-14T10:19:48Z
+custom:
+  Issue: pr9506

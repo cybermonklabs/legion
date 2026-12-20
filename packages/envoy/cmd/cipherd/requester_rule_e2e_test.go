@@ -1096,8 +1096,10 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 		if strings.Contains(r.URL.Path, requesterGCPAdminAccount) {
 			minted = requesterGCPAdminToken
 		}
+		// An expireTime as IAM answers one: the group reader's and the cluster reader's token
+		// sources refuse a mint with none.
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted})
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	}))
 	iam.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	iam.StartTLS()

@@ -2216,7 +2216,21 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
-test("references.published refreshes nothing and requests no reload", () => {
+// A group's write is a change of who may see a project, as a project's own access change is: no
+// read of this page carries a group, and the question maps it reads again are not among this
+// page's reads. It names no owner, so the page reads it with no issue and no artifact.
+test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+});
+
+// A repository's invalidation names no owner either: the feed drops the snippets of the
+// repositories it names, and no read of the page moves.
+test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["github_repository.invalidated"], "alice")).toEqual([]);
+});
+
+/** The reloads the page asks for when the feed is sent `incoming` live. */
+function reloadsOnLive(incoming: DispatchEvent): string[] {
   const client = new QueryClient();
   let receive: EventsHandlers["onEvent"] | undefined;
   const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
@@ -2232,23 +2246,41 @@ test("references.published refreshes nothing and requests no reload", () => {
       createElement(QueryClientProvider, { client }, children),
   });
   try {
-    const incoming = eventsByType["references.published"];
     const onEvent = receive;
     if (onEvent === undefined) throw new Error("the feed did not subscribe");
     act(() => onEvent(String(incoming.id), incoming));
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
-    expect(reloads).toEqual([]);
+    return reloads;
   } finally {
     hook.unmount();
     unsubscribe();
     subscription.mockRestore();
     client.clear();
   }
+}
+
+test("references.published refreshes nothing and requests no reload", () => {
+  const incoming = eventsByType["references.published"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
 });
+
+// Each ownerless type this build knows is read, so none offers the reload a type of a later
+// build gets.
+test.each(["access_group.changed", "github_repository.invalidated"] as const)(
+  "a live %s requests no reload",
+  (type) => {
+    expect(reloadsOnLive(eventsByType[type])).toEqual([]);
+  }
+);
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
+  "access_group.changed": event(
+    "access_group.changed",
+    { change: "updated", name: "crew" },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "architecture.sync_failed": event("architecture.sync_failed", {}, { issue_key: null }),
   "architecture.synced": event("architecture.synced", {}, { issue_key: null }),
   "artifact.approved": event("artifact.approved", { artifact_id: "artifact-3", ask_id: null }),

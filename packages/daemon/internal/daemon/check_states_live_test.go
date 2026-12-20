@@ -187,7 +187,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.ReviewRoundCap = 3
 	proof.cfg.AdmissionCap = 16
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    POST /api/v2/projects/{key}/legion-outages lets a project's own Legion daemon open, add to and
+    close that project's one outage issue. Dispatch picks the issue's assignee from the project
+    default, records each undelivered obligation as a comment once, closes the issue through the
+    ordinary close, and replays a lost answer under the same key. Generic issue creation is
+    unchanged.
+time: 2026-12-15T03:05:54Z
+custom:
+    Issue: INFRA-3570
