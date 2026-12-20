@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// IntrospectionResult is one position of IntrospectBatch: the answer Introspect constructs, or
+// IntrospectionResult is one position of IntrospectBatch: the answer IntrospectAs constructs, or
 // its error. An error has no answer, including when the hold gate cannot decide.
 type IntrospectionResult struct {
 	Answer oauthwire.Introspection
@@ -32,7 +32,7 @@ type IntrospectionResult struct {
 // unreadable ring fails the whole call with *oauthstore.IssuerUnavailableError rather than
 // answering any token. Every live position's validity is counted from one reading of the
 // provider's clock, taken once every position's token checks and hold decision are done, as
-// Introspect counts its one answer's (withValidity). The hold gate is asked on goroutines of the
+// IntrospectAs counts its one answer's (withValidity). The hold gate is asked on goroutines of the
 // call's own, where no HTTP server recovers a panic, so a check that panics leaves its person
 // uncheckable (decideHold) rather than ending the broker.
 func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader identity.Account) ([]IntrospectionResult, error) {
@@ -94,7 +94,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		// request. Keep its scope deduplication and session mapping here too.
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, &reader)
+		answer, person, refused, err := introspectionAnswer(request, reader)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused

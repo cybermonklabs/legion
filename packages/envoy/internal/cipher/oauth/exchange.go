@@ -138,10 +138,10 @@ type ExchangeConfig struct {
 	// clock, which every deployment uses; a test sets a fake one.
 	Clock clock.Clock
 	// Introspectors is BROKER_EXCHANGE_INTROSPECTORS: the account of each exchange entry it binds,
-	// answering the listed callers (BROKER_API_ACCOUNTS) that alone read that entry's tokens back.
-	// decide writes them onto the token of the entry whose principal the account's provider spells
-	// (oauthwire.Claims.Introspectors). Nil binds no entry, and every listed caller reads every
-	// token back.
+	// answering the readers that alone read that entry's tokens back, listed callers
+	// (BROKER_API_ACCOUNTS) and the NATS auth service's reader. decide writes them onto the token of
+	// the entry whose principal the account's provider spells (oauthwire.Claims.Introspectors). Nil
+	// binds no entry, and every reader reads every token back.
 	Introspectors map[identity.Account][]identity.Account
 }
 
@@ -201,9 +201,9 @@ func (c ExchangeConfig) introspectorsOf(principal string) []string {
 	return nil
 }
 
-// introspectorName spells a listed caller's account as oauthwire.Claims.Introspectors holds it and
-// the introspection's refusal line names it: its kind, a colon and its address, so accounts of two
-// kinds never spell one string.
+// introspectorName spells a reader as oauthwire.Claims.Introspectors holds it and the
+// introspection's refusal line names it, a listed caller's account or the NATS auth service's
+// reader alike: its kind, a colon and its address, so readers of two kinds never spell one string.
 func introspectorName(account identity.Account) string {
 	return string(account.Kind) + ":" + account.Address
 }

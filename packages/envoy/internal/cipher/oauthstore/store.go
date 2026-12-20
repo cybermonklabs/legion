@@ -462,7 +462,7 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 // login's tokens are issued only after an approval, which names the credential, so a session of
 // that client naming none, or naming it as anything but a string, is still an error: its row would
 // hold no credential a revoke could end it by. Any other claim that does not read is its reader's
-// to refuse (oauth.Provider.Introspect).
+// to refuse (oauth.Provider.IntrospectAs).
 func credentialOf(request oauth2.Requester, session *oauth2.DefaultSession) (string, error) {
 	claims, err := oauthwire.ReadClaims(session.Extra)
 	if claims.CredentialID != "" {

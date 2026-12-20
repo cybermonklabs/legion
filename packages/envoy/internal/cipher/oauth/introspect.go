@@ -18,9 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Introspect is what the broker knows about token, for a reader inside the broker that asks
-// through no listed caller, the NATS auth service: IntrospectAs is the introspection route's, for
-// the listed caller that asks there, and the one that holds a token to its entry's binding.
+// IntrospectAs is what the broker knows about token, for reader: the listed caller
+// (BROKER_API_ACCOUNTS) that asks at the introspection route, or the NATS auth service's reader,
+// config.NATSAuthReader(), for a session's token at the hub. Every read of a token names its
+// reader, so none skips the token's binding.
 //
 // It is built on the library's IntrospectToken rather than NewIntrospectionRequest: that one
 // authenticates its caller as an OAuth client, and this route's caller is Dispatch, authenticated
@@ -76,28 +77,18 @@ import (
 // is counted as any other. An answer that is not active, and a failure, carry none, and read no
 // clock.
 //
+// A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the readers its entry names
+// alone (oauthwire.Claims.Introspectors): to a reader that is not one of them it is answered not
+// live, as a token the broker never issued is, before the hold is read, so that reader learns
+// nothing more of it, and the answer is logged at WARN naming the reader, the readers the token is
+// bound to and its session, never the token. A token whose binding claim does not read is answered
+// not live to every reader, and logged, the same way. A token bound to none is live to every
+// reader.
+//
 // It pins the issuer ring first (pinIssuer). An unreadable ring is
 // *oauthstore.IssuerUnavailableError, never an answer: the library would answer a token it could
 // not check as not active.
-func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
-	return p.introspectFor(ctx, token, nil)
-}
-
-// IntrospectAs is Introspect for reader, the listed caller (BROKER_API_ACCOUNTS) that asks at the
-// introspection route. A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the
-// accounts its entry names alone (oauthwire.Claims.Introspectors): to a reader that is not one of
-// them it is answered not live, as a token the broker never issued is, before the hold is read,
-// so that reader learns nothing more of it, and the answer is logged at WARN naming the reader,
-// the accounts the token is bound to and its session, never the token. A token whose binding
-// claim does not read is answered not live to reader, and logged, the same way, where Introspect
-// answers it ErrStoredClaimMalformed. A token bound to none is answered as Introspect answers it.
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectFor(ctx, token, &reader)
-}
-
-// introspectFor is Introspect's answer for reader, nil for a reader inside the broker, which no
-// binding holds, with its ValidFor, the issuer ring pinned first.
-func (p *Provider) introspectFor(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return oauthwire.Introspection{}, err
@@ -120,7 +111,7 @@ func (p *Provider) validityNow() time.Time {
 
 // withValidity is answer with how long it holds from now (validFor) where it is active, and answer
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
-// every check of the token and of its person's hold: Introspect takes one for its one answer, and
+// every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
 // answer within MaxValidFor, the token's expiry less validForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
@@ -156,9 +147,9 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-// introspect is introspectFor's answer before its ValidFor: every check of the token, of its
+// introspect is IntrospectAs's answer before its ValidFor: every check of the token, of its
 // binding to reader and of its person's hold.
-func (p *Provider) introspect(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -183,8 +174,8 @@ func (p *Provider) introspect(ctx context.Context, token string, reader *identit
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
-// binds it to other listed callers (oauthwire.Claims.Introspectors) or its binding claim does not
-// read as one, which names no reader: the reader's account, the accounts the token is bound to and
+// binds it to other readers (oauthwire.Claims.Introspectors) or its binding claim does not read as
+// one, which names no reader: the reader's account, the accounts the token is bound to and
 // its session, never the token. malformed is why the binding claim did not read, empty where it
 // did: the introspectors entry of the claims error alone, which names the type the claim holds and
 // never its value, since the other claims' entries can quote a stored value.
@@ -219,12 +210,12 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // about beside it: the answer's person or, for a machine login's own token, which names none, the
 // login's operator (oauthwire.Claims.Operator). Batch introspection uses the same mapping. The
 // token's claims are read through the one reader (oauthwire.ReadClaims): any *oauthwire.ClaimsError
-// is ErrStoredClaimMalformed, naming the row (malformedClaimOwner). For reader, a listed caller,
-// a token whose entry is bound to other accounts (oauthwire.Claims.Introspectors), or whose
-// binding claim does not read as one, is answered not live before any of that, and the refusal is
-// answered beside it for the caller to log (boundElsewhere); nil is a reader inside the broker,
-// which no binding holds.
-func introspectionAnswer(request oauth2.Requester, reader *identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
+// is ErrStoredClaimMalformed, naming the row (malformedClaimOwner). For reader, a listed caller or
+// the NATS auth service's reader, a token whose entry is bound to other readers
+// (oauthwire.Claims.Introspectors), or whose binding claim does not read as one, is answered not
+// live before any of that, and the refusal is answered beside it for the caller to log
+// (boundElsewhere).
+func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
@@ -236,8 +227,8 @@ func introspectionAnswer(request oauth2.Requester, reader *identity.Account) (oa
 	claims, err := session.Claims()
 	var malformed *oauthwire.ClaimsError
 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
-	if reader != nil && (unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(*reader))) {
-		refused := &boundElsewhere{reader: introspectorName(*reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
+	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
+		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}
@@ -313,7 +304,7 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 // the broker's introspection answers: Held set for hold.Held; for hold.Served, NotHeldUntil set to
 // the deadline the gate serves the person until, in Unix seconds rounded down so no reader keeps
 // the answer later than the gate serves it; and for hold.DeadlinePassed, active and not held with
-// NotHeldUntil oauthwire.NotHeldUntilPassed, whose validity Introspect then counts as 0, so every
+// NotHeldUntil oauthwire.NotHeldUntilPassed, whose validity IntrospectAs then counts as 0, so every
 // reader refuses the token as a deadline passed: the Envoy listener 503 BROKER_UNAVAILABLE with
 // Retry-After: 60, Dispatch 503 BROKER_UNAVAILABLE, and the NATS auth service under
 // deadline_passed (ciphertoken.ErrStandingLapsed). Every other kind decides nothing, a held
@@ -335,7 +326,7 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 	return answer, nil
 }
 
-// HoldUncheckableError is Introspect's failure when the hold gate cannot tell whether Dispatch
+// HoldUncheckableError is IntrospectAs's failure when the hold gate cannot tell whether Dispatch
 // holds the person a live token names (Verdict). Its text is the one the introspection route
 // answers 503 HOLD_UNCHECKABLE with, naming the person and why in fixed words
 // (hold.Verdict.Words); it wraps the gate's own error, which is for the log alone.

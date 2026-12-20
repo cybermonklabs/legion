@@ -60,8 +60,9 @@ const (
 	// ClaimActor is RFC 8693 Section 4.1's act claim, which names the party acting for the
 	// subject of a delegation.
 	ClaimActor = "act"
-	// ClaimIntrospectors is the listed callers a token's exchange entry is bound to
-	// (BROKER_EXCHANGE_INTROSPECTORS), each spelled kind:address and joined by one space.
+	// ClaimIntrospectors is the readers a token's exchange entry is bound to
+	// (BROKER_EXCHANGE_INTROSPECTORS): listed callers, and the NATS auth service's reader where the
+	// entry names nats, each spelled kind:address and joined by one space.
 	ClaimIntrospectors = "introspectors"
 )
 
@@ -133,10 +134,11 @@ type Claims struct {
 	DispatchScopes *[]string `json:"dispatch_scopes,omitempty"`
 	// Act is the RFC 8693 act claim of a delegation, nil for a token no actor acted for.
 	Act *Actor `json:"act,omitempty"`
-	// Introspectors are the listed callers (BROKER_API_ACCOUNTS) the token's exchange entry is
-	// bound to, each spelled kind:address: the introspection route answers the token live to them
-	// alone (oauth.Provider.IntrospectAs), and answers this claim to nobody. Nil for a token whose
-	// entry no account is bound to.
+	// Introspectors are the readers the token's exchange entry is bound to: listed callers
+	// (BROKER_API_ACCOUNTS), and the NATS auth service's reader where the entry names nats, each
+	// spelled kind:address. The introspection route and the NATS auth service answer the token live
+	// to them alone (oauth.Provider.IntrospectAs), and answer this claim to nobody. Nil for a token
+	// whose entry no account is bound to.
 	Introspectors []string `json:"introspectors,omitempty"`
 }
 

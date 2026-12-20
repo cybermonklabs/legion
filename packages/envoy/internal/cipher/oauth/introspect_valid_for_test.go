@@ -66,7 +66,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 8: a hold revokes nothing", answer)
 	}
 	d.refuseAccount()
-	answer, err := f.provider.Introspect(context.Background(), machine)
+	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
 	var uncheckable *oauth.HoldUncheckableError
 	if !errors.As(err, &uncheckable) || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
 		t.Fatalf("an uncheckable hold = %+v, %v, want an empty answer and HoldUncheckableError", answer, err)
@@ -102,7 +102,7 @@ func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 // (Config.IntrospectionNow) stands at one moment, half a second past a whole second and an hour
 // ahead, so the OAuth library, which judges expiry on the system clock, takes every token; both
 // routes read it. A token's stored expiry and a person's not-held deadline each fall within eight
-// seconds of it. Every position, a duplicate included, answers what Introspect answers for its
+// seconds of it. Every position, a duplicate included, answers what IntrospectAs answers for its
 // token, valid_for included: 2 for ada's token, whose deadline 2.8 s on is written rounded down to
 // its second; 4 for the token whose expiry 5.6 s on is written the same way, less a second; and
 // the 8-second cap for the third. The api package's
@@ -160,7 +160,7 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		return strconv.FormatInt(*answer.ValidFor, 10)
 	}
 	for i, row := range rows {
-		single, err := f.provider.Introspect(t.Context(), row.token)
+		single, err := f.provider.IntrospectAs(t.Context(), row.token, batchReader)
 		if err != nil || results[i].Err != nil {
 			t.Fatalf("%s: Introspect failed with %v and the batch with %v, want both to answer", row.name, err, results[i].Err)
 		}

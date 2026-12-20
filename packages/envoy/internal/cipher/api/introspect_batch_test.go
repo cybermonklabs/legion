@@ -709,7 +709,7 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	}
 
 	for i, token := range []string{first, second} {
-		_, err := b.deps.OAuth.Introspect(testwait.Context(t), token)
+		_, err := b.deps.OAuth.IntrospectAs(testwait.Context(t), token, inCluster(listenerAccount))
 		var uncheckable *oauth.HoldUncheckableError
 		if !errors.As(err, &uncheckable) || uncheckable.Verdict.Err == nil || uncheckable.Verdict.Err.Error() == "" {
 			t.Fatalf("provider result[%d] = %v, want HoldUncheckableError with a nonempty underlying cause", i, err)

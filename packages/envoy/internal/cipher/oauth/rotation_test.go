@@ -171,7 +171,7 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	stale := map[string]*exchangeFixture{}
 	for _, entry := range []string{"device authorization", "device code", "refresh", "exchange", "mint"} {
 		broker := f.replica(t)
-		if _, err := broker.provider.Introspect(ctx, "a.ring-read"); err != nil {
+		if _, err := broker.provider.IntrospectAs(ctx, "a.ring-read", testReader); err != nil {
 			t.Fatalf("the %s broker's first ring read: %v", entry, err)
 		}
 		stale[entry] = broker
