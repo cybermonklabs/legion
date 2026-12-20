@@ -49,6 +49,9 @@ type Store struct {
 	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
 	// sets them; the zero value, as Open leaves it, runs nothing.
 	retirementHooks retirementHooks
+	// searchIndexHooks are the test hooks BuildSearchIndexes runs (searchIndexHooks says when). Only
+	// a test sets them; the zero value, as Open leaves it, runs nothing.
+	searchIndexHooks searchIndexHooks
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent

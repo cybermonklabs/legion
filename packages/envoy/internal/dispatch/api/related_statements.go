@@ -147,13 +147,19 @@ func relatedKeywordMatches(seen int) string {
 // duplicates it lists more of the issues they were closed into than the old 40-word OR query
 // (TestRelatedRecallOnDuplicates). The sum is one probe of the GIN index (searchBM25CountIndex)
 // for each lexeme, which reads no row's vector, added in term_weights' order, which a change to
-// the order could change in its last bit. Its offset keeps the filters above it from being pushed
-// under the grouping, where they would run once for each lexeme a row holds.
+// the order could change in its last bit. It tests the project as the scope writes it
+// (searchProjectScope.of) and not through search's label (searchBM25Label), whose `is true` keeps
+// the test out of the index: in the plan for its values, which every run of the match gets
+// (relatedMatchKeywords), the test that $2 is empty folds to false for a project, so the project,
+// the first key of the GIN index, is a condition of each probe, which then reads that project's
+// entries of the lexeme alone, and to true for every project, leaving no test of it. Its offset
+// keeps the filters above it from being pushed under the grouping, where they would run once for
+// each lexeme a row holds.
 func relatedKeywordCoordination() string {
 	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
       from term_weights w
       join search_items s on s.search @@ w.tq
-     where ` + searchBM25Label(searchOneProject) + `
+     where ` + searchOneProject.of("s.project_key") + `
      group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
     offset 0`
 }

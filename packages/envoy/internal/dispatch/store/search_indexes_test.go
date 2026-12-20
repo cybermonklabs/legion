@@ -483,8 +483,7 @@ func slowSearchIndex(t *testing.T, store *Store, failing bool) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowSearchIndexName, fmt.Sprintf(`create index concurrently if not exists search_index_test_slow
-    on search_items ((search_index_test_slow(id, %t)));`, failing)}
+	return searchIndexOf(slowSearchIndexName, fmt.Sprintf(`USING btree (search_index_test_slow(id, %t))`, failing))
 }
 
 // indexBuilds reads pg_stat_progress_create_index for the builds of the index of the given name:
@@ -734,7 +733,7 @@ const slowBM25SearchIndexName = "search_index_test_slow_bm25"
 
 // slowBM25SearchIndex makes a bm25 index on search_items whose concurrent build takes seconds, as
 // slowSearchIndex does for a btree: 150 rows of search_items, and a bm25 index over an immutable
-// function that sleeps 20 ms a row. Its statement holds searchBM25ConfigMarker, as every bm25
+// function that sleeps 20 ms a row. Its definition holds searchBM25ConfigMarker, as every bm25
 // index of searchIndexes does, so buildSearchIndexes treats it as one.
 func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 	t.Helper()
@@ -752,9 +751,7 @@ func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow bm25 index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowBM25SearchIndexName, `create index concurrently if not exists search_index_test_slow_bm25
-    on search_items using bm25 ((search_index_test_slow_text(id)))
-    with (text_config = ` + searchBM25ConfigMarker + `);`}
+	return searchIndexOf(slowBM25SearchIndexName, `USING bm25 (search_index_test_slow_text(id)) `+searchBM25ConfigOption)
 }
 
 // A build that runs on past its context's end and then fails, in a process that still runs, logs

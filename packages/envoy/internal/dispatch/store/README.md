@@ -435,14 +435,15 @@ On its first look that finds no project listed, at its start and again after eac
 The term picker reads the nodes reserved for their author live, through `graph_nodes_hidden`, the partial index of the nodes whose visibility is not `project` (migration `20261207023303`).
 
 **The search indexes are built after the migrations, not by one.**
-The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its definition as `pg_get_indexdef` writes it, from which the builder writes its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+`search_items_search` is `gin (project_key, kind, search)` (`btree_gin`, migration `20261125125703`), so a lookup of a word in one project's rows of one kind, as the near-copy gate and the related-item check make, reads that project's entries alone.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
 A pod that stops or is killed in mid-build sends neither, and its backend finishes the build (below).
 
-After the migrations, a boot that finds every index valid builds nothing.
+After the migrations, a boot that finds every index valid with its definition, and none under a swap's other names (below), builds nothing (`store.SearchIndexesReady`).
 Otherwise it reads `pg_total_relation_size('search_items')`.
 At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
@@ -451,7 +452,13 @@ A read or a build that fails before serving leaves them to that task too, logged
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
-Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
+Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`) and that `pg_get_indexdef` writes as its definition, and builds one missing or not valid through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
+A `bm25` index's `text_config` is compared by the configuration it names, as a `regconfig`, since `pg_get_indexdef` writes the option as it was given: an index built with `text_config=english` and one built with `'pg_catalog.english'`, as the builder writes it, have one definition.
+An index valid under its name with another definition, as an earlier build left it where this build changes it, is replaced under that name, since a search of either build reads it by its name and reads around a name it finds missing:
+the builder builds the new definition under `<name>_next` while the old index serves, moves the old index to `<name>_old` and the new one onto the name in one transaction, and drops the old one with `DROP INDEX CONCURRENTLY`.
+A reader finds an index under the name at every moment, and a builder that tells an index by its name alone, as the earlier build's does, finds it valid and builds nothing.
+A later call that finds the new index valid under `<name>_next` finishes the swap without building it again, one that finds it not valid there drops it and builds it again, and an index left under `<name>_old`, or under `<name>_next` beside one of the right definition, it drops.
+Two `bm25` indexes of one column stand valid together only between the new one's build and the swap's commit, where pg_textsearch refuses a read whose planner chose the other (SQLSTATE 42809).
 The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.

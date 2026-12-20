@@ -322,7 +322,7 @@ probed as materialized (
   select s.kind, s.id, w.lexeme, w.idf
     from term_weights w
     join search_items s on s.search @@ w.tq
-   where s.kind in ('issue', 'document') and s.project_key = $1 and (select done from filled)
+   where (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1 and (select done from filled)
 ),
 hits as (
   select i.key, p.lexeme, p.idf
