@@ -121,7 +121,7 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 			runningSweep(h.sweeper())
 			listings := h.webhook.Listings() - sent
 
-			inWindow := h.attemptsSince(judged.Add(-30 * time.Second))
+			inWindow := h.attemptsSince(judged.Add(-redeliver.ListingLookback))
 			sinceCursor := h.attemptsSince(cursor.Add(-redeliver.CursorOverlap))
 			sinceCursorRequests := sinceCursor/100 + 1
 			t.Logf("%s: %d listing requests a sweep for the %d attempts since the newest judged one less 30 seconds, %d an hour at 30 sweeps; back to the cursor less two minutes it would be %d attempts and %d requests, %d an hour; %d of a budget of %d left after the sweep",

@@ -92,8 +92,8 @@ type cursorRecord struct {
 }
 
 // judgedAttempt is the newest attempt GitHub has listed to the running sweeps, by the id and
-// delivered_at GitHub gave it: the first of a head's first page, or, when GitHub listed a sweep
-// nothing, the one its cursor named (sweepRun.judged).
+// delivered_at GitHub gave it: the first of a head's first page when the head reads it, or else
+// the one its cursor named (sweepRun.judged).
 type judgedAttempt struct {
 	ID          int64     `json:"id"`
 	DeliveredAt time.Time `json:"delivered_at"`

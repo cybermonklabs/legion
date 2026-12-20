@@ -155,21 +155,24 @@ func TestAnAttemptListedAboveTheNewestJudgedIsReadWhateverItsTime(t *testing.T) 
 
 // A sweep that a failed listing request stops part way through its newest attempts leaves the rest
 // of them to the next sweep ending where they would have ended, the newest attempt judged included:
-// that sweep still reads an attempt GitHub lists above the newest one judged, whatever its time.
-// Here the attempt is a failure a minute older than the newest attempt judged, past the look-back
-// but inside the cursor less cursorOverlap, on the second page. The sweep that reads the first page
-// fails at the second; the next one, whose own newest attempts end at that failure by time, since
-// it lists back to the interrupted sweep's start less cursorOverlap, takes up the second page and
-// asks for it.
+// the rest is read past an attempt GitHub lists above the newest one judged, whatever its time,
+// down to the look-back below the newest one judged. Here, after the first sweep, GitHub logs a
+// failure below the newest attempt judged, 20 seconds older than it, then an OK attempt above it
+// five minutes older, then 150 more. The second sweep reads one page and fails at the second; the
+// third reads the newest attempts down to the OK attempt, and the rest of the listing from the
+// second page down past the OK attempt to the failure. The bucket keeps the judged id with the rest
+// of the listing.
 func TestTheRestOfAnUnfinishedListingStillReadsAnAttemptListedAboveTheNewestJudged(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	start := h.clock.Now()
-	h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, start.Add(-time.Second))
+	newest := h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, start.Add(-time.Second))
 	h.sweep(redeliver.Options{})
 
 	h.clock.Advance(redeliver.Interval)
-	failed := h.deliverAt("guid-listed-above", "workflow_job", http.StatusServiceUnavailable, start.Add(-time.Minute))
+	failed := h.webhook.RecordListedBelow(newest, githubtest.Attempt{GUID: "guid-late", Event: "workflow_job", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, newest.DeliveredAt.Add(-20*time.Second))
+	h.deliverAt("guid-listed-above", "workflow_job", http.StatusOK, start.Add(-5*time.Minute))
 	h.deliverEvenly(150, "workflow_job", start, h.clock.Now())
 	h.webhook.FailListingAfter(1, http.StatusBadGateway)
 	if _, err := h.sweeper().Sweep(t.Context(), redeliver.Options{}); err == nil {
@@ -178,16 +181,138 @@ func TestTheRestOfAnUnfinishedListingStillReadsAnAttemptListedAboveTheNewestJudg
 	if got := h.requests(); len(got) != 0 {
 		t.Fatalf("the interrupted sweep requested %v, want nothing: the one page it read holds no failure", got)
 	}
+	if got := h.owedJudged(); !slices.Equal(got, []int64{newest.ID}) {
+		t.Fatalf("the bucket keeps the rest of the listing with judged ids %v, want [%d]", got, newest.ID)
+	}
 
 	h.clock.Advance(redeliver.Interval)
 	report := h.sweep(redeliver.Options{})
 	if !report.Complete || !report.Resumed {
 		t.Fatalf("the sweep after the interrupted one is complete=%t and resumed=%t, want both: %+v", report.Complete, report.Resumed, report)
 	}
-	if got := outcome(report, "guid-listed-above"); got != redeliver.Redelivered {
-		t.Fatalf("the sweep that took up the rest of the listing decided the delivery GitHub listed above the newest judged one %q, want %q: %+v", got, redeliver.Redelivered, report.Decisions)
+	if got := outcome(report, "guid-late"); got != redeliver.Redelivered {
+		t.Fatalf("the sweep that took up the rest of the listing decided the failure below the newest judged attempt %q, want %q: %+v", got, redeliver.Redelivered, report.Decisions)
 	}
 	h.requireAskedFor("the sweep that took up the rest of the listing", failed)
+}
+
+// The newest attempts a sweep reads after an unfinished listing end at no attempt GitHub lists
+// above the newest one the unfinished sweep judged, which the bucket keeps with its progress.
+// Here GitHub logs a failure, five minutes older than the interrupted sweep's start, after that
+// sweep failed at its second page; no page that sweep left owed holds it, so the next sweep's newest
+// attempts are what read it.
+func TestTheNewestAttemptsAfterAnUnfinishedListingReadAnAttemptListedAboveTheNewestJudged(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := h.clock.Now()
+	h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, start.Add(-time.Second))
+	h.sweep(redeliver.Options{})
+
+	h.clock.Advance(redeliver.Interval)
+	interrupted := h.clock.Now()
+	h.deliverEvenly(150, "workflow_job", start, interrupted)
+	log := h.webhook.Log()
+	newest := log[len(log)-1]
+	h.webhook.FailListingAfter(1, http.StatusBadGateway)
+	if _, err := h.sweeper().Sweep(t.Context(), redeliver.Options{}); err == nil {
+		t.Fatal("the sweep whose second listing request GitHub answered 502 returned no error")
+	}
+	if got := h.readProgress().Judged; got != newest.ID {
+		t.Fatalf("the bucket keeps the unfinished listing with judged %d, want %d, the newest attempt the interrupted sweep listed", got, newest.ID)
+	}
+	failed := h.deliverAt("guid-listed-above", "workflow_job", http.StatusServiceUnavailable, interrupted.Add(-5*time.Minute))
+
+	h.clock.Advance(redeliver.Interval)
+	report := h.sweep(redeliver.Options{})
+	if got := outcome(report, "guid-listed-above"); got != redeliver.Redelivered {
+		t.Fatalf("the sweep after the interrupted one decided the failure GitHub listed above the newest judged attempt %q, want %q: %+v", got, redeliver.Redelivered, report.Decisions)
+	}
+	h.requireAskedFor("the sweep after the interrupted one", failed)
+}
+
+// A head that reads nothing, because the newest attempt GitHub lists already lies past its end,
+// judges nothing, and the sweep keeps the attempt its cursor named. Here the bucket holds progress
+// that names no judged attempt, a minute old, so the next sweep's newest attempts end by time three
+// minutes back, and GitHub has logged a failure four minutes back, above the attempt the cursor
+// names. That sweep reads nothing and keeps the cursor's attempt; the sweep after it reads the
+// failure, listed above that attempt, and asks for it.
+func TestAHeadThatReadsNothingKeepsTheCursorsJudgedAttempt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, h.clock.Now().Add(-time.Second))
+	h.sweep(redeliver.Options{})
+	judged := h.judgedAt()
+
+	h.clock.Advance(redeliver.Interval)
+	h.putProgress(map[string]any{"at": h.clock.Now().Add(-time.Minute)})
+	failed := h.fail("guid-listed-above", http.StatusServiceUnavailable, 4*time.Minute)
+	if report := h.sweep(redeliver.Options{}); !report.Complete || len(h.requests()) != 0 {
+		t.Fatalf("the sweep whose head ended at its first attempt is complete=%t and requested %v, want complete and nothing", report.Complete, h.requests())
+	}
+	if got := h.judgedAt(); !got.Equal(judged) {
+		t.Fatalf("the sweep whose head read nothing wrote %s as the newest attempt judged, want the %s its cursor named", got, judged)
+	}
+
+	h.clock.Advance(redeliver.Interval)
+	if got := outcome(h.sweep(redeliver.Options{}), "guid-listed-above"); got != redeliver.Redelivered {
+		t.Fatalf("the sweep after the one whose head read nothing decided the failure %q, want %q", got, redeliver.Redelivered)
+	}
+	h.requireAskedFor("the sweep after the one whose head read nothing", failed)
+}
+
+// A stretch an earlier sweep owed whose page this sweep cannot read is read instead from the head's
+// last page down to the stretch's own end, judged attempt included: an attempt GitHub lists above
+// that attempt is read whatever its time. Here the stretch names a page GitHub refuses, ends four
+// minutes back and names an attempt six minutes back, and a failure five minutes back, listed above
+// that attempt, lies past the head's end by time.
+func TestAStretchThatCannotBeTakenUpKeepsItsJudgedAttempt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	earlier := h.deliverAt("guid-earlier", "check_run", http.StatusOK, now.Add(-6*time.Minute))
+	failed := h.deliverAt("guid-after-earlier", "check_run", http.StatusServiceUnavailable, now.Add(-5*time.Minute))
+	h.putProgress(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{
+		"next":   h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone",
+		"bound":  now.Add(-4 * time.Minute),
+		"judged": earlier.ID,
+	}}})
+
+	report := h.sweep(redeliver.Options{})
+	h.requireAskedFor("the sweep that gave up the stretch", failed)
+	if !report.Complete {
+		t.Fatalf("the sweep is not complete: %+v", report)
+	}
+	if got := h.logs.count("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead"); got != 1 {
+		t.Fatalf("the sweep said %d times that it gave up the listing, want once:\n%s", got, h.logs)
+	}
+}
+
+// Two stretches sweeps cut short in turn left owed are read as one, down past the end of each:
+// below the older bound, and no newer by id than the older judged attempt of the two. Here the newer
+// stretch ends four minutes back and names an attempt eight minutes back, the older one ends five
+// minutes back and names an attempt ten minutes back, and a failure nine minutes back lies between
+// the two attempts, so only the older judged attempt reads it.
+func TestTwoStretchesOwedAreReadDownToTheOlderJudgedAttempt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	older := h.deliverAt("guid-older-judged", "check_run", http.StatusOK, now.Add(-10*time.Minute))
+	failed := h.deliverAt("guid-between", "check_run", http.StatusServiceUnavailable, now.Add(-9*time.Minute))
+	newer := h.deliverAt("guid-newer-judged", "check_run", http.StatusOK, now.Add(-8*time.Minute))
+	h.putProgress(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{
+		{"next": "", "bound": now.Add(-4 * time.Minute), "judged": newer.ID},
+		{"next": "", "bound": now.Add(-5 * time.Minute), "judged": older.ID},
+	}})
+
+	report := h.sweep(redeliver.Options{})
+	h.requireAskedFor("the sweep that took up both stretches", failed)
+	if !report.Complete || !report.Resumed {
+		t.Fatalf("the sweep that took up both stretches is complete=%t and resumed=%t, want both: %+v", report.Complete, report.Resumed, report)
+	}
 }
 
 // listingNothingOnce is GitHub's listing, which answers the first listing request after empty is

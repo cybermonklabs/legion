@@ -146,8 +146,8 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	// the newest the sweep at 10:01:00 judged, so the open delivery comes from its index entry, due
 	// at its void claim's end, after the listing. The sweep claims it again, GitHub rate-limits the
 	// request, and the sweep puts the record back as it was before this claim. It had finished its
-	// listing of the newest attempts, so it keeps that listing's progress, from its own start, and
-	// writes no cursor.
+	// listing of the newest attempts, so it keeps that listing's progress, from its own start and
+	// with the newest attempt it judged, the claimed delivery's, and writes no cursor.
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(redeliver.Options{}), map[string]redeliver.Outcome{

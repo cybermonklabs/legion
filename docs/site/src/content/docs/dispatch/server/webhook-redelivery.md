@@ -82,11 +82,12 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   These refusals show the target as `githubapp.ShownBody` shows it.
   It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
 
-- The running sweep lists from GitHub's newest attempt down to 30 seconds below the newest attempt the last complete sweep judged, by GitHub's own id and `delivered_at` (`listingLookback` in `redeliver/sweep.go`), and never further back than that sweep's start less two minutes.
+- The running sweep lists from GitHub's newest attempt down to 30 seconds below the newest attempt the last complete sweep judged, by GitHub's own id and `delivered_at` (`listingLookback` in `redeliver/sweep.go`), and by time never further back than that sweep's start less two minutes.
   The 30 seconds take in an attempt GitHub logs below a newer one, such as one whose answer took up to GitHub's 10-second limit, unless an attempt GitHub lists above it already lies past the listing's end; an attempt GitHub lists above the judged one is listed whatever its time.
   A redelivery is a new attempt above every attempt the sweep that asked for it had listed, so the next sweep lists GitHub's answer to it.
   So a sweep sends one listing request for each 100 attempts from GitHub's newest down to that end, and one for the page that reaches past them: at 1,000 deliveries a minute the 30 seconds alone are 500 attempts, five requests.
-  A cursor that names no judged attempt, and a listing of the newest attempts an earlier sweep left unfinished, send the sweep back to that sweep's start less two minutes instead; the rest of an unfinished listing still ends at no attempt GitHub lists above the judged one.
+  A cursor that names no judged attempt sends the sweep back to that sweep's start less two minutes by time alone.
+  After a listing an earlier sweep left unfinished, the newest attempts are listed back to that sweep's start less two minutes, and at no attempt GitHub lists above the newest one that sweep judged; the rest of the unfinished listing ends at no attempt GitHub lists above the judged one either.
   To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
   It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
   The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.

@@ -29,16 +29,19 @@
 //
 // The running sweep lists GitHub's attempts back to the newest attempt the last sweep that ran
 // whole judged, by GitHub's own id and delivered_at (the cursor's judged), less listingLookback,
-// 30 seconds, and never further back than the cursor, the start of that sweep, less cursorOverlap.
-// So each attempt is listed by the first sweep after GitHub logs it, and again only while it lies
-// inside the look-back. An attempt GitHub logged below a newer one is still listed while it lies
-// inside the look-back, unless an attempt GitHub lists above it already lies past the listing's
-// end; an attempt GitHub lists above the judged one is listed whatever its time. A cursor that
-// names no judged attempt sends the listing back to the cursor less cursorOverlap; a first sweep,
-// with no cursor, lists the 72 hours GitHub keeps. What a sweep's listing costs follows the
-// deliveries since the sweep before, one request for each page of up to 100 attempts, and not a
-// fixed window. It reads a page at a time and decides that page's deliveries before it asks for the
-// next, so it never holds the attempts it listed (listing.go). A delivery is decided when the
+// 30 seconds, and by time never further back than the cursor, the start of that sweep, less
+// cursorOverlap; an attempt GitHub lists above the judged one is listed whatever its time. So each
+// attempt is listed by the first sweep after GitHub logs it, and again only while it lies inside
+// the look-back. An attempt GitHub logged below a newer one is still listed while it lies inside
+// the look-back, unless an attempt GitHub lists above it already lies past the listing's end. A
+// cursor that names no judged attempt sends the listing back to the cursor less cursorOverlap by
+// time alone; a first sweep, with no cursor, lists the 72 hours GitHub keeps. After a listing an
+// earlier sweep left unfinished, the newest attempts are listed back to that sweep's start less
+// cursorOverlap, and at no attempt GitHub lists above the newest one that sweep judged (the listing
+// progress's judged). What a sweep's listing costs follows the deliveries since the sweep before,
+// one request for each page of up to 100 attempts, and not a fixed window. It reads a page at a
+// time and decides that page's deliveries before it asks for the next, so it never holds the
+// attempts it listed (listing.go). A delivery is decided when the
 // listing names it: a failed attempt brings it into the sweep, and so does an OK redelivery of a
 // delivery whose record is still open, which closes that record (openRedelivered). A listing a
 // failure, a rate limit or a cap cuts short leaves its progress, and the next sweep takes it up at
@@ -134,10 +137,11 @@
 //     record, keyed by the UTC minute that delivery next needs a sweep, with an empty value; an
 //     entry whose record is not open, an undone first claim's among them, is a stray (below).
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
-//     of the sweep that last read the newest attempts, and owed, at most two stretches of a page
-//     link (next), the time they end at (bound) and, left out when zero, the id of the judged
-//     attempt no newer than which they end (judged), the cursor's judged for the rest of a head that
-//     named one (stretch). A sweep that ends its listing whole deletes it as it writes the cursor.
+//     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
+//     newest attempt that sweep judged; and owed, at most two stretches of a page link (next), the
+//     time they end at (bound) and, left out when zero, the id of the judged attempt no newer than
+//     which they end (judged), the judged attempt of the head the stretch is the rest of
+//     (stretch). A sweep that ends its listing whole deletes it as it writes the cursor.
 //   - since (sinceProgressKey): the same for the sweeps given a window of their own, apart from the
 //     running sweep's; such a sweep that owes nothing more deletes it.
 //

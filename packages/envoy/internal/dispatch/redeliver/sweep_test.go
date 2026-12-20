@@ -244,6 +244,52 @@ func (h *harness) judgedAt() time.Time {
 	return time.Time{}
 }
 
+// storedProgress is the running sweeps' listing progress as the bucket records it: the id of the
+// newest attempt the sweep that left it judged, and the judged id of each stretch it owes.
+type storedProgress struct {
+	Judged int64 `json:"judged"`
+	Owed   []struct {
+		Judged int64 `json:"judged"`
+	} `json:"owed"`
+}
+
+// readProgress reads the listing progress the bucket holds, failing the test when it holds none.
+func (h *harness) readProgress() storedProgress {
+	h.t.Helper()
+	entry, err := h.state.Get("listing")
+	if err != nil {
+		h.t.Fatalf("read the listing's progress: %v", err)
+	}
+	var stored storedProgress
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		h.t.Fatalf("decode the listing's progress %q: %v", entry.Value(), err)
+	}
+	return stored
+}
+
+// owedJudged is the judged id of each stretch the listing progress owes, in order.
+func (h *harness) owedJudged() []int64 {
+	h.t.Helper()
+	var judged []int64
+	for _, owed := range h.readProgress().Owed {
+		judged = append(judged, owed.Judged)
+	}
+	return judged
+}
+
+// putProgress writes progress as the running sweeps' listing progress, as an earlier sweep would
+// have left it.
+func (h *harness) putProgress(progress map[string]any) {
+	h.t.Helper()
+	value, err := json.Marshal(progress)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.state.Put("listing", value); err != nil {
+		h.t.Fatalf("write the listing's progress: %v", err)
+	}
+}
+
 // indexEntries counts the index entries the bucket holds for guid: the one its record names, and
 // any stray a sweep has yet to repair.
 func (h *harness) indexEntries(guid string) int {

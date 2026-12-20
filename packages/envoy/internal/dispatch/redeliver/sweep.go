@@ -40,15 +40,16 @@ const (
 	// far above it. The other is the most an entry nothing has acted on can fall behind the cursor
 	// of the sweep that wrote it, which is under a minute: an entry is only ever keyed at the
 	// minute of a moment at or after its own write (pendingFor). A running sweep's listing of the
-	// newest attempts ends there when its cursor names no judged attempt, and never ends further
-	// back when it names one.
+	// newest attempts ends there by time when its cursor names no judged attempt, and its time
+	// bound never goes below there when it names one; an attempt GitHub lists above the judged one
+	// is read whatever its time.
 	cursorOverlap = 2 * time.Minute
 	// listingLookback is how far below the newest attempt the sweep before judged a running sweep
 	// lists, by GitHub's delivered_at (cursorRecord.Judged), unless the cursor less cursorOverlap
 	// comes first: an attempt that reached GitHub's log after a newer one, below it, is listed by
 	// the next sweep. GitHub gives each attempt at most ten seconds for its answer, and this is
-	// three times that. The look-back compares GitHub's own times; the floor it never passes, the
-	// cursor less cursorOverlap, is the sweeper's.
+	// three times that. The look-back compares GitHub's own times; the floor its time bound never
+	// passes, the cursor less cursorOverlap, is the sweeper's.
 	listingLookback = 30 * time.Second
 	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
@@ -369,9 +370,9 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	run := s.newRun(ctx, opts)
 	now := run.now
 	// floor is where the running sweep's index read starts (openDue), and the furthest back its
-	// listing ends: its cursor less cursorOverlap, clamped to the oldest the bucket holds. GitHub
-	// lists nothing older than retention, and a wider index window would cost more filters than
-	// maxPendingFilters.
+	// listing's time bound goes: its cursor less cursorOverlap, clamped to the oldest the bucket
+	// holds. GitHub lists nothing older than retention, and a wider index window would cost more
+	// filters than maxPendingFilters.
 	floor := now.Add(-retention)
 	var cursorRevision uint64
 	// olderBuild is a cursor a build without the index wrote, which is what a rollback leaves:
@@ -402,20 +403,24 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// answer to a request unread: GitHub's redelivery is a new attempt, above every attempt
 		// the sweep that asked for it had listed, so the sweep after that one lists it, and an OK
 		// attempt closes the record there and then (openRedelivered), however far off its index
-		// entry is. It never ends below the floor, the cursor less cursorOverlap: an earlier sweep
-		// listed every attempt older than that, and on a quiet webhook the newest attempt judged
-		// can be hours old. A cursor that names no judged attempt sends the listing back to the
-		// floor. Once a sweep has read the newest attempts and not finished, the next one reads
-		// them back to where that one started.
+		// entry is. Its time bound never goes below the floor, the cursor less cursorOverlap: an
+		// earlier sweep listed every attempt older than that, and on a quiet webhook the newest
+		// attempt judged can be hours old. A cursor that names no judged attempt sends the listing
+		// back to the floor by time alone. Once a sweep has read the newest attempts and not
+		// finished, the next one reads them back to where that one started, and at no attempt
+		// GitHub lists above the newest one that sweep judged (listingProgress.Judged): that
+		// sweep's own, and not the cursor's, so a run of cut-short sweeps does not read back each
+		// time to an older cursor's.
 		head.bound = floor
 		switch {
 		case held.held():
 			head.bound = later(held.At.Add(-cursorOverlap), now.Add(-retention))
+			head.judged = held.Judged
 		case cursor.Judged != nil:
 			head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
 			head.judged = cursor.Judged.ID
 		}
-		run.resume(held, head.bound)
+		run.resume(held, head)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
 			s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 		}
@@ -427,7 +432,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		if err != nil {
 			return Report{}, err
 		}
-		run.resume(held, head.bound)
+		run.resume(held, head)
 	}
 	run.report.Since = head.bound
 	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
