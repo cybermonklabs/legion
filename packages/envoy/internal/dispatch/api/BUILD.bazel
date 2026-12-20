@@ -70,6 +70,7 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
         "delivery.go",
@@ -110,6 +111,7 @@ go_library(
         "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
+        "going_frozen_search.go",
         "going_items.go",
         "going_routes.go",
         "going_run_header.go",
@@ -319,7 +321,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
-        "route_api_v1_artifacts_~test_schema-recheck+post.go",
+        "route_api_v1_artifacts_~test_schema-rechecks+get.go",
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
@@ -971,6 +973,31 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
+# The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
+# (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
+# checkouts). No CI configuration gives that database, so the test runs only in
+# api_corpus_measurement_test, tagged manual, and no CI run reports its skip as a pass.
+# keep
+CORPUS_MEASUREMENTS = [
+    "TestAnIssuesLegionLiveViewOnTheClock",
+    "TestAsOfCostOnACorpusCopy",
+    "TestAsOfMeaningCostOnASyntheticCorpus",
+    "TestCaptureSearchTaskOriginBaseline",
+    "TestDismissedScaleHoldsTheInboxsReads",
+    "TestExpertPressRoutesOnSeededCorpus",
+    "TestNearCopyRefusalReplay",
+    "TestRelatedCheckLatencyOnRecallCorpus",
+    "TestRelatedRecallOnDuplicates",
+    "TestRelatedTermsRefreshTiming",
+    "TestSearchLatencyOnCorpus",
+    "TestSearchReadSplitReport",
+    "TestSearchReadSplitScript",
+    "TestStatementTimings",
+    "TestTheLegionReadMatchesACapturedDaemonState",
+    "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
+    "TestWriteTheListCorpusForABrowser",
+]
+
 # The environment of api_test and of every part that runs one of its binaries: each test that
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
 # adds it to this.
@@ -993,7 +1020,7 @@ go_test(
     # api_test_shards_test holds each test to exactly one shard.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1203,6 +1230,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
@@ -1306,6 +1334,39 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
+    ],
+)
+
+# CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
+# DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
+# (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
+# keep
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CORPUS_MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_ASOF_CORPUS_URL",
+        "DISPATCH_ASOF_SYNTHETIC_URL",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_EXPERT_PRESS_DATABASE_URL",
+        "DISPATCH_LIST_CORPUS_URL",
+        "DISPATCH_NEARCOPY_CORPUS",
+        "DISPATCH_RECALL_CORPUS",
+        "DISPATCH_RECALL_LATENCY_ISSUE",
+        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
+        "DISPATCH_SEARCH_SPLIT_IN",
+        "DISPATCH_SEARCH_SPLIT_OUT",
+        "LEGION_SCALE_TEST",
+        "LEGION_STATE_CAPTURE",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )
 
