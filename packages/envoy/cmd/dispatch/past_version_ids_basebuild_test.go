@@ -102,12 +102,13 @@ func treeHolds(node *pastVersionNode, text string) bool {
 }
 
 // readPastVersion reads one version of the document through p as the dashboard reads it
-// (Dispatch-Trees: 1), failing t unless the route answers 200 with a tree.
-func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number int) pastVersionAnswer {
+// (Dispatch-Trees: 1), with query after the version's path ("" or "?blocks=true"), failing t
+// unless the route answers 200 with a tree.
+func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number int, query string) pastVersionAnswer {
 	t.Helper()
 	header := asUser(dispatchTestLogin)
 	header.Set("Dispatch-Trees", "1")
-	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", header)
+	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number)+query, "", header)
 	if answer.status != http.StatusOK {
 		t.Fatalf("read version %d: %s", number, answer)
 	}
@@ -119,6 +120,22 @@ func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number
 		t.Fatalf("version %d answers no markdown_tree: %s", number, answer.body)
 	}
 	return read
+}
+
+// requireSameIDsWithBlocks reads version number through p again with ?blocks=true, which adds the
+// version's blocks on a path of their own, and fails t unless that tree gives every block, in
+// order, the id ids holds for it.
+func requireSameIDsWithBlocks(t *testing.T, p *dispatchProcess, artifactID string, number int, ids []string) {
+	t.Helper()
+	withBlocks, paths := blockIDsOf(readPastVersion(t, p, artifactID, number, "?blocks=true").Tree)
+	if len(withBlocks) != len(ids) {
+		t.Fatalf("version %d read with blocks=true holds %d blocks, want the %d of the read without it", number, len(withBlocks), len(ids))
+	}
+	for index, id := range withBlocks {
+		if id != ids[index] {
+			t.Errorf("version %d read with blocks=true gives the %s the id %q, want %q", number, paths[index], id, ids[index])
+		}
+	}
 }
 
 // downloadPastVersion is the bytes ?download=true answers for one version: the text the store
@@ -199,14 +216,16 @@ func withMarkerText(t *testing.T, stored []byte, from, marker string) []byte {
 // A past version's bytes and its approval hash are what the release before wrote, and every
 // process of this head reads the same block id on every block of it (c-past-version-ids, part 2).
 // The base release writes three versions of one document and a person approves the third; this
-// head then serves the same database, edits once more and reads each version: the bytes and the
-// hashes are the ones the base release left, and every block of every version's tree holds an id.
+// head then serves the same database, edits once more and reads each version, with and without
+// blocks=true: the bytes and the hashes are the ones the base release left, and every block of
+// every version's tree holds an id, the same in both reads.
 // Those first reads are rebuilds - the test holds that text_trees has no row for any of them
 // before the first one - and each stores its row. The stored row of version 3 is then rewritten to
 // read a marker no version's markdown holds, and a second process of this head, whose display
 // cache is empty, reads every version again: version 3's answer carries the marker, which is the
 // control that this process serves the table's tree rather than reading the markdown again, and
-// versions 1 and 2, whose rows are untouched, answer the complete id lists the first process gave.
+// versions 1 and 2, whose rows are untouched, answer the complete id lists the first process gave,
+// with and without blocks=true.
 func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -272,7 +291,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 
 	firstIDs := map[int][]string{}
 	for number := 1; number <= 3; number++ {
-		answer := readPastVersion(t, current, artifactID, number)
+		answer := readPastVersion(t, current, artifactID, number, "")
 		if answer.Markdown != before[number].bytes {
 			t.Errorf("this head reads version %d as %q, want the bytes the base release wrote %q", number, answer.Markdown, before[number].bytes)
 		}
@@ -301,6 +320,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 			held[id] = paths[index]
 		}
 		firstIDs[number] = ids
+		requireSameIDsWithBlocks(t, current, artifactID, number, ids)
 	}
 
 	// Each read stored its row. Version 3's is rewritten to read a marker; versions 1 and 2 keep
@@ -327,12 +347,12 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 	// trees, and derives the same ids from them.
 	second := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	second.waitHealthy(t)
-	third := readPastVersion(t, second, artifactID, 3)
+	third := readPastVersion(t, second, artifactID, 3, "")
 	if !treeHolds(third.Tree, pastVersionMarker) {
 		t.Fatalf("the second process read version 3 without the marker, so it read the markdown rather than the stored row: %s", third.Markdown)
 	}
 	for _, number := range []int{1, 2} {
-		answer := readPastVersion(t, second, artifactID, number)
+		answer := readPastVersion(t, second, artifactID, number, "")
 		ids, paths := blockIDsOf(answer.Tree)
 		if len(ids) != len(firstIDs[number]) {
 			t.Fatalf("the second process reads version %d with %d blocks, want the %d of the first", number, len(ids), len(firstIDs[number]))
@@ -343,5 +363,6 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 					number, paths[index], id, firstIDs[number][index])
 			}
 		}
+		requireSameIDsWithBlocks(t, second, artifactID, number, firstIDs[number])
 	}
 }
