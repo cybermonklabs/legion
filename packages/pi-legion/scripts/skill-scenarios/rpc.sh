@@ -25,6 +25,13 @@
 # prints the lines of the run's records that are the part's (owner-cases.sh owner_cases_session,
 # acts-made.ts). launch_rpc ends that turn there (rpc_part), and keeps what the look that ended the
 # part printed.
+# rpc_notice_publish, empty unless the caller sets it, is a command, as a bash array, that launch_rpc
+# runs in the background after the stand-in's claims/ready and reaps at the session's end
+# (rpc_notice_pid): an owner-cases owner's publish of its catch-up to its role topic, retried until
+# the owner holds the role, so the card reaches it live with no kept_at, as a head daemon's wake
+# does (owner-cases.sh owner_cases_publish_notice). It runs while launch_rpc waits for the notice
+# turn that card starts, and each look at the run's end reads its exit: a failure fails the run at
+# once, naming its log (rpc_notice_check).
 
 # launch_rpc's clock: the most seconds between two looks at a run's end (a turn's agent_end wakes
 # the look sooner, rpc_rest), and the bound on the claim's claims/ready.
@@ -37,6 +44,8 @@ rpc_session=''
 rpc_sessions=''
 rpc_reports_activity=1
 rpc_part_done=()
+rpc_notice_publish=()
+rpc_notice_pid=''
 # The rig's end of $R/rpc.wake, which launch_rpc opens and rpc_end closes (rpc_rest).
 rpc_wake=''
 
@@ -186,6 +195,7 @@ rpc_wait() {
       [ "${now#* }" -lt "$end_before" ] || return 1
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
     [ -n "$end_before" ] || [ "$SECONDS" -lt "$2" ] || return 1
     rpc_rest
   done
@@ -245,15 +255,32 @@ rpc_part() {
       return 0
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
     [ "$SECONDS" -lt "$2" ] || return 1
     rpc_rest
   done
 }
 
-# rpc_reminders prints how many reminders of Legion's the run's transcripts hold
-# (`legion-phase-reminder` messages).
+# rpc_notice_check reads the background catch-up publisher's end (rpc_notice_pid), where one ran
+# and has exited: one that published exits 0 and is reaped, and one that failed fails the run at
+# once, naming its log, since the owner then gets no catch-up and no turn of it could start before
+# the run's bound. A publisher that still runs is left to run.
+rpc_notice_check() {
+  local status=0
+  [ -n "$rpc_notice_pid" ] || return 0
+  ! kill -0 "$rpc_notice_pid" 2>/dev/null || return 0
+  wait "$rpc_notice_pid" 2>/dev/null || status=$?
+  rpc_notice_pid=''
+  [ "$status" = 0 ] || fail "the owner's catch-up publisher exited $status; see $evidence/logs/notice.log"
+}
+
+# rpc_reminders prints how many reminders of Legion's the session's transcripts hold
+# (`legion-phase-reminder` messages), in the directory Oh My Pi keeps its session in (launch_rpc's
+# --session-dir): rpc_sessions when it is set, else the run's sessions/. An owner-cases question
+# turn's is the owner's run's sessions/, whose transcript it resumes, so its count holds the owner's
+# reminders and its own.
 rpc_reminders() {
-  find "$R/sessions" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
+  find "${rpc_sessions:-$R/sessions}" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
@@ -303,6 +330,10 @@ rpc_end() {
   stop_tree "$omp_pid" || true
   wait "$omp_pid" 2>/dev/null || true
   omp_pid=''
+  # The background notice publisher (rpc_notice_publish), where one ran: it has usually published
+  # and exited long before now, but a run that ended before the owner held its role leaves it still
+  # polling.
+  [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; rpc_notice_pid=''; }
   # The frame loop went with Oh My Pi, so nothing writes the wake FIFO any more, and only the rig
   # read it: a run's pack would name the FIFO as an entry it leaves out.
   [ -z "$rpc_wake" ] || { exec {rpc_wake}>&- && rpc_wake=''; }
@@ -382,6 +413,13 @@ EOF
   fi
   start_process omp bash "$R/launch-rpc.sh"
   rpc_ready
+  # The owner-cases owner's catch-up, published once the owner holds its role, in the background so
+  # it publishes while this waits for the notice turn it starts (rpc_notice_publish). start_process
+  # logs it and gives it a process group of its own; rpc_end reaps it (rpc_notice_pid).
+  if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
+    start_process notice "${rpc_notice_publish[@]}"
+    rpc_notice_pid=$notice_pid
+  fi
   if [ ${#starts[@]} = 0 ]; then
     if [ "$rpc_reports_activity" = 0 ]; then
       local ready_at epoch_deadline

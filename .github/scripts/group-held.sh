@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # group-held: whether the merge queue still holds the group this run of ci.yaml tests. The steps
 # that run it stop a removed group's work before it starts and withhold its verdict, while the
-# tests it already runs finish and reach the remote cache (.github/ci-notes/group-held.md).
+# tests it already runs finish and reach the remote cache, which the next group, holding most of
+# the same pull requests, reads.
 #
 # A merge-group run tests the head of its gh-readonly-queue branch; a named replacement dispatch
 # on such a branch tests its head too, and the train's run (a workflow_dispatch of a

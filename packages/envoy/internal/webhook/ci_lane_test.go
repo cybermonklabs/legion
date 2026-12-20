@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -57,7 +58,7 @@ func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig)) *
 		}
 	}
 	registry := metrics.New()
-	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCILane(client, registry.NewCounter(ciLaneCounter, "test")))
 	return &ciLaneRig{client: client, js: js, handler: handler, registry: registry}
 }

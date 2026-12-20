@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/leg-evidence.sh, the evidence a test leg keeps beside a run's BEP: each
 # result's provenance in test-results.jsonl, each target's testlogs directory found by the test.log
-# (a wrapper's among them, a reused result's and an unlisted shell harness's not), the spec
-# reports, one file a label in spec-report/, which hold the events of each such result, executed or
-# reused, and each go test report in a result's test outputs (a formal model's, forced-order.sh's),
-# a fresh run's in place of a reused pass it disproved, and none of a leg with no such list, a run
-# that left no BEP, a cut-off BEP, a directory that is gone or a URI that is no file path, and a
-# usage it does not know.
+# URI the BEP names, the test2json events of each executed result of a Go test leg/go-tests lists
+# (a wrapper's among them, a reused result's and an unlisted shell harness's not), converted with
+# the Go SDK's test2json leg/test2json names and never a go on PATH (a stand-in go first on PATH
+# records each call and fails), a leg whose leg/test2json is missing, the spec reports, one file a
+# label in spec-report/, which hold the events of each such result, executed or reused, and each go
+# test report in a result's test outputs (a formal model's, forced-order.sh's), a fresh run's in
+# place of a reused pass it disproved, and none of a leg with no such list, a run that left no BEP,
+# a cut-off BEP, a directory that is gone or a URI that is no file path, and a usage it does not
+# know.
 #
 # The fixture BEPs are Bazel's own, captured with --nobuild_event_json_file_path_conversion
 # (tools/bazelci/testdata/bazel/<shape>/command.txt): cold, three targets that ran (one of an
@@ -15,7 +18,12 @@
 # copied under $TMPDIR (mktemp -d honours it) and every URI into the captured testlogs directory
 # pointed at the copy.
 #
-# Run from anywhere: .github/scripts/leg-evidence.test.sh
+# LEG_EVIDENCE_TEST_TEST2JSON names the Go SDK's test2json: the target passes //bazel/go:test2json,
+# from the root of the runfiles; run outside Bazel, set it to a test2json of your own (an absolute
+# path), such as one built into a new directory: `d=$(mktemp -d) && go build -o "$d/test2json"
+# cmd/test2json`.
+#
+# Run from anywhere: LEG_EVIDENCE_TEST_TEST2JSON=<test2json> .github/scripts/leg-evidence.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -134,13 +142,31 @@ checkout="$work/checkout"
 mkdir -p "$checkout/.github/scripts" "$checkout/pkg"
 cp "$tool" "$checkout/.github/scripts/"
 printf 'module example.com/m/pkg\n' > "$checkout/pkg/go.mod"
-# stage_go <runner temp> [<jq edit>]: the cold shape so changed, and leg/go-tests.
+case ${LEG_EVIDENCE_TEST_TEST2JSON:?the Go SDK test2json the target passes (the header says how to run this harness)} in
+  /*) test2json=$LEG_EVIDENCE_TEST_TEST2JSON ;;
+  *) test2json="$script_dir/../../$LEG_EVIDENCE_TEST_TEST2JSON" ;;
+esac
+[ -x "$test2json" ] || { echo "leg-evidence.test.sh: LEG_EVIDENCE_TEST_TEST2JSON names no program: $test2json" >&2; exit 1; }
+# A stand-in go first on PATH for the Go cases, which records each call in $go_calls and fails: the
+# script converts with the test2json leg/test2json names and runs no go.
+standin="$work/standin"
+go_calls="$work/go-calls"
+mkdir -p "$standin"
+cat > "$standin/go" <<EOF
+#!/usr/bin/env bash
+printf 'go %s\n' "\$*" >> "$go_calls"
+exit 97
+EOF
+chmod +x "$standin/go"
+# stage_go <runner temp> [<jq edit>]: the cold shape so changed, leg/go-tests, and leg/test2json
+# naming the Go SDK's test2json, as ci-leg.sh prepare writes them.
 stage_go() {
   stage cold "$1" ordinary "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
   printf '%s\n' 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1' 'Executing tests from //pkg:wrapped_test' \
     '-----------------------------------------------------------------------------' \
     '=== RUN   TestOne' '--- PASS: TestOne (0.01s)' 'PASS' > "$1/bazel-out/k8-fastbuild/testlogs/pass_test/test.log"
   printf '%s\n' //pkg:wrapped_test > "$1/leg/go-tests"
+  printf '%s\n' "$test2json" > "$1/leg/test2json"
 }
 # stage_go_pair <runner temp> [<jq edit>]: stage_go with a second listed Go test, //pkg:remote_test,
 # which is the cold shape's //:reports_test so relabelled, its test.log the -test.v output of TestTwo.
@@ -152,10 +178,14 @@ stage_go_pair() {
     '=== RUN   TestTwo' '--- PASS: TestTwo (0.02s)' 'PASS' > "$1/bazel-out/k8-fastbuild/testlogs/reports_test/test.log"
   printf '%s\n' //pkg:remote_test >> "$1/leg/go-tests"
 }
-# run_copy <runner temp> <argument>...: run_tool over the scratch checkout's copy.
+# run_copy <runner temp> <argument>...: run_tool over the scratch checkout's copy, with the
+# stand-in go first on PATH and $go_calls emptied first.
 run_copy() {
-  local tool="$checkout/.github/scripts/leg-evidence.sh"
+  local tool="$checkout/.github/scripts/leg-evidence.sh" path=$PATH
+  : > "$go_calls"
+  PATH="$standin:$PATH"
   run_tool "$@"
+  PATH=$path
 }
 
 echo "case: an executed result of a wrapped Go test becomes its test2json events, and a shell harness's none"
@@ -180,6 +210,24 @@ check "the spec report of the wrapper's label is its events file, byte for byte"
   "$(cmp -s "$events/$file" "$temp/spec-report/pkg.wrapped_test.jsonl" && echo true || echo false)"
 check "and it is the leg's one spec report" "$(is "$(ls -A "$temp/spec-report")" pkg.wrapped_test.jsonl)"
 check "says the report holds one result" "$(contains "$out" "its report parts hold 1 Go test result(s)")"
+check "runs no go: the Go SDK's test2json leg/test2json names converts" "$(is "$(cat "$go_calls")" "")"
+
+echo "case: an executed Go result with no test2json named in leg/test2json fails, naming it, and runs no go"
+for record in missing empty gone; do
+  temp="$work/go-no-test2json-$record"
+  stage_go "$temp"
+  case $record in
+    missing) rm "$temp/leg/test2json"; held="it is missing" ;;
+    empty) : > "$temp/leg/test2json"; held='it holds ""' ;;
+    gone) printf '%s\n' "$work/no-such-test2json" > "$temp/leg/test2json"; held="it holds \"$work/no-such-test2json\"" ;;
+  esac
+  run_copy "$temp" test-arm64 1 ordinary
+  check "leg/test2json $record: exits 1" "$(is "$status" 1)"
+  check "  names the record, what it holds and who writes it" \
+    "$(contains "$err" "$temp/leg/test2json names no executable ($held; ci-leg.sh prepare builds //bazel/go:test2json")"
+  check "  runs no go" "$(is "$(cat "$go_calls")" "")"
+  check "  still keeps every result" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
+done
 
 echo "case: a reused result of a Go test has no events"
 temp="$work/go-cached"
@@ -458,6 +506,17 @@ stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testR
 run_copy "$temp" test-arm64 1 ordinary
 check "exits 0" "$(is "$status" 0)"
 check "writes no ledger" "$(is "$(test -e "$temp/leg/ordinary/go-test-events/bazel" && echo yes || echo no)" no)"
+
+echo "case: a run with no ledger whose Go result executed gets an index and no ledger"
+temp="$work/no-ledger-executed"
+stage_go "$temp"
+run_copy "$temp" test-arm64 1 ordinary
+index="$temp/leg/ordinary/go-test-events/bazel/test-arm64-1"
+check "exits 0" "$(is "$status" 0)"
+check "the executed result's index is kept" "$(is "$(wc -l < "$index/executed.jsonl" | tr -d ' ')" 1)"
+check "no bep.json, go-targets.txt or invocations.jsonl, which only the ledger form starts" \
+  "$(is "$(test -e "$index/bep.json" && echo bep)$(test -e "$index/go-targets.txt" && echo go)$(test -e "$temp/leg/ordinary/go-test-events/bazel/invocations.jsonl" && echo inv)" "")"
+check "says nothing of a ledger" "$(is "$(grep -c "Go ledger names" <<<"$out")" 0)"
 
 echo "case: a run it does not know, or a missing argument, is a usage error"
 run_tool "$temp" test-arm64 1 cached
