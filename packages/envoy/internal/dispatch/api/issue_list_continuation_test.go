@@ -943,27 +943,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	// The windowed form, on both routes: a time window that keeps every issue, and one that keeps
-	// the closed ones, so its projects, which it keeps by exists, are those of the kept keys.
-	for _, on := range []struct {
-		path, route, project, name string
-	}{
-		{"/api/v2/issues", "GET /api/v2/issues", "", "plain_windowed_continued"},
-		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject, "plain_project_windowed_continued"},
-	} {
-		for _, window := range []struct {
-			key    string
-			closed bool
-		}{{"updated_from", false}, {"closed_from", true}} {
-			query := url.Values{"limit": {strconv.Itoa(limit)}, window.key: {"2000-01-01T00:00:00Z"}}
-			rows = append(rows, row{
-				name: on.name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit,
-				keep: func(m storedIssueMeta) bool {
-					return (on.project == "" || m.Project == on.project) && (!window.closed || m.ClosedAt != nil)
-				},
-			})
-		}
-	}
 	// The stored form, on both routes: each form of the filter terms that names priority= or
 	// advances=, unpinned and without route_status, over a database whose fills read done.
 	for _, on := range []struct {
@@ -3548,7 +3527,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 		{"plain index on project route", project + "?continuation=true&limit=5", "plain_project_index_continued", pins},
 		{"advances=none&advances=any reads as no filter", "/api/v2/issues?continuation=true&limit=5&advances=none&advances=any", "plain_index_continued", pins},
 		{"every priority level with none reads as no filter", project + "?continuation=true&limit=5&priority=0&priority=1&priority=2&priority=3&priority=none", "plain_project_index_continued", pins},
-		{"a time window takes the planner's settings", "/api/v2/issues?continuation=true&limit=5" + window, "plain_windowed_continued", planner},
+		{"a time window takes the planner's settings", "/api/v2/issues?continuation=true&limit=5" + window, "plain_continued", planner},
 		{"a time window under route_status takes the planner's settings", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive + window, "plain_routes_continued", planner},
 		{"open=true takes the planner's settings", "/api/v2/issues?continuation=true&limit=5&open=true", "plain_continued", planner},
 		{"plain routes on /api/v2/issues take the planner's settings", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_routes_continued", planner},

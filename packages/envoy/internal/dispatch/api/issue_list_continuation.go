@@ -313,8 +313,7 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 // keepContinuedList runs, on tx, the key statement of read's list without route_status with the
 // statements around it (sendKeyStatement): continuedText(false), the index form
 // issuePlainIndexContinuedV2Query where read.index holds, the stored form
-// issueStoredContinuedV2Query where read.stored does, the windowed form
-// issueWindowedContinuedV2Query where read.windowed does, else issueContinuedListingV2Query. The
+// issueStoredContinuedV2Query where read.stored does, else issueContinuedListingV2Query. The
 // statement filters and orders the keys of the whole list into one array, reads no summary, keeps
 // the list as row's continuation where its count is above the page's limit, and answers the count,
 // the page's keys and the continuation's expires_at, nil where it kept none.
@@ -385,17 +384,14 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 
 // continuedText is the builder's key statement of read's filters in read's order, pinned or not,
 // in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), in the stored
-// form where !routes && read.stored (issueStoredContinuedV2Query), in the windowed form where
-// !routes && read.windowed (issueWindowedContinuedV2Query), or in the form of the filter terms they
-// need (read.terms), or its routes form (issueContinuedListingV2Query).
+// form where !routes && read.stored (issueStoredContinuedV2Query), or in the form of the filter
+// terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
 func (read v2IssueListRead) continuedText(routes bool) string {
 	switch {
 	case !routes && read.index:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, index: true}]
 	case !routes && read.stored:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, stored: true}]
-	case !routes && read.windowed:
-		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, windowed: true}]
 	}
 	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
@@ -463,15 +459,14 @@ func issueStoredContinuedV2Query(oneProject bool, order v2Order) string {
 // ancestor= or key=, it is that set's routes text. The key statement aggregates the filtered keys
 // once in order into `listed` (reading no summary), keeps them as the continuation where their
 // count is above the page's limit through three levels of array slices (issueContinuedKeyWrite,
-// issueContinuationWrite), with the projects of its keys collected in the same pass where
-// projectsInPass and by `exists` elsewhere, and answers the count, the keys of the page (the first
-// limit places) and the continuation's expires_at, null where it kept none.
+// issueContinuationWrite), and answers the count, the keys of the page (the first limit places)
+// and the continuation's expires_at, null where it kept none.
 //
 // Parameters: $1 to $19 as issueFilteredListingV2Query's; then in order the anchor text (if
 // f.Ancestor), the keys text[] (if f.Key) and the login text (if pinned), as the paged text binds
 // them; then, in the key statement alone, the page's limit and the row's id, owner, route, path
 // and filters (issueContinuationRow.arguments).
-func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order, projectsInPass bool) string {
+func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
 	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
 	columns := issueContinuedColumns
 	if routes {
@@ -493,21 +488,7 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, projectsInPass)
-}
-
-// issueWindowedContinuedV2Query writes the key statement of a first page with continuation=true
-// of the plain list, unpinned, whose only filters beyond project= and status= are time windows
-// (v2IssueListRead.windowed): issueContinuedListingV2Query's form without the priority and
-// advances terms, whose continuation row keeps its projects by `exists`
-// (issueContinuationFilteredProjects). A window that keeps most of the list is read by a walk of
-// the list-order index that reads each issue's row, where the `exists` stops at each project's
-// first match and the same pass's distinct aggregate sorts the project of every kept issue. A
-// window that keeps few issues pays more for the `exists`, which reads past each project's issues
-// outside it, but its key statement measured at ten times stayed below 190 ms where the dense one
-// is the list's slowest (dispatch://INFRA-7641/spec, R2).
-func issueWindowedContinuedV2Query(oneProject bool, order v2Order) string {
-	return issueContinuedListingV2Query(v2IssueFilterSet{ProjectScan: oneProject}, false, v2IssueFilterTerms{}, false, order, false)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
 }
 
 // issueContinuedPlainTerms are the terms of the priority and advances filters that a key
@@ -591,10 +572,8 @@ const issueContinuationFilteredProjects = `array(select p.key from projects p wh
 // aggregates the projects of the keys, each once, in the same pass: an `exists` over a filtered
 // form tests the filter again for each project, and reads every issue of a project none of whose
 // issues match. The index form keeps the `exists` (issueContinuationFilteredProjects), whose test
-// the index answers at each project's first issue. The same pass's distinct sorts the project of
-// every kept issue, so it compares them as bytes (collate "C"): under en_US.UTF8, production's
-// collation, a distinct of 160,597 project keys took about 55 ms, and about 15 ms as bytes.
-// Project keys are upper-case letters and digits, which sort alike either way.
+// the index answers at each project's first issue. The same pass's distinct compares project keys
+// as bytes so sorting repeated identifiers does not pay for locale-aware comparisons.
 func issueContinuedKeyWrite(param func() string, limit string, order v2Order, projectsInPass bool) string {
 	projects, inPass := issueContinuationFilteredProjects, ""
 	if projectsInPass {
