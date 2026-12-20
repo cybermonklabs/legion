@@ -138,13 +138,11 @@ func waitClockOf(ctx context.Context) clock.Clock {
 // two reads of a raised stream's copies (awaitReplicasCurrent).
 const bucketAppliedInterval = 25 * time.Millisecond
 
-// noLeaderInterval is the pause before a start or a keeper pass sends again a request, or reads
-// again a stream,
-// that a member answered 10008: the cluster's metadata group has no leader (noLeader). A member
-// answers that at once, and the group elects a leader on raft's election timers, 4 s to 9 s
-// (minElectionTimeoutDefault and maxElectionTimeoutDefault in nats-server's server/raft.go), so a
-// pause of a quarter second asks a cluster that is electing a few times a second rather than forty,
-// and answers the start within a quarter second of the election's end, a small fraction of it.
+// noLeaderInterval is the pause before a request answered 10008 is sent or read again: the cluster's
+// metadata group has no leader (noLeader). The group elects a leader on raft's election timers,
+// 4 s to 9 s (minElectionTimeoutDefault and maxElectionTimeoutDefault in nats-server's
+// server/raft.go), so a pause of a quarter second asks a cluster that is electing a few times a
+// second rather than forty.
 const noLeaderInterval = 250 * time.Millisecond
 
 // pause waits d out and reports nil, or reports ctx's cause when ctx ends first, which is what a
@@ -354,10 +352,11 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered),
 // or answers that JetStream has no leader (noLeader, below), and ctx lasts, with request naming it
 // in the lines it logs to logger: one for each send after a send that drew no answer, and one for
-// the first answer that JetStream has no leader. readAgain's doc lists what sends through it. A wait that runs out is either a request the server will
-// never answer, on one of the paths listed below, or one it is still working on, and either is safe
-// to send again: a read changes nothing, and a second identical create is deduplicated and carries
-// the same id as the one that may have landed, so no second send can contradict the send before it
+// the first answer that JetStream has no leader. readAgain lists its reads; stream and bucket
+// creates also call it. A wait that runs out is either a request the server will never answer, or
+// one it is still working on, and either is safe to send again: a read changes nothing, and a
+// second identical create is deduplicated and carries the same id as the one that may have landed,
+// so no second send can contradict the send before it
 // (an update is read again rather than sent again, updateStream). The create of a stream of more
 // than one copy is one the server is still working on until that stream's group elects its first
 // leader, and the server answers it then: how many sends that takes depends on the election, so no
@@ -367,8 +366,8 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // that guard, with an error that says how many sends drew no answer (sentAgainEnded). Each send
 // carries the wait of each request it makes, and a send in flight when ctx ends is abandoned and
 // its answer dropped (Bounded): a create that lands after that leaves a stream the next start
-// finds. Between two sends it pauses bucketAppliedInterval, so a request that a context of the
-// send's own ends at once (requestsUnder) is not sent in a loop.
+// finds. It pauses bucketAppliedInterval after an unanswered send and noLeaderInterval after 10008,
+// so a request ended at once by its own context is not sent in a loop.
 // Any other answer, the server's refusal included, is returned at once, so a refused create is
 // sent once. A refusal the server reports on the connection rather than in the request's answer
 // arrives here as an answer too, because every request of a start goes through a JetStream

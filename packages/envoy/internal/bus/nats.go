@@ -1571,10 +1571,10 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // drops ends with it, and the ensure's waits on the server end with it too. The hooks run one at a
 // time and this one runs first, so a request whose answer died with a connection that dropped again
 // mid-ensure would otherwise hold every hook after it - the KV rewatches among them - for the
-// JetStream context's whole 10 s wait. It waits for no election it did not cause (atReconnect): a
-// stream it finds with no leader is left to elect one, so the hooks after it run, unless the stream
-// must be reconciled, an update that fails at once while the cluster has no quorum; a
-// create or a raise it makes is waited out.
+// JetStream context's whole 10 s wait. It waits for no stream election it did not cause
+// (atReconnect): a stream it finds with no leader is left to elect one. A reconcile update answered
+// that JetStream has no leader is read back and retried within the hang guard; a create or a raise
+// it makes is followed by a wait for the stream's leader.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {

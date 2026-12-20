@@ -39,8 +39,8 @@ import (
 // from a server before 2.6.2 without reading the connection again (addBucketStream). No request is
 // sent once ctx has ended.
 // It answers whether it sent a STREAM.CREATE, which its caller carries across the sends of one
-// create (openKeyValue, ErrStreamCreateSent): a create sent and left unanswered may have landed,
-// whatever the send after it answers.
+// create (openKeyValue, ErrStreamCreateSent): a sent create may have landed even when its answer
+// does not confirm it.
 func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
 	stream := answer.stream
@@ -192,10 +192,11 @@ var ErrNoServerVersion = errors.New("the connection reports no server version, a
 // ErrStreamCreateSent marks the error of a create whose STREAM.CREATE may have landed, so the
 // stream may be there: the send ended unanswered, or on a connection that dropped under it, or a
 // member answered that JetStream had no leader (noLeader), which a leader another member had just
-// become may have applied all the same. openKeyValue wraps a failed create with it in each case, so a caller says what the hub
-// may hold rather than that nothing was created. A create the server answered, with a refusal
-// included, carries no mark: a refusal made no stream. A create the server left unanswered is sent
-// again (sentAgain), and the send after it can end before it sends anything, such as on a
+// become may have applied all the same. openKeyValue wraps a failed create with it in each case, so
+// a caller says what the hub may hold rather than that nothing was created. A create the server
+// answered otherwise, with a refusal included, carries no mark: a refusal made no stream. A create
+// the server left unanswered is sent again (sentAgain), and the send after it can end before it
+// sends anything, such as on a
 // connection that is reconnecting (ErrNoServerVersion).
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 

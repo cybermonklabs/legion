@@ -171,8 +171,8 @@ const (
 	openOrCreate
 	// createOnly creates a bucket the server does not hold. It answers ErrBucketExists when
 	// the lookup or the create's answer finds the stream already there. A cluster's answer without
-	// did_create shows the stream was already there. Another client made it unless this call lost
-	// an earlier create answer (ErrStreamCreateSent). In that case, this call may have made it.
+	// did_create shows the stream was already there. Another client made it unless this call sent
+	// an earlier create that may have landed (ErrStreamCreateSent).
 	// It does not open, raise or update such a bucket.
 	//
 	// Its create is the normal path's up to the create itself (addBucketStream): nats.go's
