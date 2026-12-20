@@ -306,6 +306,7 @@ go_test(
         "handoff_keyed_step_role_test.go",
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
+        "handoff_own_step_return_test.go",
         "handoff_plan_role_verdict_test.go",
         "handoff_rating_test.go",
         "handoff_rename_test.go",

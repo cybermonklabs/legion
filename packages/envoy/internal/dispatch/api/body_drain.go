@@ -64,11 +64,39 @@ func expectsContinue(r *http.Request) bool {
 
 // errUploadTooLarge is an upload route's answer to a body past its limit, errHandoffTooLarge the
 // handoff write's, errMarkdownRoundTripTooLarge and errFileRoundTripTooLarge the two round trips',
-// and errJSONTooLarge every other route's (routeBody, decodeJSON).
+// and errJSONTooLarge every other route's (routeBody, decodeJSON). errUploadTooLarge is the
+// marker of that refusal and never its words: each writer of a refusal answers it with the
+// server's own (server.uploadRefusal), which says what to do with the file.
 var (
 	errUploadTooLarge = errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
 	errJSONTooLarge   = errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", maxJSONRequestBytes)
 )
+
+// uploadTooLarge is the refusal of an upload past what Dispatch takes, saying what to do with the
+// file (INFRA-9261 R6): put it in storage, the place the deployment keeps larger files in
+// (Deps.LargeFileStorage, DISPATCH_LARGE_FILE_STORAGE), or, where the deployment names none,
+// split it or keep it outside Dispatch. Its code is errUploadTooLarge's, which r's version names
+// (CAP_EXCEEDED on /api/v1, REQUEST_TOO_LARGE on /api/v2).
+func uploadTooLarge(storage string) *apiError {
+	if storage == "" {
+		return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
+	}
+	return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
+}
+
+// uploadRefusal is err, where it is the refusal of an upload past what Dispatch takes
+// (errUploadTooLarge), as this server words it (uploadTooLarge), and err itself otherwise.
+// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
+// and the /api/v2 decoder give the server's words. The drain writes its 413 from inside the
+// answer's writer, with no handler error in reach, so drainBeforeAnswer words the route's limit
+// itself, with uploadTooLarge. A new writer that answers a route's BodyLimit.TooLarge without
+// writeHandlerError must word it the same way: errUploadTooLarge still holds the old words.
+func (s *server) uploadRefusal(err error) error {
+	if errors.Is(err, errUploadTooLarge) {
+		return uploadTooLarge(s.deps.LargeFileStorage)
+	}
+	return err
+}
 
 // versionHeaders are the headers a /api/v1 answer carries whichever layer writes it, and that the
 // drain keeps on the 413 it writes in place of a layer's answer: Deprecation, and Sunset while the
@@ -98,6 +126,9 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
+	if tooLarge == errUploadTooLarge {
+		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
