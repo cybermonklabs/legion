@@ -61,10 +61,11 @@ func TestSettleMovesOnWhereTheRowIsCompleted(t *testing.T) {
 	}
 }
 
+// A settle-created handoff must preserve the report identity that a directly completed step carries.
 // The settle's move on carries the report of the row its task waited on, the row's record among it
-// (settleAttestations' move on), as a report's own move does: the owe of the next step names it, so
-// the runner can tell that report without reading the row back. Task x implements, then tests; its
-// implementer's row completed with record rec-x, and the settle moves x on to its tester.
+// (settleAttestations' move on), as a report's own move does: the owe of the next step names it.
+// Task x implements, then tests; its implementer's row completed with record rec-x, and the settle
+// moves x on to its tester.
 func TestTheSettlesMoveOnCarriesTheRowsRecord(t *testing.T) {
 	rows := []workflow.Row{{Task: "x", Place: 1, Role: workflow.Implementer, Claim: "c", Commit: "h1", Record: "rec-x", Version: 1,
 		Report: `{"x":1}`, Session: "s-x", Completed: 200}}
