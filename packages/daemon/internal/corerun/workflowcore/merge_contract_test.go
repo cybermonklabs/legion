@@ -236,6 +236,13 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 					{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskPassed},
 					{id: "m", phases: besideLine, attests: []int64{2}, at: 2, state: workflow.TaskRunning, wait: workflow.WaitAttestation},
 				}},
+				// The refusal of a verifying wait is at a merge alone: at a step place the wait loads.
+				{name: "its step held for a verifying while its input waits", write: func(ctx context.Context, tx pgx.Tx) error {
+					return waitForVerifying(ctx, tx, "m")
+				}, want: []loadedTask{
+					{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskPassed},
+					{id: "m", phases: besideLine, attests: []int64{2}, at: 2, state: workflow.TaskRunning, wait: workflow.WaitVerifying},
+				}},
 				{name: "its gate opened and it moved into its merge", write: func(ctx context.Context, tx pgx.Tx) error {
 					if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
 						return err
@@ -283,8 +290,8 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 // refused at the load, naming the task, so the runner applies no event of the issue: the core never
 // steps from a state guarantee 7a(2) does not read. Neither main's engine nor the core writes any
 // such row (TestTheLoaderKeepsTheMergeContract loads each row main's engine writes on the way to a
-// merge; the core holds for a verifying only a passed task or one that waits for its attestation,
-// INFRA-3570). Each case first reads its row in the record, so a refusal for another cause proves
+// merge; the core holds for a verifying only a passed task or one that waits for its attestation).
+// Each case first reads its row in the record, so a refusal for another cause proves
 // nothing.
 func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	t.Parallel()

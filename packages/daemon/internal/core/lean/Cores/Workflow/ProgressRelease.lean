@@ -816,7 +816,7 @@ info: 'Workflow.Progress.engineMove_releases' depends on axioms: [propext, Class
 /-- `heldByVerifying`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`, Go's
 `settle.go`) finds no task verifying and ends the wait of each task that waits for a verifying: it runs and waits for its
 attestation again, or passed and waits for nothing (`releasedTask`), so the passes after it read it as the verifying
-held back (LEGION's ruling (a), INFRA-3570). -/
+held back (LEGION's ruling (a)). -/
 theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = false) (j : Nat)
     (hw : (C.s.tasks.getD j default).wait = WaitVerifying) :
     (releaseVerifying C).s.tasks.getD j default = releasedTask (C.s.tasks.getD j default) ∧

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While m, the merge task, verifies, nothing re-attests (LEGION's (B'), INFRA-6532). On a run that
+// While m, the merge task, verifies, nothing re-attests (LEGION's (B')). On a run that
 // attests m walks through real moves to its merge step (walkedMergeBesideTasks), and a person's merge
 // of m's own pull request takes the issue into verifying beside the other tasks. Then a's passed head
 // moves, so the join of its attester is stale, and a fact runs the settle (applyInTx, which writes only

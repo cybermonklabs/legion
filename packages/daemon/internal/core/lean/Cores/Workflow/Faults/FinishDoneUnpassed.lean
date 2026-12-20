@@ -1,7 +1,7 @@
 import Cores.Workflow.Proofs
 
 /-!
-# A finish that makes a task done that has not passed (INFRA-3570)
+# A finish that makes a task done that has not passed
 
 The copy's finish (`finishAttested`, Go's `finishAttested`) makes done only a passed task whose attestation is complete,
 and skips every other (`Attest.lean`'s finish round). `Workflow.finishAttested_tasks` states it task by task: each task

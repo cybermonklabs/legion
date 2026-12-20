@@ -1,7 +1,7 @@
 import Cores.Workflow.Proofs
 
 /-!
-# A pass that writes the verifying task's place and loses the witness (INFRA-3570)
+# A pass that writes the verifying task's place and loses the witness
 
 Clause 14 of `ValidReportAdvances` reads its kept task through `Workflow.KeptFrom`: waiting for its attestation, waiting
 for a verifying, or done; and where the state's task ids are distinct, a task that waits for a verifying names a task

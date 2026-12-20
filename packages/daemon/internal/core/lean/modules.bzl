@@ -568,6 +568,7 @@ MODULES = {
         "Cores.Workflow.Faults.RevokeLoop",
         "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+        "Cores.Workflow.Faults.RevokeWhileVerifying",
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
@@ -1078,6 +1079,10 @@ MODULES = {
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
+    "Cores.Workflow.Faults.RevokeWhileVerifying": [
+        "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Faults.RoundStuckOpened": [
         "Cores.Workflow.Proofs",
     ],
@@ -1304,7 +1309,7 @@ MODULES = {
         "Cores.Workflow.ProgressPassHead",
         "Cores.Workflow.RerunDone",
     ],
-    "Cores.Workflow.ProgressCloseWhole": [
+    "Cores.Workflow.ProgressCloseVerifying": [
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.ProgressCloseSettle",
@@ -1313,6 +1318,16 @@ MODULES = {
         "Cores.Workflow.ProgressWhole",
         "Cores.Workflow.ProgressWrites",
         "Cores.Workflow.SettleHolds",
+    ],
+    "Cores.Workflow.ProgressCloseWhole": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.ProgressCloseSettle",
+        "Cores.Workflow.ProgressCloseVerifying",
+        "Cores.Workflow.ProgressHeldBlocked",
+        "Cores.Workflow.ProgressKept",
+        "Cores.Workflow.ProgressWhole",
+        "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",
@@ -1949,6 +1964,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressCloseResidue",
             "Cores.Workflow.ProgressCloseRoute",
             "Cores.Workflow.ProgressCloseSettle",
+            "Cores.Workflow.ProgressCloseVerifying",
             "Cores.Workflow.ProgressCloseWhole",
             "Cores.Workflow.ProgressEntry",
             "Cores.Workflow.ProgressEntryAttest",

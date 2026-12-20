@@ -75,7 +75,7 @@ def CloseMoved (x y : Task) : Prop :=
 /-- What the close leaves of a task after its settle's last pass read it, the last pass's hold counted: moved as
 `CloseMoved` says, or, while a task verifies, a task the verifying guard holds (`holdable`) waiting for that verifying,
 its wait alone written (`verifyingHeld`: the last pass holds a task it would return or rejoin, LEGION's rule and ruling
-(a), INFRA-3570; no act after it moves such a task but as `CloseMoved` says). -/
+(a); no act after it moves such a task but as `CloseMoved` says). -/
 def CloseLeaves (x y : Task) : Prop := CloseMoved x y ∨ (holdable x = true ∧ y = { x with wait := WaitVerifying })
 
 /-- The close's result `S` read against the state `A` its settle's last pass read. Where no task of `A` verifies, the
@@ -108,21 +108,6 @@ theorem CloseLeaves.view {x y : Task} (h : CloseLeaves x y) : SameView x y := by
 
 theorem CloseRel.views {A S : State} (h : CloseRel A S) : ViewsAgree A.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
-
-/-- The companion of `CloseRel.moved` where no task of `A` verifies: each task is `A`'s or moved as `CloseMoved` says,
-with no hold. -/
-theorem CloseRel.moved_unverified {A S : State} (h : CloseRel A S) (hv : aTaskVerifies A.tasks = false) (j : Nat) :
-    CloseMoved (A.tasks.getD j default) (S.tasks.getD j default) :=
-  (h.unverified hv j).1
-
-/-- The companion of `CloseRel.attesting` where no task of `A` verifies: without the premise that the task waits for
-no verifying. -/
-theorem CloseRel.attesting_unverified {A S : State} (h : CloseRel A S) (hv : aTaskVerifies A.tasks = false) (j : Nat)
-    (ha : Attesting (S.tasks.getD j default)) :
-    returnsLacking A (A.tasks.getD j default) = false ∧
-    (rejoinsUnread A (A.tasks.getD j default) = true →
-      (stepAt (A.tasks.getD j default) (firstAttesting (A.tasks.getD j default))).2 = false) :=
-  h.attesting j ha (h.unverified hv j).2
 
 theorem passed_ne_running : TaskPassed ≠ TaskRunning := by decide
 theorem passed_ne_awaiting : TaskPassed ≠ TaskAwaitingChildren := by decide
@@ -204,24 +189,6 @@ theorem closeLeaves_passed {x y : Task} (h : CloseLeaves x y) (hp : stepsPassed 
     · exact Or.inl ⟨x.wait, h⟩
     · exact Or.inr h
   · exact Or.inl ⟨_, rfl⟩
-
-/-- A done task the close leaves is the one it read. -/
-theorem closeLeaves_done {x y : Task} (h : CloseLeaves x y) (hd : y.state = TaskDone) : y = x := by
-  rcases h with h | ⟨hh, rfl⟩
-  · exact closeMoved_done h hd
-  · exfalso
-    rcases holdable_state hh with hp | ⟨hr, -⟩
-    · exact absurd (hp.symm.trans hd) (by decide)
-    · exact absurd (hr.symm.trans hd) (by decide)
-
-/-- A verifying task the close read it leaves as it was. -/
-theorem closeLeaves_verifying {x y : Task} (h : CloseLeaves x y) (hv : x.state = TaskVerifying) : y = x := by
-  rcases h with h | ⟨hh, rfl⟩
-  · exact closeMoved_verifying h hv
-  · exfalso
-    rcases holdable_state hh with hp | ⟨hr, -⟩
-    · rw [hv] at hp; exact absurd hp (by decide)
-    · rw [hv] at hr; exact absurd hr (by decide)
 
 /-- The engine's acts after the last pass move a task it held as they move any passed or running task, or keep it. -/
 theorem CloseLeaves.trans_moved {x y z : Task} (h1 : CloseLeaves x y) (h2 : CloseMoved y z) : CloseLeaves x z := by
@@ -605,39 +572,6 @@ theorem FixRel.rowAt {Z : Stepping} {S : State} (h : FixRel Z S) {j : Nat}
     rowAt S.rows (S.tasks.getD j default).id p r = rowAt Z.s.rows (S.tasks.getD j default).id p r :=
   SettleAttest.rowAt_of (h.rows j ha hw) p r
 
-/-! ### The companions where no task verifies: the text before the hold -/
-
-/-- The companion of `FixRel.moved` where no task of `Z` verifies: each task is `Z`'s or moved as `CloseMoved` says. -/
-theorem FixRel.moved_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
-    (j : Nat) : CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default) :=
-  (h.unverified hv j).1
-
-/-- Where no task of `Z` verifies, no task of `S` waits for a verifying. -/
-theorem FixRel.wait_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
-    {t : Task} (ht : t ∈ S.tasks) : t.wait ≠ WaitVerifying := by
-  obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
-  have hSj : S.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
-  rw [← hSj]
-  exact (h.unverified hv j).2
-
-/-- The companion of `FixRel.attesting` where no task of `Z` verifies: an attesting task of `S` is `Z`'s at its index. -/
-theorem FixRel.attesting_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
-    {t : Task} (ht : t ∈ S.tasks) (ha : Attesting t) :
-    ∃ j, j < Z.s.tasks.length ∧ S.tasks.getD j default = t ∧ Z.s.tasks.getD j default = t :=
-  h.attesting ht ha (h.wait_unverified hv ht)
-
-/-- The companion of `FixRel.rows` where no task of `Z` verifies: the rows of each attesting task of `S` kept. -/
-theorem FixRel.rows_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false) :
-    ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
-      rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r :=
-  fun j ha => h.rows j ha (h.unverified hv j).2
-
-/-- The companion of `FixRel.rowAt` where no task of `Z` verifies. -/
-theorem FixRel.rowAt_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
-    {j : Nat} (ha : Attesting (S.tasks.getD j default)) (p : Int64) (r : String) :
-    Workflow.rowAt S.rows (S.tasks.getD j default).id p r = Workflow.rowAt Z.s.rows (S.tasks.getD j default).id p r :=
-  h.rowAt ha (h.unverified hv j).2 p r
-
 /-- A task of `b` whose steps passed and that does not merge is `a`'s task of its id, but perhaps its wait (the last
 pass's hold for a verifying), where each task of `b` is `a`'s at its index or moved. -/
 theorem taskOf_back {a b : List Task} (hl : b.length = a.length)
@@ -815,12 +749,6 @@ theorem FixRel.stepRow {Z : Stepping} {S : State} (hF : FixRel Z S) {v : Task} (
   have := hF.rowAt (j := j) (hSj ▸ ha) (hSj ▸ hw) v.«at» (stepAt v v.«at»).1.role
   rw [hSj] at this
   exact this.symm
-
-/-- The companion of `FixRel.stepRow` where no task of `Z` verifies: the row of an attesting task's step reads alike on
-`Z`. -/
-theorem FixRel.stepRow_unverified {Z : Stepping} {S : State} (hF : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
-    {v : Task} (hm : v ∈ S.tasks) (ha : Attesting v) : SettleAttest.stepRow Z.s v = rowHere S v :=
-  hF.stepRow hm ha (hF.wait_unverified hv hm)
 
 /-- A ready join of a task of `S` reads alike on `Z`: each id it joins names a task that passed, which does not merge,
 so the close did not move it. -/

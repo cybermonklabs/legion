@@ -3,7 +3,7 @@ import Cores.Workflow.LackingRules
 /-!
 # HeldWithoutWait: a task the verifying guard holds, with no wait recorded
 
-LEGION's rule (INFRA-3570): while a task verifies, nothing re-attests or returns an input; the next change does it. Its
+LEGION's rule: while a task verifies, nothing re-attests or returns an input; the next change does it. Its
 ruling (a): a task the guard holds records why it waits (`verifying`), passed or waiting for its attestation, so its
 next move, the end of that verifying, is read from the task. The plants hold without recording a wait: `noWaitPass`,
 the settle's last pass that changes nothing while a task verifies, and `noWaitRejoin`, the rejoin that changes nothing

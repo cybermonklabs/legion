@@ -304,7 +304,7 @@ decision of 2026-12-17 08:05Z, or waiting for attestation at the merge's gate, 2
 (`RejoinedBy`), and while a task verifies waits for that verifying where its line has an attesting step to go back to
 (`verifyingHeld`); every other task is as it was, also while a task verifies; no start is removed; and a task verifies
 after the pass where one did before it. While a task verifies the pass returns and rejoins nothing
-(`SettleAttest.returnLacking_verifying_full`, LEGION's rule, INFRA-3570). -/
+(`SettleAttest.returnLacking_verifying_full`, LEGION's rule). -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -560,7 +560,7 @@ it cannot read, passed or at the merge's gate, where no task verifies. -/
 theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc hv j hj hr =>
   ((returnLacking_spec st hc).2.1 j hj).1 hr hv
 
-/-- The companion while a task verifies (LEGION's rule, INFRA-3570), over a settle pass: from every stepping whose tasks
+/-- The companion while a task verifies (LEGION's rule), over a settle pass: from every stepping whose tasks
 keep the rows' contract and a task of which verifies, each task the pass's return cases name stays where it stands and
 records the verifying it waits for (`verifyingHeld`): it is neither returned nor held with no wait to read. -/
 def HeldRecorded (pass : Stepping → Stepping) : Prop :=

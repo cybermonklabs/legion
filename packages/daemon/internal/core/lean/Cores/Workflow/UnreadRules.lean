@@ -55,7 +55,7 @@ needs are done and its join is ready (its read would be due; main's `unreadable`
 `workflow/attestation.go:1045-1047` at 22fa0ba1), no read of its own current head stands for the inputs it needs now
 (`readStands`), no run of it at its place stands in the current generation (the runs `s` holds), its work is not on
 main, and no task of `s` verifies (`aTaskVerifies`: nothing returns or re-attests while a task verifies, LEGION's
-rule, INFRA-3570). -/
+rule). -/
 def Unread (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
     readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false ∧

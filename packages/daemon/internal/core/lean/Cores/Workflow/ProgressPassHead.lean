@@ -934,6 +934,14 @@ theorem Ph.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' ph_step
 
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Ph.waitVerifying h)
+
 theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
     Ph (returnAttested st ti c).2 := by
   show PhP _

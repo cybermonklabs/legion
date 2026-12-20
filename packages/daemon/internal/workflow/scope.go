@@ -1160,7 +1160,7 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // (heldForVerifying): the verifying it waits for is the issue's own, so the issue stands in
 // verifying, where its close, its next change and the owner's tell reach it, and the close's move of
 // every task ends the wait (endTasks). Read as running, it would keep the issue at its own phase,
-// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move; INFRA-3570).
+// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move).
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	if issue.OwnState == record.IssueVerifying {
 		tasks = heldForVerifyingAsPassed(tasks)

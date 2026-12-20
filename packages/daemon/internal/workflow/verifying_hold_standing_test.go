@@ -19,7 +19,7 @@ func heldAt(id string, place record.TaskPlace, wait record.StepWait) Walk {
 // While the issue's own state is verifying, a running task whose step waits for that verifying
 // (record.StepWaitVerifying, the settle's hold of its rejoin or its return) runs no step: the issue
 // stands in verifying, where its close, its next change and the owner's tell reach it
-// (derivedStanding, INFRA-3570). The fault it catches is a hold that keeps the issue at the held
+// (derivedStanding). The fault it catches is a hold that keeps the issue at the held
 // task's phase, where nothing ends the verifying that holds it. Its controls: a task that still waits
 // for its attestation keeps the issue at its phase, as before; another task's running work keeps the
 // issue where that work stands; and a hold read once the issue's own state is no longer verifying

@@ -22,8 +22,9 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
-/-- Go's `WaitVerifying`: what a passed task waits for while another task verifies, the end of that verifying, since
-nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`). -/
+/-- Go's `WaitVerifying`: what a held task waits for while another task verifies, the end of that verifying, since
+nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`): a passed task, or a running one that
+waited for its attestation. -/
 def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
@@ -50,9 +51,9 @@ def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
 /-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
-does, nothing re-attests or returns an input; the next change does it (LEGION's rule, INFRA-3570). So the settle rejoins
-no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a passed task either would move
-records the verifying it waits for (`waitVerifying`). -/
+does, nothing re-attests or returns an input; the next change does it (LEGION's rule). So the settle rejoins
+no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a task either would move, passed or
+running and waiting for its attestation, records the verifying it waits for (`waitVerifying`). -/
 def aTaskVerifies (tasks : List Task) : Bool :=
   tasks.any fun t => t.state == TaskVerifying
 
@@ -528,7 +529,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do

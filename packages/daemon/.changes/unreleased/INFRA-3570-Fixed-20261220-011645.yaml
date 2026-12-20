@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  While the issue's merging task verifies, the settle no longer rejoins an attester or returns an
-  input: its last pass no longer sends a passed task back to running because its read lacks an
-  input or cannot be read, and its rejoin of a stale or failed attester waits, which left the issue
+  While the issue's merging task verifies, nothing rejoins an attester or returns an input: the
+  settle's last pass no longer sends a passed task back to running because its read lacks an input
+  or cannot be read, its rejoin of a stale or failed attester waits, and an attester's failure
+  report holds each failed input it would send back, instead of returning it. Each left the issue
   at implementing with its own state still `verifying`. A task the guard holds, passed or running
   and waiting for its attestation, records why it waits: the workflow core sets its step wait to
   `verifying` (migration 20261220011613_verifying_wait widens `plan_tasks.step_wait`; its way back

@@ -89,8 +89,9 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
 // gate. While a task of the state the pass begins with verifies (aTaskVerifies), the pass returns and
-// rejoins nothing: each task it would return or rejoin stays where it stands, and a passed one, or
-// one that waits for its attestation, records the verifying it waits for (waitVerifying).
+// rejoins nothing: returnInput, the one function that returns an input, holds each task the pass would
+// return, and rejoinAttester each it would rejoin; each stays where it stands, and a passed one, or one
+// that waits for its attestation, records the verifying it waits for (waitVerifying).
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
@@ -108,11 +109,7 @@ func (st *stepping) returnLacking() {
 		}
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			if aTaskVerifies(s0.Tasks) {
-				st.waitVerifying(ii)
-			} else {
-				st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
-			}
+			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
 		} else if rejoinsUnread(s0, t) {
 			st.rejoinAttester(ii)
 		}

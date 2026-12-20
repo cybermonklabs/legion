@@ -55,7 +55,7 @@ instance (T T' : Task) : Decidable (KeepsMergedWork T T') := by unfold KeepsMerg
 ids, on a plan that attests and a tree that does not linger, each task on main that the stale-join rejoin takes
 (`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept, where no task of the stepping
 the copy's pass reaches it with verifies (`settleAt`, `aTaskVerifies`: while a task verifies, nothing re-attests,
-LEGION's rule, INFRA-3570; `SettleAttest.AttestRule` holds it waiting for that verifying instead). -/
+LEGION's rule; `SettleAttest.AttestRule` holds it waiting for that verifying instead). -/
 def RejoinsOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
@@ -76,7 +76,7 @@ theorem rejoins_on_main : RejoinsOnMain settlePass := by
 task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
 step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
 or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept,
-where no task of the stepping the copy's pass reaches it with verifies (`settleAt`, `aTaskVerifies`, INFRA-3570). -/
+where no task of the stepping the copy's pass reaches it with verifies (`settleAt`, `aTaskVerifies`). -/
 def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
@@ -95,7 +95,7 @@ theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settlePass := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The companion of `RejoinsOnMain` and `RejoinsWaitingOnMain` while a task verifies, over a settle of the
-attestations `pass` (LEGION's rule, INFRA-3570): from every stepping with distinct task ids, on a plan that attests and
+attestations `pass` (LEGION's rule): from every stepping with distinct task ids, on a plan that attests and
 a tree that does not linger, each task on main that either rejoin takes, where a task of the stepping the copy's pass
 reaches it with verifies (`settleAt`), stays where it stands with the verifying it waits for recorded (`verifyingHeld`),
 or is made done by that pass: nothing rejoins it. -/

@@ -40,10 +40,10 @@ lemmas, `ProgressRelease.lean`):
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
 - M10 `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), or it
-  verifies, and a task verifies, so its move is the end of that verifying: the owner's decided wait 1
-  (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e), merged work with a check not yet passed, on the
-  controller's hourly list for 24 hours. An open task whose attestation reaches a finished attester that verifies or
-  that the verifying holds waits on it (M6 through `WaitsFor.verifyingAttester`), named in the statement.
+  verifies, and a task verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with
+  a check not yet passed, on the controller's hourly list for 24 hours. An open task whose attestation reaches a
+  finished attester that verifies or that the verifying holds waits on it (M6 through `WaitsFor.verifyingAttester`),
+  named in the statement.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -282,16 +282,16 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
-  /-- M10 (LEGION's rule and ruling (a), INFRA-3570; LEGION's (B'), Envoy 2026-12-20 00:57:40Z): the verifying holds it.
+  /-- M10 (LEGION's rule and ruling (a); LEGION's (B'), Envoy 2026-12-20 00:57:40Z): the verifying holds it.
   It passed, or runs and waited for its attestation, and now waits for the verifying that holds its rejoin or its
   return (`WaitVerifying`, Go's `waitVerifying`), or it is the task that verifies; and a task verifies. The settle
   after that verifying ends gives a held task back its wait (`releaseVerifying`). An open task never verifies, so of an
   open task this reads the recorded wait; a finished one is read here only through an open task's wait on it (M6,
-  `WaitsFor.verifyingAttester`). Its move is the end of that verifying: the owner's decided wait 1
-  (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e), merged work with a check not yet passed, which stands
-  on the controller's hourly list for 24 hours; the owner decided it gets no program code or proofs, and that answer is
-  the approval for naming this case in the statement (as t-g1-rr names its GitHub wait). The close core proves safety
-  only (origin/infra-6532/close-core ca7ff338), and no bound is added (the owner declined option b3). -/
+  `WaitsFor.verifyingAttester`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a
+  check not yet passed, which stands on the controller's hourly list for 24 hours; the owner decided it gets no program
+  code or proofs, and that answer is the approval for naming this case in the statement (as t-g1-rr names its GitHub
+  wait). The close core proves safety only (origin/infra-6532/close-core ca7ff338), and no bound is added (the owner
+  declined option b3). -/
   | heldByVerifying {t : Task} : (t.wait = WaitVerifying ∨ t.state = TaskVerifying) →
       (∃ u ∈ s.tasks, u.state = TaskVerifying) → NextMove reaches s t
 
@@ -512,12 +512,6 @@ theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying :
     simpa using h
   · show (if (t.state == TaskPassed) = true then "" else WaitAttestation) ≠ WaitVerifying
     split <;> decide
-
-/-- Every task carries in its own state what the end of the hold leaves of it. -/
-theorem Carried.released_self {s : State} {T : Task} (h : Carried s T) : Carried s (releasedTask T) := by
-  by_cases hv : T.wait = WaitVerifying
-  · exact h.released hv rfl
-  · rw [releasedTask_of_ne hv]; exact h
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its

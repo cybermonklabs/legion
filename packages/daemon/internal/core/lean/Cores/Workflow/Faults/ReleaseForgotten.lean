@@ -2,7 +2,7 @@ import Cores.Workflow.ProgressCloseWhole
 import Cores.Workflow.ProgressStalls
 
 /-!
-# A close that forgets the settle's release (INFRA-3570)
+# A close that forgets the settle's release
 
 LEGION's rule and ruling (a): a task the settle's guard holds waits for the verifying that holds it (`WaitVerifying`),
 and the next settle's first pass (`releaseVerifying`) gives it back its wait once no task verifies. What the close

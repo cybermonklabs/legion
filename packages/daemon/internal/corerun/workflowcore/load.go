@@ -175,7 +175,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // makes a task that merges done past its line, never passed, sets the attestation wait only where
 // the task stands at a step, which every move of the task ends (record.Store.MoveTask), and holds
 // for a verifying only a passed task, which does not merge, or one that waits for its attestation,
-// whose release gives that wait back (the core's waitVerifying, releaseVerifying, INFRA-3570). The
+// whose release gives that wait back (the core's waitVerifying, releaseVerifying). The
 // contract's other two parts, that a merge ends its line and attests nothing, hold of every line
 // linesOf and lineSteps build, whatever the record holds.
 func mergeContract(tasks []workflow.Task) error {

@@ -160,7 +160,7 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
 /-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
-(`releaseVerifying`, LEGION's ruling (a), INFRA-3570), can move on to the place after its own. -/
+(`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧

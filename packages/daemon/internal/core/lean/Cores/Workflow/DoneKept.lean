@@ -67,7 +67,7 @@ def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
 - `noWaitAtMerge`: no task waits for attestation, or for a verifying, at its merge (the core sets the attestation wait
   only at a step place: `passAttested`'s gate at the last step place, `returnAttested` at an attesting step; and it
   holds for a verifying only a passed task, which does not merge, or one that waits for its attestation, `waitVerifying`,
-  whose release gives that wait back, `releaseVerifying`, INFRA-3570).
+  whose release gives that wait back, `releaseVerifying`).
 
 The loader keeps all four: `TestTheLoaderKeepsTheMergeContract` (`corerun/workflowcore/merge_contract_test.go`) loads
 each from the store, on rows as main's engine writes them; and it refuses a stored task that breaks `notPassed` or

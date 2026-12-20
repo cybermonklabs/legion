@@ -87,7 +87,7 @@ def HeldReleased (B C : Stepping) : Prop :=
 
 /-- doc.go "A Settle at time t", its first pass: where no task verifies, each task that waits for a verifying waits
 again as it did before the hold, a running task for its attestation and a passed one for nothing (`releaseVerifying`;
-LEGION's ruling (a), INFRA-3570), so the passes after it do what the verifying held back. -/
+LEGION's ruling (a)), so the passes after it do what the verifying held back. -/
 def VerifyingReleased (st R : Stepping) : Prop := R = releaseVerifying st
 
 /-- One pass of doc.go's pass after the release from `st`: the settle's pass of the attestations, as `settle_moves`

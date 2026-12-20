@@ -112,6 +112,7 @@
       "Cores.Workflow.ProgressCloseResidue",
       "Cores.Workflow.ProgressCloseRoute",
       "Cores.Workflow.ProgressCloseSettle",
+      "Cores.Workflow.ProgressCloseVerifying",
       "Cores.Workflow.ProgressCloseWhole",
       "Cores.Workflow.ProgressEntry",
       "Cores.Workflow.ProgressEntryAttest",
@@ -854,9 +855,9 @@
       "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
     },
     {
-      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_held",
       "module": "Cores.Workflow.Witnesses.RevokeInputs",
-      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_revoked"
+      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_held"
     },
     {
       "name": "Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
@@ -1762,6 +1763,26 @@
       "name": "Workflow.returnAttested_input_trace",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_returnAttested_input_trace"
+    },
+    {
+      "name": "Workflow.returnAttested_held_trace",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnAttested_held_trace"
+    },
+    {
+      "name": "Workflow.holdInputs_frame",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_holdInputs_frame"
+    },
+    {
+      "name": "Workflow.revoke_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_revoke_holds"
+    },
+    {
+      "name": "Workflow.revoke_returns_or_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_revoke_returns_or_holds"
     },
     {
       "name": "Workflow.returnInputTrace_inputs",
@@ -7629,6 +7650,11 @@
       "test": "TestLean_Progress_engineMove_releases"
     },
     {
+      "name": "Workflow.Progress.heldByVerifying_releases",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_heldByVerifying_releases"
+    },
+    {
       "name": "Workflow.Progress.held_releases",
       "module": "Cores.Workflow.ProgressRelease2",
       "test": "TestLean_Progress_held_releases"
@@ -10348,6 +10374,16 @@
       "test": "TestLean_Faults_MergedInputTold_refutes",
       "valid": "Workflow.Faults.MergedInputTold.control",
       "valid_test": "TestLean_Faults_MergedInputTold_control"
+    },
+    {
+      "id": "revoke-while-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeWhileVerifying",
+      "refutes": "Workflow.revoke_holds",
+      "witness": "Workflow.Faults.RevokeWhileVerifying.refutes",
+      "test": "TestLean_Faults_RevokeWhileVerifying_refutes",
+      "valid": "Workflow.Faults.RevokeWhileVerifying.control",
+      "valid_test": "TestLean_Faults_RevokeWhileVerifying_control"
     },
     {
       "id": "drops-undone-tasks",

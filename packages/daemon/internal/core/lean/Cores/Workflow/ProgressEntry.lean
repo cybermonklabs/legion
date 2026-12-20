@@ -1378,7 +1378,7 @@ theorem taskIndex_putTask {l : List Task} {i : Nat} (hN : (l.map (·.id)).Nodup)
   have := C5Frames.taskIndex_nodup hN' (show i < (putTask l i u).length by simpa [putTask] using hi)
   rwa [getD_putTask_self hi] at this
 
-/-! ## The wait for a verifying, and its end (LEGION's rule and ruling (a), INFRA-3570) -/
+/-! ## The wait for a verifying, and its end (LEGION's rule and ruling (a)) -/
 
 /-- A task the verifying guard holds is no occupant's: it is neither idle nor waiting for its join. -/
 theorem holdable_not_occupant {T : Task} (hh : holdable T = true) :

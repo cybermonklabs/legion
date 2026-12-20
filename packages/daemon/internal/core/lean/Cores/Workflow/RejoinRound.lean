@@ -88,7 +88,7 @@ def heldDecision (row : Row) : ReviewDecision :=
 
 /-- LEGION 2026-12-19 11:30:16Z and ruling (A) of 12:50:38Z, over a rejoin function: the rejoin of a task that
 implements nothing, whose line has an attesting step to go back to, where no task of the stepping verifies (while one
-does, the rejoin holds the task instead, LEGION's rule, INFRA-3570), leaves the row of that step's role there with no
+does, the rejoin holds the task instead, LEGION's rule), leaves the row of that step's role there with no
 report (no Commit and no Record), its completion's time and verdict as they were (the settle's rejoin trigger, (2a)),
 and no decision but a person's approval held on an `unreported` row (`heldDecision`); and at a reviewer's step no linked
 pull request holds a decision. -/
@@ -224,7 +224,7 @@ theorem unreported_rejoins : UnreportedRejoins settlePass := by
   dsimp only at h
   exact ((h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1 hv).1
 
-/-- The companion of `UnreportedRejoins` while a task verifies (LEGION's rule, INFRA-3570): such a task stays where it
+/-- The companion of `UnreportedRejoins` while a task verifies (LEGION's rule): such a task stays where it
 stands with the verifying it waits for recorded (`verifyingHeld`), or is made done by that pass; nothing joins it
 again until the verifying ends. -/
 def UnreportedHolds (settle : Stepping → Stepping) : Prop :=

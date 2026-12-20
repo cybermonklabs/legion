@@ -2682,12 +2682,17 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
-  rw [returnInputTrace_loop]
-  refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
-    Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
-  unfold failedTells
-  exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
+  have htells : Ok s e A (failedTells (Workflow.waitAttestation st ti) (st.s.tasks.getD ti default)
+      (toldFor st ti)) := by
+    unfold failedTells
+    exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
+    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (Ok s e A) htells fun _ _ p hp =>
+      Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
 
 /-- The task at `ti` of `st` returns, by the event, to the place a fail returns it to (`returnPlace`); the event
 would also move it on from its place (where an attester's failed inputs return, it waits there for its attestation). -/
@@ -3852,9 +3857,9 @@ theorem Ok.releaseVerifying {st : Stepping} (h : Ok s e A st) : Ok s e A (releas
   · exact ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))
 
-/-- The stepping a `Settle` hands its attestation pass (`releaseVerifying` of the input, LEGION's ruling (a),
-INFRA-3570) meets that pass's contract: each task it moves on ran and waited for its attestation, or for a verifying the
-release ended, in the input. -/
+/-- The stepping a `Settle` hands its attestation pass (`releaseVerifying` of the input, LEGION's ruling (a)) meets
+that pass's contract: each task it moves on ran and waited for its attestation, or for a verifying the release ended,
+in the input. -/
 theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
     SettleOK s e (releaseVerifying { s, effects := [], «at» := t }) := by
   intro hd

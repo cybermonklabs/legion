@@ -32,7 +32,8 @@ type Input struct {
 }
 
 // AttestationRead is the completion route's ancestry read of the commit an attesting completion
-// names (intake.AttestationRead); Head "" is no read.
+// names (intake.AttestationRead); Head "" is no read. Entry is the entry of the run the completion
+// is of, as the route read it, not the entry the claim serves (Report.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int64
@@ -190,7 +191,7 @@ func isDone(t Task) bool {
 
 // aTaskVerifies says whether a task of tasks verifies: the done task that merges, while its issue's
 // close waits. While one does, nothing re-attests or returns an input; the next change does it
-// (LEGION's rule, INFRA-3570). So the settle rejoins no attester (rejoinAttester), its last pass
+// (LEGION's rule). So the settle rejoins no attester (rejoinAttester), its last pass
 // returns no task (returnLacking), and a task either would move records the verifying it waits for
 // (waitVerifying), until a settle that finds no task verifying gives it back its wait
 // (releaseVerifying).
@@ -639,7 +640,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	}
 	read := r.Read
 	proved := read.Head != ""
-	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry || read.Entry != r.Entry ||
+	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry ||
 		read.Attempt != t.JoinAttempt || read.Head != r.Commit || !slices.Equal(read.Inputs, expected)) {
 		return nil, "ATTESTATION_STALE_READ", staleReadWords
 	}
@@ -906,7 +907,16 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
 // each task whose own head's read lacks an input. An input that leaves its place for it leaves no
 // start owed there: each is mooted, no longer wanted.
+//
+// It is the one function that returns an input, so it holds the rule for every path: while a task
+// verifies (aTaskVerifies) nothing returns an input; the task stays where it stands, and a passed one,
+// or one that waits for its attestation, records the verifying it waits for (waitVerifying), while a
+// done input stays done (LEGION's rule and ruling (a)).
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
+	if aTaskVerifies(st.s.Tasks) {
+		st.waitVerifying(ii)
+		return
+	}
 	input := st.s.Tasks[ii]
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)

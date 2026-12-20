@@ -5,7 +5,7 @@ import Cores.Workflow.Step
 
 What the copy's hold of a task for a verifying (`waitVerifying`) and its release (`releaseVerifying`, `releasedTask`)
 write, both defined in `Step.lean` beside Go's `attest.go`: the hold writes one task's wait, the release gives each held
-wait back once nothing verifies, and both keep every task's id and state (LEGION's rule and ruling (a), INFRA-3570).
+wait back once nothing verifies, and both keep every task's id and state (LEGION's rule and ruling (a)).
 These lemmas stand here so that `Step.lean` holds the copy's definitions alone; `ProofsBase` imports this module.
 -/
 
@@ -129,6 +129,31 @@ theorem waitVerifying_getD_self (st : Stepping) (ti : Nat) (hl : ti < st.s.tasks
       show (putTask st.s.tasks ti _).getD ti default = _
       simp [putTask, List.getD_eq_getElem?_getD, hl]
   · rw [if_neg hp, waitVerifying_of_not_holdable st ti (Or.inl (Bool.eq_false_iff.mpr hp))]
+
+/-- A task's id, state and place: what a hold for a verifying keeps of every task, since it writes a wait alone. -/
+def idStatePlace (u : Task) := (u.id, u.state, u.«at»)
+
+/-- Writing one task's wait keeps every task's id, state and place. -/
+theorem map_idStatePlace_set_wait (l : List Task) (i : Nat) (w : String) :
+    (l.set i { l.getD i default with wait := w }).map idStatePlace = l.map idStatePlace := by
+  apply List.ext_getElem (by simp)
+  intro k _ h2
+  simp only [List.getElem_map, List.getElem_set]
+  split
+  · rename_i hik
+    subst hik
+    have hk : i < l.length := by simpa using h2
+    simp [idStatePlace, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk]
+  · rfl
+
+/-- The wait for a verifying keeps every task's id, state and place, and every field but the tasks. -/
+theorem waitVerifying_frame (st : Stepping) (ti : Nat) :
+    (waitVerifying st ti).s.tasks.map idStatePlace = st.s.tasks.map idStatePlace ∧
+      (waitVerifying st ti).s.applied = st.s.applied ∧ (waitVerifying st ti).s.movedAt = st.s.movedAt ∧
+      (waitVerifying st ti).effects = st.effects := by
+  rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e]
+  · exact ⟨rfl, rfl, rfl, rfl⟩
+  · exact ⟨map_idStatePlace_set_wait st.s.tasks ti WaitVerifying, rfl, rfl, rfl⟩
 
 /-- The release after the tasks before `k`. -/
 def releasedSoFar (C : Stepping) (k : Nat) : Stepping :=

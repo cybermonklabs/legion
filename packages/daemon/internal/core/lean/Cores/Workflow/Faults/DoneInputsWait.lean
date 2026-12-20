@@ -69,7 +69,7 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
     h.at w1 200 w1Report
   have hin : attestedInputs (failBase w1 200 w1Report).s (failTask w1 200 w1Report)
       (failTask w1 200 w1Report).«at» ≠ [] := by decide +kernel
-  have hR := h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)
+  have hR := (h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR

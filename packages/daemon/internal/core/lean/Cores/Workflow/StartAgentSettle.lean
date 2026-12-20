@@ -18,7 +18,7 @@ of a `Settle` and of a `SettleStart`, where it held before:
 
 namespace Workflow
 
-open AwaitAgentRepeat StartAgent StartAgentStep
+open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
 
 set_option linter.unusedSimpArgs false
 
@@ -26,39 +26,6 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
-the owed starts only shrink. -/
-theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
-    LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
-  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl (hw ▸ h3)
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
-
-/-- A change that puts one task at index `i`, keeping its id, adds no occupant and owes nothing new, is calm where the
-task it puts is a live start only as the task it replaces was, read from the same line, place and owner's retro. -/
-theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
-    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
-    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
-      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
-  intro u hu hl hres
-  have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
-      u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
-  by_cases hi : i < X.tasks.length
-  · rw [ht] at hu
-    rcases List.mem_or_eq_of_mem_set hu with hx | rfl
-    · exact keep hx
-    · exact hT hi hl hres
-  · rw [ht, List.set_eq_of_length_le (by omega)] at hu
-    exact keep hu
 
 theorem getD_mem {l : List Task} {i : Nat} (hi : i < l.length) : l.getD i default ∈ l := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
@@ -260,18 +227,6 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-/-- A task held for a verifying starts nothing: it keeps its state, its hold and every start owed to it, and a held
-task that is a live start was one before the hold, since the verifying wait is no empty wait. -/
-theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x ti).s := by
-  rcases waitVerifying_cases x ti with e | ⟨-, e⟩
-  · rw [e]
-    exact Calm.refl _
-  · rw [e]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => h)
-      (fun hi hl _ => ⟨x.s.tasks.getD ti default, getD_mem hi, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩)
-    rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
-    · exact absurd hw (by show WaitVerifying ≠ ""; decide)
-    · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
 /-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
 it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/

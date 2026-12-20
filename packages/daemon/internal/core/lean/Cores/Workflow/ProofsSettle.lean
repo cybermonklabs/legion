@@ -1283,7 +1283,7 @@ it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds 
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation or for a verifying, or ended (`end_step`)
 or asked to rejoin (`join`) by an effect of `m` that names it; or, passed or waiting for its attestation (`holdable`),
-waiting for a verifying (`waitVerifying`: while a task verifies nothing re-attests, LEGION's rule, INFRA-3570). The
+waiting for a verifying (`waitVerifying`: while a task verifies nothing re-attests, LEGION's rule). The
 settle repeats its pass until a pass changes nothing, and each pass so moves (`pass_moves_frame`), so the settle does:
 a task one pass held waiting for its attestation, a later pass may hold for a verifying. `settle_moves` in
 `SettleAttest.lean` adds what the rule makes each pass do.

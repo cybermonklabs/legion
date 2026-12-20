@@ -63,7 +63,7 @@ theorem onMainFacts_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
 it, with the loader's ancestry fact only where `a`'s task holds it at the same passed head (the fact falls where the
 pass records a new passed head, `passAttested`, ProgressProof's control_flag_outlives_head, LEGION 20:47Z MNB-F), not
 passed where it merges, not waiting for its attestation or for a verifying at a merge (the release gives a task that
-waits for a verifying its attestation wait back, `releaseVerifying`, INFRA-3570), and, where it merges and is verifying
+waits for a verifying its attestation wait back, `releaseVerifying`), and, where it merges and is verifying
 or done, so in `a` or on main by its own pull request. -/
 def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
@@ -1334,10 +1334,16 @@ theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   have hatt := attests_of_attestedInputs hins
   have hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging :=
     (h.line hti).2.1 _ (mem_of_stepAt_attests hatt) hatt
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (KeepsMain a) ?_ fun _ _ p hp => KeepsMain.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (KeepsMain a) (KeepsMain.waitAttestation h hph) fun _ _ p hp => KeepsMain.tellInputHead hp
+  have htells : KeepsMain a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
+      (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (KeepsMain a) (KeepsMain.waitAttestation h hph) fun _ _ p hp => KeepsMain.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (KeepsMain a) (fun _ _ hp => KeepsMain.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (KeepsMain a) htells fun _ _ p hp => KeepsMain.returnInputStep hp
 
 /-- A return of the step's own task `ti`, which stands in the list: it writes the task at an earlier place, waiting
 for nothing, its state kept, where the attested work claims nothing. -/

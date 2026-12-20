@@ -82,7 +82,7 @@ func verifyingWaitState(x Task) State {
 	}
 }
 
-// A running task the guard holds waits for the verifying too (LEGION's ruling (a), INFRA-3570): r
+// A running task the guard holds waits for the verifying too (LEGION's ruling (a)): r
 // reviews x, runs and waits for its attestation at a step whose work stands and failed, so the
 // settle would rejoin it (rejoinAttester's waiting case); while m verifies, r records that the
 // verifying holds it, and no join is asked. Once m's verifying ends, the next settle gives r its
@@ -124,4 +124,67 @@ func verifyingRunningState(m TaskState) State {
 	s.Rows = []Row{{Task: "r", Place: 1, Role: Reviewer, Claim: "LEG-7/reviewer", Commit: "r1", Verdict: VerdictFail, Completed: 300}}
 	s.Evidence = nil
 	return s
+}
+
+// While m verifies, the settle's last pass holds c, a passed task whose own head's read lacks a,
+// where it would return it (returnLacking, settle.go): c records the verifying it waits for, so its
+// next move is read from the task. Once m's verifying ends, the next settle gives c its wait back and
+// returns it to its implementation step. The fault it catches is a return pass that skips the task
+// with no wait recorded: c then stands passed with no next move while m verifies
+// (TestVerifyingReturnsLackingTable checks the hold but reads the wait as none). The control is the
+// same read once nothing verifies, where c returns at once.
+func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
+	t.Parallel()
+	held, effects := Step(whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true, "c"), NewSettle(100))
+	if c := held.Tasks[1]; c.State != TaskPassed || c.Wait != WaitVerifying || c.Pass != 0 || len(effects) != 0 {
+		t.Fatalf("c after a settle while m verifies = %+v, effects %v; want it passed, waiting for the verifying, nothing emitted",
+			c, kindsOf(effects))
+	}
+
+	held.Tasks[2].State = TaskDone // m's verifying ends
+	after, effects := Step(held, NewSettle(200))
+	c := after.Tasks[1]
+	if c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying ||
+		!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectOweTask && e.Owe.Task == "c" }) {
+		t.Errorf("c after the settle once m's verifying ended = %+v, effects %v; want it returned to its implementation step, its start owed",
+			c, kindsOf(effects))
+	}
+
+	control, effects := Step(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), NewSettle(100))
+	if c := control.Tasks[1]; c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying {
+		t.Errorf("control, nothing verifying: c = %+v, effects %v; want it returned at once", c, kindsOf(effects))
+	}
+}
+
+// While m verifies, nothing returns an input, on the report path too: c, a tester that runs its step
+// while m verifies (the record main's unguarded settle leaves, or a restart of c), reports a failure
+// naming a, done and not on main. The return of an input holds wherever it comes from (returnInput),
+// so a stays done and is owed no start. The fault it catches is a return that the settle's passes
+// guard and the report's failure does not (the split: a back at its implementation while the issue
+// verifies). The control is the same report once m is done: a returns.
+func TestAFailureReportReturnsNoInputWhileATaskVerifies(t *testing.T) {
+	t.Parallel()
+	for _, verifying := range []bool{true, false} {
+		name := "m verifies"
+		if !verifying {
+			name = "control: m done"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := whileVerifying(doneAttesting(PullRequestOpen, PullRequestOpen), false, "c")
+			if !verifying {
+				s.Tasks[len(s.Tasks)-1].State = TaskDone
+			}
+			got, effects := Step(s, NewReport(200, cFails("a")))
+			a := taskIn(t, got, "a")
+			returned := a.State == TaskRunning || slices.Contains(owedTasks(effects), "a")
+			if verifying && (returned || a.State != TaskDone) {
+				t.Errorf("while m verifies, c's failure moved a: a = %s at %d, pass %d, owed %v; want it done, owed nothing",
+					a.State, a.At, a.Pass, owedTasks(effects))
+			}
+			if !verifying && !returned {
+				t.Errorf("control: with nothing verifying, c's failure did not return a: a = %+v", a)
+			}
+		})
+	}
 }

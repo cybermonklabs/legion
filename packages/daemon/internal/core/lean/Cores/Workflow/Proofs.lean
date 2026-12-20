@@ -4150,35 +4150,6 @@ theorem forIn_yields {α β : Type} (I : β → Prop) (f : α → β → Id (For
     rw [List.forIn_cons, hy]
     exact forIn_yields I f hf xs y hI
 
-/-- `forIn_yields` with the place of each element: the invariant reads how many elements the loop has taken, and each
-pass is given its element's own place in the list it walks. -/
-theorem forIn_yields_at {α β : Type} [Inhabited α] (xs : List α) (I : Nat → β → Prop)
-    (f : α → β → Id (ForInStep β))
-    (hf : ∀ (n : Nat) (x : β), n < xs.length → I n x →
-      ∃ y, f (xs.getD n default) x = pure (ForInStep.yield y) ∧ I (n + 1) y) :
-    ∀ (b : β), I 0 b → I xs.length (forIn xs b f).run := by
-  suffices h : ∀ (d k : Nat), xs.length - k = d → k ≤ xs.length → ∀ b, I k b →
-      I xs.length (forIn (xs.drop k) b f).run by
-    intro b hb
-    simpa using h xs.length 0 (by omega) (Nat.zero_le _) b hb
-  intro d
-  induction d with
-  | zero =>
-    intro k hd hk b hb
-    have hke : k = xs.length := by omega
-    subst hke
-    rw [List.drop_length]
-    simpa using hb
-  | succ m ih =>
-    intro k hd hk b hb
-    have hklt : k < xs.length := by omega
-    have hget : xs.getD k default = xs[k] := by
-      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hklt]
-    obtain ⟨y, hy, hI⟩ := hf k b hklt hb
-    rw [hget] at hy
-    rw [List.drop_eq_getElem_cons hklt, List.forIn_cons, hy]
-    exact ih (k + 1) (by omega) (by omega) y hI
-
 /-! ## Group 1: the late review (rule 14b) -/
 
 /-- The late review's word to the worker of an input the review failed: `r`'s report and the decision it read. -/
@@ -5146,7 +5117,7 @@ theorem HeldTaken.last {s : State} {t : Core.Time} {r : Report} {x : State} (h :
 /-- Task `i` of `b` is task `i` of `a`, or that task, which had passed, made done with its wait left (Go's
 `finishAttested`, which skips every task that has not passed: `attest.go`'s `if t.State != TaskPassed { continue }`).
 The state it names is what lets a reader carry a task of another state, a verifying one among them, through a finish
-(`Kept`, clause 14; LEGION's ruling of 2026-12-20 06:40Z, INFRA-3570). -/
+(`Kept`, clause 14; LEGION's ruling of 2026-12-20 06:40Z). -/
 def DoneAt (a b : List Task) (i : Nat) : Prop :=
   b.getD i default = a.getD i default ∨
     ((a.getD i default).state = TaskPassed ∧
@@ -5233,11 +5204,11 @@ theorem finishPass_two {st : Stepping} {f : Task → Stepping → Id (ForInStep 
     DoneEvery st.s.tasks
       (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st f), 0) g)).1.s.tasks := by
   have hfirst := finishPass_first_tasks (st := st) hf
-  exact (forIn_yields_at st.s.tasks
+  exact (SettleFrame.forIn_pos st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st f), 0) g
     (fun n (p : Stepping × Nat) => p.2 = n ∧ DoneEvery st.s.tasks p.1.s.tasks ∧
       ∀ i, n ≤ i → p.1.s.tasks.getD i default = st.s.tasks.getD i default)
-    g hg (Id.run (forIn (m := Id) st.s.tasks st f), 0)
-    ⟨rfl, DoneEvery.of_eq hfirst, fun i _ => by rw [hfirst]⟩).2.1
+    ⟨rfl, DoneEvery.of_eq hfirst, fun i _ => by rw [hfirst]⟩
+    (fun n hn x hx => hg n x hn hx)).2.1
 
 theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).s.tasks := by
   unfold finishPass
@@ -5467,7 +5438,7 @@ theorem verifies_frameAt {a b : List Task} {j : Nat} (h : FrameAt a b j)
 /-- A kept task of the state it stands in: waiting for its attestation, waiting for a verifying that holds it, or done;
 and where it waits for a verifying, a task of that state verifies. The copy records that wait only while one does
 (`waitVerifying`), and the release of the next `Settle` ends it once none does (`releaseVerifying`), so a wait for a
-verifying that outlives its verifying is the stall this clause rules out (LEGION's rule and ruling (a), INFRA-3570). -/
+verifying that outlives its verifying is the stall this clause rules out (LEGION's rule and ruling (a)). -/
 def Kept (t : Task) (s : State) : Prop :=
   (t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone) ∧
     (t.wait = WaitVerifying → aTaskVerifies s.tasks = true)
@@ -5779,11 +5750,11 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
 keeps a task waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every
 move it makes ends a run, and while a task verifies it moves no task but to wait for that verifying.
 
-The loop reads each task of the list the finish left, at its own place (`forIn_yields_at`), and its invariant carries
+The loop reads each task of the list the finish left, at its own place (`SettleFrame.forIn_pos`), and its invariant carries
 that link: the stepping it holds has the ids of that list, so the place the body writes, which it finds by the task's
 id, is the place of the task the loop is reading (`SettleFrame.taskIndex_nodup`), and every place the loop has not
 reached yet still holds that task. So the guard of the move, which passes a running task alone, is a guard on the task
-at the place it writes, which is what `keeps_moveOn` reads (INFRA-3570). -/
+at the place it writes, which is what `keeps_moveOn` reads. -/
 theorem pass_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hK : Kept (st.s.tasks.getD i default) st.s) :
     SoFar i st (settlePass st) := by
@@ -5794,12 +5765,12 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
-  · refine (forIn_yields_at (finishAttested st).s.tasks
+  · refine (SettleFrame.forIn_pos (finishAttested st).s.tasks _ _
       (fun n x => (SoFar i st x ∧ x.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
         ∀ k, n ≤ k → SettleFrame.DoneOrSame ((finishAttested st).s.tasks.getD k default)
           (x.s.tasks.getD k default))
-      _ ?_ _ ⟨⟨h00.step (keeps_finishAttested i st), rfl⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩).1.1
-    intro n x hn hx
+      ⟨⟨h00.step (keeps_finishAttested i st), rfl⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩ ?_).1.1
+    intro n hn x hx
     obtain ⟨⟨hS, hidx⟩, hkeep⟩ := hx
     have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hidx]; exact hNf
     have hxl : n < x.s.tasks.length := by rw [SettleFrame.length_of_ids hidx]; exact hn
@@ -6008,7 +5979,7 @@ read another, the written one verifying. `SettleFrame.settle_moves_false_dup` re
 state, and `SettleFrame.settle_moves_coverage` is its control, the same reading on a state whose ids are distinct.
 The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
 next `Settle` ends that wait once none does (`releaseVerifying`), so a wait that outlives its verifying is the stall
-this clause rules out (LEGION's rule and ruling (a), INFRA-3570). -/
+this clause rules out (LEGION's rule and ruling (a)). -/
 def KeptFrom (s : State) (t : Task) (out : State) : Prop :=
   KeptWait t ∧ ((s.tasks.map (·.id)).Nodup → t.wait = WaitVerifying → aTaskVerifies out.tasks = true)
 
@@ -6682,6 +6653,14 @@ theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
     (h : Al L st) : Al L (returnInputs st ids base c) := by
   ok_unfold [Workflow.returnInputs]
   repeat' al_step
+
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Al.holdInputs {st : Stepping} {ids : List String} (h : Al L st) : Al L (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Al.waitVerifying h)
 
 theorem Al.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Al L st) :
     Al L (returnAttested st ti c).2 := by
@@ -7810,6 +7789,17 @@ def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : Stat
 /-- `ReturnsInputsWith` with the copy's settle (`Settles`). -/
 abbrev ReturnsInputs := ReturnsInputsWith Settles
 
+/-- The failed inputs held (doc.go "To return", while a task verifies: nothing returns an input, LEGION's rule and ruling
+(a); main's release returns only a passed input, `workflow/attestation.go:448-449` at legion-v30.25.4): the report's
+answer is the settle of a stepping whose every task keeps its id, state and place, so no input goes back. -/
+def HoldsInputsWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
+    (out : State × List Effect) : Prop :=
+  ∃ pre : Stepping, S pre out ∧ pre.s.applied = putApplied s.applied { key := r.key, report := r.body } ∧
+    pre.s.movedAt = t ∧ pre.s.tasks.map idStatePlace = (failBase s t r).s.tasks.map idStatePlace
+
+/-- `HoldsInputsWith` with the copy's settle (`Settles`). -/
+abbrev HoldsInputs := HoldsInputsWith Settles
+
 theorem taskIndex_getD_self {l : List Task} {id : String} (hne : l ≠ []) :
     (taskIndex l (l.getD (taskIndex l id).1 default).id).1 = (taskIndex l id).1 ∧ (taskIndex l id).1 < l.length := by
   cases hf : (taskIndex l id).2
@@ -8038,13 +8028,91 @@ theorem getD_at_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i :
   simp only [List.getD_eq_getElem?_getD]
   cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all [Function.comp]
 
+/-- A revoke holds while a task verifies: where a failure names failed inputs and a task verifies, every task keeps its
+id, state and place (LEGION's rule and ruling (a)). `refutes` in `Faults/RevokeWhileVerifying.lean` plants the revoke
+before the hold. -/
+def HoldsWhileVerifying (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
+  ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
+    attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
+    failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = true →
+    (ret st ti c).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace
+
+/-- The copy's revoke holds while a task verifies: the task waits for its attestation and the failed inputs are held,
+each hold writing a wait alone (`returnAttested_held_trace`, `holdInputs_frame`). -/
+theorem revoke_holds : HoldsWhileVerifying returnAttested := fun st ti c ha himp hin hf hv => by
+  obtain ⟨⟨_, _, _, hWs⟩, -, -⟩ := waitAttestation_state st ti
+  obtain ⟨⟨_, _, hFs⟩, -⟩ := failedTells_state (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
+  rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).1, hFs, hWs]
+  exact map_idStatePlace_set_wait _ _ _
+
+/-- No failure with failed inputs falls between the two statements (CHECK's condition (1)): no task verifies and the
+inputs return (`returnAttested_input_trace`, clause 23's first part), or a task verifies and every task keeps its id,
+state and place (`revoke_holds`, its second part). -/
+theorem revoke_returns_or_holds (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
+    (himp : implements (st.s.tasks.getD ti default) = false)
+    (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
+    (hf : failedFor st ti ≠ []) :
+    (aTaskVerifies st.s.tasks = false ∧ (returnAttested st ti c).2 =
+      (returnInputTrace (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
+        (st.s.tasks.getD ti default)
+        (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c (failedFor st ti)).2) ∨
+    (aTaskVerifies st.s.tasks = true ∧
+      (returnAttested st ti c).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace) := by
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  · exact Or.inr ⟨hv, revoke_holds st ti c ha himp hin hf hv⟩
+  · exact Or.inl ⟨hv, returnAttested_input_trace st ti c ha himp hin hf hv⟩
+
+/-- **While a task verifies, a failed attestation returns no input** (LEGION's rule and ruling (a)): wherever some
+input failed and a task of the state the report reads verifies, the answer is the settle of a stepping whose every task
+keeps its id, state and place; each failed input that would return waits for the verifying where it is holdable
+(`holdInputs`). -/
+theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
+    (hF : FailedAttest s t r)
+    (himp : implements (failTask s t r) = false)
+    (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
+    (hf : failedOf (failBase s t r) (Case.index s r) ≠ [])
+    (hvt : aTaskVerifies (failBase s t r).s.tasks = true) :
+    HoldsInputs s t r (report s t r) := by
+  have hc : Case.current s r = true := hv.2
+  obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
+  have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
+    obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
+    unfold returnAttested
+    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+  have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
+      (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
+  obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
+    (n := ended s t r) (w := worked s t r) heq
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
+    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r))
+  have hpre : (afterTaken s t r).s =
+      { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
+    rw [afterTaken_failAttest hv ha hnl hF, hL, hYS]
+  obtain ⟨⟨_, _, _, hWs⟩, -, -⟩ := waitAttestation_state (failBase s t r) (Case.index s r)
+  obtain ⟨⟨_, _, hFs⟩, -⟩ := failedTells_state (waitAttestation (failBase s t r) (Case.index s r))
+    ((failBase s t r).s.tasks.getD (Case.index s r) default) (toldFor (failBase s t r) (Case.index s r))
+  have hRA := returnAttested_held_trace (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt
+  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_⟩
+  · rw [hpre]
+    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.applied = _
+    rw [hRA, (holdInputs_frame _ _).2.1, hFs, hWs]
+    exact k3
+  · rw [hpre]
+    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.movedAt = _
+    rw [hRA, (holdInputs_frame _ _).2.2.1, hFs, hWs]
+    exact k4
+  · rw [hpre]
+    exact revoke_holds (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt
+
 /-- A failed attestation returns its inputs before the attestations settle, wherever some input failed: each
 revocable failed input goes back, and the task waits for attestation at its place (no rerun at the failing head). -/
 theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hF : FailedAttest s t r)
     (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
-    (hf : failedOf (failBase s t r) (Case.index s r) ≠ []) :
+    (hf : failedOf (failBase s t r) (Case.index s r) ≠ [])
+    (hvf : aTaskVerifies (failBase s t r).s.tasks = false) :
     ReturnsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, k3, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
@@ -8056,9 +8124,9 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [this]
     exact hi
   have hR := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf
+    hlen katt himp hin hf hvf
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf
+    hlen katt himp hin hf hvf
   obtain ⟨hr, hap, hmat, hids, hw, hat, hother, m, hm⟩ := hR
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := by
@@ -8090,7 +8158,7 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [hmoves, hL, hYS]
     exact hP id hid hp hn
   have htrace := returnAttested_input_trace (failBase s t r) (Case.index s r) (carried s t r)
-    katt himp hin hf
+    katt himp hin hf hvf
   dsimp only at htrace
   let T := (failBase s t r).s.tasks.getD (Case.index s r) default
   let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (toldFor (failBase s t r) (Case.index s r))
@@ -8606,7 +8674,8 @@ theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
 theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ NormalReturnOutcome s t r (report s t r) ∨
-       ReturnsInputs s t r (report s t r) ∨ StaysToldAttest s t r (report s t r)) := by
+       (ReturnsInputs s t r (report s t r) ∨ HoldsInputs s t r (report s t r)) ∨
+         StaysToldAttest s t r (report s t r)) := by
   refine ⟨fun h => clause8 hv h hf, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hlate)
@@ -8621,7 +8690,9 @@ theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
           fun h => hnormal (Or.inr h)
         by_cases hempty : failedOf (failBase s t r) (Case.index s r) = []
         · exact Or.inr (Or.inl (clause_emptyFailedAttest hv ha hlate hfail ⟨himp, hin, hempty⟩))
-        · exact Or.inr (Or.inr (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty)))
+        · rcases Bool.eq_false_or_eq_true (aTaskVerifies (failBase s t r).s.tasks) with hvt | hvt
+          · exact Or.inr (Or.inr (Or.inl (Or.inr (clause_holdsInputs hv ha hlate hfail himp hin hempty hvt))))
+          · exact Or.inr (Or.inr (Or.inl (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty hvt))))
     · exact Or.inr (Or.inr (Or.inr (clause_reviewRejectRefused hv ha hlate hreject)))
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z on either kind of plan: the rejected review round
@@ -8748,7 +8819,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcome s t r out ∨ NormalReturnOutcome s t r out ∨
-          ReturnsInputs s t r out ∨ StaysToldAttest s t r out)) ∧
+          (ReturnsInputs s t r out ∨ HoldsInputs s t r out) ∨ StaysToldAttest s t r out)) ∧
     (Valid s r → HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcome s t r out ∨ StaysAttest s t r out [missingNotice s r])) ∧
@@ -8790,7 +8861,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       implements (failTask s t r) = false →
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] →
       failedOf (failBase s t r) (Case.index s r) ≠ [] →
-      ReturnsInputs s t r out) ∧
+      (aTaskVerifies (failBase s t r).s.tasks = false → ReturnsInputs s t r out) ∧
+        (aTaskVerifies (failBase s t r).s.tasks = true → HoldsInputs s t r out)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
       EmptyFailedAttest s t r → NormalReturnOutcome s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → PassingStep s t r →
@@ -9941,7 +10013,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
     report_numbered s e.«at» e.report, clause7_attest,
     fun hT hnc => (clause_left_any hT hnc).1, fun hT hnc => (clause_left_any hT hnc).2, clause_held_attest,
     clause_still_attest, fun hv ha hl hR h => clause_stuck_attest hv ha hl hR (RoundRules.copy_outcome h),
-    clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
+    clause_defer_attest, clause_normalReturnAttest,
+    fun h1 h2 h3 h4 h5 h6 h7 => ⟨clause_inputsReturn h1 h2 h3 h4 h5 h6 h7, clause_holdsInputs h1 h2 h3 h4 h5 h6 h7⟩,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
     clauseMergedRejected_any, clause4a⟩
 
@@ -9949,6 +10022,10 @@ theorem valid_report_advances : ValidReportAdvances step := by
 
 /-- info: 'Workflow.valid_report_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms valid_report_advances
+/-- info: 'Workflow.revoke_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms revoke_holds
+/-- info: 'Workflow.revoke_returns_or_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms revoke_returns_or_holds
 /-- info: 'Workflow.Leaves_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Leaves_owed
 /-- info: 'Workflow.moveOn_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -10612,7 +10689,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ NormalReturnOutcomeWith S s t r out ∨
-          ReturnsInputsWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
+          (ReturnsInputsWith S s t r out ∨ HoldsInputsWith S s t r out) ∨ StaysToldAttestWith S s t r out)) ∧
     (ReportRule.Valid s r → ReportRule.HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [missingNotice s r])) ∧
@@ -10657,7 +10734,8 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       implements (failTask s t r) = false →
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] →
       failedOf (failBase s t r) (Case.index s r) ≠ [] →
-      ReturnsInputsWith S s t r out) ∧
+      (aTaskVerifies (failBase s t r).s.tasks = false → ReturnsInputsWith S s t r out) ∧
+        (aTaskVerifies (failBase s t r).s.tasks = true → HoldsInputsWith S s t r out)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
       EmptyFailedAttest s t r → NormalReturnOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → PassingStep s t r →
@@ -10697,7 +10775,8 @@ the copy's functions (`ReportRule.*_iff`, from `CaseRules`' `*_rule`), so the tw
 theorem validReportAdvancesRuleOn_iff (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) :
     ValidReportAdvancesRuleOn out s t r ↔ ValidReportAdvancesOn out s t r := by
   simp only [ValidReportAdvancesRuleOn, ValidReportAdvancesRuleWithOn, ValidReportAdvancesOn, LateReviewOutcome,
-    AttestAdvances, HeldAnyOutcome, StaysAttest, StaysToldAttest, NormalReturnOutcome, ReturnsInputs, StuckAttest,
+    AttestAdvances, HeldAnyOutcome, StaysAttest, StaysToldAttest, NormalReturnOutcome, ReturnsInputs, HoldsInputs,
+    StuckAttest,
     GateHoldOutcome,
     ReportRule.noRun_iff, ReportRule.repeatsReceipt_iff,
     ReportRule.anotherAuthor_iff, ReportRule.runSuperseded_iff, ReportRule.staleEntryAhead_iff,

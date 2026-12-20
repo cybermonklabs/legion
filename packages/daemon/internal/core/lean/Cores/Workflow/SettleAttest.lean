@@ -1595,7 +1595,7 @@ JoinAttempt raised; that place's round is cleared as an entry clears it, each ro
 report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's step no linked pull request keeping
 a decision (LEGION 2026-12-19 11:30:16Z); then its join is asked at that place, from where it stood. While a task of
 `X` verifies (`aTaskVerifies`), it stays where it stands, a passed task or one waiting for its attestation waiting for
-that verifying (`waitVerifying`): nothing re-attests while a task verifies (LEGION's rule, INFRA-3570). -/
+that verifying (`waitVerifying`): nothing re-attests while a task verifies (LEGION's rule). -/
 def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
   if aTaskVerifies X.s.tasks then waitVerifying X k else
   let T := X.s.tasks.getD k default
@@ -2726,7 +2726,7 @@ Pass and JoinAttempt raised and its join asked, where it implements nothing and 
 or idle, or waiting at a step whose work stands that failed, requested changes or no longer joins current; and where
 it waits at a step whose work stands and neither of those sends it back, its pass read at the merge's gate. It goes
 back only where no task of the stepping its step begins with (`settleAt st j`) verifies (`aTaskVerifies`): nothing
-re-attests while a task verifies (LEGION's rule, INFRA-3570).
+re-attests while a task verifies (LEGION's rule).
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
@@ -3215,7 +3215,7 @@ theorem movesFrom_last_state {s : State} {B : Stepping} {k : Nat} {c : Handoff} 
   · exact Or.inl rfl
   · exact Or.inr rfl
 
-/-- While a task of `st` verifies, the settle's last pass returns and rejoins nothing (LEGION's rule, INFRA-3570): it
+/-- While a task of `st` verifies, the settle's last pass returns and rejoins nothing (LEGION's rule): it
 leaves `st` but for the tasks, and each task as it was, or, where the pass names it (`returnsLacking`, `rejoinsUnread`),
 as it was or waiting for that verifying (`verifyingHeld`); a task its return case names, which has an implementing
 place, and a task its rejoin case names, which the rejoin reaches with an attesting step to go back to, wait for that
