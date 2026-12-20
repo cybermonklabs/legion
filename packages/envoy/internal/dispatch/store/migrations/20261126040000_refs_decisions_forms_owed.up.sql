@@ -1,3 +1,4 @@
+-- replaces: 20261126040000_refs_decisions_forms_owed.up.sql sha256:80aebc72d4f35807bf2287ef242546d62a57e519fb549a2d5dd91290e220957d
 -- 20261126040000_refs_decisions_forms_owed.up.sql
 -- The queues of text owed an index with the reading of an issue's Decisions page this release
 -- adds: `dispatch://CORE-45/decisions` and the page's own link, `/issues/CORE-45/decisions` on
@@ -33,6 +34,11 @@
 -- Its own migration: it creates tables and indexes and takes no existing table's lock, and each
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: decisions-ref-repair
+--
+-- It touches no row. The release before neither reads nor writes the new tables directly;
+-- the triggers relay its work.
+-- replaces: 20261126040000_refs_decisions_forms_owed.up.sql sha256:08969810f30da0c7e7d407406237cd02c37230f4fb6a1e73dfb101a74d78b476
+
 create table refs_decisions_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),
   id uuid not null,
