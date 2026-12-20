@@ -50,9 +50,10 @@ var (
 	ErrNoEpoch = errors.New("platform/pg: this pool has taken no leader epoch, so it sends no write")
 	// ErrIsolation is a write transaction asked for at another level than READ COMMITTED.
 	ErrIsolation = errors.New("platform/pg: a write transaction runs at read committed")
-	// ErrBeginText is a transaction whose options name a BEGIN text of their own
-	// (TxOptions.BeginQuery), which this layer never sends: it builds every BEGIN itself.
-	ErrBeginText = errors.New("platform/pg: this layer writes every BEGIN itself, so a transaction names no BEGIN text of its own")
+	// ErrOptionsText is a transaction whose options carry SQL text of their own, which pgx would send
+	// as given: a BeginQuery or a CommitQuery, or an IsoLevel, AccessMode or DeferrableMode that is not
+	// one of pgx's constants. This layer writes every BEGIN and COMMIT itself (refuseOptionsText).
+	ErrOptionsText = errors.New("platform/pg: this layer writes every BEGIN and COMMIT itself, so a transaction's options carry no SQL text")
 )
 
 const (
@@ -62,9 +63,40 @@ const (
 	nextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
 )
 
+// refuseOptionsText refuses options that carry SQL text pgx would send as given (ErrOptionsText): a
+// BeginQuery, sent in place of the layer's BEGIN; a CommitQuery, sent in place of COMMIT; and an
+// IsoLevel, AccessMode or DeferrableMode that is not empty or one of pgx's constants, each written
+// into the BEGIN as given. Any of them can open a read-only transaction read-write, or run a
+// statement after the COMMIT, past the leader gate. admitBegin and Conn.BeginTx call it before
+// anything else.
+func refuseOptionsText(options pgx.TxOptions) error {
+	switch {
+	case options.BeginQuery != "":
+		return fmt.Errorf("%w: BeginQuery %q", ErrOptionsText, options.BeginQuery)
+	case options.CommitQuery != "":
+		return fmt.Errorf("%w: CommitQuery %q", ErrOptionsText, options.CommitQuery)
+	}
+	switch options.IsoLevel {
+	case "", pgx.Serializable, pgx.RepeatableRead, pgx.ReadCommitted, pgx.ReadUncommitted:
+	default:
+		return fmt.Errorf("%w: IsoLevel %q", ErrOptionsText, options.IsoLevel)
+	}
+	switch options.AccessMode {
+	case "", pgx.ReadOnly, pgx.ReadWrite:
+	default:
+		return fmt.Errorf("%w: AccessMode %q", ErrOptionsText, options.AccessMode)
+	}
+	switch options.DeferrableMode {
+	case "", pgx.Deferrable, pgx.NotDeferrable:
+	default:
+		return fmt.Errorf("%w: DeferrableMode %q", ErrOptionsText, options.DeferrableMode)
+	}
+	return nil
+}
+
 // admitWrite refuses a write transaction before anything is sent: one at another level than READ
-// COMMITTED, and on a gated pool one before the take or after a deposal. admitBegin refuses a BEGIN
-// text of its own first.
+// COMMITTED, and on a gated pool one before the take or after a deposal. admitBegin refuses options
+// that carry SQL text first (refuseOptionsText).
 func (p *Pool) admitWrite(options pgx.TxOptions) error {
 	if options.IsoLevel != "" && options.IsoLevel != pgx.ReadCommitted {
 		return fmt.Errorf("%w: %s was asked for", ErrIsolation, options.IsoLevel)

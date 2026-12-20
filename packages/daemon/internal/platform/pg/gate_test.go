@@ -479,7 +479,7 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 			t.Fatalf("a write at %s = %v, want ErrIsolation", level, err)
 		}
 	}
-	// A write that names its own BEGIN text is refused too (TestNoTransactionOfTheLayerTakesABeginTextOfItsOwn).
+	// A write whose options carry SQL text is refused too (TestNoTransactionOfTheLayerTakesSQLTextFromItsOptions).
 	if got := sent.with(""); len(got) != before {
 		t.Fatalf("the refused writes sent %q, want nothing", got[before:])
 	}
@@ -493,15 +493,20 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 	}
 }
 
-// No transaction this layer begins takes a BEGIN text of its own (TxOptions.BeginQuery): pgx sends
-// that text in place of the BEGIN the layer builds, so it chooses the access mode as well as the
-// level, and a "read-only" transaction whose text says "begin" opens read-write. Its writes would
-// then commit with no leader gate, before the take and after a deposal, against R6. A read still
-// chooses its level, through TxOptions.IsoLevel, as the isolation rule allows.
+// No transaction this layer begins carries SQL text in its options. pgx writes TxOptions.BeginQuery
+// in place of the BEGIN the layer builds, writes IsoLevel, AccessMode and DeferrableMode into that
+// BEGIN as given, and sends CommitQuery in place of COMMIT. So a "read-only" transaction whose
+// BeginQuery is "begin", whose DeferrableMode is "read write" (pgx builds "begin read only read
+// write", and the last mode wins) or whose IsoLevel ends in "read write", opens read-write, and a
+// CommitQuery runs any statement after the COMMIT, outside the transaction. Each of those writes
+// commits with no leader gate, before the take and after a deposal, against R6. The layer refuses
+// all of them (ErrOptionsText) before anything is sent, on the pool and on a dialled connection. A
+// read still chooses its level, through one of pgx's IsoLevel constants, as the isolation rule
+// allows.
 //
-// Control: let a read-only transaction or a dialled connection's transaction keep its BEGIN text,
-// and the matching refusal below fails with the probe row committed.
-func TestNoTransactionOfTheLayerTakesABeginTextOfItsOwn(t *testing.T) {
+// Control: drop the check from admitBegin, or from Conn.BeginTx, and the matching rows below fail
+// with their probe rows committed.
+func TestNoTransactionOfTheLayerTakesSQLTextFromItsOptions(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	dsn := leaderDatabase(t, "legion_pg_begin_text")
@@ -517,31 +522,42 @@ func TestNoTransactionOfTheLayerTakesABeginTextOfItsOwn(t *testing.T) {
 			return err
 		}
 	}
+	nothing := func(context.Context, pgx.Tx) error { return nil }
+	readOnly := func(options pgx.TxOptions) pgx.TxOptions {
+		options.AccessMode = pgx.ReadOnly
+		return options
+	}
+	injectedLevel := pgx.TxIsoLevel("read committed read write; set transaction read write; --")
+	commitThenInsert := func(id int) string { return fmt.Sprintf("commit; insert into statement_probe values (%d)", id) }
 	before := len(sent.with(""))
 	for _, refusal := range []struct {
-		name  string
-		begin func() error
-		id    int
+		name    string
+		on      BeginPool
+		options pgx.TxOptions
+		body    func(context.Context, pgx.Tx) error
+		id      int
 	}{
-		{"a read-only transaction", func() error {
-			return TransactRaw(ctx, begins{pool}, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: "begin"}, insert(1))
-		}, 1},
-		{"a write", func() error {
-			return TransactRaw(ctx, begins{pool}, pgx.TxOptions{BeginQuery: "begin isolation level serializable"}, insert(2))
-		}, 2},
-		{"a dialled connection's read-only transaction", func() error {
-			return TransactRaw(ctx, dialled, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: "begin"}, insert(3))
-		}, 3},
+		{"a read-only transaction with BeginQuery \"begin\"", begins{pool}, readOnly(pgx.TxOptions{BeginQuery: "begin"}), insert(1), 1},
+		{"a write with a BeginQuery", begins{pool}, pgx.TxOptions{BeginQuery: "begin isolation level serializable"}, insert(2), 2},
+		{"a dialled connection's read-only transaction with BeginQuery \"begin\"", dialled, readOnly(pgx.TxOptions{BeginQuery: "begin"}), insert(3), 3},
+		{"a read-only transaction with DeferrableMode \"read write\"", begins{pool}, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), insert(4), 4},
+		{"a dialled connection's read-only transaction with DeferrableMode \"read write\"", dialled, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), insert(5), 5},
+		{"a read-only transaction with an IsoLevel outside pgx's constants", begins{pool}, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), insert(6), 6},
+		{"a dialled connection's read-only transaction with an IsoLevel outside pgx's constants", dialled, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), insert(7), 7},
+		{"a read-only transaction with a CommitQuery", begins{pool}, readOnly(pgx.TxOptions{CommitQuery: commitThenInsert(8)}), nothing, 8},
+		{"a dialled connection's read-only transaction with a CommitQuery", dialled, readOnly(pgx.TxOptions{CommitQuery: commitThenInsert(9)}), nothing, 9},
+		{"a write with a CommitQuery", begins{pool}, pgx.TxOptions{CommitQuery: commitThenInsert(10)}, nothing, 10},
+		{"a write with an AccessMode outside pgx's constants", begins{pool}, pgx.TxOptions{AccessMode: "read write, deferrable"}, insert(11), 11},
 	} {
-		if err := refusal.begin(); !errors.Is(err, ErrBeginText) {
-			t.Errorf("%s with a BEGIN text of its own, before the take = %v, want ErrBeginText", refusal.name, err)
+		if err := TransactRaw(ctx, refusal.on, refusal.options, refusal.body); !errors.Is(err, ErrOptionsText) {
+			t.Errorf("%s, before the take = %v, want ErrOptionsText", refusal.name, err)
 		}
 		if n := rowsOf(t, dsn, refusal.id); n != 0 {
-			t.Errorf("%s with the BEGIN text \"begin\" committed %d probe rows with no leader gate, want 0", refusal.name, n)
+			t.Errorf("%s committed %d probe rows with no leader gate, want 0", refusal.name, n)
 		}
 	}
 	if got := sent.with(""); len(got) != before {
-		t.Errorf("the refused transactions sent %q on the pool, want nothing", got[before:])
+		t.Errorf("the refused transactions sent %q, want nothing", got[before:])
 	}
 	if err := TransactRaw(ctx, begins{pool}, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
 		func(ctx context.Context, tx pgx.Tx) error {
