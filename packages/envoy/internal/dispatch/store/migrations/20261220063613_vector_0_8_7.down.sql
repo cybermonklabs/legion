@@ -1,4 +1,4 @@
--- 20261219082245_vector_0_8_7.down.sql
+-- 20261220063613_vector_0_8_7.down.sql
 --
 -- Takes nothing back, on purpose: pgvector ships no downgrade script. Its update scripts only go
 -- up (vector--0.8.5--0.8.6.sql, vector--0.8.6--0.8.7.sql), so

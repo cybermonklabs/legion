@@ -15,7 +15,7 @@ import (
 
 // vectorUpdateVersion moves the extension vector to vectorUpdateTarget where the database holds an
 // older version and the server offers vectorUpdateTarget, and does nothing anywhere else.
-const vectorUpdateVersion = 20261219082245
+const vectorUpdateVersion = 20261220063613
 
 // vectorUpdateTarget is the version vectorUpdateVersion moves vector to.
 const vectorUpdateTarget = "0.8.7"

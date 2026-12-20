@@ -1,4 +1,4 @@
--- 20261219082245_vector_0_8_7.up.sql
+-- 20261220063613_vector_0_8_7.up.sql
 --
 -- Moves the extension vector (pgvector) to 0.8.7 in a database that holds an older version, so a
 -- database created before a server offered 0.8.7 ends at the version a database created now gets.
