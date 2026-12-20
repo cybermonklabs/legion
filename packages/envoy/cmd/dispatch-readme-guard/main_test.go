@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -759,5 +760,191 @@ func TestMergeGroupREADMEEditALaterEntryPutsBackIsStillRefused(t *testing.T) {
 	}
 	if !slices.Equal(f.built, []string{"base", edit}) {
 		t.Errorf("built %v, want [base %s]: the entry that edits the README and the base below it", f.built, edit)
+	}
+}
+
+// branchScratch commits each set of files in turn on a new branch from base,
+// each with the subject "<branch>: commit <n>", and returns the branch's head.
+func branchScratch(t *testing.T, root, base, branch string, commits ...map[string]string) string {
+	t.Helper()
+	gitForTest(t, root, "checkout", "--quiet", "-b", branch, base)
+	head := ""
+	for i, files := range commits {
+		head = commitScratch(t, root, fmt.Sprintf("%s: commit %d", branch, i+1), files)
+	}
+	return head
+}
+
+// mergeScratch merges heads into first with one merge commit, whose first
+// parent is first, leaves HEAD there, and returns it.
+func mergeScratch(t *testing.T, root, message, first string, heads ...string) string {
+	t.Helper()
+	gitForTest(t, root, "checkout", "--quiet", "--detach", first)
+	gitForTest(t, root, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+		"merge", "--quiet", "--no-ff", "-m", message}, heads...)...)
+	return gitForTest(t, root, "rev-parse", "HEAD")
+}
+
+// An integration branch merges ready pull requests together: in one merge of
+// many, as `jj new main A B C` makes, maybe with a fix on top, or in one merge
+// for each, as the train lands them. Pull request A adds a route and leaves the
+// README; B edits the README alone. Each is judged as its own pull request, so
+// B's edit is not charged with A's route, and no server is built. Control: the
+// same history judged as one change, as a branch tip's run judges it and as an
+// entry that merges both was judged before, is refused for A's route.
+func TestIntegrationMergeJudgesEachPullRequest(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		integrate func(t *testing.T, root, base, a, b string)
+	}{
+		{"one merge of many", func(t *testing.T, root, base, a, b string) {
+			mergeScratch(t, root, "integrate A and B", base, a, b)
+		}},
+		{"one merge of many with a fix on top", func(t *testing.T, root, base, a, b string) {
+			mergeScratch(t, root, "integrate A and B", base, a, b)
+			commitScratch(t, root, "fix the integration", map[string]string{"packages/envoy/fix.txt": "a fix\n"})
+		}},
+		{"one merge for each", func(t *testing.T, root, base, a, b string) {
+			mergeScratch(t, root, "merge B", mergeScratch(t, root, "merge A", base, a), b)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			f.addRoute("v2", "get", "/api/v2/added-by-a", map[string]any{})
+			a := branchScratch(t, root, base, "pr-a", map[string]string{"packages/envoy/route.txt": "a route\n"})
+			f.revisionLikeHead(a)
+			b := branchScratch(t, root, base, "pr-b", map[string]string{readme: "Edited README.\n"})
+			c.integrate(t, root, base, a, b)
+			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+			if len(f.built) != 0 {
+				t.Errorf("built %v, want none: A leaves the README and B changes nothing else", f.built)
+			}
+			t.Setenv("REGISTRY_MODE", "head")
+			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+				"dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/added-by-a\n")
+		})
+	}
+}
+
+// A pull request that edits the README beside an identity of its own is refused
+// inside an integration as its own run refuses it: in one merge of many, in
+// commits of its own that add the setting and edit the README apart, and as the
+// one member of a merge. The refusal names its head, by commit and subject, and
+// the merge that holds it.
+func TestIntegrationMergeRefusesAPullRequestsOwnEdit(t *testing.T) {
+	setting := map[string]string{"packages/envoy/setting.txt": "a setting\n"}
+	edited := map[string]string{readme: "Edited README.\n"}
+	both := map[string]string{readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n"}
+	for _, c := range []struct {
+		name    string
+		commits []map[string]string
+		others  bool
+	}{
+		{"one commit, in one merge of many", []map[string]string{both}, true},
+		{"two commits, in one merge of many", []map[string]string{setting, edited}, true},
+		{"one commit, the one member of a merge", []map[string]string{both}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
+			a := branchScratch(t, root, base, "pr-a", c.commits...)
+			f.revisionLikeHead(a)
+			heads := []string{a}
+			if c.others {
+				heads = append(heads, branchScratch(t, root, base, "pr-b", map[string]string{"packages/envoy/plain.txt": "a plain file\n"}))
+			}
+			merge := mergeScratch(t, root, "integrate", base, heads...)
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+				t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+			}
+			want := fmt.Sprintf("dispatch-readme-guard: entry %s (pr-a: commit %d), merged by %s: leave %s unchanged when adding these identities:\n"+
+				"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n", a, len(c.commits), merge, readme)
+			if stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", &stdout, want)
+			}
+			if !slices.Equal(f.built, []string{"base", a}) {
+				t.Errorf("built %v, want [base %s]: the pull request's merge base and its head", f.built, a)
+			}
+		})
+	}
+}
+
+// A merge of main into a branch merges no pull request: main's commits are in
+// the base's history. On a run of a merged range it is an entry as before,
+// judged against the entry below it, not split by its parents: here, as before,
+// main's route is charged to it beside main's README line. A branch tip's run
+// judges the same branch as one change and passes
+// (TestBranchThatMergedMainIsOneChange).
+func TestMergeOfMainIsAnEntryAsBefore(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, start := scratchHistory(t)
+	contents, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	branchTables := maps.Clone(f.head)
+	mainCommit := branchScratch(t, root, start, "mainline", map[string]string{
+		readme: "Main's line.\n" + string(contents), "packages/envoy/route.txt": "main's route\n",
+	})
+	branchCommit := branchScratch(t, root, start, "change", map[string]string{"packages/envoy/plain.txt": "a plain file\n"})
+	merge := mergeScratch(t, root, "merge main", branchCommit, mainCommit)
+	f.addRoute("v2", "get", "/api/v2/main-route", map[string]any{})
+	f.base = maps.Clone(f.head)
+	f.revisions[branchCommit] = branchTables
+	assertRun(t, []string{"--base", mainCommit}, gitWithFixtures(f), f.build, 1,
+		"dispatch-readme-guard: entry "+merge+" (merge main): leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/main-route\n")
+	if !slices.Equal(f.built, []string{"base", branchCommit, "head"}) {
+		t.Errorf("built %v, want [base %s head]: each entry against the one below it", f.built, branchCommit)
+	}
+}
+
+// A pull request an entry merges is charged only with its own change, not with
+// what lies below it: B, which edits the README alone, sits on A, which adds a
+// route, either as a pull request stacked on A in the same merge of many, or as
+// one that merged the entry that landed A. Control: judged as one change, B's
+// edit is refused for A's route.
+func TestIntegrationMergeChargesAPullRequestOnlyItsOwnChange(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		integrate func(t *testing.T, root, base, a string)
+	}{
+		{"stacked on another pull request of the same merge", func(t *testing.T, root, base, a string) {
+			b := branchScratch(t, root, a, "pr-b", map[string]string{readme: "Edited README.\n"})
+			tree := gitForTest(t, root, "rev-parse", b+"^{tree}")
+			merge := gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+				"commit-tree", tree, "-p", base, "-p", a, "-p", b, "-m", "integrate A and B")
+			gitForTest(t, root, "checkout", "--quiet", "--detach", merge)
+		}},
+		{"merged the entry that landed the other", func(t *testing.T, root, base, a string) {
+			landed := mergeScratch(t, root, "merge A", base, a)
+			gitForTest(t, root, "checkout", "--quiet", "-b", "pr-b", base)
+			commitScratch(t, root, "pr-b: commit 1", map[string]string{readme: "Edited README.\n"})
+			gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+				"merge", "--quiet", "--no-ff", "-m", "pr-b: merge main", landed)
+			mergeScratch(t, root, "merge B", landed, gitForTest(t, root, "rev-parse", "pr-b"))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			f.addRoute("v2", "get", "/api/v2/added-by-a", map[string]any{})
+			a := branchScratch(t, root, base, "pr-a", map[string]string{"packages/envoy/route.txt": "a route\n"})
+			f.revisionLikeHead(a)
+			c.integrate(t, root, base, a)
+			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+			if len(f.built) != 0 {
+				t.Errorf("built %v, want none: B changes nothing but the README over A", f.built)
+			}
+			t.Setenv("REGISTRY_MODE", "head")
+			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+				"dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/added-by-a\n")
+		})
 	}
 }
