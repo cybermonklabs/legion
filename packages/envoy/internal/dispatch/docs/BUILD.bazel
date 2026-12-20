@@ -203,6 +203,7 @@ go_test(
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
         "anchored_write_bench_test.go",
+        "answer_latency_measure_test.go",
         "answer_parties_test.go",
         "api_move_test.go",
         "append_author_overlays_test.go",
