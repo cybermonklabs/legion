@@ -158,7 +158,10 @@ harness_test(
 harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
-    data = [":files"],
+    data = [
+        ":cipher_roles_bootstrap_files",
+        ":files",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -168,7 +171,10 @@ harness_test(
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
-    data = [":files"],
+    data = [
+        ":cipher_roles_bootstrap_files",
+        ":files",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -195,6 +201,7 @@ harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
     data = [
+        ":cipher_roles_bootstrap_files",
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],

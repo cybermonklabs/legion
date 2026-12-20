@@ -25,8 +25,8 @@
  		return err
 --- a/packages/envoy/internal/cipher/store/store.go
 +++ b/packages/envoy/internal/cipher/store/store.go
-@@ -256,3 +256,3 @@
+@@ -262,3 +262,3 @@
  	}
--	return s.migrate(ctx, migrationFiles, &rightsGuard{policy})
-+	return s.migrate(ctx, migrationFiles, nil)
+-	return s.migrateWith(ctx, migrationFiles, earlierTexts, &rightsGuard{policy})
++	return s.migrateWith(ctx, migrationFiles, earlierTexts, nil)
  }

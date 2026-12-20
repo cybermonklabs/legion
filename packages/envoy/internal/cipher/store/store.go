@@ -268,9 +268,15 @@ func (s *Store) MigrateAll(ctx context.Context) error {
 // alone (pgmigrate.ReplacesRule), which lets an edit change a statement, so the runner records a
 // file's own text but where this names an earlier one whose statements it holds: 0063, whose
 // #7055 edit changed comments alone, records its first text, which every release of it holds or
-// names, so a release before that edit boots on a database this runner creates from empty.
+// names, so a release before that edit boots on a database this runner creates from empty. The
+// four audit and database-rights files that name earlier texts record their own, as the runner
+// recorded them before this map.
 var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
-	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
+	63:             "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
+	20261206180444: "a571097ef89dbdc7643a23d506f8f48570f62906cb71e304e4b97e6d85af1d8e", // audit_expansion
+	20261206230535: "14c9527fb91792a9eac747d98d6174cf211b8b34f2d49358a9e2dacc2dad4de7", // audit_projection_spans
+	20261208034000: "c8c45c5bd8f21ef240ce18cfa5b2676f687e613a88c8cee7b60cf6c805a2edcc", // database_rights
+	20261211084614: "acd9ac6317a4dacc5991897d8d02ec648476f1f84997ff33e0fcf6511c274fcf", // database_rights_repair
 }}
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
