@@ -118,26 +118,11 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			if row.earlier {
 				registerFleetProcess(t, s, 0, 0)
 			}
-			holder, err := slow.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the lock: %v", err)
-			}
-			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-			if err := row.hold(ctx, holder); err != nil {
-				t.Fatalf("hold the lock: %v", err)
-			}
-			waiter, err := slow.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the waiter's transaction: %v", err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)
 			if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 			}
-			var pid uint32
-			if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatalf("read the waiter's backend: %v", err)
-			}
+			pid := waiter.Conn().PgConn().PID()
 			waited := make(chan error, 1)
 			go func() { waited <- row.wait(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -146,12 +131,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 					t.Fatalf("the wait answered %v before it queued behind the held lock", err)
 				default:
 				}
-				var queued bool
-				if err := holder.QueryRow(ctx, `
-					select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-				`, pid).Scan(&queued); err != nil {
-					t.Fatalf("read whether the waiter queued behind the holder: %v", err)
-				}
+				queued := lockWaitQueued(t, holder, pid)
 				return queued, queued
 			})
 			testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
@@ -211,29 +191,14 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 		}},
 	} {
 		t.Run(wait.name+" ends at the transaction's own bound", func(t *testing.T) {
-			holder, err := bounded.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the lock: %v", err)
-			}
-			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-			if _, err := holder.Exec(ctx, lockSQL); err != nil {
-				t.Fatalf("hold the lock: %v", err)
-			}
-			waiter, err := bounded.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the waiter's transaction: %v", err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait)
 			if initial := lockWaitTimeoutIn(t, waiter); initial != RoleStatementTimeout {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", initial, RoleStatementTimeout)
 			}
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(ownBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
-			var pid uint32
-			if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatalf("read the waiter's backend: %v", err)
-			}
+			pid := waiter.Conn().PgConn().PID()
 			waited := make(chan error, 1)
 			began := time.Now()
 			go func() { waited <- wait.wait(ctx, waiter) }()
@@ -246,12 +211,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 					return true, true
 				default:
 				}
-				var queued bool
-				if err := holder.QueryRow(ctx, `
-				select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-			`, pid).Scan(&queued); err != nil {
-					t.Fatalf("read whether the waiter queued behind the holder: %v", err)
-				}
+				queued := lockWaitQueued(t, holder, pid)
 				return queued, queued
 			})
 			if !answered {
@@ -274,26 +234,11 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			}
 		})
 		t.Run(wait.name+" keeps the transaction's own bound after a wait that succeeds", func(t *testing.T) {
-			holder, err := bounded.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the lock: %v", err)
-			}
-			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-			if _, err := holder.Exec(ctx, lockSQL); err != nil {
-				t.Fatalf("hold the lock: %v", err)
-			}
-			waiter, err := bounded.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the waiter's transaction: %v", err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait)
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
-			var pid uint32
-			if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatalf("read the waiter's backend: %v", err)
-			}
+			pid := waiter.Conn().PgConn().PID()
 			waited := make(chan error, 1)
 			go func() { waited <- wait.wait(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -302,12 +247,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 					t.Fatalf("the wait answered %v before it queued behind the held lock", err)
 				default:
 				}
-				var queued bool
-				if err := holder.QueryRow(ctx, `
-				select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-			`, pid).Scan(&queued); err != nil {
-					t.Fatalf("read whether the waiter queued behind the holder: %v", err)
-				}
+				queued := lockWaitQueued(t, holder, pid)
 				return queued, queued
 			})
 			if err := holder.Commit(ctx); err != nil {
@@ -520,29 +460,88 @@ type lockWaitBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wantDefault, waitPast time.Duration) {
+// lockWaitConnection takes a connection of pool for one side of a lock-wait test, released when t
+// ends.
+func lockWaitConnection(t *testing.T, pool *Pool) *pgxpool.Conn {
+	t.Helper()
+	connection, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take a connection for the lock-wait test: %v", err)
+	}
+	t.Cleanup(connection.Release)
+	return connection
+}
+
+// lockWaitQueued reports whether the backend pid waits on a lock holder's transaction holds,
+// reading pg_locks through holder's own connection.
+func lockWaitQueued(t *testing.T, holder pgx.Tx, pid uint32) bool {
+	t.Helper()
+	var queued bool
+	if err := holder.QueryRow(context.Background(), `
+		select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
+	`, pid).Scan(&queued); err != nil {
+		t.Fatalf("read whether the waiter queued behind the holder: %v", err)
+	}
+	return queued
+}
+
+// execLock is a hold that runs lockSQL as a plain statement.
+func execLock(lockSQL string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, lockSQL)
+		return err
+	}
+}
+
+// execLockWait is a wait that runs lockSQL through ExecLockWait.
+func execLockWait(lockSQL string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }
+}
+
+// beginLockWaitPair takes the lock with hold in a transaction on a connection of holderPool and
+// begins the waiter's transaction on waiterConn. It first runs each side's statements once on its
+// connection (testdb.Warm) - the hold and the queued read (lockWaitQueued) on the holder's, the
+// timeout read (lockWaitTimeoutIn) and wait on the waiter's - so no prepare round runs under the
+// bound the test times: a cut prepare would fail the hold, or end a wait that never queued.
+func beginLockWaitPair(t *testing.T, holderPool *Pool, hold func(context.Context, pgx.Tx) error, waiterConn lockWaitBeginner, wait func(context.Context, pgx.Tx) error) (holder, waiter pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := holderPool.Begin(ctx)
+	holding := lockWaitConnection(t, holderPool)
+	testdb.Warm(t, holding, func(ctx context.Context, tx pgx.Tx) error {
+		if err := hold(ctx, tx); err != nil {
+			return err
+		}
+		lockWaitQueued(t, tx, 0)
+		return nil
+	})
+	testdb.Warm(t, waiterConn, func(ctx context.Context, tx pgx.Tx) error {
+		lockWaitTimeoutIn(t, tx)
+		return wait(ctx, tx)
+	})
+	holder, err := holding.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the holder's transaction: %v", err)
+		t.Fatalf("begin the transaction that holds the lock: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, lockSQL); err != nil {
+	if err := hold(ctx, holder); err != nil {
 		t.Fatalf("hold the lock: %v", err)
 	}
-	waiter, err := waiterConn.Begin(ctx)
+	waiter, err = waiterConn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the waiter's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+	return holder, waiter
+}
+
+func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wantDefault, waitPast time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWait(lockSQL))
 	if before := lockWaitTimeoutIn(t, waiter); before != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", before, wantDefault)
 	}
-	var pid uint32
-	if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the waiter's backend: %v", err)
-	}
+	pid := waiter.Conn().PgConn().PID()
 	waited := make(chan error, 1)
 	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -551,12 +550,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 			t.Fatalf("the wait answered %v before it queued behind the held lock", err)
 		default:
 		}
-		var queued bool
-		if err := holder.QueryRow(ctx, `
-			select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-		`, pid).Scan(&queued); err != nil {
-			t.Fatalf("read whether the waiter queued behind the holder: %v", err)
-		}
+		queued := lockWaitQueued(t, holder, pid)
 		return queued, queued
 	})
 	testwait.Span(t, waitPast, lockWaitSpanWhy)
@@ -574,29 +568,14 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wantDefault, ownBound, pastBound time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := holderPool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, lockSQL); err != nil {
-		t.Fatalf("hold the lock: %v", err)
-	}
-	waiter, err := waiterConn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the waiter's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWait(lockSQL))
 	if initial := lockWaitTimeoutIn(t, waiter); initial != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", initial, wantDefault)
 	}
 	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(ownBound)); err != nil {
 		t.Fatalf("set the waiter transaction's own bound: %v", err)
 	}
-	var pid uint32
-	if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the waiter's backend: %v", err)
-	}
+	pid := waiter.Conn().PgConn().PID()
 	waited := make(chan error, 1)
 	began := time.Now()
 	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
@@ -609,12 +588,7 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 			return true, true
 		default:
 		}
-		var queued bool
-		if err := holder.QueryRow(ctx, `
-			select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-		`, pid).Scan(&queued); err != nil {
-			t.Fatalf("read whether the waiter queued behind the holder: %v", err)
-		}
+		queued := lockWaitQueued(t, holder, pid)
 		return queued, queued
 	})
 	if !answered {
