@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -205,6 +206,72 @@ func TestConcurrentIdenticalCommentsPostOnce(t *testing.T) {
 	if lines[0].fields["write_outcome"] != writeOutcomeSent || lines[1].fields["write_outcome"] != writeOutcomeJoined ||
 		lines[0].fields["write_attempt"] != lines[1].fields["write_attempt"] || lines[0].fields["write_class"] != writeClassMarker {
 		t.Errorf("the lines say %v and %v, want sent and joined under one attempt, class marker", lines[0].fields, lines[1].fields)
+	}
+}
+
+// TestEachSessionOfAGrantKeysItsOwnWrites: the sessions of one box spend one enrollment's grant,
+// and the proxy user names which session a call is for. The same comment from two sessions, the
+// first held at the stand-in while the second arrives, is two writes, each sent; from one session
+// in two gh invocations it is one write, the second joining the first. A key of the grant's session
+// joins the two sessions' comments into one.
+func TestEachSessionOfAGrantKeysItsOwnWrites(t *testing.T) {
+	const machine = "devbox-1"
+	for _, row := range []struct {
+		name           string
+		second         string
+		posts          int
+		secondOutcome  string
+		secondSessions string
+	}{
+		{"another session", "b1c2d3e4-0000-4000-8000-000000000002", 2, writeOutcomeSent, "two"},
+		{"control: the same session, another gh", "b1c2d3e4-0000-4000-8000-000000000001", 1, writeOutcomeJoined, "one"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+			fake := r.fake(t)
+			release := make(chan struct{})
+			stand.set(func(s *githubWriteStand) {
+				s.hold = func(seen proxyrulestest.Request) {
+					if seen.Method == http.MethodPost && len(sentTo(r, http.MethodPost, keyedComments)) == 1 {
+						<-release
+					}
+				}
+			})
+			as := func(session, invocation string) *http.Client {
+				return r.clientAs(r.addr, cipheraddr.AirlockProxyUserFor(session, machine, invocation), workerPlaceholder)
+			}
+			first := keyedBackground(r, as("b1c2d3e4-0000-4000-8000-000000000001", "00000000000000a1"), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+			testwait.Until(t, "the stand-in to be sent the first comment", func() (int, bool) {
+				n := len(sentTo(r, http.MethodPost, keyedComments))
+				return n, n == 1
+			})
+			second := keyedBackground(r, as(row.second, "00000000000000b2"), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+			awaitAt := fake.Now().Add(time.Second)
+			testwait.Until(t, "the second comment to be sent, or to wait for the first's attempt", func() (bool, bool) {
+				if len(sentTo(r, http.MethodPost, keyedComments)) > 1 {
+					return true, true
+				}
+				for _, at := range fake.Armed() {
+					if at.Equal(awaitAt) {
+						return false, true
+					}
+				}
+				return false, false
+			})
+			close(release)
+			testwait.Receive(t, "the first comment's answer", first)
+			fake.Advance(time.Second)
+			if answer := testwait.Receive(t, "the second comment's answer", second); answer.err != nil || answer.answer.StatusCode != http.StatusCreated {
+				t.Fatalf("the second comment = %v %q, %v; want 201", answer.answer, answer.body, answer.err)
+			}
+			if posts := len(sentTo(r, http.MethodPost, keyedComments)); posts != row.posts {
+				t.Errorf("the stand-in was sent %d POSTs, want %d: the comment of %s session(s)", posts, row.posts, row.secondSessions)
+			}
+			lines := writeLines(t, r, 2)
+			if outcome := lines[1].fields["write_outcome"]; outcome != row.secondOutcome {
+				t.Errorf("the second comment's line says %v, want %s", lines[1].fields, row.secondOutcome)
+			}
+		})
 	}
 }
 
