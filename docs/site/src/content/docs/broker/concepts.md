@@ -84,8 +84,54 @@ documents, comments and asks. That includes a project's architecture at
 `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 No setting holds a read entry to some projects.
 
-Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
-subject. That includes a pod's token under any other entry, an account entry that names no person
+### A daemon acting for a registered session
+
+A Legion daemon can trade its own ordinary broker access token as the RFC 8693 `actor_token` at
+the in-cluster `POST /v1/oauth/token`.
+The subject is a session name, not a bearer credential, under
+`subject_token_type=urn:envoy:params:oauth:token-type:registered-session`.
+The daemon proves the key its own token is bound to with the existing DPoP proof.
+The edge refuses every grant that carries an actor token, an actor token type or the
+registered-session subject token type.
+
+The broker retains the verified pod account in the permanent `pod_session_registrars` binding, beside the URL of the issuer whose token verified it, as `BROKER_K8S_OIDC_ISSUER` gives that issuer.
+It writes that evidence only when a verified registration is applied; an ignored lower generation
+or a refused registration changes none of it.
+At each trade, the current exchange entries must still identify the actor's own account as the
+daemon of exactly one project and give the verified subject account that same project.
+The subject account's current entry must also name the stored issuer, read as that issuer's current name, as the subject pod's own trade requires of its token: the same account name in another cluster is another ServiceAccount.
+So renaming an issuer keeps the stored evidence's meaning, and a stored issuer the entry no longer names, or the broker no longer trusts, is refused `DELEGATION_SUBJECT_ISSUER_NOT_NAMED`.
+The ordinary session-name claim still belongs to the subject account, never the daemon account.
+The subject's current entry supplies its person or service identity; the daemon's person does not
+become the subject's owner.
+The broker checks the subject's person hold, project visibility and fixed session name as it
+checks them for the subject pod's own trade.
+The hold and visibility checks finish before issuance opens a transaction.
+The transaction locks the permanent registration and refuses issuance if its verified account no longer identifies the subject principal those checks admitted, or its verified issuer changed.
+
+The issued token has `sub` and `session` equal to the subject and
+`act: {"sub":"legion-daemon:<PROJECT>"}`.
+Its project scope is `delegated`, its project list contains that one project, and its OAuth scope
+is empty.
+It lives for at most the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, has no refresh
+token or launcher credential, and cannot be refreshed, exchanged again or used to delegate.
+Dispatch serves its session reads and text-only answer replies, comments, messages and comment-thread
+resolution in that project, plus replies to messages delivered to the subject's own projectless
+conversation.
+The Envoy listener serves only a direct send from the subject to a nonempty session target.
+Services that have not opted into this token profile refuse it whole.
+
+Release, expiry and sweep of the transient pod registration stop the pod's own exchanges but leave
+the permanent evidence and the daemon's delegation authority intact.
+An older registration with no retained account or issuer is refused `DELEGATION_SUBJECT_EVIDENCE_MISSING` until the daemon successfully registers the session again with a verified pod token, and so is a registration whose issuer the broker could not name.
+No live-pod lookup, guessed account or issuer, or session-name claim fills that missing evidence.
+
+### Read-only trades
+
+Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
+whatever its subject.
+Registered-session delegation accepts no `scope` field.
+Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
 machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and

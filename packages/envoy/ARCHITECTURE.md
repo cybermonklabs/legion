@@ -97,6 +97,20 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+## Delegated credentials
+
+- The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
+  Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
+  Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
+  That transaction locks the permanent registration, refuses an account or issuer that changed meanwhile, and takes the ordinary claim on the subject's session name.
+
+- `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
+  Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.
+  A service that does not understand the shape refuses it rather than treating it as an ordinary session credential.
+
+- Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
+  Ownership and reviewer readers credit the subject, not the daemon.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
