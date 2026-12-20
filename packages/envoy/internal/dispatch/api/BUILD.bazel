@@ -1489,6 +1489,7 @@ go_test(
         "issue_route_status_cache_test.go",
         "issue_route_status_test.go",
         "issue_route_writer_guard_test.go",
+        "issue_spec_search_equality_test.go",
         "issue_spec_search_hold_test.go",
         "issue_spec_search_terms_test.go",
         "issue_status_write_test.go",

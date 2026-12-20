@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // noEarlierBuild and anEarlierBuild stand in for processes.EarlierIssueSpecSearch, and
@@ -725,7 +726,7 @@ func TestEverySaveDuringTheRebuildAndItsIndexBuildIsInTheRebuiltColumn(t *testin
 	testwait.Until(t, "the rebuilt column's GIN build waiting for the writer", func() (bool, bool) {
 		var waiting bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
-			and query ilike 'create index concurrently issues_search_whole%' and wait_event_type = 'Lock')`).Scan(&waiting)
+			and query ilike 'create index concurrently issues_search_whole%' and `+lockwaittest.Waiting+`)`).Scan(&waiting)
 		return waiting, err == nil && waiting
 	})
 	if err := writer.Commit(ctx); err != nil {

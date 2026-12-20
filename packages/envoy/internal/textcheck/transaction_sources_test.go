@@ -155,7 +155,11 @@ var transactionWays = map[string]transactionWay{
 			"the bm25 compaction's rebuild of a search index with REINDEX INDEX CONCURRENTLY (store.RebuildSearchIndex), " +
 			"and their leftovers' DROP INDEX CONCURRENTLY run under withoutTransactionWatch (buildOutlivingContext) and take " +
 			"minutes at production's volume, with lock_timeout at pgmigrate.IndexBuildLockTimeout, which bounds each lock wait, " +
-			"and statement_timeout and transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build"},
+			"and statement_timeout and transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build; " +
+			"issue-search-widen's CREATE INDEX CONCURRENTLY of issues.search_whole and its leftover's DROP INDEX CONCURRENTLY " +
+			"(store.indexSearchWhole) run under withoutTransactionWatch too, with lock_timeout at pgmigrate.IndexBuildLockTimeout " +
+			"and no other setting, and the widen refuses while a process of a build that reads the issue spec table serves " +
+			"(store.ErrIssueSearchWidenServing)"},
 	},
 	"the transaction observer's own read": {
 		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
@@ -348,6 +352,10 @@ var concurrentIndexSenders = map[string]concurrentIndexSender{
 	"internal/dispatch/store.(*Store).createMeaningVectorIndex": {
 		what:     "the meaning-vector index build's owner seek index and graph on each project's partition and their INVALID leftovers",
 		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
+	},
+	"internal/dispatch/store.(*Store).indexSearchWhole": {
+		what:     "issue-search-widen's GIN on issues.search_whole and its INVALID leftover",
+		markedBy: "internal/dispatch/store.(*Store).indexSearchWhole", marked: "withoutTransactionWatch(ctx)",
 	},
 	"internal/dispatch/store.(*Store).rebuildSearchIndex": {
 		what:     "the bm25 compaction's concurrent rebuild of a search index (REINDEX INDEX CONCURRENTLY) and the INVALID copies a cut-off rebuild left",
