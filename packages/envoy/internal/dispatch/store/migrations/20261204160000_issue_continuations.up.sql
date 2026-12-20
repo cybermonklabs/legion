@@ -23,7 +23,9 @@
 -- (continuation.KeyRowsStatement). One row for each key would write up to 178,000 rows and index
 -- entries at the first page of the largest list at ten times today's data, and one array for each
 -- continuation would make each later page detoast the whole list. A continuation's key rows go
--- with its row (on delete cascade).
+-- with its row (on delete cascade). The keys are compressed by lz4: the largest list's first page
+-- at ten times writes its 714 rows in about 29 ms, where the default pglz took 62 ms, for about 45%
+-- more WAL, and rows of 1,000 or 2,500 keys took longer than either.
 --
 -- No foreign key to issues: a kept key takes no lock on an issue row, so no write of an issue
 -- waits on a continuation, and production deletes no issue. A later page reads its keys' issues
@@ -70,6 +72,6 @@ create table issue_continuation_keys (
   -- chunk stays integer: it is a place in the list divided by 250, below total.
   -- squawk-ignore prefer-bigint-over-int
   chunk integer not null check (chunk >= 0),
-  keys text[] not null check (cardinality(keys) between 1 and 250),
+  keys text[] compression lz4 not null check (cardinality(keys) between 1 and 250),
   primary key (continuation_id, chunk)
 );
