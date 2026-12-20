@@ -115,7 +115,8 @@ function blobStore() {
           return refuse(call, 409, "BLOB_PROOF_REQUIRED", { hashes: unproven });
         if (op === "write") files.set(path, text);
         if (op === "append") files.set(path, (files.get(path) ?? "") + text);
-        const pathRefs = refs.get(path) ?? new Set<string>();
+        // A full write replaces the path's references, as the release's does; the rest add to them.
+        const pathRefs = op === "write" ? new Set<string>() : (refs.get(path) ?? new Set<string>());
         for (const hash of named) if (blobs.has(hash) && !allowed.has(hash)) pathRefs.add(hash);
         refs.set(path, pathRefs);
         return answer(call, Response.json({}));
@@ -259,6 +260,27 @@ describe("front-door blob tier", () => {
     expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set([hash]));
   });
 
+  test("a rewrite that no longer names a blob leaves it to be proved again at its next reference", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier } = await store.storage(new Map([[hash, data]]));
+    tier.store(hash, data, undefined);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    await storage.writeFull("/sessions/a.jsonl", "{}\n", 2);
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set());
+    store.proofs.clear();
+    await storage.writeFull("/sessions/b.jsonl", naming(hash), 3);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "write 200",
+      "write 200",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "blob-store 200",
+      "write 200",
+    ]);
+    expect(store.refs.get("/sessions/b.jsonl")).toEqual(new Set([hash]));
+  });
+
   test("a blob a delete took after it landed is landed again from this machine, and the write retried", async () => {
     const store = blobStore();
     const { data, hash } = image();
@@ -353,10 +375,28 @@ describe("front-door blob tier", () => {
     ]);
   });
 
-  test("leaves the operator's blob acts to the database: repair and sweep refuse, the rest are absent", async () => {
+  test("a resume's restore gets back the image it lacks after repairing the one it holds", async () => {
     const store = blobStore();
     const { tier } = await store.storage();
-    await expect(tier.repair([], async () => null)).rejects.toThrow("omp gc --blobs");
+    const here = image("held on this machine");
+    const elsewhere = image("held only in the store");
+    for (const { data, hash } of [here, elsewhere]) store.blobs.set(hash, data);
+    store.refs.set("/sessions/a.jsonl", new Set([here.hash, elsewhere.hash]));
+    // The steps of omp's restoreTierBlobs (session-loader.ts at the pinned release), in its order.
+    const held = await tier.sizes([here.hash, elsewhere.hash]);
+    expect([...held.keys()]).toEqual([here.hash, elsewhere.hash]);
+    expect(await tier.repair([here.hash], async () => here.data)).toBe(0);
+    const read = new Map<string, Buffer>();
+    await tier.read([elsewhere.hash], async (hash, data) => {
+      read.set(hash, data);
+    });
+    expect(read).toEqual(new Map([[elsewhere.hash, elsewhere.data]]));
+  });
+
+  test("leaves the operator's blob acts to the database: repair rewrites nothing, sweep refuses, the rest are absent", async () => {
+    const store = blobStore();
+    const { tier } = await store.storage();
+    expect(await tier.repair([image().hash], async () => null)).toBe(0);
     await expect(tier.sweep(new Set(), 0, false)).rejects.toThrow("omp gc --blobs");
     expect(tier.referencesComplete).toBeUndefined();
     expect(tier.markReferencesComplete).toBeUndefined();

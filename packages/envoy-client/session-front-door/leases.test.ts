@@ -575,28 +575,36 @@ describe("front-door session leases", () => {
     const release = await claims(a).acquireSessionClaim(id, file, { writer: true });
     await a.writeFull(file, header, 1);
     const queued = Promise.withResolvers<void>();
-    a.writesQueued = queued.promise;
-    release?.();
-    await until("the release to wait for the writes at A's file", () => a.confirmed.includes(file));
-    await span(
-      3 * HEARTBEAT_MS,
-      "a release that waits raises no event: it must not reach the store while A's writes are queued"
-    );
-    expect(store.releaseAsks()).toBe(0);
-    expect(store.rows.has(id)).toBe(true);
-
     const answered = Promise.withResolvers<void>();
-    store.holdReleases(answered.promise);
-    let drained = false;
-    const drain = a.drain().then(() => {
-      drained = true;
-    });
-    queued.resolve();
-    await until("A's release to reach the store", () => store.releaseAsks() === 1);
-    // The store has not answered the release, so a drain that waited for it has not ended.
-    expect(drained).toBe(false);
-    answered.resolve();
-    await settled("A's drain to end once its release is answered", drain);
-    expect(store.rows.has(id)).toBe(false);
+    try {
+      a.writesQueued = queued.promise;
+      release?.();
+      await until("the release to wait for the writes at A's file", () =>
+        a.confirmed.includes(file)
+      );
+      await span(
+        3 * HEARTBEAT_MS,
+        "a release that waits raises no event: it must not reach the store while A's writes are queued"
+      );
+      expect(store.releaseAsks()).toBe(0);
+      expect(store.rows.has(id)).toBe(true);
+
+      store.holdReleases(answered.promise);
+      let drained = false;
+      const drain = a.drain().then(() => {
+        drained = true;
+      });
+      queued.resolve();
+      await until("A's release to reach the store", () => store.releaseAsks() === 1);
+      // The store has not answered the release, so a drain that waited for it has not ended.
+      expect(drained).toBe(false);
+      answered.resolve();
+      await settled("A's drain to end once its release is answered", drain);
+      expect(store.rows.has(id)).toBe(false);
+    } finally {
+      // A failed step must not leave the release behind either gate when the row's cleanup runs.
+      queued.resolve();
+      answered.resolve();
+    }
   });
 });

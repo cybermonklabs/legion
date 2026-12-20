@@ -2,8 +2,9 @@ import { FrontDoorError } from "./client";
 
 // A port of the blob tier of omp's SQL store (SqlBlobTier, sql-session-storage.ts at the release the
 // sessions image pins) onto the front door's blob operations, so a session resumed on another
-// machine gets back the images it cannot draw again. Two operator acts of the tier, `repair` and
-// `sweep`, are not served through the front door: `omp gc --blobs` runs them against the database.
+// machine gets back the images it cannot draw again. The tier's `sweep`, an operator act of
+// `omp gc --blobs`, is not served through the front door and runs against the database; its
+// `repair` rewrites nothing, since the front door never answers a row whose bytes miss their key.
 // The front door takes smaller blobs than the database does; a blob it refuses for its size is left
 // out of the store, as one the tier cannot land, and the session's user is told.
 
@@ -276,10 +277,13 @@ export class FrontDoorBlobTier {
     if (batch.length > 0) await readBatch();
   }
 
+  /**
+   * Rewrites nothing: the front door stores no bytes it has not hashed and has no operation that
+   * finds a row whose bytes miss their key. omp's restore of a resumed session calls this before it
+   * reads the images the machine lacks, so it answers rather than refuses.
+   */
   async repair(): Promise<number> {
-    throw new Error(
-      "the session front door does not repair blobs: an operator runs `omp gc --blobs` against the session database"
-    );
+    return 0;
   }
 
   /** Record that the session at `sessionPath` names `hashes`, once the queued ones among them land. */
