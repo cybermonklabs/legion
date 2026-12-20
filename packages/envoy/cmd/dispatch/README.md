@@ -13,12 +13,6 @@ Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`se
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
-Two rules hold for every row, stated on the table in `cmd/dispatch/settings.go`.
-A file setting (each row with a `_FILE` form, in both of its forms, and each setting whose name ends in `_FILE`) set to nothing but whitespace refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
-leave a setting out of the environment to leave it unset.
-An integer setting is decimal digits alone within its bounds, with whitespace at either end ignored and an empty value unset, so a sign, a point or any other character refuses startup, `NAME="<value>" (expected <what the row takes>)`;
-the one exception is `DISPATCH_REVIEWER_APP_ID`, whose refused value is logged at WARN and matches no App, so a deployment that still sets the former name starts during an upgrade.
-
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).
 
