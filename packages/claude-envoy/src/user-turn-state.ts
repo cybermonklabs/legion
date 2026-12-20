@@ -29,9 +29,10 @@
 //     keeps as the row's mark (`exact`). A row linked by its words alone may be another input
 //     that said the same, so whether the message reached Claude Code cannot be told.
 //   - each row a terminal session's router holds while Sends of its words write, linked by its
-//     words to each such Send's attempt (`holdRow`) until the hold ends, so a restart meanwhile
-//     reads each as a Send whose arrival cannot be told rather than hand it over again. Such a
-//     link tags no row and is no take.
+//     words to each such Send's attempt (`linkRow`) until the hold ends, so a restart meanwhile
+//     reads each as a Send whose arrival cannot be told rather than hand it over again, and the
+//     restored process answers each such Send so (`restoredRowLinks`). Such a link tags no row and
+//     is no take.
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //     A restored plain reservation also counts as written where Claude Code's transcript, or a
@@ -209,7 +210,7 @@ interface Withdrawal {
  * own id cannot show that; a reader of an earlier release drops the mark, so after a rollback and
  * an upgrade back such a row reads as linked by its words alone (`deliveredRowLink`).
  * `held_links` names each row a terminal session's router holds while Sends of its words write,
- * once for each such Send's attempt it is linked to by its words (`holdRow`). It is no row of
+ * once for each such Send's attempt it is linked to by its words (`linkRow`). It is no row of
  * `rows`, which a reader of every release takes as the message's take. A reader of an earlier
  * release ignores it, and its rewrite of the file drops it, so a restart after that rewrite hands
  * such a Send over again, as that release itself does.
@@ -281,7 +282,7 @@ export const UserTurnStateSchema = z.object({
     .array(z.object({ file: z.string(), size: z.number(), directory: z.boolean() }))
     .optional(),
   /** The rows held while terminal Sends of their words write, once for each such Send's attempt
-   *  (`UserTurnState.holdRow`), as `[attempt key, row id]`. */
+   *  (`UserTurnState.linkRow`), as `[attempt key, row id]`. */
   held_links: z.array(z.tuple([z.string(), z.string()])).optional(),
 })
 
@@ -590,11 +591,11 @@ export interface UserTurnState {
    *  a restored reservation, read at the restore or appended live with no handoff of this process
    *  waiting for it: its attempt's own row (`inboxAttemptUUID`), or a row under its message's tag
    *  (`inboxUserUUID`), which names the message alone and no attempt. Undefined for a row of the
-   *  session's own, a row held while a Send of its words writes among them (`holdRow`). It says
+   *  session's own, a row held while a Send of its words writes among them (`linkRow`). It says
    *  which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   /** Records the row `row` as the Dispatch message `messageId`, linked as `link` says
-   *  (`RowLink`), which ends the row's hold (`holdRow`). A second record of the same pair adds
+   *  (`RowLink`), which ends the row's links (`linkRow`). A second record of the same pair adds
    *  nothing, unless it ties a row first linked by words to the message by identity. */
   delivered(row: string, messageId: string, link: RowLink): Promise<void>
   /** How the rows recorded as delivered (`delivered`) tie to the message `messageId`: "identity"
@@ -604,18 +605,25 @@ export interface UserTurnState {
    *  attempt's line of the message over again under (`saveRowUuid`), or a row its writer tied to
    *  the message by identity (`exact`); "words" where each is linked by its words alone, as a
    *  release before write receipts linked each of its rows, or where none is recorded and a row
-   *  is held for an attempt of the message (`holdRow`), so it may be another input that said the
+   *  is held for an attempt of the message (`linkRow`), so it may be another input that said the
    *  same and whether the message reached Claude Code cannot be told; undefined where neither is.
    *  The bounded history (`DELIVERED_ROWS_MAX`) keeps the newest rows alone. */
   deliveredRowLink(messageId: string): RowLink | undefined
   /** Links the row `row`, which a terminal session's router holds while Sends of its words write
-   *  and may be any of theirs, to exactly the attempts `keys` of those Sends, by its words: in
-   *  memory at once, then on disk (`held_links`), so a restart before the hold ends finds a row
-   *  linked to each of them by its words (`deliveredRowLink`). No key, as where the row went to no
-   *  Send, ends the row's links. A link is no row of the message (`messageOf`) and no take, and it
-   *  stands only while its attempt's reservation does. */
-  holdRow(row: string, keys: readonly string[]): Promise<void>
-  /** Whether a row is held linked to the attempt `key` names (`holdRow`) while its reservation
+   *  and may be any of theirs, to the attempt `key` of one of those Sends, by its words: in memory
+   *  at once, then on disk (`held_links`), so a restart before the hold ends finds a row linked to
+   *  that Send by its words (`deliveredRowLink`). A link is no row of the message (`messageOf`) and
+   *  no take, and it stands only while its attempt's reservation does. */
+  linkRow(row: string, key: string): Promise<void>
+  /** Drops the link of the row `row` to the attempt `key` (`linkRow`), and no other. */
+  unlinkRow(row: string, key: string): Promise<void>
+  /** Drops every link of the row `row` (`linkRow`), as where its hold ended with the row going to
+   *  no Send. */
+  endRowLinks(row: string): Promise<void>
+  /** The links the restore read from the file that still stand (`linkRow`), as
+   *  `[attempt key, row id]`: the links of rows a process before this one held. */
+  restoredRowLinks(): readonly (readonly [key: string, row: string])[]
+  /** Whether a row is held linked to the attempt `key` names (`linkRow`) while its reservation
    *  stands. */
   rowHeldFor(key: string): boolean
   /** Resolves once every write queued so far has landed. It returns the same promise until a new
@@ -940,10 +948,14 @@ export function userTurnState(
       { messageId: message_id, exact: exact === true },
     ]),
   )
-  /** The attempts each held row is linked to by its words (`holdRow`), by row. */
-  const heldLinks = new Map<string, ReadonlySet<string>>()
-  for (const [key, row] of restored.held_links ?? []) {
-    heldLinks.set(row, new Set([...(heldLinks.get(row) ?? []), key]))
+  /** The attempts each held row is linked to by its words (`linkRow`), by row, and the links the
+   *  restore read (`restoredRowLinks`). */
+  const heldLinks = new Map<string, Set<string>>()
+  const restoredLinks = restored.held_links ?? []
+  for (const [key, row] of restoredLinks) {
+    const keys = heldLinks.get(row)
+    if (keys === undefined) heldLinks.set(row, new Set([key]))
+    else keys.add(key)
   }
   /** Whether the row id `row` itself ties its row to the message `messageId`: an id of the
    *  message's family (`inboxUserUUID`, `inboxAttemptUUID`), which the Legion bridge writes a line
@@ -1667,11 +1679,22 @@ export function userTurnState(
       }
       return undefined
     },
-    holdRow(row, keys) {
-      if (keys.length > 0) heldLinks.set(row, new Set(keys))
-      else if (!heldLinks.delete(row)) return settled
+    linkRow(row, key) {
+      const keys = heldLinks.get(row)
+      if (keys?.has(key) === true) return settled
+      if (keys === undefined) heldLinks.set(row, new Set([key]))
+      else keys.add(key)
       return write()
     },
+    unlinkRow(row, key) {
+      const keys = heldLinks.get(row)
+      if (keys?.delete(key) !== true) return settled
+      if (keys.size === 0) heldLinks.delete(row)
+      return write()
+    },
+    endRowLinks: (row) => (heldLinks.delete(row) ? write() : settled),
+    restoredRowLinks: () =>
+      restoredLinks.filter(([key, row]) => standing(key) && heldLinks.get(row)?.has(key) === true),
     rowHeldFor: (key) => standing(key) && [...heldLinks.values()].some((keys) => keys.has(key)),
     unansweredCommands: () =>
       [...commands].filter(

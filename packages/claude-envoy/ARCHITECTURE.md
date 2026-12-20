@@ -110,7 +110,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Before anything acts on a held row, the turn file records it as a link by its words to each Send of its words that writes then (`held_links`, `src/user-turn-state.ts`), any of which the row may be.
   A Send's link stays while it writes and, once the mod takes it as a prompt, while the row is held, and goes where its write ends any other way: rejected, refused, withdrawn, or answered with another row.
   The links tag no row and are no take, and the row's record, or the end of the hold with the row no Send's, ends them.
-  A restart that finds such a link cannot tell whether Claude Code has the Send, so the Send's frame hands it over no second time and posts the cannot-tell reply, and no Stop withdraws it (`src/envoy-channel-server.ts`); a death before the link is saved still hands the Send over again.
+  A restart that finds such a link cannot tell whether Claude Code has the Send, so the Send is handed over no second time and gets the cannot-tell reply once: from its frame where one comes back, or from a recovery pass, since no frame comes back of a Send the mod took as a prompt, whose frame the relay settled (`src/user-turn-router.ts`).
+  No Stop withdraws it: the link keeps it from a Stop, and the reply's record, which drops the link, then does (`src/envoy-channel-server.ts`); a death before the link is saved still hands the Send over again.
   The live view draws a held row only once the router has decided it: once, with the message decided, and before every later frame (`src/agent-stream-runner.ts`).
   No read of the transcript draws the held row or any row after it meanwhile (`src/claude-transcript.ts`).
   The write's own bound caps the hold, and a stop of the view, the end of the mod's events or the end of the conversation draws what waits then, with the message the router has decided by then, if any.

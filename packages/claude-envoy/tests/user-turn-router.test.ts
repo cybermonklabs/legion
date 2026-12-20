@@ -1188,10 +1188,12 @@ interface SameWordsSession {
  *  prompt past them. Each message is accepted, and recovered after a restart, with the words "ship
  *  it" and a write receipt still to post, and `receipts` lists the messages whose receipt posted,
  *  in order. `send` routes a Send of those words as the message it names, and `append` reports a
- *  user row of them. A session on the `directory` of an earlier one is that one restarted. */
+ *  user row of them. A session on the `directory` of an earlier one is that one restarted. Every
+ *  reply ends in `repliesFail` where it is given (`harness`). */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   directory?: string,
+  repliesFail?: Error,
 ): Promise<SameWordsSession> {
   let writes = 0
   const receipts: string[] = []
@@ -1202,6 +1204,7 @@ async function sameWordsSession(
   const session = await harness({
     link: mod.link,
     ...(directory === undefined ? {} : { directory }),
+    ...(repliesFail === undefined ? {} : { repliesFail }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
@@ -1559,18 +1562,19 @@ test("in a terminal session, a Stop after a restart while a row of a writing Sen
 
 /** Two Sends of the same words, `MESSAGE` and `SAME_WORDS_SECOND`, writing at once in a terminal
  *  session on `directory` when a row of their words, `row-first`, comes, with each write's answer
- *  pending: `first` settles the first one's answer, and `firstSend` settles with its hand-over's
- *  outcome, "rejected" where the hand-over failed. */
+ *  pending: `first` and `second` settle the two answers, and `firstSend` and `secondSend` settle
+ *  with each hand-over's outcome, "rejected" where the hand-over failed. */
 async function twoWriting(directory: string) {
   const first = pendingAnswer()
-  const session = await sameWordsSession([first.answer, pendingAnswer().answer], directory)
+  const second = pendingAnswer()
+  const session = await sameWordsSession([first.answer, second.answer], directory)
   const firstSend = session.send(MESSAGE).catch(() => "rejected")
   await waitFor(async () => session.mod.madeOf("session.message").length === 1, "the first write")
-  void session.send(SAME_WORDS_SECOND).catch(() => undefined)
+  const secondSend = session.send(SAME_WORDS_SECOND).catch(() => "rejected")
   await waitFor(async () => session.mod.madeOf("session.message").length === 2, "the second write")
   session.append("row-first")
   await session.session.router.idle()
-  return { session, first, firstSend }
+  return { session, first, second, firstSend, secondSend }
 }
 
 /** The messages the restarted session `restarted` handed Claude Code, in order. */
@@ -1631,6 +1635,202 @@ test("in a terminal session, a Send the mod takes as a prompt while another Send
       [`${MESSAGE}#1`, "row-first"],
       [`${SAME_WORDS_SECOND}#1`, "row-first"],
     ])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// The same schedule, where the relay settled the prompt's frame, so no frame of it comes back
+// after the restart: a recovery pass answers each Send the restored row is linked to with the
+// cannot-tell reply, once, hands neither over, and drops their links, so a later pass posts
+// nothing more. Control: a pass that leaves a linked Send to its frame.
+test("in a terminal session, a recovery pass after a restart answers cannot-tell, once, each Send a held row of its words is linked to, with no frame of it", async () => {
+  const directory = turnDirectory()
+  const { session, first, firstSend } = await twoWriting(directory)
+  first.settle({ as: "prompt" })
+  expect(await firstSend).toBe(true)
+  await session.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], directory)
+  try {
+    await restarted.session.recover()
+    await restarted.session.recover()
+    await restarted.session.close()
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.session.replies).toMatchObject([
+      { delivery: { id: MESSAGE }, error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread" },
+      {
+        delivery: { id: SAME_WORDS_SECOND },
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread",
+      },
+    ])
+    expect(restarted.session.replies).toHaveLength(2)
+    expect(restarted.receipts).toEqual([])
+    expect(restarted.session.state.restoredRowLinks()).toEqual([])
+    expect((await readUserTurnState(restarted.session.stateFile)).held_links).toBeUndefined()
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+/** Sends `MESSAGE` in a terminal session on `directory`, a row of its words, `row-first`, comes
+ *  while its write's answer is still to come, and the session stops: its turn file keeps the row
+ *  linked to the Send, for a session restarted on `directory`. */
+async function heldAtStop(directory: string): Promise<void> {
+  const first = await sameWordsSession([pendingAnswer().answer], directory)
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  first.append("row-first")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+}
+
+/** How many cannot-tell replies `session` posted on the message `messageId`. */
+function cannotTellOn(session: SameWordsSession, messageId: string): number {
+  return session.session.replies.filter(
+    (reply) => reply.delivery.id === messageId && reply.error === NATIVE_WRITE_UNKNOWN_REPLY,
+  ).length
+}
+
+// After a restart that found a held row's link of a Send, the Send's returning frame and a
+// recovery pass each answer it cannot-tell unless the other did: the first posts the one reply
+// and records it, and the other posts nothing and hands nothing over. Controls: a frame whose
+// reply is not recorded; a pass whose reply is not recorded.
+test.each([["frame"], ["pass"]] as const)(
+  "in a terminal session, a Send's returning frame and a recovery pass after a restart post one cannot-tell reply between them, the %s first",
+  async (first) => {
+    const directory = turnDirectory()
+    await heldAtStop(directory)
+    const restarted = await sameWordsSession([], directory)
+    try {
+      if (first === "frame") {
+        expect(await restarted.send(MESSAGE)).toBe("refused")
+        await restarted.session.recover()
+      } else {
+        await restarted.session.recover()
+        await restarted.send(MESSAGE)
+      }
+      await restarted.session.close()
+      expect(handedOver(restarted)).toEqual([])
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+      expect(restarted.session.replies).toHaveLength(1)
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
+
+// A recovery pass whose cannot-tell reply fails to post keeps the held row's link, so the pass of
+// the next restart answers the Send. Control: a pass that drops the link before its post.
+test("in a terminal session, a held row's link whose cannot-tell reply fails to post stays for the next restart's pass", async () => {
+  const directory = turnDirectory()
+  await heldAtStop(directory)
+  const failing = await sameWordsSession([], directory, new Error("the reply route refused"))
+  await failing.session.recover()
+  await failing.session.close()
+  const kept = failing.session.state.restoredRowLinks()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], directory)
+  try {
+    await restarted.session.recover()
+    await restarted.session.close()
+    expect(kept).toEqual([[`${MESSAGE}#1`, "row-first"]])
+    expect(handedOver(restarted)).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(restarted.session.state.restoredRowLinks()).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// After a recovery pass answered a restored held row's Send cannot-tell, with no frame of it, the
+// Send's link is gone and the recorded reply keeps a Stop off it. Control: a Stop that ignores the
+// recorded reply, where the restored list and `canWithdraw` both read it
+// (`../src/envoy-channel-server`).
+test("in a terminal session, a Stop after a recovery pass answered a held row's Send cannot-tell leaves that Send alone", async () => {
+  const directory = turnDirectory()
+  await heldAtStop(directory)
+  const restarted = await sameWordsSession([], directory)
+  const channel = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, directory),
+    notifier: {
+      notification: async () => {
+        throw new Error("not a card")
+      },
+    },
+    reply: async () => {
+      throw new Error("no reply")
+    },
+    routing: () => ({ router: restarted.session.nativeRouter, state: restarted.session.state }),
+    unreadPersonMessages: async () => [],
+    stderr: (line) => restarted.session.warnings.push(line),
+  })
+  try {
+    await restarted.session.recover()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(restarted.session.state.rowHeldFor(`${MESSAGE}#1`)).toBe(false)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    expect(restarted.session.state.withdrawal(`${MESSAGE}#1`)).toBeUndefined()
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// Of two Sends of the same words writing at once when a row of their words comes, the mod takes
+// the first as a prompt while the second still writes, so the first's frame settles and it stays
+// linked to the held row, waiting for a row of its words. A recovery pass in the same process, as
+// a heartbeat starts, leaves that link alone: the pass answers only links a restore read, and
+// the first Send's wait for its row is a saved outcome too. The row then goes to the first Send
+// once the second's write ends, and nothing posts a reply. Control: a pass that reads every link
+// and ignores a Send's wait for its row.
+test("in a terminal session, a recovery pass in the process that holds a row leaves the link of a Send the mod took as a prompt while another Send of its words writes", async () => {
+  const directory = turnDirectory()
+  const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
+  try {
+    first.settle({ as: "prompt" })
+    expect(await firstSend).toBe(true)
+    await session.session.recover()
+    expect(session.session.replies).toEqual([])
+    expect(session.session.state.deliveredRowLink(MESSAGE)).toBe("words")
+    second.settle({ as: "prompt" })
+    expect(await secondSend).toBe(true)
+    await waitFor(
+      async () => session.session.state.receiptConfirmed(`${MESSAGE}#1`),
+      "the first Send's receipt",
+    )
+    await session.session.close()
+    expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+    expect(session.session.replies).toEqual([])
+  } finally {
+    await session.session.close()
+  }
+})
+
+// Of two Sends of the same words writing at once when a row of their words comes, the mod takes
+// both as prompts: the row goes to the older one, and its record ends every link of the row, so
+// the other Send, which still awaits its own row, keeps no link to a row decided as another's,
+// also across a restart. Control: a row's record that keeps the row's links.
+test("in a terminal session, a held row's take by one of two Sends of its words the mod took as prompts ends the other's link to it across a restart", async () => {
+  const directory = turnDirectory()
+  const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
+  first.settle({ as: "prompt" })
+  second.settle({ as: "prompt" })
+  expect([await firstSend, await secondSend]).toEqual([true, true])
+  await waitFor(
+    async () => session.session.state.receiptConfirmed(`${MESSAGE}#1`),
+    "the taking Send's receipt",
+  )
+  await session.session.close()
+  expect(session.session.state.messageOf("row-first")).toBe(MESSAGE)
+  const saved = await readUserTurnState(session.session.stateFile)
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], directory)
+  try {
+    expect(restarted.session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBeUndefined()
+    expect(saved.held_links).toBeUndefined()
   } finally {
     await restarted.session.close()
   }

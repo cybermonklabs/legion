@@ -1413,8 +1413,9 @@ export function createChannelDelivery(input: {
   // A restored Send whose native write is unknown until a read of the transcript succeeds is no
   // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`), as it may have a
   // terminal Send whose row the router held when a restart cut its write short
-  // (`UserTurnState.rowHeldFor`). Only a line the Legion bridge withdrew that can be no other
-  // attempt's withdraws it (`finish`).
+  // (`UserTurnState.rowHeldFor`). Once the cannot-tell reply of such a Send is recorded, which drops
+  // its link, that record keeps the Stop off it (`receiptConfirmed`). Only a line the Legion bridge
+  // withdrew that can be no other attempt's withdraws it (`finish`).
   const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
     const command = state.command(key)
     return (

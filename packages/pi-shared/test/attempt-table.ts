@@ -2197,10 +2197,10 @@ function acceptAnswer(
     return;
   }
   if (attempt.cannotTell) {
-    // Claude Code's frame finds the held row's link (`sendWords`' "row"): it posts the cannot-tell
-    // reply inside its own owned action and hands nothing over, and a pass, which hands nothing
-    // over either, leaves the attempt to its frame.
-    if (request.entry === "frame") addRequest(state, attempt, "reply", "receipt", "cannot-tell");
+    // Claude Code finds the held row's link, in a frame (`sendWords`' "row") and in a pass, whose
+    // Send's frame may never come back (`answerRestoredLink`): either posts the cannot-tell reply
+    // inside its own owned action and hands nothing over.
+    addRequest(state, attempt, "reply", "receipt", "cannot-tell");
     return;
   }
   if (attempt.written) {
@@ -2741,14 +2741,16 @@ function openRetry(state: OrderModelState): void {
  * The agent's reply, which names attempt 1 (the CLI's own fallback, `messageCommand`). It comes
  * only once Dispatch holds attempt 1 withdrawn (`nextOrderSteps`), so Dispatch stores it on the
  * session's later attempt (`answerMessageDelivery`); a withdrawn retry stores nothing, and a
- * reply stores over an error report.
+ * reply stores over an error report, the cannot-tell reply among them, of which Dispatch keeps
+ * the reason alone and lets a later reply decide the attempt.
  */
 function agentReply(state: OrderModelState): void {
   state.agentReply = state.generation;
   state.replyPosts++;
   const target = state.retry;
   if (target === null) throw new Error("The agent's reply came before the retry");
-  if (target.stored === "none" || target.stored === "stop-error") target.stored = "answered";
+  if (target.stored === "none" || target.stored === "stop-error" || target.stored === "cannot-tell")
+    target.stored = "answered";
 }
 
 /** A pure transition; request snapshots are captured at arrival, not answer release. */
@@ -3343,7 +3345,7 @@ const effects: Record<OrderEvent, string> = {
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
   pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer. A Codex pass asks nothing of a Send this process queued to Codex until Codex writes it.",
   restart:
-    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame posts the cannot-tell reply and hands nothing over, and no Stop withdraws it.",
+    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame, or a pass, posts the cannot-tell reply and hands nothing over, and no Stop withdraws it.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
   "stop-answer":
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",
@@ -4273,7 +4275,17 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     ],
     [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
-    [["withdrawn", false], ["answered", true, "cannot-tell"], [[0, 1]]],
+    [
+      ["withdrawn", false],
+      ["answered", true, "cannot-tell"],
+      // Two posts: attempt 2's one cannot-tell reply, from its frame or a pass, and then the
+      // agent's reply, which `nextOrderSteps` allows once attempt 1 is withdrawn and which
+      // Dispatch stores over that reply (`agentReply`).
+      [
+        [0, 1],
+        [0, 2],
+      ],
+    ],
     [["withdrawn", false], ["cannot-tell", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
