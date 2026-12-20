@@ -136,6 +136,26 @@ harness_test(
     data = glob(["*.go"]) + ["//:go_work"],
 )
 
+# Job test-arm64: the shared reader of Dispatch's lines that the Python programs take,
+# dispatch_log_line.py, over the captured stderr of two local starts (testdata/dispatch-log) and
+# the Cloud Logging entries packages/dispatch's fixtures hold, with the near misses
+# dispatch-log-line.test.ts holds the TypeScript readers to.
+harness_test(
+    name = "dispatch_log_line_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_dispatch_log_line",
+    ],
+    data = [
+        "dispatch_log_line.py",
+        "test_dispatch_log_line.py",
+        "testdata/dispatch-log/head.stderr",
+        "testdata/dispatch-log/text.stderr",
+        "//packages/dispatch:reads_scripts_e2e_lib",
+    ],
+)
+
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
 # sources process-tree.sh, and run-server.sh holds its port through held-port.py).
 filegroup(
@@ -148,12 +168,14 @@ filegroup(
 )
 
 # The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader that
-# packages/envoy/scripts/card-questions.sh sources beside it, which its harness holds
+# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader and the
+# shared reader of Dispatch's lines that packages/envoy/scripts/card-questions.sh and its
+# card_questions.py take beside it, which its harness holds
 # (//packages/envoy/scripts:card_questions_test).
 filegroup(
     name = "reads_envoy_scripts",
     srcs = [
+        "dispatch_log_line.py",
         "held-port.py",
         "port-file.sh",
     ],

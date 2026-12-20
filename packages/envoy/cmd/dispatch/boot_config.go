@@ -150,7 +150,7 @@ type bootConfig struct {
 	// shorter.
 	DefineBound time.Duration
 	// GoingFrozenSearch is the card's frozen seeding search (api.Deps.GoingFrozenSearch), nil for
-	// none; only DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks, sets it.
+	// none; only DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE, under the test hooks, sets it.
 	GoingFrozenSearch *api.GoingFrozenSearch
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats

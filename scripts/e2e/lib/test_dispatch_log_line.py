@@ -1,0 +1,113 @@
+"""dispatch_log_line over the lines Dispatch has written: testdata/dispatch-log/text.stderr and
+head.stderr, the stderr of two local starts of Dispatch (an earlier build's slog text lines and the
+head's JSON lines, which lib/dispatch-log-line.test.ts reads too), and the entries Cloud Logging
+stored of production's lines in both forms, captured in packages/dispatch's fixtures
+dispatch-cloud-lines.json and dispatch-text-lines.json. The near misses are those
+lib/dispatch-log-line.test.ts holds both TypeScript readers to."""
+
+import json
+import pathlib
+import sys
+import unittest
+
+HERE = pathlib.Path(__file__).absolute().parent
+sys.path.insert(0, str(HERE))
+from dispatch_log_line import entry_fields, json_line_fields, line_fields  # noqa: E402
+
+FIXTURES = HERE.parent.parent.parent / "packages" / "dispatch" / "e2e" / "__tests__" / "fixtures"
+
+
+def captured(name):
+    return [line for line in (HERE / "testdata" / "dispatch-log" / f"{name}.stderr").read_text().split("\n") if line]
+
+
+TEXT, HEAD = captured("text"), captured("head")
+NEAR_MISSES = [
+    '{"time":"2026-12-18T17:51:17Z","message":"dispatch: request"}',
+    '{"time":"2026-12-18T17:51:17Z","severity":"INFO"}',
+    '{"severity":5,"message":"dispatch: request"}',
+    '{"severity":"INFO","message":null}',
+    '{"time":"2026-12-18T17:51:17Z","level":"INFO","msg":"dispatch: request"}',
+    '["INFO","dispatch: request"]',
+    '"dispatch: request"',
+    HEAD[0][:-1],
+    'time=2026-12-18T17:51:17Z msg="dispatch: request"',
+    "time=2026-12-18T17:51:17Z level=INFO",
+    "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
+    "",
+]
+
+
+def reads(lines):
+    """What a reader of an access line reads of each results or checks read in lines, every value
+    as text, since a text line's values are strings."""
+    found = []
+    for line in lines:
+        fields = line_fields(line)
+        if fields is None or fields["message"] != "dispatch: request":
+            continue
+        if str(fields["route"]).endswith(("/results", "/checks")):
+            found.append({key: str(fields[key]) for key in ("route", "status", "bytes", "db_calls", "severity")})
+    return found
+
+
+class LineFieldsTest(unittest.TestCase):
+    def test_each_captured_line_of_both_forms_reads_with_a_string_severity_and_message(self):
+        for line in TEXT + HEAD:
+            fields = line_fields(line)
+            self.assertIsNotNone(fields, line)
+            self.assertIsInstance(fields["message"], str, line)
+            self.assertIn(fields["severity"], ("DEBUG", "INFO", "WARNING", "ERROR"), line)
+        for line in HEAD:
+            self.assertEqual(json_line_fields(line), json.loads(line), line)
+
+    def test_the_access_lines_of_the_two_forms_read_alike(self):
+        expected = [
+            {"route": "/api/v1/issues/{key}/results", "status": "404", "bytes": "47", "db_calls": "1", "severity": "INFO"},
+            {"route": "/api/v2/issues/{key}/checks", "status": "404", "bytes": "53", "db_calls": "1", "severity": "INFO"},
+        ]
+        self.assertEqual(reads(TEXT), expected)
+        self.assertEqual(reads(HEAD), expected)
+
+    def test_a_text_line_names_its_message_and_level_as_cloud_logging_does(self):
+        fields = line_fields('time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x')
+        self.assertEqual(fields, {"time": "2026-12-18T17:51:17Z", "path": "/x", "message": 'a "quoted" word', "severity": "WARNING"})
+
+    def test_the_near_misses_read_as_no_line(self):
+        for line in NEAR_MISSES:
+            self.assertIsNone(line_fields(line), line)
+            self.assertIsNone(json_line_fields(line), line)
+
+
+class EntryFieldsTest(unittest.TestCase):
+    def test_each_stored_entry_reads_with_its_line_s_severity(self):
+        cloud = json.loads((FIXTURES / "dispatch-cloud-lines.json").read_text())
+        for entry in cloud:
+            fields = entry_fields(entry)
+            self.assertIsNotNone(fields, entry["insertId"])
+            self.assertEqual(fields["severity"], entry["severity"], entry["insertId"])
+            self.assertIsInstance(fields["message"], str, entry["insertId"])
+        # Logging stored an earlier build's text line at its stream's severity, ERROR, so the
+        # line's own level is the one read.
+        (text_entry,) = json.loads((FIXTURES / "dispatch-text-lines.json").read_text())
+        text_request = entry_fields(text_entry)
+        self.assertEqual((text_entry["severity"], text_request["severity"]), ("ERROR", "INFO"))
+        self.assertEqual((text_request["message"], text_request["route"], text_request["status"]),
+                         ("dispatch: request", "/api/v1/asks/{id}", "404"))
+
+    def test_an_entry_without_a_line_it_can_read_reads_as_none(self):
+        stored = json.loads((FIXTURES / "dispatch-cloud-lines.json").read_text())[0]
+        payload = {key: value for key, value in stored["jsonPayload"].items() if key != "message"}
+        for entry in [
+            {**stored, "jsonPayload": payload},
+            {key: value for key, value in stored.items() if key != "severity"},
+            {"severity": "INFO", "textPayload": 'time=2026-12-18T17:51:17Z msg="dispatch: request"'},
+            {"severity": "INFO", "textPayload": json.dumps(stored["jsonPayload"])},
+            {"severity": "INFO"},
+            "dispatch: request",
+        ]:
+            self.assertIsNone(entry_fields(entry), entry)
+
+
+if __name__ == "__main__":
+    unittest.main()

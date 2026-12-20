@@ -73,7 +73,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
-import { logFields } from "../../scripts/dispatch-log-line";
+import { logFields, wholeNumber } from "../../scripts/dispatch-log-line";
 import { type Bep, epochMs, readBep } from "./bep";
 import { type PopulationTarget, readPopulation } from "./population-index";
 import { caseOf, type ReportRow, reportRows, rowIdentity, specPath } from "./row-identity";
@@ -647,15 +647,17 @@ function serverLog(path: string): ServerLog {
 
 /** The request `line` records, in either form: a record of a run is of whichever build that run
  *  tested, and this tree's server writes JSON where an earlier build wrote slog's text line.
- *  Undefined for any other line, and for a request line without its method, route, status or
- *  time taken. */
+ *  Undefined for any other line, and for a request line without its time, method, route, status
+ *  or time taken. */
 export function requestOf(line: string): Request | undefined {
   const fields = logFields(line);
   if (fields?.message !== REQUEST) return undefined;
   const { method, route, time } = fields;
+  const whenMs = epochMs(typeof time === "string" ? time : "");
   const status = wholeNumber(fields.status);
   const elapsedMs = wholeNumber(fields.elapsed_ms);
-  if (typeof method !== "string" || typeof route !== "string") return undefined;
+  if (Number.isNaN(whenMs) || typeof method !== "string" || typeof route !== "string")
+    return undefined;
   if (status === undefined || elapsedMs === undefined) return undefined;
   return {
     dbMs: wholeNumber(fields.db_ms) ?? 0,
@@ -663,15 +665,8 @@ export function requestOf(line: string): Request | undefined {
     node: fields.user_agent === "node",
     route,
     status,
-    whenMs: epochMs(typeof time === "string" ? time : ""),
+    whenMs,
   };
-}
-
-/** A whole number a line's field holds: a JSON line's number, or a text line's digits. */
-function wholeNumber(value: unknown): number | undefined {
-  if (typeof value === "number")
-    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  return typeof value === "string" && /^\d+$/u.test(value) ? Number(value) : undefined;
 }
 
 /** The first index of `requests` at or after `ms`. */

@@ -12,8 +12,9 @@
 #               production's keys, ids, block ids and read times, then reads it back through a
 #               local server and holds what the card reads to production's reads.
 #   ask         asks each question --tries times, one run after another, of a server whose card is
-#               seeded with production's frozen search answers (DISPATCH_TEST_GOING_FROZEN_SEARCH),
-#               and writes one JSON line per run to runs.jsonl: the question, the try, the build, the
+#               seeded with production's frozen search answers
+#               (DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE), and writes one JSON line per run to
+#               runs.jsonl: the question, the try, the build, the
 #               outcome, the answer and its citations, the client's time to the first text that
 #               stays and to the end, the seed's hits and the item that holds the answer, and what
 #               the run's record and steps line logged. It prints first text p50 and p90, a failed
@@ -232,7 +233,7 @@ case "$command" in
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"

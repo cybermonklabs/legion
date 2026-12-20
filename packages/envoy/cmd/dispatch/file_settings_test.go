@@ -149,6 +149,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE set, but DISPATCH_TEST_MODELS names no anthropic model",
 		},
+		"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_TEST_HOOKS": "1"}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE",
+		},
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(clickHouseSettings, o))

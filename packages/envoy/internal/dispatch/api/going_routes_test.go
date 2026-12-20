@@ -266,7 +266,7 @@ func frozenGoingHits() []displaymodel.SearchResult {
 }
 
 // TestTheFrozenSearchIsTheCardsSeed: on a test process given production's frozen answer to a
-// question (DISPATCH_TEST_GOING_FROZEN_SEARCH), the card's seeding search of that question is
+// question (DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE), the card's seeding search of that question is
 // exactly the frozen answer's hits, each with production's href and so its block, though the
 // local store holds an issue the local search would find for those words and none of the frozen
 // hits.

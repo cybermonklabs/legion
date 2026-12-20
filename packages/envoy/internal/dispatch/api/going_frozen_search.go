@@ -21,7 +21,7 @@ import (
 var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer for this question")
 
 // GoingFrozenSearch is a test process's frozen answers of production's own search, one question
-// at a time (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks). The card
+// at a time (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE, under the test hooks). The card
 // harness (packages/envoy/scripts/card-questions.sh) reads each question's search answer from
 // production and starts a server whose card takes it as its seed (goingFrozenSeed), so the card
 // is measured on production's hits on a database that holds only the items they name. A

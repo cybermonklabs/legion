@@ -7,9 +7,9 @@ For each of the six routes it reads the production request log in Cloud Logging,
 (gcloud logging read --format=json, the project LOGGING_PROJECT names, namespace dispatch, every
 container), and prints the count, the 50th, 90th and 99th percentile of the handler's server time
 (elapsed_ms), and the database time, connection wait and calls at the 90th percentile. It reads
-each access line by its fields, in either form a build of the server writes it: one JSON object,
-which Logging stores as the entry's jsonPayload, or an earlier build's slog text line, its
-textPayload; each term of the query names both forms.
+each access line by its fields, in either form a build of the server writes it, through the shared
+reader lib/dispatch_log_line.py: one JSON object, which Logging stores as the entry's jsonPayload,
+or an earlier build's slog text line, its textPayload; each term of the query names both forms.
 
   web app       a request whose log line carries web_build (the page's own build), the check's cohort
   all callers   every caller, for the sixth route, the ask read for all callers
@@ -25,9 +25,13 @@ two arguments, or with an unset or empty LOGGING_PROJECT, is refused with exit 2
 """
 import json
 import os
-import re
 import subprocess
 import sys
+
+# No __pycache__ beside the shared reader, in the checkout or a test's runfiles.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from dispatch_log_line import entry_fields  # noqa: E402
 
 ROUTES = [
     ("open an ask", "GET", "/api/v1/asks/{id}", True),
@@ -39,7 +43,6 @@ ROUTES = [
 ]
 READ_LIMIT = 200000  # gcloud logging read --limit: a read that returns this many entries may have been cut
 REQUEST = "dispatch: request"
-TEXT_FIELD = re.compile(r'(?:^| )([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|[^ ]*)')
 
 
 def read(project, start, end, method, route, web):
@@ -67,28 +70,6 @@ def read(project, start, end, method, route, web):
     if not isinstance(entries, list):
         return None, "gcloud answered no list of entries"
     return entries, None
-
-
-def fields(entry):
-    """The fields of an entry's line: its jsonPayload, or its textPayload's key=value fields, a
-    quoted value unquoted, with msg as message; none for an entry that holds neither."""
-    if not isinstance(entry, dict):
-        return {}
-    if isinstance(entry.get("jsonPayload"), dict):
-        return entry["jsonPayload"]
-    text = entry.get("textPayload")
-    if not isinstance(text, str):
-        return {}
-    found = {}
-    for key, value in TEXT_FIELD.findall(text):
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                pass
-        found[key] = value
-    found["message"] = found.get("msg")
-    return found
 
 
 def num(line, key):
@@ -147,7 +128,7 @@ def main(argv) -> int:
             continue
         lines, el = [], []
         for entry in entries:
-            line = fields(entry)
+            line = entry_fields(entry) or {}
             if line.get("message") != REQUEST or line.get("method") != method or line.get("route") != route:
                 continue
             elapsed = num(line, "elapsed_ms")

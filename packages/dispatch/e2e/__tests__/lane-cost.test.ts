@@ -31,7 +31,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 
-import { epochMs } from "../tools/bep";
 import { laneCost, requestOf } from "../tools/lane-cost";
 
 const fixtures = join(import.meta.dir, "fixtures", "lane-cost");
@@ -783,7 +782,7 @@ test("a worker's request line is read in either form the server has written", ()
       node: false,
       route,
       status: 404,
-      whenMs: epochMs("2026-12-18T23:58:39.834Z"),
+      whenMs: 1797638319834,
     },
     {
       dbMs: 0,
@@ -791,12 +790,13 @@ test("a worker's request line is read in either form the server has written", ()
       node: false,
       route,
       status: 404,
-      whenMs: epochMs("2026-12-18T23:53:28.431317396Z"),
+      whenMs: 1797638008431.3174,
     },
   ]);
   for (const other of [
     json.replace('"message":"dispatch: request"', '"message":"dispatch: listening"'),
     json.replace('"status":404,', ""),
+    json.replace('"time":"2026-12-18T23:53:28.431317396Z",', ""),
     text.replace(" elapsed_ms=2", ""),
   ])
     expect(requestOf(other)).toBeUndefined();
