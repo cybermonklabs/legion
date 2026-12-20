@@ -46,7 +46,8 @@ func TestATasksOwnPullRequestAtItsMergeAnswersItsMerger(t *testing.T) {
 		toldTo, toldFor string // the role message's claim and words, where kinds holds one
 	}{
 		{name: "opens_beside_the_run_tells_the_merger", start: mergePullState(true, ""),
-			event: mergePullOf(PullRequestOpen, false, true, 60), kinds: []EffectKind{EffectRoleMessage}, openRuns: 1, owed: 1,
+			event: mergePullOf(PullRequestOpen, false, true, 60), kinds: []EffectKind{EffectRunPullRequest, EffectRoleMessage},
+			openRuns: 1, owed: 1,
 			toldTo:  "m",
 			toldFor: "task m of LEG-7 has a new pull request of its own, o/r#60 at h60: merge that one, not the pull request your task named"},
 		{name: "merged_into_another_issues_branch_ends_the_run", start: mergePullState(true, ""),
@@ -76,6 +77,12 @@ func TestATasksOwnPullRequestAtItsMergeAnswersItsMerger(t *testing.T) {
 				case EffectRoleMessage:
 					if f.Message.To != c.toldTo || f.Message.Role != Merger || f.Message.Body != c.toldFor {
 						t.Errorf("the role message is %+v; want the merger at %s told %q", f.Message, c.toldTo, c.toldFor)
+					}
+				case EffectRunPullRequest:
+					want := StepRecord{Task: "m", Place: 1, Role: Merger, Claim: "m", Entry: 1, Generation: 3}
+					if f.Step != want || f.Merge != (PullRequestKey{Repo: "o/r", Number: 60}) {
+						t.Errorf("run_pull_request names run %+v and pull request %+v; want m's open merger run %+v given o/r#60",
+							f.Step, f.Merge, want)
 					}
 				case EffectEndStep:
 					if f.Step.Task != "m" || f.Step.Role != Merger || f.Step.Entry != 1 || f.Step.Result != ResultStopped {

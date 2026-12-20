@@ -775,11 +775,13 @@
 // answers T's merger. Where a run of OpenRuns is of T's merger at T's At in Generation: p merged into
 // another issue's branch ends that run (each task Owed still holds for it, its Task, Role and Entry
 // where Entry is above 0, mooted as run end, then end_step naming the run with Result stopped, and the
-// run leaves OpenRuns), and p open tells that run's merger of it (role_message to the run's Claim):
-// no new start, so one live start per agent holds. Where no such run is open, p is open and T runs at
-// its merge with no Wait, T's place is entered as a move enters it, not moved back, with no report,
-// reason or notice, so its merger starts on p; a task that waits at its merge's gate has no merger
-// yet. The merger's report ends no run. Anything else changes nothing more.
+// run leaves OpenRuns), and p open gives that run p's work (run_pull_request naming the run, its Task,
+// Place, Role, Claim, Entry and Generation, and p's Repo and Number) and tells that run's merger of it
+// (role_message to the run's Claim): no new start, so one live start per agent holds. Where no such
+// run is open, p is open and T runs at its merge with no Wait, T's place is entered as a move enters
+// it, not moved back, with no report, reason or notice, so its merger starts on p; a task that waits
+// at its merge's gate has no merger yet. The merger's report ends no run. Anything else changes
+// nothing more.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

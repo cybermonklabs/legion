@@ -102,16 +102,19 @@ func (st *stepping) endMergeRun(r OpenRun) {
 }
 
 // atMergePull answers pr, the own pull request of t, which stands at its merge. With t's merger run
-// open, pr merged into another issue's branch ends that run, and pr open tells its merger, starting
-// nothing, so one live start per agent holds. With none open, pr open starts the merger on it where t
-// runs at its merge with no wait: a task that waits at its merge's gate has no merger yet, and the
-// gate's release starts one. The merger's report, which comes before each merge, ends no run.
+// open, pr merged into another issue's branch ends that run, and pr open gives that run pr's work
+// (run_pull_request) and tells its merger, starting nothing, so one live start per agent holds. With
+// none open, pr open starts the merger on it where t runs at its merge with no wait: a task that waits
+// at its merge's gate has no merger yet, and the gate's release starts one. The merger's report, which
+// comes before each merge, ends no run.
 func (st *stepping) atMergePull(t Task, pr PullRequest) {
 	if r, ok := openMergeRun(st.s, t); ok {
 		switch {
 		case pr.State == PullRequestMerged && pr.MergedIntoIssueBase:
 			st.endMergeRun(r)
 		case pr.State == PullRequestOpen:
+			st.emit(Effect{Kind: EffectRunPullRequest, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role,
+				Claim: r.Claim, Entry: r.Entry, Generation: r.Generation}, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 			st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: r.Claim, Role: Merger,
 				Body: mergerNewPullWords(st.s.Issue, t.ID, pr)}})
 		}

@@ -464,6 +464,13 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectRunPullRequest has the runner give the open run Step names (its Task, Place, Role, Claim,
+// Entry and Generation) the work of the pull request Merge names, the task's own pull request that
+// opened while that run works the task's merge (atMergePull): the run's task text names that pull
+// request from then on. The core emits it only where it tells that run's merger of the pull request,
+// so the runner decides nothing of whether a run is open.
+const EffectRunPullRequest EffectKind = "run_pull_request"
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
