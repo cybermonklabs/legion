@@ -104,6 +104,7 @@ func main() {
 	}{
 		{"S1-create-then-unchanged", scenarioCreateThenUnchanged},
 		{"S1-differing-keeper-not-updated", scenarioDifferingKeeper},
+		{"S1-overlapping-filters-refused", scenarioOverlapRefused},
 		{"S2-superset-retires-lower", scenarioSupersetRetires},
 		{"S2-control-delete-before-create-loses", scenarioControlDeleteFirst},
 		{"S2-narrower-leaves-lower-with-warn", scenarioNarrowerWarns},
@@ -116,6 +117,8 @@ func main() {
 			scenarioRetention(s, []string{"ENVOY_NOTIFICATIONS_RETENTION=interest"}, nats.InterestPolicy)
 		}},
 		{"S3-limits-on-interest-stream", scenarioLimitsOnInterest},
+		{"S3-consumer-deletes-keep-non-ci", func(s string) { scenarioConsumerDeletes(s, true) }},
+		{"S3-control-consumer-deletes-without-keeper", func(s string) { scenarioConsumerDeletes(s, false) }},
 		{"S4-unknown-value-refused", scenarioUnknownValue},
 		{"S6-rollback-main-on-interest-stream", scenarioRollbackMain},
 		{"S6-rollback-procedure", scenarioRollbackProcedure},
@@ -812,6 +815,14 @@ func scenarioCreateThenUnchanged(scenario string) {
 			"the second start logged no differing or failed keeper step")
 		check(s, h.stream(s).Config.Retention == row.want, "the retention stays %s", row.want)
 		note(s, "second start WARN/ERROR lines: %v", l2.problems())
+		// Control: a start that finds no keeper creates one, with a new creation time, so the
+		// creation-time check above can see a re-create.
+		l2.stop()
+		must(s, h.js.DeleteConsumer(bus.Stream, keeper(6)), "delete the keeper for the control")
+		h.startReady(s, *listenerG6, "g6-third", row.env...)
+		third, err := h.consumer(keeper(6))
+		must(s, err, "read the keeper after the third start")
+		check(s, !third.Created.Equal(first.Created), "control: a start after the keeper's delete creates it again with a new creation time (%s)", third.Created)
 		h.census(s)
 		stopAll()
 	}
@@ -1116,6 +1127,9 @@ func scenarioRollbackMain(scenario string) {
 	g6after, err := h.consumer(keeper(6))
 	check(scenario, err == nil && g6 != nil && g6after.Created.Equal(g6.Created), "main leaves %s as it is (%v)", keeper(6), err)
 	check(scenario, len(h.allStored(scenario, seqs)) == 0, "every non-CI message stored before is still stored")
+	_, err = h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "one-copy-probe", Replicas: 1, AckPolicy: nats.AckExplicitPolicy,
+		FilterSubject: "notifications.agent.>", InactiveThreshold: time.Minute})
+	check(scenario, apiCode(err) == 10134, "a one-copy consumer, as main's passed-over count asks for, is refused on the three-copy interest stream (%v)", err)
 	review := h.publish(scenario, "notifications.github.example.repo.pr.8.review")
 	ci := h.publish(scenario, ciCopy)
 	h.drained(scenario, bus.ListenerDurable(machine))
@@ -1146,6 +1160,12 @@ func scenarioRollbackProcedure(scenario string) {
 	check(scenario, err == nil, "step 2, the operator's update to limits retention, is accepted (%v)", err)
 	check(scenario, h.stream(scenario).Config.Retention == nats.LimitsPolicy, "the stream reads Limits")
 	check(scenario, len(h.allStored(scenario, seqs)) == 0, "the switch back to limits keeps every stored message")
+	_, err = h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "one-copy-probe", Replicas: 1, AckPolicy: nats.AckExplicitPolicy,
+		FilterSubject: "notifications.agent.>", InactiveThreshold: time.Minute})
+	check(scenario, err == nil, "once the stream is limits again, a one-copy consumer is accepted (%v)", err)
+	if err == nil {
+		must(scenario, h.js.DeleteConsumer(bus.Stream, "one-copy-probe"), "delete the one-copy probe")
+	}
 	l5 := h.startReady(scenario, *listenerG5, "main")
 	time.Sleep(settle)
 	info := h.stream(scenario)
@@ -1156,4 +1176,74 @@ func scenarioRollbackProcedure(scenario string) {
 	h.ackAll(scenario, bus.ClickHouseDurable)
 	check(scenario, h.kept(scenario, ci), "under limits a CI copy stays after its readers acknowledged it")
 	note(scenario, "main's WARN/ERROR lines on the limits stream: %v", l5.problems())
+}
+
+// apiCode is err's JetStream error code, or 0.
+func apiCode(err error) int {
+	var api *nats.APIError
+	if errors.As(err, &api) {
+		return int(api.ErrorCode)
+	}
+	return 0
+}
+
+// nats-server refuses one consumer whose filters overlap (error 10138), the reason the keeper's
+// filters replace notifications.github.> with each kind but ci.
+func scenarioOverlapRefused(scenario string) {
+	h := startHub(scenario)
+	h.startReady(scenario, *listenerG6, "g6")
+	_, err := h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "overlap-probe", AckPolicy: nats.AckExplicitPolicy,
+		FilterSubjects: []string{"notifications.legion.>", "notifications.legion.wake"}})
+	check(scenario, apiCode(err) == 10138, "a consumer with notifications.legion.> beside notifications.legion.wake is refused with 10138 (%v)", err)
+	_, err = h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "overlap-probe", AckPolicy: nats.AckExplicitPolicy,
+		FilterSubjects: append(expectedKeeperFilters(h.stream(scenario).Config.Subjects), "notifications.github.>")})
+	check(scenario, apiCode(err) == 10138, "the keeper's filters with notifications.github.> added back are refused with 10138 (%v)", err)
+}
+
+// Under interest retention with the keeper, a stopped session's consumer delete and a Dispatch
+// take-over (delete, then create at the floor) lose no non-CI message, and the session's consumer
+// made again at its resume point delivers what was published while it was stopped. With keeper
+// false, the keeper is deleted first: the same deletes lose the messages (the control).
+func scenarioConsumerDeletes(scenario string, keeperKept bool) {
+	h := startHub(scenario)
+	h.startReady(scenario, *listenerG6, "g6", "ENVOY_NOTIFICATIONS_RETENTION=interest")
+	h.awaitRetention(scenario, nats.InterestPolicy)
+	sessionFilters := []string{"notifications.agent.ses_stopped", "notifications.github.example.repo.pr.7.>"}
+	h.addPull(scenario, "s-stopped", sessionFilters)
+	h.addPull(scenario, "delivery-events", contracts.GithubFiltersWithoutCI("notifications.github.*.*"))
+	resume := h.stream(scenario).State.LastSeq + 1
+	review := h.publish(scenario, "notifications.github.example.repo.pr.7.review")
+	inbox := h.publish(scenario, "notifications.agent.ses_stopped")
+	h.drained(scenario, bus.ListenerDurable(machine))
+	h.ackAll(scenario, bus.ClickHouseDurable)
+	h.ackAll(scenario, "delivery-events")
+	if !keeperKept {
+		must(scenario, h.js.DeleteConsumer(bus.Stream, keeper(6)), "delete the keeper for the control")
+	}
+	must(scenario, h.js.DeleteConsumer(bus.Stream, "s-stopped"), "delete the stopped session's consumer")
+	if !keeperKept {
+		check(scenario, h.gone(scenario, review) && h.gone(scenario, inbox), "control: with no keeper, the stopped session's consumer delete loses the review and the inbox message")
+		return
+	}
+	check(scenario, h.kept(scenario, review) && h.kept(scenario, inbox), "the stopped session's consumer delete keeps the review and the inbox message (%s holds them)", keeper(6))
+	floor, err := h.consumer("delivery-events")
+	must(scenario, err, "read delivery-events")
+	must(scenario, h.js.DeleteConsumer(bus.Stream, "delivery-events"), "the take-over's delete")
+	_, err = h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "delivery-events", FilterSubjects: contracts.GithubFiltersWithoutCI("notifications.github.*.*"),
+		AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1, DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: floor.AckFloor.Stream + 1})
+	must(scenario, err, "the take-over's create at the floor")
+	check(scenario, h.kept(scenario, review), "a Dispatch take-over (delete, then create at its floor) keeps the review")
+	_, err = h.js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "s-stopped", FilterSubjects: sessionFilters, AckPolicy: nats.AckExplicitPolicy,
+		DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: resume})
+	must(scenario, err, "make the session's consumer again at its resume point")
+	sub, err := h.js.PullSubscribe("", "s-stopped", nats.Bind(bus.Stream, "s-stopped"))
+	must(scenario, err, "bind the resumed session's consumer")
+	defer func() { _ = sub.Unsubscribe() }()
+	msgs, err := sub.Fetch(10, nats.MaxWait(5*time.Second))
+	var got []string
+	for _, msg := range msgs {
+		got = append(got, msg.Subject)
+	}
+	check(scenario, err == nil && slices.Contains(got, "notifications.github.example.repo.pr.7.review") && slices.Contains(got, "notifications.agent.ses_stopped"),
+		"the session's consumer made again at its resume point delivers the review and the inbox message published while it was stopped (%v %v)", got, err)
 }
