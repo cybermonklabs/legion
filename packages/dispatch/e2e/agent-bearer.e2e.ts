@@ -1,5 +1,5 @@
 /** @stack real an agent's headless browser on the page with its person's own agent token as its
- *  bearer and no cookie (e2e/tools/bearer-browser.ts): the server resolves the bearer on the
+ *  bearer and no cookie (e2e/bearer-browser.ts): the server resolves the bearer on the
  *  identity read, the document socket and the live socket as the API does, refuses a read-only
  *  bearer's live socket and edits, signs in nobody for a bearer without the person scope, and
  *  closes a revoked bearer's document socket at its next heartbeat; the context reaches no host
@@ -19,10 +19,10 @@ import {
   getArtifactText,
   userHeaders,
 } from "./api";
+import { openBearerContext } from "./bearer-browser";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { answerOf, rowName, rowsStay, type StoredEditRow, storedRows } from "./kept-edits";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
-import { openBearerContext } from "./tools/bearer-browser";
 
 // The page's own test hook this file sets on its window.
 declare global {
