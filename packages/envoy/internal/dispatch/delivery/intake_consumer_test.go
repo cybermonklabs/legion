@@ -1003,3 +1003,28 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 		}
 	}
 }
+
+// The delivery durable's fallback config (deliveryFallbackConfig), made from the config this build
+// creates it with, is exactly generation 2's pinned row and is stamped generation 2: a build of
+// generation 2 keeps the durable a fallback made as its own, and the fallback delivers what
+// generation 2 delivered.
+func TestTheDeliveryFallbackConfigIsGenerationTwosPinnedRow(t *testing.T) {
+	t.Parallel()
+	tuning := newIntakeTuning()
+	config := deliveryFallbackConfig(deliveryConsumerConfig(tuning))
+	row := consumerGenerations[deliveryFallbackGeneration][bus.DispatchDeliveryDurable]
+	got := consumerGenerationRow{
+		filterSubject:  config.FilterSubject,
+		filterSubjects: strings.Join(config.FilterSubjects, ","),
+		deliverPolicy:  config.DeliverPolicy,
+		ackPolicy:      config.AckPolicy,
+		ackWait:        config.AckWait,
+		maxAckPending:  config.MaxAckPending,
+	}
+	if got != row {
+		t.Errorf("the fallback config is %+v, but generation %d's pinned row is %+v", got, deliveryFallbackGeneration, row)
+	}
+	if stamped := config.Metadata[generationKey]; stamped != strconv.Itoa(deliveryFallbackGeneration) {
+		t.Errorf("the fallback config is stamped with generation %q, want %d", stamped, deliveryFallbackGeneration)
+	}
+}

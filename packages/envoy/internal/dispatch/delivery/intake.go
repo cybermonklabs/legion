@@ -137,8 +137,10 @@ type Intake struct {
 // holding its durable and taking it over under a hold and a lease it takes on leases, routing by
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's. Each take-over first marks every
-// issue with an open head owed (markOpenHeadsOwed), and once it has bound the durable starts the CI
-// record watch on natsClient's connection under the hold it took (heldRecordWatch).
+// issue with an open head owed (markOpenHeadsOwed), creates the durable with generation 2's config
+// while the connection's grant refuses this build's (deliveryFallbackConfig), and once it has bound
+// the durable starts the CI record watch on natsClient's connection under the hold it took
+// (heldRecordWatch).
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
@@ -150,6 +152,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient)
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
+	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	return in
 }
@@ -587,6 +590,27 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 		MaxAckPending:  tuning.maxAckPending,
 		Metadata:       consumerGenerationMetadata(),
 	}
+}
+
+// deliveryFallbackGeneration is the generation of the delivery durable's fallback config
+// (deliveryFallbackConfig): generation 2, the last whose create names its filter in its subject.
+const deliveryFallbackGeneration = 2
+
+// deliveryFallbackConfig is config, the delivery durable's config a take-over would create it
+// with, as generation 2 shipped it: one filter subject over all of GitHub's lane,
+// notifications.github.>, in place of githubIntakeSubjects, stamped generation 2. A take-over
+// creates the durable with it while the connection's grant refuses config (heldDurable.fallback),
+// as a grant from before generation 3 does: it admits only a create that names its filter in its
+// subject, and a consumer of several filter subjects is created on a subject naming none
+// (natsgrant.Dispatch). Under it the durable hears the copies of CI deliveries too, which the
+// intake acknowledges unread (intakeKey wants no ci subject), as it did at generation 2, and a
+// reader of the durable's filters sees that it takes them. A build of generation 2 keeps such a
+// durable as its own.
+func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubjects = nil
+	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
+	return config
 }
 
 // consumerConfigGeneration is the generation of the intakes' consumer configs

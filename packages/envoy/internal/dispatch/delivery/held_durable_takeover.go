@@ -79,8 +79,15 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
 // absent leaves behind). A take-over that keeps the durable never leaves it absent.
+//
+// While the connection's grant refuses this build's config (fallingBack), a take-over uses the
+// fallback's in its place, as wanted: it keeps a durable that already has it, and otherwise creates
+// the durable with it at the start it would create this build's at.
 func (d *heldDurable) takeOver(ctx context.Context) {
 	wanted := d.config(d.tuning)
+	if d.fallingBack() {
+		wanted = d.fallback(wanted)
+	}
 	name := wanted.Durable
 	create := wanted
 	deleteFirst := false
@@ -206,6 +213,16 @@ const (
 // at least once, as every take-over is
 // (TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain). A take-over that keeps the
 // durable (keepDurable) creates nothing, so this does not reach it.
+//
+// A create the connection's grant refuses (bus.ErrPublishDenied), of any config but the fallback's,
+// is made again within the same try with the fallback's config (fallback), when this intake has one,
+// on the same deliver subject and at the same start, so the durable is absent no longer than one
+// create and no message is skipped: the refusal is said once, at WARN (refused), and retryHeld
+// sees no failure. A grant from before generation 3 refuses the delivery durable's create, since a
+// consumer of several filter subjects is created on a subject that names no filter
+// (natsgrant.Dispatch), and admits the fallback's, which names its one filter; the deploy order
+// (packages/envoy/deploy/README.md) still moves the grant first, as the way to get the narrowed
+// filter. A fallback the grant refuses too ends the step as any refusal does.
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	// deleteDurable is the delete the delete step and the create step share, on the client's
 	// connection: a durable already gone (ErrConsumerNotFound) counts as deleted.
@@ -230,9 +247,12 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
-		created, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-			return d.tuning.createDurable(d.nats.JS(), &create, natsgo.Context(request))
-		})
+		created, err := d.createOn(call, &create)
+		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !fallenBack(create) {
+			d.refused(err, create)
+			create = d.fallback(create)
+			created, err = d.createOn(call, &create)
+		}
 		if err != nil || deliveredNothing(created) {
 			return err
 		}
@@ -281,7 +301,10 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // legacy JetStreamContext.UpdateConsumer sends would. A durable lost between takeOver's read and
 // the update is then created by the next take-over at createStart's start, as one lost before
 // that read is. A failed update stops delivering, as a failed create does, and the next attempt
-// takes the durable over again.
+// takes the durable over again. An update the connection's grant refuses, of any config but the
+// fallback's when this intake has one (fallback), is said at WARN as well (refused), so that next
+// attempt creates the durable again with the fallback's config at its floor: an update cannot
+// change a durable's filters (keptConfig).
 func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
 	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
@@ -294,6 +317,9 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
 			return d.updateDurable(request, kept)
 		})
+		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !fallenBack(kept) {
+			d.refused(err, kept)
+		}
 		return err
 	}, "subject", filterOf(kept), "ack_floor", floor) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
@@ -319,9 +345,10 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 
 // recordBound is how every take-over that made the durable deliver on config's deliver subject
 // ends: it records that subject alone as the hold's token, takes it as this intake's subject with
-// resumeAt as where the durable is created again if it is lost (heldDurable.resumeAt), says at INFO
-// that the durable is bound, with attributes, and runs the owner's take-over callback (bound), if it
-// names one, and the test's hook (boundHook). A token write that fails stops delivering.
+// resumeAt as where the durable is created again if it is lost (heldDurable.resumeAt), notes
+// whether config is the fallback's (onFallback), says at INFO that the durable is bound, with
+// attributes, and runs the owner's take-over callback (bound), if it names one, and the test's
+// hook (boundHook). A token write that fails stops delivering.
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject}
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
@@ -334,6 +361,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 		return
 	}
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
+	d.onFallback = d.fallback != nil && fallenBack(config)
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", filterOf(config)}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
 	if d.bound != nil {
@@ -342,6 +370,51 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	if d.boundHook != nil {
 		d.boundHook()
 	}
+}
+
+// createOn sends the create of the durable with config on the intake client's connection, on the
+// context call (intakeTuning.createDurable).
+func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+	return onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
+		return d.tuning.createDurable(d.nats.JS(), config, natsgo.Context(request))
+	})
+}
+
+// grantRefusesConfig is the WARN line of an intake whose connection's grant refused the create or
+// the update of its durable with config (refused): it delivers from the fallback's config
+// (fallback) until tuning.fallbackRetry has passed, retry_in. error names the subject the grant
+// refused, the grant the intake's user lacks.
+const grantRefusesConfig = "dispatch delivery: the NATS grant refuses this config of the consumer; the intake uses the fallback config until retry_in has passed"
+
+// fallbackRetried is the INFO line of a check that lets go of a durable of the fallback's config,
+// so the next attempt takes it over with this build's config, generation (heldDurable.check).
+const fallbackRetried = "dispatch delivery: the NATS consumer has the fallback config; the next take-over tries this build's config again"
+
+// refused notes that the connection's grant refused err's request, the create or the update of the
+// durable with config: it says so at WARN (grantRefusesConfig), naming the generations of config
+// and of the fallback's config, and each take-over until tuning.fallbackRetry from now on the
+// hold's clock uses the fallback's config (fallingBack).
+func (d *heldDurable) refused(err error, config natsgo.ConsumerConfig) {
+	d.refusedAt = d.holdClock.Now()
+	d.tuning.log.Warn(grantRefusesConfig, "name", d.name,
+		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey),
+		"fallback_generation", bus.MetadataGeneration(d.fallback(config).Metadata, consumerGenerationKey),
+		"retry_in", d.tuning.fallbackRetry, "error", err)
+}
+
+// fallingBack reports whether a take-over uses the fallback's config (fallback): this intake has
+// one, and the connection's grant refused its own config less than tuning.fallbackRetry ago on the
+// hold's clock (refused).
+func (d *heldDurable) fallingBack() bool {
+	return d.fallback != nil && !d.refusedAt.IsZero() && d.holdClock.Now().Before(d.refusedAt.Add(d.tuning.fallbackRetry))
+}
+
+// fallenBack reports whether config is of a generation below this build's
+// (consumerConfigGeneration), which only a fallback's config is (heldDurable.fallback): a take-over
+// otherwise creates or keeps the durable with this build's config or a newer build's
+// (takeOverConfig).
+func fallenBack(config natsgo.ConsumerConfig) bool {
+	return bus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
 }
 
 // errHoldNotHeld is retryHeld finding that this intake no longer holds its hold.
