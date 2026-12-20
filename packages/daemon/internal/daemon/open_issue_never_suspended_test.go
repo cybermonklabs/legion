@@ -304,7 +304,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("tree move", func(t *testing.T) {
-		carriedChildStops(t, "LEGION-811", "LEGION-812", func(apply func(string, intake.Fact)) {
+		carriedChildStops(t, "LEGION-811", "LEGION-812", false, func(apply func(string, intake.Fact)) {
 			apply("carry", intake.DispatchIssue{Key: "LEGION-812", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-811", Rank: "B", HandedOver: true})
 		}, false, turnEnds)
 	})

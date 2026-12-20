@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",

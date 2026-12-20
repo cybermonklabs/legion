@@ -60,17 +60,35 @@ func (r PodReplacement) Targets() []runtime.RecordedAct {
 // the moment of this write. A row of r's operation that stands already is kept as it is: no record
 // is written over another; only a yield moves a read onto a standing record (FinishPodReplacement).
 // The record's PauseHoldID is the hold that stands on r's issue's pod as the insert's own statement
-// reads it, whatever r carries. That read takes no issue lock (LockIssueForPause), which every
-// writer of a hold takes: the record writes no hold, and the hold it names says only which hold the
-// finish may end. The finish takes that lock and ends the hold of that id only where it still
-// stands, so a hold that ended after this read keeps the end it has, and a hold opened after it,
-// which this record never named, is not ended for this act.
-func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement) error {
+// reads it, whatever r carries. The hold it names says only which hold the finish may end. The
+// finish takes the issue's pause lock and ends the hold of that id only where it still stands, so
+// a hold that ended after this read keeps the end it has, and a hold opened after it, which this
+// record never named, is not ended for this act.
+//
+// Before it writes, it reads the stops of the project's pauses in its own transaction
+// (PauseStopFence of r's PodUID, the pod the act takes): where a stop covers that pod and the act
+// was not decided over the clean read of every head of its disk (allHeadsClean), it writes nothing
+// and answers runtime.ErrPauseStopCovers, so the act that waits on this record takes nothing. The
+// record is the daemon's last write before the runtime acts on a round's replacement and on a
+// launch's own, so a stop whose record committed after the daemon's last read of the stops and
+// before this write is still read. The transaction takes the issue's pause lock (LockIssueForPause)
+// before that read and holds no other lock before it, so it orders against a stop, which takes that
+// lock before it writes its row, and waits on no lock a stop holds while the stop waits on it. A
+// fence with nothing to read takes no lock (refusesTx).
+func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement, allHeadsClean bool) error {
 	if project == "" || r.Operation == "" || r.Issue == "" || r.Act.Takes == "" || r.Act.Target == "" || len(r.Record) == 0 {
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")
 	}
+	fence := PauseStopFence{Pod: r.PodUID, AllHeadsClean: allHeadsClean}
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at, pause_hold_id)
+		stopped, err := fence.refusesTx(ctx, tx, project, r.Issue)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return runtime.ErrPauseStopCovers
+		}
+		_, err = tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at, pause_hold_id)
 			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now(),
 				(select id from project_pause_pod_holds where lower(project) = $1 and issue = $3 and ended_at is null))
 			on conflict (project, operation) do nothing`,
