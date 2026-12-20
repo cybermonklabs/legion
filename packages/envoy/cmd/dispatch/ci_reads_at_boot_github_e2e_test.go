@@ -320,7 +320,7 @@ func (g *bootReadsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // repository answers a request under /repos/{owner}/{name} of one of the window's repositories.
 func (g *bootReadsGitHub) repository(w http.ResponseWriter, r *http.Request) {
 	repo, rest, ok := bootReadsSplitRepoPath(r.URL.Path)
-	installation, owner := bootReadsInstallation, bootReadsOwner
+	installation, owner := int64(bootReadsInstallation), bootReadsOwner
 	if repo == bootReadsOtherRepo {
 		installation, owner = bootReadsOtherInstallation, "example"
 	}
