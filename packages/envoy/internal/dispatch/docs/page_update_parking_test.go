@@ -62,6 +62,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(ctx); err != nil {
 			t.Errorf("shutdown the append/refusal service: %v", err)
 		}
@@ -155,6 +156,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	// store a repair as a new row. The two loads below read the store one after the other, so the
 	// first process stops before the restart, as a restarting process does: Shutdown returns once
 	// every settlement of that process has ended, so none commits between the two reads.
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}

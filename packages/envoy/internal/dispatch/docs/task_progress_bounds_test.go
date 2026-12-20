@@ -350,13 +350,12 @@ func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, p
 // session.
 func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what string) {
 	t.Helper()
-	testwait.Until(t, what, func() (int, bool) {
-		var sessions int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from pg_stat_activity where pid = $1`, int64(pid)).Scan(&sessions); err != nil {
-			t.Fatalf("read whether backend %d is there: %v", pid, err)
-		}
-		return sessions, sessions == 0
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, what, func() (readOrError[int], bool) {
+		var sessions readOrError[int]
+		sessions.Err = database.Pool.QueryRow(reading,
+			`select count(*) from pg_stat_activity where pid = $1`, int64(pid)).Scan(&sessions.Read)
+		return sessions, sessions.Err == nil && sessions.Read == 0
 	})
 }
 
@@ -687,16 +686,21 @@ const (
 // workerSamplerFunction is the sampler's loop, a function of the sampler's own session (pg_temp).
 // It takes the started lock, so the test knows that it runs, then every millisecond reads
 // pg_stat_activity afresh and keeps, for each transaction of a backend named app, its backend, its
-// xact_start, the wait events a look found it in, and the server's clock at the last look that
-// found it open and at the first look that no longer did. Once it takes the stop lock, which the
-// test holds until it stops the sampler, it looks once more and answers what it kept, in the order
-// first seen. It also answers at give_up, so a row that never stops it leaves no loop running.
+// xact_start, the wait events a look found it in, the server's clock as the last look that found
+// it open began, and the server's clock once the first look that no longer found it had read
+// pg_stat_activity. That end is taken after the read, so it is no earlier than the moment the
+// backend left, which the server's log names (serverLog.endSessions): a clock taken before the
+// read would put the end of a backend that left between the two before the end the log names.
+// Once it takes the stop lock, which the test holds until it stops the sampler, it looks once more
+// and answers what it kept, in the order first seen. It also answers at give_up, so a row that
+// never stops it leaves no loop running.
 const workerSamplerFunction = `
 create function pg_temp.sample_worker_transactions(app text, class int, started int, stop int, give_up timestamptz)
 returns table(backend int, began timestamptz, last_seen_at timestamptz, ended_at timestamptz, wait_events text[])
 language plpgsql as $$
 declare
 	looked timestamptz;
+	missed timestamptz;
 	looks bigint := 0;
 	stopping boolean := false;
 begin
@@ -715,7 +719,8 @@ begin
 		where a.datname = current_database() and a.application_name = app and a.xact_start is not null
 		on conflict (pid, xact_start) do update set last_seen = excluded.last_seen,
 			waits = case when excluded.waits <@ w.waits then w.waits else w.waits || excluded.waits end;
-		update worker_transactions w set ended = looked
+		missed := clock_timestamp();
+		update worker_transactions w set ended = missed
 		where w.ended is null and not exists (
 			select 1 from pg_stat_activity a where a.pid = w.pid and a.xact_start = w.xact_start);
 		exit when stopping or looked > give_up;
@@ -798,19 +803,18 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 		failure = rows.Err()
 	}()
 	loop := int64(sampler.PgConn().PID())
-	testwait.Until(t, "the worker's sampler to start its loop in the server", func() (bool, bool) {
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the worker's sampler to start its loop in the server", func() (readOrError[bool], bool) {
 		select {
 		case <-done:
 			closeBoth()
 			t.Fatalf("the worker's sampler ended before its loop started: %v", failure)
 		default:
 		}
-		var started bool
-		if err := holder.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype = 'advisory' and pid = $1
-			and classid = $2 and objid = $3 and objsubid = 2 and granted)`, loop, samplerLockClass, samplerStarted).Scan(&started); err != nil {
-			t.Fatalf("read whether the sampler's loop runs: %v", err)
-		}
-		return started, started
+		var started readOrError[bool]
+		started.Err = holder.QueryRow(reading, `select exists(select 1 from pg_locks where locktype = 'advisory' and pid = $1
+			and classid = $2 and objid = $3 and objsubid = 2 and granted)`, loop, samplerLockClass, samplerStarted).Scan(&started.Read)
+		return started, started.Err == nil && started.Read
 	})
 	var once sync.Once
 	end := func() {

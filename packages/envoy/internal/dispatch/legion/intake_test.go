@@ -51,6 +51,8 @@ type intakeRig struct {
 	database  *store.Store
 	publisher *bus.Client
 	leases    delivery.DurableLeases
+	// reading is the context the rig's readings inside a wait run under (testwait.ReadingContext).
+	reading context.Context
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
 	// handled it; a wake sent on the channel itself is one quiet cannot see.
@@ -429,11 +431,9 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	database := storetest.Open(t)
 	urls := []string{testnats.URL(t)}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	// A stored publish arms its bound on the acknowledgement clock, which Held leaves on the wall
+	// clock; no row measures that bound.
+	publisher := bustest.HeldClient(t, urls[0], bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -443,7 +443,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 		t.Fatalf("reserve the intake's callers of the lease pool: %v", err)
 	}
 	return &intakeRig{
-		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
+		t: t, database: database, publisher: publisher, leases: leases, reading: testwait.ReadingContext(t), wake: make(chan struct{}, 1),
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
 		backs: map[*parkedHandBack]struct{}{},
 	}
@@ -692,22 +692,26 @@ func (r *intakeRig) wakeLanded(project string) {
 // starting point before those barriers, and everything queued on a project's runner before its
 // barrier has run by then. barred, where a test set it, runs once the projects' barriers are
 // queued. It waits for the barriers until end, or until the binary's deadline where end is the
-// zero time (receivedBy), and reports whether every barrier has run by then.
-func (r *intakeRig) drainedAll(end time.Time) bool {
+// zero time (receivedBy), and reports whether every barrier has run by then. It returns the
+// settings read's error rather than failing the test, so runUntil's wait reads it as a rig not yet
+// drained.
+func (r *intakeRig) drainedAll(end time.Time) (bool, error) {
 	r.t.Helper()
 	type queued struct {
-		ran []<-chan struct{}
-		err error
+		ran     []<-chan struct{}
+		readErr error
+		refused error
 	}
 	in, barred := r.intake, r.barred
 	listed := make(chan queued, 1)
 	r.queue(settingsKey, func(ctx context.Context) {
-		settings, err := ListSettings(ctx, in.pool)
+		settings, readErr := ListSettings(ctx, in.pool)
 		var barriers []<-chan struct{}
+		var refused error
 		for _, setting := range settings {
 			ran := make(chan struct{})
 			if !in.durable.Queue(setting.Project, func(context.Context) { close(ran) }) {
-				err = fmt.Errorf("the intake took no work on the runner of %s", setting.Project)
+				refused = fmt.Errorf("the intake took no work on the runner of %s", setting.Project)
 				break
 			}
 			barriers = append(barriers, ran)
@@ -715,21 +719,24 @@ func (r *intakeRig) drainedAll(end time.Time) bool {
 		if barred != nil {
 			barred()
 		}
-		listed <- queued{ran: barriers, err: err}
+		listed <- queued{ran: barriers, readErr: readErr, refused: refused}
 	})
 	barriers, ran := receivedBy(r.t, "the barrier on the settings read's runner to run", listed, end)
 	if !ran {
-		return false
+		return false, nil
 	}
-	if barriers.err != nil {
-		r.t.Fatalf("queue a barrier on each configured project's runner: %v", barriers.err)
+	if barriers.readErr != nil {
+		return false, fmt.Errorf("list the projects with a Legion setting: %w", barriers.readErr)
+	}
+	if barriers.refused != nil {
+		r.t.Fatalf("queue a barrier on each configured project's runner: %v", barriers.refused)
 	}
 	for _, barrier := range barriers.ran {
 		if _, ran := receivedBy(r.t, "the barrier on a configured project's runner to run", barrier, end); !ran {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // receivedBy waits for one receive from ch until end, the wall-clock deadline of a wait its caller
@@ -807,12 +814,26 @@ func (s rigState) received() bool {
 	return s.acknowledgedStream >= s.stored || (s.parked > 0 && s.deliveredStream >= s.stored)
 }
 
-// state reads the rig's state (rigState) as it stands. It fails the test where the rig's intakes
-// handled more wakes than wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot
-// wait for.
+// state reads the rig's state (rigState) as it stands, and fails the test on a read's error
+// (readState).
 func (r *intakeRig) state() rigState {
 	r.t.Helper()
-	info := r.consumerInfo()
+	s, err := r.readState()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+// readState is state for a reading inside a wait: it reads the durable on the rig's reading
+// context and returns that read's error. It fails the test where the rig's intakes handled more
+// wakes than wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for.
+func (r *intakeRig) readState() (rigState, error) {
+	r.t.Helper()
+	info, err := r.consumerInfoOn(r.reading)
+	if err != nil {
+		return rigState{}, err
+	}
 	s := rigState{pending: info.NumPending, ackPending: info.NumAckPending, delivered: info.Delivered.Consumer,
 		acknowledged: info.AckFloor.Consumer, deliveredStream: info.Delivered.Stream, acknowledgedStream: info.AckFloor.Stream,
 		armed: len(r.clock.Armed()), logged: r.logs.Len()}
@@ -832,7 +853,7 @@ func (r *intakeRig) state() rigState {
 		r.t.Fatalf("the rig's intakes handled %d wakes, more than the %d wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for; send it with wakeUp",
 			s.wakesHandled, s.wakesSent)
 	}
-	return s
+	return s, nil
 }
 
 // quiet reports whether the rig is quiet: every message of the stream delivered, the durable
@@ -845,26 +866,38 @@ func (r *intakeRig) state() rigState {
 // quiet, quiet queues a barrier on settingsKey that queues one on each configured project's runner
 // (drainedAll), waits for the last of them to run, until the binary's deadline, and answers true
 // only where the counts are still those it read before the barriers. It answers the state it read
-// last too, for a wait's failure to print.
+// last too, for a wait's failure to print. It fails the test on a read's error (quietBy).
 func (r *intakeRig) quiet() (rigState, bool) {
 	r.t.Helper()
-	return r.quietBy(time.Time{})
+	state, quiet, err := r.quietBy(time.Time{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return state, quiet
 }
 
 // quietBy is quiet with its barriers waited for until end, the wall-clock deadline of runUntil's
 // wait, or until the binary's deadline where end is the zero time (drainedAll): a barrier that has
-// not run by end answers that the rig is not quiet.
-func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
+// not run by end answers that the rig is not quiet. It returns a read's error, of the durable or
+// of the settings, rather than failing the test, so runUntil's wait reads it as a rig not yet
+// quiet.
+func (r *intakeRig) quietBy(end time.Time) (rigState, bool, error) {
 	r.t.Helper()
-	before := r.state()
+	before, err := r.readState()
+	if err != nil {
+		return rigState{}, false, err
+	}
 	if !before.idle() {
-		return before, false
+		return before, false, nil
 	}
-	if !r.drainedAll(end) {
-		return before, false
+	if drained, err := r.drainedAll(end); err != nil || !drained {
+		return before, false, err
 	}
-	after := r.state()
-	return after, after == before
+	after, err := r.readState()
+	if err != nil {
+		return before, false, err
+	}
+	return after, after == before, nil
 }
 
 // runUntil runs the rig until cond holds, and answers true then. Each time the shared wait asks
@@ -886,19 +919,23 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // for its barriers (quietBy), which answers that the rig is not quiet once that deadline has
 // passed: so runUntil answers false once that deadline passes, a barrier still waiting to run then
 // included. The shared wait asks again at each change the rig signals (rigChanges), and at its
-// pace (testwait.Poll) where none comes.
+// pace (testwait.Poll) where none comes. A read of the rig that fails reads as a rig not yet
+// quiet, and where runUntil answers false it logs the last reading's failure.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
 	end := time.Now().Add(bound)
 	var jumped time.Duration
 	held := false
+	var readErr error
 	step := func() bool {
 		if cond() {
 			held = true
 			return true
 		}
-		if _, quiet := r.quietBy(end); !quiet {
+		_, quiet, err := r.quietBy(end)
+		readErr = err
+		if !quiet {
 			return false
 		}
 		if cond() {
@@ -918,6 +955,9 @@ func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bo
 		return false
 	}
 	testwait.HoldsOnChange(bound, testwait.Poll, step, r.changes.next)
+	if !held && readErr != nil {
+		r.t.Logf("runUntil's last reading of the rig failed: %v", readErr)
+	}
 	return held
 }
 
@@ -1086,6 +1126,16 @@ func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 	return info
 }
 
+// consumerInfoOn is consumerInfo for a reading inside a wait: it reads on ctx, the wait's reading
+// context, and returns its error into the reading.
+func (r *intakeRig) consumerInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable, natsgo.Context(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read the durable: %w", err)
+	}
+	return info, nil
+}
+
 // awaitDeferredCalls waits up to 5 s for the intake's clock to have deferred at least want calls,
 // and fails the test with why, the step that should have deferred one, if it has not.
 func (r *intakeRig) awaitDeferredCalls(want int, why string) {
@@ -1098,13 +1148,17 @@ func (r *intakeRig) awaitDeferredCalls(want int, why string) {
 // awaitWholeReads waits for want whole reads of any project to be recorded.
 func (r *intakeRig) awaitWholeReads(want int) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("%d whole reads to be recorded (the count last read)", want), func() (int, bool) {
+	type reading struct {
+		Count int
+		Err   error
+	}
+	testwait.Until(r.t, fmt.Sprintf("%d whole reads to be recorded (the count last read)", want), func() (reading, bool) {
 		var got int
-		if err := r.database.Pool.QueryRow(context.Background(),
+		if err := r.database.Pool.QueryRow(r.reading,
 			`select count(*) from legion_reads where kind = 'read'`).Scan(&got); err != nil {
-			r.t.Fatalf("count the whole reads: %v", err)
+			return reading{Err: fmt.Errorf("count the whole reads: %w", err)}, false
 		}
-		return got, got >= want
+		return reading{Count: got}, got >= want
 	})
 }
 
@@ -1317,25 +1371,35 @@ func (r readRecord) String() string {
 // readRecords is project's legion_reads, oldest first.
 func readRecords(t *testing.T, database *store.Store, project string) []readRecord {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
+	listed, err := readRecordsOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listed
+}
+
+// readRecordsOn is readRecords for a reading inside a wait: it reads on ctx, the wait's reading
+// context, and returns its error into the reading.
+func readRecordsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
+	rows, err := database.Pool.Query(ctx, `
 		select kind, reason, ok, error, bytes, read_at from legion_reads where project = $1 order by id
 	`, project)
 	if err != nil {
-		t.Fatalf("read legion_reads: %v", err)
+		return nil, fmt.Errorf("read legion_reads: %w", err)
 	}
 	defer rows.Close()
 	var listed []readRecord
 	for rows.Next() {
 		var row readRecord
 		if err := rows.Scan(&row.kind, &row.reason, &row.ok, &row.error, &row.bytes, &row.readAt); err != nil {
-			t.Fatalf("scan legion_reads: %v", err)
+			return nil, fmt.Errorf("scan legion_reads: %w", err)
 		}
 		listed = append(listed, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read legion_reads: %v", err)
+		return nil, fmt.Errorf("read legion_reads: %w", err)
 	}
-	return listed
+	return listed, nil
 }
 
 // requireWholeRead fails unless row is a whole read made for reason, good or failed as ok says.
@@ -1370,16 +1434,26 @@ func (r cursorRow) String() string {
 
 func cursorOf(t *testing.T, database *store.Store, project string) cursorRow {
 	t.Helper()
+	row, err := cursorOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// cursorOn is cursorOf for a reading inside a wait: it reads on ctx, the wait's reading context,
+// and returns its error into the reading.
+func cursorOn(ctx context.Context, database *store.Store, project string) (cursorRow, error) {
 	var row cursorRow
-	if err := database.Pool.QueryRow(context.Background(),
+	if err := database.Pool.QueryRow(ctx,
 		`select state_url, last_seq, read_owed, run, state_id, read_reasons, read_holder, read_holds, previous_state_id,
 			previous_state_url, foreign_state_ids, released_holders
 		from legion_event_cursors where project = $1`, project).Scan(
 		&row.stateURL, &row.lastSeq, &row.readOwed, &row.run, &row.stateID, &row.readReasons, &row.readHolder, &row.readHolds,
 		&row.previousStateID, &row.previousStateURL, &row.foreignStateIDs, &row.releasedHolders); err != nil {
-		t.Fatalf("read the cursor of %s: %v", project, err)
+		return cursorRow{}, fmt.Errorf("read the cursor of %s: %w", project, err)
 	}
-	return row
+	return row, nil
 }
 
 func requireLastSeq(t *testing.T, database *store.Store, project string, want int64) {
@@ -3620,13 +3694,33 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 // wholeReadsOf is project's legion_reads rows of kind `read`, oldest first.
 func wholeReadsOf(t *testing.T, database *store.Store, project string) []readRecord {
 	t.Helper()
+	reads, err := wholeReadsOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reads
+}
+
+// wholeReadsOn is wholeReadsOf for a reading inside a wait: it reads on ctx, the wait's reading
+// context, and returns its error into the reading.
+func wholeReadsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
+	rows, err := readRecordsOn(ctx, database, project)
+	if err != nil {
+		return nil, err
+	}
 	var reads []readRecord
-	for _, row := range readRecords(t, database, project) {
+	for _, row := range rows {
 		if row.kind == readKindRead {
 			reads = append(reads, row)
 		}
 	}
-	return reads
+	return reads, nil
+}
+
+// wholeReadsReading is a wait's reading of wholeReadsOn: the whole reads, or the read's error.
+type wholeReadsReading struct {
+	Reads []readRecord
+	Err   error
 }
 
 // requireReadsServed fails the test unless daemons served, together, as many reads as the intake

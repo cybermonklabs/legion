@@ -477,26 +477,32 @@ func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
 // listed; and one a migrate left open would make every clone of the template fail. Postgres itself
 // ends an autovacuum worker on the build where the rename needs it to, and a non-superuser may not.
 // A session of another login, which this login may not end, is waited for, and the wait then fails
-// naming the build.
+// naming the build. A read that fails is asked again, and the wait's failure names the last one's
+// error; a read on a connection that has closed ends the wait with that error, since no later read
+// on it can answer.
 func (c *templateConn) endSessionsOn(build string) error {
-	ctx := context.Background()
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	var listed int
 	var readErr error
-	if err := testwait.InHelper("storetest", "the client sessions on the template's build "+build+" to end", func() bool {
+	err := testwait.InHelper("storetest", "the client sessions on the template's build "+build+" to end", func() bool {
 		if _, readErr = c.conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); readErr != nil {
-			return true
+			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); readErr == nil {
+			readErr = c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
+				where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed)
 		}
-		readErr = c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed)
-		return readErr != nil || listed == 0
-	}); err != nil {
-		return err
-	}
-	if readErr != nil {
+		if readErr != nil {
+			return c.conn.IsClosed()
+		}
+		return listed == 0
+	})
+	switch {
+	case readErr != nil && err != nil:
+		return fmt.Errorf("%w; its last read failed: %w", err, readErr)
+	case readErr != nil:
 		return fmt.Errorf("end the sessions on the template's build %s: %w", build, readErr)
 	}
-	return nil
+	return err
 }
 
 // sweep drops each of s's templates of login (namesTemplate) on c's server but name and those c

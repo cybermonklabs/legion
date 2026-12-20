@@ -29,11 +29,7 @@ const replicasTestClientID = "Iv1.replicas"
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(bootEnvironment(nil).lookup))
-	if err != nil {
-		t.Fatalf("connect for the earlier sweep: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.Client(t, cluster.URL(), bustest.AnsweredOnTheWallClock(t, bus.WithEnvironment(bootEnvironment(nil).lookup))...)
 	conn := client.Connection()
 	// The earlier sweep's own start creates the bucket, through a context bounded by the ten
 	// seconds every production caller opens its own with (bus.RequestTimeout,

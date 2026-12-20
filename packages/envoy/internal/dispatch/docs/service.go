@@ -177,6 +177,13 @@ type Deps struct {
 	// update after a close it never hears of gives a margin past any run, so whether the update is
 	// stored is not decided by how long a loaded machine takes between the close and the update.
 	CloseMargin time.Duration
+	// IssueSettleBudget is the span SettleIssueDocuments gives the settlements of an issue's
+	// documents: their waits for the rooms' durable appends, and whether a retry starts. Zero, which
+	// every deployment leaves it, is issueSettleBudget. Only a test sets it: one that does not
+	// measure the budget hands what is left before it gives up (testwait.UntilGiveUp), so an append
+	// a loaded machine lands late does not fail the settle it waits on. It runs on Clock, which also
+	// paces the retries, so a fake that nothing moves is no way to lift it.
+	IssueSettleBudget time.Duration
 	// Logger is where the service writes its lines; nil means each line goes to the handler
 	// slog.Default() has when the line is written. It also reaches the store New builds (not a
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
@@ -262,6 +269,8 @@ type Service struct {
 	editNoticeQuiet time.Duration
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
 	shutdownDrain clock.Deadline
+	// issueSettleBudget is Deps.IssueSettleBudget, with its default applied.
+	issueSettleBudget time.Duration
 	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
 	// names runs on, each room's settlement timer among them (scheduleSettleAfterLocked), so on a
 	// fake every settlement waits until the test moves the fake past its delay.
@@ -1249,6 +1258,7 @@ func New(deps Deps) *Service {
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
+		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,

@@ -113,6 +113,7 @@ func newColdBenchmarkDocument(b *testing.B, size int) (*Service, *PgVersioned, s
 	}
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(b, func() {
+		drainToGiveUp(b, service)
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shutdown cold benchmark service: %v", err)
 		}

@@ -80,17 +80,18 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 // TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool is Tester5486's probe of
 // cddf290615 on cybermonklabs/legion#5189, made a row. The server holds every login of this
 // binary's admin pool until 20 s past the connect end, the pool is emptied, and as many drops as
-// the pool has connections fill it, each waiting on its held login with testdb's two minutes. A
-// test's admin statement, Empty's create database, must then end on its own error at the connect
-// end, not wait for a drop's connection past it. A statement on context.Background() has no bound
-// on that wait: it waits until a login is let go, and the row fails by name half the margin past
-// the end. The drops wait the hold out, so none of their databases is left.
+// the pool has connections fill it, each waiting on its held login until the teardown's bound
+// (openAdmin), past the hold's end. A test's admin statement, Empty's create database, must then
+// end on its own error at the connect end, not wait for a drop's connection past it. A statement
+// on context.Background() has no bound on that wait: it waits until a login is let go, and the row
+// fails by name half the margin past the end. The drops wait the hold out, so none of their
+// databases is left.
 //
 // It holds logins for most of the binary's run, so it runs only where STORETEST_POOL_HOLD is set,
-// under a -timeout short enough that the hold is under two minutes, against a server the run holds
-// (an event trigger on login needs a superuser); the hold reaches only this binary's admin logins
-// (their application_name, adminApplicationName). Run it alone, so no later row of the binary runs
-// past the connect end while the held drops fill the pool, until 20 s past that end, and fails:
+// under a short -timeout, against a server the run holds (an event trigger on login needs a
+// superuser); the hold reaches only this binary's admin logins (their application_name,
+// adminApplicationName). Run it alone, so no later row of the binary runs past the connect end
+// while the held drops fill the pool, until 20 s past that end, and fails:
 // STORETEST_POOL_HOLD=1 go test -timeout 90s -run '^TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool$'.
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs for
 // the same bound.
@@ -137,9 +138,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 	// before go test's alarm, the margin past it, so a statement that waits for a drop's connection
 	// is still waiting when the row gives up, and returns before the alarm.
 	hold := time.Until(end) + 20*time.Second
-	if hold >= testdb.NoDeadlineConnectTimeout {
-		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
-	}
 	name := strings.ReplaceAll(adminApplicationName(), "'", "")
 	for _, statement := range []string{
 		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_sleep(%f); end if; end $f$", trigger, name, hold.Seconds()),

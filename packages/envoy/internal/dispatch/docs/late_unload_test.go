@@ -905,6 +905,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

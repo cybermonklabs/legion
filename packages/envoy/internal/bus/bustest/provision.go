@@ -15,8 +15,13 @@ import (
 // testnatsstream.Provision that natsd uses, fails the test on a refusal and returns the deployed
 // configuration. It leaves no client connected to repair a change the test makes later.
 // The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
+// Where s sets no request wait, the client's is the time left to the test's give-up
+// (AnsweredWait).
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
+	if s.RequestWait == 0 {
+		s.RequestWait = AnsweredWait(t)
+	}
 	config, err := testnatsstream.Provision(urls, s)
 	if err != nil {
 		t.Fatal(err)

@@ -325,18 +325,28 @@ type fleetNumbers struct {
 // say every page is read-only for a reason no build has.
 func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	t.Helper()
+	numbers, err := b.tryFleet(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return numbers
+}
+
+// tryFleet is fleet for a wait's reading: it reads on ctx, and answers a failed read or an empty
+// registry as its error.
+func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
 	var numbers fleetNumbers
-	if err := b.database.Pool.QueryRow(context.Background(), `
+	if err := b.database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
 		from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`,
 		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
-		t.Fatalf("read the live fleet's schema numbers: %v", err)
+		return fleetNumbers{}, fmt.Errorf("read the live fleet's schema numbers: %w", err)
 	}
 	if numbers.live == 0 {
-		t.Fatal("the registry holds no live server process, so there is no fleet to admit a page by")
+		return fleetNumbers{}, errors.New("the registry holds no live server process, so there is no fleet to admit a page by")
 	}
-	return numbers
+	return numbers, nil
 }
 
 // admittedScope is the scope reader admits a socket with writer's page parameters in, by the rule
@@ -388,7 +398,7 @@ type documentSocket struct {
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
-	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
+	connection, response, err := socketDialer(t).Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
 	if err != nil {
 		status := 0
 		var body []byte
@@ -975,13 +985,17 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// this tree with the newest release before it, which only moves forward, and
 	// dispatch_twobuild_same_test pairs it with its own build. So the comparison holds every field
 	// of the actor, the flag too.
-	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
-		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
-		var reviews []servedReview
-		getJSON(t, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
-		return readWith(reviews, reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
+	reading := testwait.ReadingContext(t)
+	var reviews []servedReview
+	testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
+		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[string], bool) {
+		reviews = nil
+		if _, err := tryGetJSON(reading, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews); err != nil {
+			return readWith(err.Error(), reader.process.Output), false
+		}
+		return readWith(fmt.Sprintf("%+v", reviews), reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
 			reviews[0].Actor == (model.Actor{Kind: "user", ID: dispatchTestLogin, Proven: true})
-	}).read
+	})
 	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, reviews[0].Version)
 	return artifactID, approval.Version, reviews[0].Version
 }
@@ -1027,17 +1041,20 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testi
 // issue's documents, and returns its id.
 func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	var id string
-	testwait.Until(t, fmt.Sprintf("an ask to be indexed from the block %s of %s", blockID, issueKey), func() ([]blockAsk, bool) {
+	testwait.Until(t, fmt.Sprintf("an ask to be indexed from the block %s of %s", blockID, issueKey), func() (string, bool) {
 		var asks []blockAsk
-		getJSON(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &asks)
+		if _, err := tryGetJSON(reading, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &asks); err != nil {
+			return err.Error(), false
+		}
 		for _, ask := range asks {
 			if ask.BlockID != nil && *ask.BlockID == blockID {
 				id = ask.ID
-				return asks, true
+				return "", true
 			}
 		}
-		return asks, false
+		return fmt.Sprintf("%+v", asks), false
 	})
 	return id
 }
@@ -1313,7 +1330,16 @@ func nestsPastTheBound(body string) bool {
 // documentRefs is every refs row the document is the source of, as `kind id`, sorted.
 func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	t.Helper()
-	return queryRows(t, builds, "read the document's refs", `
+	refs, err := tryDocumentRefs(context.Background(), builds, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return refs
+}
+
+// tryDocumentRefs is documentRefs for a wait's reading: it reads on ctx and answers its error.
+func tryDocumentRefs(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
+	return tryQueryRows(ctx, builds, "read the document's refs", `
 		select to_kind || ' ' || to_id from refs
 		where from_kind = 'artifact' and from_id = $1
 		order by 1
@@ -1326,7 +1352,17 @@ func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 // kept its own to the same target.
 func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	t.Helper()
-	return queryRows(t, builds, "read the document's block edges", `
+	edges, err := tryDocumentBlockEdges(context.Background(), builds, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return edges
+}
+
+// tryDocumentBlockEdges is documentBlockEdges for a wait's reading: it reads on ctx and answers
+// its error.
+func tryDocumentBlockEdges(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
+	return tryQueryRows(ctx, builds, "read the document's block edges", `
 		select to_kind || ' ' || to_id from block_refs
 		where artifact_id = $1::uuid
 		order by 1
@@ -1336,16 +1372,26 @@ func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []st
 // queryRows is the one text column query answers for args, in the order it answers them.
 func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any) []string {
 	t.Helper()
-	rows, err := builds.database.Pool.Query(context.Background(), query, args...)
+	read, err := tryQueryRows(context.Background(), builds, what, query, args...)
 	if err != nil {
-		t.Fatalf("%s: %v", what, err)
+		t.Fatal(err)
+	}
+	return read
+}
+
+// tryQueryRows is queryRows for a wait's reading: it reads on ctx and answers its error, named by
+// what.
+func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, args ...any) ([]string, error) {
+	rows, err := builds.database.Pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer rows.Close()
 	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("%s: %v", what, err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	return read
+	return read, nil
 }
 
 // awaitReferencesSettled waits until the document owes no pass that rewrites its refs rows
@@ -1359,17 +1405,18 @@ func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any)
 // between a tick of the one build and one of the other.
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
 		var queued, indexed bool
 		var owed string
-		if err := builds.database.Pool.QueryRow(context.Background(), `
+		if err := builds.database.Pool.QueryRow(reading, `
 			select exists (select 1 from refs_grammar_owed where id = $1::uuid),
 			       coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
 			                   and b.store_owed_at is null
 			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
 			       coalesce((select string_agg(kind, ', ' order by kind) from refs_grammar_owed where id = $1::uuid), '')
 		`, artifactID).Scan(&queued, &indexed, &owed); err != nil {
-			t.Fatalf("read what the document %s owes: %v", artifactID, err)
+			return fmt.Sprintf("read what the document %s owes: %v", artifactID, err), false
 		}
 		return fmt.Sprintf("re-index queue rows %q, block index at its latest version with no store mark %v", owed, indexed),
 			!queued && indexed
@@ -1383,13 +1430,14 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 // refs rows by then.
 func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
-	testwait.Eventually(t, "the document's settlement to have run", func() bool {
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document's settlement to have run", func() (string, bool) {
 		var owed bool
-		if err := builds.database.Pool.QueryRow(context.Background(),
+		if err := builds.database.Pool.QueryRow(reading,
 			`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID).Scan(&owed); err != nil {
-			t.Fatalf("read whether the document owes a settlement: %v", err)
+			return fmt.Sprintf("read whether the document owes a settlement: %v", err), false
 		}
-		return !owed
+		return fmt.Sprintf("a settlement owed: %t", owed), !owed
 	})
 }
 
@@ -1460,9 +1508,17 @@ func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, re
 			reader.name, writer.name, len(lost), len(written), writer.name, refRowsText(lost))
 	}
 	waitForSettled(t, builds, artifactID)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
-		got, blocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
+		got, err := tryDocumentRefs(reading, builds, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		blocks, err := tryDocumentBlockEdges(reading, builds, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
 		lost, added := refRowsMoved(got, written)
 		if len(lost) == 0 && len(added) == 0 && slices.Equal(blocks, writtenBlocks) {
 			return "all back", true
@@ -1519,23 +1575,36 @@ func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEd
 	return written
 }
 
-// back reports whether the document's edges are the ones the writer wrote.
-func (written documentEdgesWritten) back(t *testing.T, builds *twoBuilds) bool {
-	t.Helper()
-	return slices.Equal(documentRefs(t, builds, written.id), written.refs) &&
-		slices.Equal(documentBlockEdges(t, builds, written.id), written.blocks)
+// back reports whether the document's edges, read on ctx for a wait's reading, are the ones the
+// writer wrote, and answers a failed read as its error.
+func (written documentEdgesWritten) back(ctx context.Context, builds *twoBuilds) (bool, error) {
+	refs, err := tryDocumentRefs(ctx, builds, written.id)
+	if err != nil || !slices.Equal(refs, written.refs) {
+		return false, err
+	}
+	blocks, err := tryDocumentBlockEdges(ctx, builds, written.id)
+	return err == nil && slices.Equal(blocks, written.blocks), err
 }
 
 // formsOwed reports whether refs_forms_owed holds document artifactID.
 func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	t.Helper()
-	var owed bool
-	if err := builds.database.Pool.QueryRow(context.Background(), `
-		select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)
-	`, artifactID).Scan(&owed); err != nil {
-		t.Fatalf("read whether %s is owed: %v", artifactID, err)
+	owed, err := tryFormsOwed(context.Background(), builds, artifactID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return owed
+}
+
+// tryFormsOwed is formsOwed for a wait's reading: it reads on ctx and answers its error.
+func tryFormsOwed(ctx context.Context, builds *twoBuilds, artifactID string) (bool, error) {
+	var owed bool
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)
+	`, artifactID).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read whether %s is owed: %w", artifactID, err)
+	}
+	return owed, nil
 }
 
 // requireEachTriggerOwesTheDocument shows each trigger that owes the writer (X, this build) a
@@ -1558,6 +1627,7 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 // triggers removed fails its own step, where today's rewrite row passes with either of the first
 // two removed. The rows stop and restart both builds' processes, and so run last.
 func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) {
+	reading := testwait.ReadingContext(t)
 	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
 	onlyForms := writtenEdges(t, builds, twin)
 	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
@@ -1573,9 +1643,8 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 	// rebuild-refs its first passes take every text that rebuild re-indexed and every document it
 	// marked owed a block index, which can take longer than Eventually's minute.
 	testwait.Until(t, "the "+writer.name+" to write its edges of the forms only it reads for the document the "+reader.name+" created holding them, owed by its version alone",
-		func() (bool, bool) {
-			back := versionOwed.back(t, builds)
-			return back, back
+		func() (string, bool) {
+			return edgesBack(reading, builds, versionOwed)
 		})
 
 	// Nothing runs from here until the reader starts again: the settlements of the writer's two
@@ -1583,7 +1652,14 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 	waitForSettled(t, builds, twin)
 	waitForSettled(t, builds, issueTwice)
 	testwait.Until(t, "the "+writer.name+"'s documents to owe nothing", func() (string, bool) {
-		twinOwed, twiceOwed := formsOwed(t, builds, twin), formsOwed(t, builds, issueTwice)
+		twinOwed, err := tryFormsOwed(reading, builds, twin)
+		if err != nil {
+			return err.Error(), false
+		}
+		twiceOwed, err := tryFormsOwed(reading, builds, issueTwice)
+		if err != nil {
+			return err.Error(), false
+		}
 		return fmt.Sprintf("the document holding forms only it reads owed: %t; the document naming its issue twice owed: %t", twinOwed, twiceOwed),
 			!twinOwed && !twiceOwed
 	})
@@ -1605,13 +1681,16 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 	}
 
 	reader.process = builds.startPrevious(t, referenceEnv())
-	testwait.Until(t, "the "+reader.name+"'s block index to index the document naming its issue twice", func() (*int, bool) {
+	testwait.Until(t, "the "+reader.name+"'s block index to index the document naming its issue twice", func() (string, bool) {
 		var version *int
-		if err := builds.database.Pool.QueryRow(context.Background(),
+		if err := builds.database.Pool.QueryRow(reading,
 			`select version from document_block_versions where artifact_id = $1::uuid`, issueTwice).Scan(&version); err != nil {
-			t.Fatalf("read the block index of %s: %v", issueTwice, err)
+			return fmt.Sprintf("read the block index of %s: %v", issueTwice, err), false
 		}
-		return version, version != nil
+		if version == nil {
+			return "no version indexed", false
+		}
+		return "version " + strconv.Itoa(*version) + " indexed", true
 	})
 	if !formsOwed(t, builds, issueTwice) {
 		t.Fatalf("after the %s's block index dropped a block's edge of the document naming its issue twice, the document is not owed: its blocks hold %v",
@@ -1620,10 +1699,24 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 
 	writer.process = builds.startCurrent(t, referenceEnv())
 	testwait.Until(t, "the "+writer.name+" to write back the edges of the documents the "+reader.name+"'s rebuild-refs and block index re-indexed",
-		func() (bool, bool) {
-			back := onlyForms.back(t, builds) && twice.back(t, builds)
-			return back, back
+		func() (string, bool) {
+			return edgesBack(reading, builds, onlyForms, twice)
 		})
+}
+
+// edgesBack is the reading of a wait for each of documents to hold the edges the writer wrote
+// (documentEdgesWritten.back), read on ctx: the first document not yet back, or a failed read.
+func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdgesWritten) (string, bool) {
+	for _, written := range documents {
+		back, err := written.back(ctx, builds)
+		if err != nil {
+			return err.Error(), false
+		}
+		if !back {
+			return "the edges of document " + written.id + " are not back", false
+		}
+	}
+	return "back", true
 }
 
 // rebuildRefsOnPrevious runs the previous build's `envoy-dispatch rebuild-refs` against the pair's

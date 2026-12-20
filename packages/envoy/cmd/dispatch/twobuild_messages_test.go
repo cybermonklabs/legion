@@ -26,7 +26,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -62,17 +61,18 @@ func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
 // both builds' processes to be registered.
 func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	type registry struct{ processes, beforeHolds int }
-	return testwait.Until(t, "both builds' processes registered in server_processes", func() (registry, bool) {
-		var read registry
-		if err := builds.database.Pool.QueryRow(ctx, `
+	var read registry
+	testwait.Until(t, "both builds' processes registered in server_processes", func() (string, bool) {
+		if err := builds.database.Pool.QueryRow(reading, `
 			select count(*), count(*) filter (where schema_version = 0) from server_processes
 		`).Scan(&read.processes, &read.beforeHolds); err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
+			return fmt.Sprintf("read the registered server processes: %v", err), false
 		}
-		return read, read.processes >= 2
-	}).beforeHolds > 0
+		return fmt.Sprintf("%+v", read), read.processes >= 2
+	})
+	return read.beforeHolds > 0
 }
 
 // consumerGenerationKey is the consumer metadata key this tree stamps its generation under
@@ -321,16 +321,14 @@ func boundLines(p *dispatchProcess, durable string) int {
 	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
 }
 
-// waitForBound waits for p to have logged that it bound durable more than before times.
-func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int, within time.Duration) {
+// waitForBound waits, through the shared wait, for p to have logged that it bound durable more
+// than before times.
+func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for boundLines(p, durable) <= before {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s did not bind %s within %v:\n%s", name, durable, within, p.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the %s to bind %s, bound %d times before", name, durable, before), func() (withOutput[int], bool) {
+		bound := boundLines(p, durable)
+		return readWith(bound, p.Output), bound > before
+	})
 }
 
 // intakeHoldTTL is the production hold's TTL (delivery.intakeHoldTTL). The observation waits for
@@ -375,63 +373,81 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 // waitForIntakeDecision waits for this process's next terminal events-intake decision, a forbidden
 // bind among them, so the caller's ownership assertion judges it. A changed binding, read every
 // bindingCheckEvery, also ends the wait rather than hiding a failed ownership assertion behind the
-// missing next refusal.
-func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func() bool) {
+// missing next refusal; a check that fails is tried again at the next, and the give-up prints its
+// error.
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func(context.Context) (bool, error)) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	var lastBindingCheck time.Time
-	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (*cmdtest.LockedBuffer, bool) {
+	var bindingRead string
+	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (withOutput[string], bool) {
 		if readIntakeDecision(p, &cursor) {
-			return nil, true
+			return withOutput[string]{}, true
 		}
 		if bindingChanged != nil && time.Since(lastBindingCheck) >= bindingCheckEvery {
 			lastBindingCheck = time.Now()
-			if bindingChanged() {
-				return nil, true
+			changed, err := bindingChanged(reading)
+			if changed {
+				return withOutput[string]{}, true
 			}
+			bindingRead = failedBindingCheck(err)
 		}
-		return p.Output, false
+		return readWith("no terminal decision yet"+bindingRead, p.Output), false
 	})
 }
 
+// failedBindingCheck is what a wait's reading adds of a check of the durable's binding that
+// answered err: nothing when it read.
+func failedBindingCheck(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "; the last check of the durable's binding failed: " + err.Error()
+}
+
 // waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
-// Ownership changes return to the caller's original assertion first; a vanished or replaced
-// hold that assertion cannot explain is an error, never an observation of renewal.
-func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+// Ownership changes return to the caller's original assertion first; a replaced hold that assertion
+// cannot explain is an error, never an observation of renewal. A read of the hold that fails inside
+// the wait, a vanished hold's among them, or a check of the binding that fails, is tried again, and
+// the give-up prints its error.
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func(context.Context) (bool, error)) error {
 	t.Helper()
-	ctx := testwait.Context(t)
-	read := func() (holder, token string, expiresAt time.Time, err error) {
+	read := func(ctx context.Context) (holder, token string, expiresAt time.Time, err error) {
 		err = pool.QueryRow(ctx, `
 			select holder::text, token, expires_at from duty_holds where name = $1
 		`, "delivery-intake-"+bus.DispatchDeliveryDurable).Scan(&holder, &token, &expiresAt)
 		return
 	}
-	holder, token, expiry, err := read()
+	holder, token, expiry, err := read(testwait.Context(t))
 	if err != nil {
 		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
 	}
+	reading := testwait.ReadingContext(t)
 	var observationErr error
 	var lastBindingCheck time.Time
+	var bindingRead string
 	previousExpiry := expiry
 	renewedPast := expiry.Add(intakeHoldTTL)
-	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
-		nowHolder, nowToken, expiresAt, err := read()
+	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (string, bool) {
+		nowHolder, nowToken, expiresAt, err := read(reading)
 		now := time.Now()
 		if lastBindingCheck.IsZero() || !expiresAt.Equal(previousExpiry) || now.Sub(lastBindingCheck) >= bindingCheckEvery {
 			lastBindingCheck = now
-			if bindingChanged() {
-				return time.Time{}, true
+			changed, checkErr := bindingChanged(reading)
+			if changed {
+				return "", true
 			}
+			bindingRead = failedBindingCheck(checkErr)
 		}
 		previousExpiry = expiresAt
 		if err != nil {
-			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
-			return time.Time{}, true
+			return fmt.Sprintf("read the events intake's hold during its renewal: %v%s", err, bindingRead), false
 		}
 		if nowHolder != holder || nowToken != token {
 			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
-			return time.Time{}, true
+			return "", true
 		}
-		return expiresAt, !expiresAt.Before(renewedPast)
+		return fmt.Sprintf("the hold expires at %s%s", expiresAt.Format(time.RFC3339Nano), bindingRead), !expiresAt.Before(renewedPast)
 	})
 	return observationErr
 }
@@ -443,14 +459,14 @@ func twoBuildsBuffers(builds *twoBuilds) func() string {
 	}
 }
 
-// consumerBinding is where the durable delivers and whether a subscriber is bound there.
-func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
-	t.Helper()
-	info, err := js.ConsumerInfo(bus.Stream, durable)
+// consumerBinding is where the durable delivers and whether a subscriber is bound there, read on
+// ctx: a wait's reading context, or testnats.Context outside every wait.
+func consumerBinding(ctx context.Context, js natsgo.JetStreamContext, durable string) (string, error) {
+	info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
+		return "", fmt.Errorf("read the durable %s: %w", durable, err)
 	}
-	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound)
+	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound), nil
 }
 
 // pullRequestMessages is how many GitHub-shaped messages the row publishes: half across a stop of
@@ -515,7 +531,7 @@ func (r *messagesRow) readEventsDurable(when string) (*natsgo.ConsumerInfo, erro
 func (r *messagesRow) waitForBinds(t *testing.T, p *dispatchProcess, name string, before map[string]int) {
 	t.Helper()
 	for _, durable := range deliveryDurables {
-		waitForBound(t, p, name, durable, before[durable], 60*time.Second)
+		waitForBound(t, p, name, durable, before[durable])
 		if durable == bus.DispatchDeliveryDurable {
 			r.readEventsDurable("once the " + name + " bound it")
 		}
@@ -648,13 +664,10 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	}
 	// The holder stops with the messages part handled: past the first ten, well before the last,
 	// at 300 ms a message.
-	deadline := time.Now().Add(60 * time.Second)
-	for handledOf() < 10 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the %s to handle ten of the %d pull requests", r.builds.buildName(holder), len(numbers)), func() (withOutput[int], bool) {
+		handled := handledOf()
+		return readWith(handled, holder.Output), handled >= 10
+	})
 	standbyBound := make(map[string]int, len(deliveryDurables))
 	for _, durable := range deliveryDurables {
 		standbyBound[durable] = boundLines(standby, durable)
@@ -678,14 +691,10 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	over.handedBack = handedBackNumbers(holder)
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
-	deadline = time.Now().Add(120 * time.Second)
-	for handledOf() < len(numbers) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d pull requests were handled within 120s of the %s's stop:\n%s",
-				handledOf(), len(numbers), over.stopping, standby.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("all %d pull requests to be handled after the %s's stop", len(numbers), over.stopping), func() (withOutput[int], bool) {
+		handled := handledOf()
+		return readWith(handled, standby.Output), handled >= len(numbers)
+	})
 	return over
 }
 
@@ -809,7 +818,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
-	js, err := testnats.Connect(t, builds.nats).JetStream()
+	js, err := testnats.Connect(t, builds.nats).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -876,23 +885,34 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	half := pullRequestMessages / 2
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	// This tree, stopped above, comes back while the previous build delivers from the durable: it
 	// stands by and never takes the binding from it. A previous build from legion-envoy-v30.21.0 on
 	// holds the durable's hold, which takeHold refuses while it is live; a build before holds
 	// delivers under no hold, and the restarted build finds the durable bound elsewhere.
-	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
+	binding, err := consumerBinding(testnats.Context(t), js, bus.DispatchDeliveryDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
 	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", nil)
-	bindingChanged := func() bool {
-		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
+	bindingChanged := func(ctx context.Context) (bool, error) {
+		if boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 {
+			return true, nil
+		}
+		now, err := consumerBinding(ctx, js, bus.DispatchDeliveryDurable)
+		return err == nil && now != binding, err
 	}
 	requireStandby := func() {
 		t.Helper()
-		if bindingChanged() {
-			bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable)
+		bound := boundLines(builds.current(), bus.DispatchDeliveryDurable)
+		now, err := consumerBinding(testnats.Context(t), js, bus.DispatchDeliveryDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bound > 0 || now != binding {
 			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
 				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
 		}
@@ -919,7 +939,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
 	// so the build that took the durable over handles it once more.
 	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}

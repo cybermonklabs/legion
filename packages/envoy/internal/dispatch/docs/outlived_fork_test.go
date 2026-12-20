@@ -31,6 +31,7 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	deps.Persistence, deps.Settle = store, stagedAhead
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

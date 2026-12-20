@@ -84,9 +84,6 @@ const xidCrowdedTurns = 4
 // xidCrowdingProcesses is how many processes crowd the CPU.
 const xidCrowdingProcesses = 8
 
-// xidCrowdingStart is the longest crowdACPU waits for its shells to spin on the crowded CPU.
-const xidCrowdingStart = 10 * time.Second
-
 // crowdedCPU is one CPU that xidCrowdingProcesses processes spin on until stop.
 type crowdedCPU struct {
 	cpu      unix.CPUSet
@@ -98,16 +95,13 @@ type crowdedCPU struct {
 // own, as a loaded machine's other work is, and not goroutines of this one: a goroutine that spins
 // is preempted by the runtime every 10 ms, and each preemption of a goroutine locked to its thread
 // is a handoff between threads of this process, which crowding goroutines turned into a storm of
-// handoffs the measured thread's own had to wait in (traced at a load of about 300 on a 288-CPU
-// machine, 2026-11-20: a measured thread parked 7 ms for a P that one of them, itself waiting for
-// the crowded CPU, was to hand back). Each shell spins only while this test process lives: its
-// loop tests the test's pid with kill -0, a builtin, so a test process that dies, killed or
-// panicking past its cleanups, leaves no busy loop pinned to a CPU of a shared machine. All of it
-// is done before the measured transaction begins, and stop undoes it after, so none of it is
+// handoffs the measured thread's own had to wait in. Each shell spins only while this test process
+// lives: its loop tests the test's pid with kill -0, a builtin, so a test process that dies, killed
+// or panicking past its cleanups, leaves no busy loop pinned to a CPU of a shared machine. All of
+// it is done before the measured transaction begins, and stop undoes it after, so none of it is
 // inside a window. crowdACPU returns only once each shell has run on the crowded CPU since its pin
-// and is runnable there (spinningOn), at most xidCrowdingStart: a shell not yet spinning leaves a
-// gap that gives up its turn no one to give it to, and in 1,000 forced runs one such gap took
-// 15.877 us on the clock, a run that proved nothing.
+// and is runnable there (spinningOn): a shell not yet spinning leaves a gap that gives up its turn
+// no one to give it to, and such a run proves nothing.
 func crowdACPU(t *testing.T) *crowdedCPU {
 	t.Helper()
 	var own unix.CPUSet
@@ -140,25 +134,19 @@ func crowdACPU(t *testing.T) *crowdedCPU {
 		ran, _, _, _ := procRunState(spinner.Process.Pid)
 		pinned = append(pinned, ran)
 	}
-	deadline := time.Now().Add(xidCrowdingStart)
 	for i, spinner := range crowded.spinners {
-		for !spinningOn(spinner.Process.Pid, cpu, pinned[i]) {
-			if time.Now().After(deadline) {
-				ran, state, on, _ := procRunState(spinner.Process.Pid)
-				t.Fatalf("crowding process %d is not spinning on CPU %d %s after it was started (it has run %s, is in state %c, on CPU %d), so a gap would not be crowded",
-					spinner.Process.Pid, cpu, xidCrowdingStart, ran, state, on)
-			}
-			time.Sleep(time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("crowding process %d to spin on CPU %d, so a gap is crowded", spinner.Process.Pid, cpu), func() (string, bool) {
+			return spinningOn(spinner.Process.Pid, cpu, pinned[i])
+		})
 	}
 	return crowded
 }
 
 // spinningOn reports whether process pid has run more than pinned, the CPU time it had run when it
-// was pinned to cpu - so it has run on cpu since - and is runnable on cpu now.
-func spinningOn(pid, cpu int, pinned time.Duration) bool {
+// was pinned to cpu - so it has run on cpu since - and is runnable on cpu now, with what it read.
+func spinningOn(pid, cpu int, pinned time.Duration) (string, bool) {
 	ran, state, on, ok := procRunState(pid)
-	return ok && ran > pinned && state == 'R' && on == cpu
+	return fmt.Sprintf("it has run %s, is in state %c, on CPU %d", ran, state, on), ok && ran > pinned && state == 'R' && on == cpu
 }
 
 // procRunState is the CPU time process pid has run (the first field of its schedstat), its state
@@ -357,16 +345,16 @@ const xidHandoffNice = 5
 // call (nanosleep). The gap must read at least the 8 ms made, and break D6. A formula that took a
 // run-queue wait out of the gap wherever the clocks put it read one such gap at 0.225 ms made (a
 // tester's run, 2026-11-21), a D6 break unseen: the wait the trace tied to no handoff came out of
-// the system call. Made takes no wait for a CPU out of the thread's sleep (xidwindowtest.XidGap.Made).
-// One run, which fails if the thread and the runtime did not both wait 1 ms in the gap, as a run
-// that planted no wait proves nothing. The window runs on a goroutine of its own that ends locked
-// to its thread, so the runtime ends that thread and none of the process's later work runs at that
-// niceness; that goroutine reports its failures to the test's, which alone may stop the test. The
-// one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
-// it. The planted sleep runs with every signal its thread can catch blocked, and the thread's mask
-// put back after it: Linux never restarts a nanosleep a signal handler interrupted, so a signal
-// that reached the thread in the sleep, such as the runtime's preemption signal, ended the sleep
-// with EINTR before the rig judged anything (envoy-go-alone job 142152832178). Blocked, the signal
+// the system call. Made takes no wait for a CPU out of the thread's sleep
+// (xidwindowtest.XidGap.Made). One run, which fails if the thread and the runtime did not both wait
+// 1 ms in the gap, as a run that planted no wait proves nothing. The window runs on a goroutine of
+// its own that ends locked to its thread, so the runtime ends that thread and none of the process's
+// later work runs at that niceness; that goroutine reports its failures to the test's, which alone
+// may stop the test. The one P is set inside the measured operation, since Measure runs its
+// operation with idle Ps beside it. The planted sleep runs with every signal its thread can catch
+// blocked, and the thread's mask put back after it: Linux never restarts a nanosleep a signal
+// handler interrupted, so a signal that reaches the thread in the sleep, such as the runtime's
+// preemption signal, ends the sleep with EINTR before the rig judges anything. Blocked, the signal
 // stays pending until the sleep has slept its 8 ms; an EINTR still fails the row, since a sleep
 // resumed after one would pass a run the signal cut short.
 func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {

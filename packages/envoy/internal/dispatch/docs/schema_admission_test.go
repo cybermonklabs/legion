@@ -24,6 +24,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -297,6 +298,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	artifactID := createDocument(t, database, "# First")
 	seeding := New(testServiceDeps(database))
 	seedServiceText(t, seeding, artifactID, markdown)
+	drainToGiveUp(t, seeding)
 	if err := seeding.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown the seeding document service: %v", err)
 	}
@@ -999,7 +1001,15 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	slowPage := schemaPage{version: version - 1, creatable: creatable, valid: true}
 	slowQuery := page(slowPage.version, slowPage.creatable)
-	service, artifactID := newTestService(t)
+	// Quiesce below closes every room, so the read of the document after it is a cold read, under
+	// coldReadTimeout's minute on the service's clock: this row measures no bound of the service's,
+	// so each ends at the give-up.
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, markdown)
 	// The server records what it writes to each socket it accepts (recordingServer), so the slow
 	// page's own stream can be read below.

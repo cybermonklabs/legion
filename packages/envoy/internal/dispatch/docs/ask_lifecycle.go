@@ -899,17 +899,17 @@ const (
 // (reconcileAskBlocks).
 //
 // A settlement that stops short (settleOutcome) is run again, up to issueSettleAttempts times for
-// each document and within issueSettleBudget for the whole issue, no retry starting once the
-// budget is spent (every document still gets its first attempt, as before the retries): a timer's
-// settlement would retry it later (followUpSettlement), but the close does not wait for later, and
-// a block left unindexed when it commits is no ask it can withdraw with a record. A settlement
-// stops short on a room that holds updates its persistence has not stored or made durable yet,
-// which the next attempt, after a pause of issueSettleRetryPause, finds stored; on one superseded
-// by a write that landed while it ran, which the next attempt settles with that write; and on a
-// room whose stored history was replaced under it, which the settlement closes for a reload
-// (reloadReplacedRoom) and leaves owing its settlement, so the next attempt warms the room from
-// the head and settles every update. A room another envoy-dispatch process's append left behind
-// is caught up under the settlement's own lock (catchUpRoom), and that settlement goes on. A
+// each document and within the issue's budget (Deps.IssueSettleBudget, else issueSettleBudget) for
+// the whole issue, no retry starting once the budget is spent (every document still gets its first
+// attempt): a timer's settlement would retry it later (followUpSettlement), but the close does not
+// wait for later, and a block left unindexed when it commits is no ask it can withdraw with a
+// record. A settlement stops short on a room that holds updates its persistence has not stored or
+// made durable yet, which the next attempt, after a pause of issueSettleRetryPause, finds stored;
+// on one superseded by a write that landed while it ran, which the next attempt settles with that
+// write; and on a room whose stored history was replaced under it, which the settlement closes for
+// a reload (reloadReplacedRoom) and leaves owing its settlement, so the next attempt warms the room
+// from the head and settles every update. A room another envoy-dispatch process's append left
+// behind is caught up under the settlement's own lock (catchUpRoom), and that settlement goes on. A
 // settlement still short after its last attempt, or once ctx ends or the service stops, which no
 // further attempt would get past, is logged and returned, joined with the others: the document's
 // pending-settlement row keeps the debt, for the room's next load or the resumption
@@ -927,7 +927,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	deadline := s.clock.Now().Add(issueSettleBudget)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
 	for _, room := range rooms {
 		var err error

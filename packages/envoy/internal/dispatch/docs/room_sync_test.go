@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -35,9 +37,12 @@ func newListenerHub(service *Service) *pglisten.Hub {
 // (roomSync.connected); it waits for none, because a test whose dial is down at the start has to
 // write before any LISTEN stands. stop returns once the hub and every lane have returned, and its
 // wait for them has no span of its own: its one bound is the test binary's deadline less
-// testwait's margin (testwait.Returns).
+// testwait's margin (testwait.Returns). The hub's bounds on each dial, LISTEN and idle ping end
+// at the give-up (Hub.Clock): one that ends on a loaded machine drops the connection, and a
+// notification sent before the redial is lost.
 func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-chan struct{}, stop func()) {
 	t.Helper()
+	hub.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	connected := make(chan struct{}, 4)
 	rs.listening = func() {
 		select {

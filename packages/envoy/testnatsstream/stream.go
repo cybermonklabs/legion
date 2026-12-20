@@ -3,6 +3,7 @@ package testnatsstream
 
 import (
 	"fmt"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -10,11 +11,16 @@ import (
 )
 
 // Settings are the listener's stream settings and the environment its connection reads. Zero
-// fields leave the bus's defaults in place: one replica, no byte limit and the process environment.
+// fields leave the bus's defaults in place: one replica, no byte limit, the process environment
+// and the bus's own request wait.
 type Settings struct {
 	Replicas    int
 	MaxBytes    int64
 	Environment func(string) (string, bool)
+	// RequestWait is the provisioning client's request wait (bus.WithRequestWait), which also bounds
+	// its read of the configuration back. A test hands the time left to its give-up, so a server a
+	// loaded machine answers late fails no provisioning; no deployment sets it.
+	RequestWait time.Duration
 }
 
 // Provision is the one body that makes the notification stream for a test. It stands in for the
@@ -26,7 +32,7 @@ type Settings struct {
 // It is public so packages/daemon can call it through its module's replace: Go's
 // internal-package rule keeps that module from importing internal/bus/bustest.
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
-	opts := make([]bus.ConnectOption, 0, 3)
+	opts := make([]bus.ConnectOption, 0, 4)
 	if s.Replicas != 0 {
 		opts = append(opts, bus.WithReplicas(s.Replicas))
 	}
@@ -35,6 +41,9 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	}
 	if s.Environment != nil {
 		opts = append(opts, bus.WithEnvironment(s.Environment))
+	}
+	if s.RequestWait != 0 {
+		opts = append(opts, bus.WithRequestWait(s.RequestWait))
 	}
 	client, err := bus.ConnectOwningStream(urls, opts...)
 	if err != nil {

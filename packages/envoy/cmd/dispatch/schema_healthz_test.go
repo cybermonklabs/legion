@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -191,12 +190,11 @@ type schemaHealthBody struct {
 	DB bool `json:"db"`
 }
 
-// schemaHealth reads /healthz once, bounded so a probe that hangs fails the test.
+// schemaHealth reads /healthz once, under the test's context (testwait.Context), so a probe that
+// hangs fails the test where the shared wait gives up.
 func (p *dispatchProcess) schemaHealth(t *testing.T) (int, schemaHealthBody) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
 		t.Fatalf("build the /healthz request: %v", err)
 	}

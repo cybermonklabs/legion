@@ -463,12 +463,15 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			close(releaseCh)
 		}
 	}
-	testcleanup.Add(t, release)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	// Registered after the shutdown, so it runs first: a test that fails with the append held does
+	// not leave the shutdown waiting on it until the give-up.
+	testcleanup.Add(t, release)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, enteredCh, release
@@ -879,6 +882,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	})
 	watched.service.Store(service)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

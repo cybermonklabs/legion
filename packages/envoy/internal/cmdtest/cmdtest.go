@@ -135,12 +135,10 @@ type builtBinary struct {
 	stop    context.CancelFunc
 }
 
-// ask records that a test waits for b's build, and stops the build's go command where it runs
-// under nice -n 19, so that runBuild builds it again at the test's priority from what the stopped
-// command left in the build cache. Beside busy processes at nice 0, a command at nice 19 gets
-// about 1.4 % of each CPU they share (CFS weights 15 and 1024): cmd/dispatch's early build of its
-// next schema version was still running after 18 minutes in a loaded build pod, past the test
-// binary's deadline.
+// ask records that a test waits for b's build, and stops the build's go command where it runs under
+// nice -n 19, so that runBuild builds it again at the test's priority from what the stopped command
+// left in the build cache. Beside busy processes at nice 0, a command at nice 19 gets about 1.4 %
+// of each CPU they share (CFS weights 15 and 1024).
 func (b *builtBinary) ask() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -159,8 +159,9 @@ type bootConfig struct {
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
 	// zero for the horizon's own five and thirty seconds; only DISPATCH_TEST_HORIZON_STALL_AFTER
-	// and DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks, set them, since a test whose
-	// wait keys on the stall warning cannot sit out either.
+	// and DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks, set them, since the account a
+	// test's wait prints when it gives up names the newest stall warning, which at either default
+	// could be half a minute old (horizontest.StallWarning).
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version

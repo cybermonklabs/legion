@@ -36,6 +36,7 @@ func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) 
 			seeder := New(testServiceDeps(database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, ":::requirement{#r1}\nRule.\n:::")
+			drainToGiveUp(t, seeder)
 			if err := seeder.Shutdown(ctx); err != nil {
 				t.Fatal(err)
 			}

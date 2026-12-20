@@ -164,11 +164,13 @@ func TestLeakCheckChild(t *testing.T) {
 	})
 	switch child {
 	case "shut-down-held":
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Fatalf("shutdown document service: %v", err)
 		}
 		holdFromTheCheck(service, leakWaitBudget+5*time.Second)
 	case "shut-down-near-the-timeout", "slow-database-near-the-timeout":
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Fatalf("shutdown document service: %v", err)
 		}

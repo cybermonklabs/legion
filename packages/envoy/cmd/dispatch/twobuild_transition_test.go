@@ -10,6 +10,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
@@ -19,24 +20,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fleetDepartureSlack is what the wait below allows a loaded runner on top of the registry's own
-// window, and fleetPollInterval how often it reads the registry. The wait is never slept through:
-// a process stopped as a deploy stops it deletes its row at the end of its HTTP drain, so the
-// row is usually gone by the first read.
-const (
-	fleetDepartureSlack = 5 * time.Second
-	fleetPollInterval   = 200 * time.Millisecond
-)
-
-// fleetDepartureBound is how long a stopped process's row may still count as live: a live window
-// after its last heartbeat (processes.LiveWindow), which may itself have been one heartbeat
-// before it stopped (processes.HeartbeatInterval), and the slack above. A process that
-// deregisters leaves at once and is well inside it; one killed without deregistering spends it.
-func fleetDepartureBound() time.Duration {
-	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
-}
+// fleetDepartureSlack is what admissionRecheck allows a loaded runner on top of the registry's own
+// window.
+const fleetDepartureSlack = 5 * time.Second
 
 // readOnlyEditSettle is how long an edit sent through a read-only socket is given to appear
 // anywhere before the row reads the document again: past the document service's own settle delay
@@ -69,39 +58,28 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	if _, err := editor.AwaitAuthentication(t, page.token); err != nil {
 		t.Fatalf("authenticate the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
-	deadline := time.After(10 * time.Second)
-	for markdown(editor) != want {
-		if err := editor.AskForDocument(); err != nil {
-			t.Fatalf("ask the room for the document: %v", err)
-		}
-		select {
-		case <-editor.Answers:
-		case <-editor.Ended:
-			t.Fatalf("the editor's connection closed before the room sent the document:\n%s", server.Output.String())
-		case <-deadline:
-			t.Fatalf("the room never sent the editor the document:\n%s", server.Output.String())
-		}
+	if err := editor.AwaitText(t, markdown, want); err != nil {
+		t.Fatalf("the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
 	return editor
 }
 
-// waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
-// the only live row, and returns how long that took. It counts rows rather than reading their
-// numbers, since a previous build that registers this build's own numbers leaves the fleet's
-// numbers as they were. It polls rather than sleeps, and gives up at fleetDepartureBound.
+// waitForThePreviousBuildToLeaveTheFleet reads the registry, through the shared wait, until the
+// current build's process is the only live row, and returns how long that took. It counts rows
+// rather than reading their numbers, since a previous build that registers this build's own
+// numbers leaves the fleet's numbers as they were.
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
 	t.Helper()
 	started := time.Now()
-	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
-		fleet := builds.fleet(t)
-		if fleet.live == 1 {
-			return time.Since(started)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the "+builds.previousName()+" to leave the fleet: the registry to hold one live row", func() (string, bool) {
+		fleet, err := builds.tryFleet(reading)
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
-				builds.previousName(), time.Since(started), fleet.live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
-		}
-	}
+		return fmt.Sprintf("%d live rows %s after its stop", fleet.live, time.Since(started)), fleet.live == 1
+	})
+	return time.Since(started)
 }
 
 // requireDocumentUnchanged fails unless both builds still render the document as want, and names
@@ -115,21 +93,18 @@ func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want,
 	}
 }
 
-// requireEditLands waits until server renders the document as want, and fails at 30 seconds,
-// naming what it renders instead and when the edit was made.
+// requireEditLands waits, through the shared wait, until server renders the document as want, and
+// its give-up names what it renders instead and when the edit was made.
 func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, when string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		got := server.documentText(t, artifactID)
-		if got == want {
-			return
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the edit made through the writable socket %s to land: the current build to render %q", when, want), func() (string, bool) {
+		got, err := server.tryDocumentText(reading, artifactID)
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the edit made through the writable socket %s never landed: the current build renders\n%q\nwant\n%q", when, got, want)
-		}
-		time.Sleep(fleetPollInterval)
-	}
+		return got, got == want
+	})
 }
 
 // requirePageAcrossTheDeparture drives the transition a rolling release makes, with a process of
@@ -140,9 +115,9 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 // the registry, the socket a reload opens - the same page, the same numbers - is admitted
 // writable, and an edit through it lands on this build's server.
 //
-// The wait for the row to leave is bounded by the registry's own numbers (fleetDepartureBound)
-// and polled: a process stopped as a deploy stops it deletes its row at the end of its HTTP
-// drain, so it leaves at once, and only a process killed without deregistering spends the window.
+// The wait for the row to leave is the shared wait: a process stopped as a deploy stops it deletes
+// its row at the end of its HTTP drain, so it leaves at once, and only a process killed without
+// deregistering stays live for a live window after its last heartbeat.
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
 	t.Helper()
 	current := builds.current()
@@ -179,8 +154,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 
 	stop(t, builds.previous())
 	waited := waitForThePreviousBuildToLeaveTheFleet(t, builds)
-	t.Logf("the %s left the fleet %s after its stop, inside the bound of %s (a live window, a heartbeat and %s of slack)",
-		builds.previousName(), waited.Round(time.Millisecond), fleetDepartureBound(), fleetDepartureSlack)
+	t.Logf("the %s left the fleet %s after its stop", builds.previousName(), waited.Round(time.Millisecond))
 
 	reloaded := openDocumentSocket(t, current, artifactID, page)
 	if reloaded.scope != writableScope {

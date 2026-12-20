@@ -36,9 +36,9 @@ import (
 // sends an event only once the horizon has passed its id. An event write of the server's
 // database holds the horizon back until it ends, so a frame of the feed is as late as the longest
 // event write open there, a test fixture's or a loaded server's own, and no clock bounds the wait
-// for one: it reads the database's oldest event writer itself, and only a hold of the server's own
-// database past horizontest.OwnHoldBound or the drain before the run's deadline ends it
-// (internal/dispatch/horizontest).
+// for one: it is the shared wait, which only its give-up ends, and its last reading names the
+// database's oldest event writer, and its transaction's age when it is a client of the server's
+// own database (internal/dispatch/horizontest).
 
 // eventFeedFrame is the next frame but a heartbeat client is sent, which what names: a frame of
 // the event feed, so the wait for it is the horizon's (horizontest.WaitInProcess), on the store of

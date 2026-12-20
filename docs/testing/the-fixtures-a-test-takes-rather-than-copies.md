@@ -59,6 +59,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
   The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
 
+- A read inside an Envoy wait runs under `packages/envoy/internal/testwait`'s `ReadingContext`, made once before the wait, and returns its error into the reading rather than failing the test.
+  `Context` ends at the moment the wait gives up, and the wait reads once more after that moment to print its last reading, so a read under `Context` fails in the very reading the give-up prints; `ReadingContext` ends `CleanupShare` later, still inside the binary's own alarm.
+  A reading inside `InHelper`, which has no test, takes `MainReadingContext` and cancels it once the wait returns.
+  A package keeps no copy of its own.
+
 - A test that checks facts from a guide's committed extract reads it through `packages/daemon/internal/testdoc`, out of its own package directory.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
   It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own.

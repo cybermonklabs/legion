@@ -820,9 +820,12 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		step.hold(t, ctx, holder, run)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
-		backend := rig.queuedBackend(t, ctx, holder, done, writer.name+" held at "+step.name)
+		backend := rig.queuedBackend(t, holder, done, writer.name+" held at "+step.name)
 
-		running := rig.runningStatement(t, ctx, backend)
+		running, err := rig.runningStatement(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
 		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
@@ -1121,11 +1124,12 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 // failure of the test's own reading, named with what each runs. A write that answers first never
 // waited at the step, and fails naming it; one that never queues is waiting somewhere the step is
 // not, and the wait for it reads that no backend waits on the holder.
-func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
+func (r *docsWriterRig) queuedBackend(t *testing.T, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
 	var backend uint32
 	var answer error
 	answered := false
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
 		select {
 		case answer = <-done:
@@ -1133,15 +1137,15 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 			return "answered", true
 		default:
 		}
-		rows, err := holder.Query(ctx, `
+		rows, err := holder.Query(reading, `
 			select distinct pid from pg_locks
 			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`)
 		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
+			return fmt.Sprintf("read who waits on the holder: %v", err), false
 		}
 		waiting, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
 		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
+			return fmt.Sprintf("read who waits on the holder: %v", err), false
 		}
 		switch len(waiting) {
 		case 0:
@@ -1152,7 +1156,11 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 		default:
 			statements := make([]string, len(waiting))
 			for index, pid := range waiting {
-				statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
+				running, err := r.runningStatement(reading, pid)
+				if err != nil {
+					running = err.Error()
+				}
+				statements[index] = fmt.Sprintf("%d: %s", pid, running)
 			}
 			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
 			return "", false
@@ -1175,14 +1183,13 @@ func docsNormalizedStatement(statement string) string {
 
 // runningStatement is the statement backend runs, which for a backend queued on a lock is the
 // statement that asked for it. It reads pg_stat_activity through the pool, a fresh view each time.
-func (r *docsWriterRig) runningStatement(t *testing.T, ctx context.Context, backend uint32) string {
-	t.Helper()
+func (r *docsWriterRig) runningStatement(ctx context.Context, backend uint32) (string, error) {
 	var query string
 	if err := r.database.Pool.QueryRow(ctx,
 		`select query from pg_stat_activity where pid = $1`, backend).Scan(&query); err != nil {
-		t.Fatalf("read the statement backend %d runs: %v", backend, err)
+		return "", fmt.Errorf("read the statement backend %d runs: %w", backend, err)
 	}
-	return docsNormalizedStatement(query)
+	return docsNormalizedStatement(query), nil
 }
 
 // locksHeld is every table lock backend's transaction holds above a plain read's, in table and

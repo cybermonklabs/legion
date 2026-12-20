@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -217,15 +216,13 @@ const tooManyConnections = "(SQLSTATE 53300)"
 
 // connectionRefusalCause is the reason a Dispatch process that exited before it was healthy gives
 // when refused, a line of its output, says Postgres turned it away for too many clients. It quotes
-// the line and reads, through databaseURL, the server's max_connections and the client backends
-// open on it now, which say whether the server is too small or other clients hold its slots. The
-// process has exited, so the count holds none of its connections once Postgres has ended their
-// backends. budget is the connection budget the start's guard answered for the process
-// (requireConnectionCeiling).
-func connectionRefusalCause(refused, databaseURL string, budget int) string {
+// the line and reads, through databaseURL and under ctx, the context of the caller's wait, the
+// server's max_connections and the client backends open on it now, which say whether the server is
+// too small or other clients hold its slots. The process has exited, so the count holds none of its
+// connections once Postgres has ended their backends. budget is the connection budget the start's
+// guard answered for the process (requireConnectionCeiling).
+func connectionRefusalCause(ctx context.Context, refused, databaseURL string, budget int) string {
 	reason := "Postgres refused it a connection for too many clients (SQLSTATE 53300):\n" + refused + "\n"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	var allowed, open int
 	config, err := store.ConnConfig(databaseURL)
 	var conn *pgx.Conn

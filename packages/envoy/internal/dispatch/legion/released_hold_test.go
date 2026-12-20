@@ -29,11 +29,12 @@ func (r *intakeRig) windowed(readWindow time.Duration) {
 }
 
 // finishedThrough reports whether the intake has acknowledged every message through stream sequence
-// seq, and holds none.
+// seq, and holds none. The waits ask it inside their readings, so a failed read of the durable
+// answers that the intake has not.
 func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	return func() bool {
-		info := r.consumerInfo()
-		return info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
+		info, err := r.consumerInfoOn(r.reading)
+		return err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
 	}
 }
 

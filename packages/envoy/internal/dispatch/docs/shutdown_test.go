@@ -48,12 +48,13 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
@@ -89,8 +90,8 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	waitForSettlementOwed(t, service, artifactID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a cold write's settlement owed: %v", err)
 	}
@@ -121,7 +122,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	browser := connectPeer(t, httpServer.URL, artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	// A block with no id arms the room's settlement, which has to stamp one.
@@ -285,20 +286,20 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	testcleanup.Add(t, httpServer.Close)
 	// Registered after the service and the server, so it runs before both: a row that fails while
 	// an append is held at its gate lets it go, rather than leave the cleanup's Shutdown waiting on
-	// it under a drain budget that only the test's moves of drainClock end.
+	// it until the give-up.
 	testcleanup.Add(t, func() {
 		first.let()
 		second.let()
 	})
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 
 	appends.armed.Store(true)
 	editLiveTree(t, service, artifactID, replaceRun("before", "first"))
 	testwait.Receive(t, "the first append to reach the store", first.entered)
-	if err := editor.WaitForText(peerMarkdown, "first\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "first\n"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -450,8 +451,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	// A block with no id arms the room's settlement, which has to stamp one.
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
 	waitForSettlementOwed(t, service, artifactID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the edit to reach persistence: %v", err)
 	}
@@ -460,6 +460,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 	mark := logs.Len()
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a settlement that must stamp its room: %v", err)
 	}
@@ -508,6 +509,7 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	ctx := testwait.Context(t)
 	unlock := holdDocumentLock(t, database, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with the document's cursor lock held: %v", err)
 	}
@@ -671,7 +673,9 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 
 // newShutdownTestServiceOn is newShutdownTestService on serviceClock (Deps.Clock), which
 // Shutdown's drain budget runs on, the real clock when nil, and writing its lines to logger
-// (Deps.Logger), or where the default logger points when nil.
+// (Deps.Logger), or where the default logger points when nil. The Shutdown its cleanup makes
+// drains until the give-up (drainToGiveUp) instead; a test that measures the budget calls
+// Shutdown itself, without drainToGiveUp.
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{
@@ -684,7 +688,10 @@ func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends Versi
 	// A test that already called Shutdown runs this one a second time; it logs its own
 	// "left to resume" line but does no second settlement attempt (settleRoomWithin's
 	// s.stopping guard returns it almost instantly), so it is a harmless no-op, not a race.
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service
 }
 
@@ -739,9 +746,10 @@ func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *d
 // waitForSettlementOwed waits for the document's pending-settlement row.
 func waitForSettlementOwed(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	waitFor(t, 10*time.Second, "the document to owe a settlement", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && owed
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document to owe a settlement", func() (readOrError[bool], bool) {
+		owed, err := settlementPending(reading, service.store.Pool, artifactID)
+		return readOrError[bool]{Read: owed, Err: err}, err == nil && owed
 	})
 }
 

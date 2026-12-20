@@ -218,9 +218,8 @@ const eventWritersSQL = `
 
 // StallHolderSQL names the oldest event writer of this database, a backend's or a prepared
 // transaction's, by the transaction id it holds: the transactions oldestEventWriterSQL reads, so
-// the oldest is the one whose end a pending observation waits for. warnStall reads it, and a
-// test's wait on the horizon reads it too (internal/dispatch/horizontest), when the warning is
-// late.
+// the oldest is the one whose end a pending observation waits for. warnStall reads it, and so does
+// the account a test's wait on the horizon prints when it gives up (internal/dispatch/horizontest).
 const StallHolderSQL = `
 	select kind, pid, started, state, application_name, database, query from (
 		select 'backend' as kind, a.pid, a.xact_start as started, coalesce(a.state, '') as state,

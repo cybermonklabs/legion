@@ -52,6 +52,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -435,13 +436,26 @@ func shortCommit(commit string) string {
 // getJSON reads path from p as the test's login and decodes it into into.
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, path, "", http.StatusOK)
-	if into != nil {
-		if err := json.Unmarshal(answer, into); err != nil {
-			t.Fatalf("decode GET %s: %v: %s", path, err, answer)
-		}
+	answer, err := tryGetJSON(context.Background(), p, path, into)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return answer
+}
+
+// tryGetJSON is getJSON for a wait's reading: it reads on ctx and answers the request's error, a
+// status other than 200, or the decode's error as its error.
+func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) ([]byte, error) {
+	answer, err := p.tryCallWithin(ctx, http.MethodGet, path, "", http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			return nil, fmt.Errorf("decode GET %s: %w: %s", path, err, answer)
+		}
+	}
+	return answer, nil
 }
 
 // jsonBody is value as a request body.

@@ -37,7 +37,10 @@ type Peer struct {
 // opens the peer, and one that never answers fails the test at the give-up naming the room's answer
 // to the upgrade it waited for. The dial runs on a context t's cleanup cancels, which ends the
 // handshake (docspeer.DialContext), and the cleanup waits for the dial to return and closes a peer
-// it opened that the test no longer waited for, so no dial outlives the test.
+// it opened that the test no longer waited for, so no dial outlives the test. The peer's writes
+// end where a wait's readings do (testwait.ReadingContext), not at the give-up: a write that a
+// deadline ends fails every later write of the peer, so one at the give-up would fail the last
+// reading of a wait that writes, such as AwaitText's ask.
 func Dial(t testing.TB, url string, header http.Header, artifactID string, doc *crdt.Doc) *Peer {
 	t.Helper()
 	type dialed struct {
@@ -71,6 +74,11 @@ func Dial(t testing.TB, url string, header http.Header, artifactID string, doc *
 		t.Fatalf("%v", got.err)
 	}
 	testcleanup.Add(t, got.peer.Close)
+	if end, bounded := testwait.ReadingContext(t).Deadline(); bounded {
+		if err := got.peer.SetWriteDeadline(end); err != nil {
+			t.Fatalf("set the write deadline of the peer of document %s: %v", artifactID, err)
+		}
+	}
 	return &Peer{Peer: got.peer}
 }
 

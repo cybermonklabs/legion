@@ -217,10 +217,9 @@ func expectNoEventAbove(t *testing.T, client *socketClient, sub string, floor in
 // expectEventsInOrder reads sub's events until every id in want has arrived, in want's order, and
 // fails on an id at or below one already sent (a repeat, or ids out of order), on an id above the
 // next wanted one before it (the wanted one skipped), and on a subscription that ends first or
-// whose next event does not come before the horizon wait ends (eventFeedFrame, which waits in the
-// test's own process: the drain before the run's deadline, or a hold of this database past
-// horizontest.OwnHoldBound). Ids want does not name are let through: a document settling beside
-// the test's own writes appends events of its own.
+// whose next event does not come before the horizon wait gives up (eventFeedFrame, which waits in
+// the test's own process through the shared wait, which only its give-up ends). Ids want does not
+// name are let through: a document settling beside the test's own writes appends events of its own.
 func expectEventsInOrder(t *testing.T, client *socketClient, sub string, want ...int64) {
 	t.Helper()
 	var last int64
@@ -317,8 +316,8 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 // test database's drop) and one of Dispatch's own database that writes no event hold no live reader
 // back. An event committed while both stay open reaches a subscription: the wait for it is the
 // horizon's (eventFeedFrame), which a holder of another database or one that writes no event cannot
-// end, so where they held the horizon it would fail at the drain before the run's deadline, naming
-// the newest holder it read.
+// end, so where they held the horizon it would fail at the shared give-up, naming the database's
+// oldest event writer.
 func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -526,12 +525,12 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 
 // countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
 // through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
-// it. It answers the function that reads how many were read since the count began. Every
-// statement it sends after its connect, at its start and in the function it returns alike, runs on
-// testwait.Context(t), so one that stops answering fails the test by name at the drain before the
-// binary's deadline rather than holding it to the package's timeout. Its connect runs on that
-// context too, so a stalled connect ends at the drain as well; the store's configuration it copies
-// also carries a connect timeout, measured from when the store's URL was made
+// it. It answers the function that reads how many were read since the count began. Every statement
+// it sends after its connect, at its start and in the function it returns alike, runs on
+// testwait.Context(t), so one that stops answering fails the test by name at the shared give-up,
+// before the binary's deadline rather than holding it to the package's timeout. Its connect runs on
+// that context too, so a stalled connect ends at the give-up as well; the store's configuration it
+// copies also carries a connect timeout, measured from when the store's URL was made
 // (testdb.WithConnectDeadline), and a stalled connect ends at whichever of the two comes first.
 //
 // A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each

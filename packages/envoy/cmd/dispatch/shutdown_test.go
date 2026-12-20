@@ -1840,9 +1840,9 @@ type dispatchProcess struct {
 	*cmdtest.Process
 	port int
 	// database is the Postgres database the test gave the process (DATABASE_URL's). The wait
-	// for the event feed's events_start needs it to judge a horizon stall, which an event write of
-	// that database holds, as the process's own hold past horizontest.OwnHoldBound
-	// (live_events_wait_test.go).
+	// for the event feed's events_start reads the holder of the process's event horizon there, an
+	// event write of that database, so a wait behind a hold that never ends fails at the shared
+	// give-up naming that holder and its transaction's age (live_events_wait_test.go).
 	database string
 	// databaseURL is the URL the test gave the process (DATABASE_URL). A start that exits before
 	// it is healthy reads the server's connection ceiling through it when Postgres refused the
@@ -1889,6 +1889,13 @@ func readWith[T any](read T, output fmt.Stringer) withOutput[T] {
 }
 
 func (r withOutput[T]) String() string { return fmt.Sprintf("%+v\n%s", r.read, r.output) }
+
+// lazyText is a fmt.Stringer that reads its text only when it is printed: the output of a wait's
+// reading (withOutput), which the shared wait formats only as it gives up, so no attempt of the
+// wait pays for it.
+type lazyText func() string
+
+func (text lazyText) String() string { return text() }
 
 // dispatchOptions is what a test varies about the Dispatch process it starts. Its zero value is
 // the shutdown tests' process: no NATS, no DISPATCH_SIGNING_KEY, the default settle delay.
@@ -1993,8 +2000,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
 		"DISPATCH_TEST_HOOKS":              "1",
-		// Both thresholds, so the stall warning arrives and repeats inside a test's patience
-		// (horizontest.StallWarning, which the events_start wait keys on).
+		// Both thresholds, so the stall warning arrives and repeats while a hold stands, and the
+		// account a horizon wait prints at its give-up names the holder as it stands
+		// (horizontest.StallWarning).
 		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
 	}
@@ -2106,7 +2114,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 	var nextLook time.Time
 	err := testwait.InHelper("dispatchProcess.healthyOrGiveUp", "Dispatch to serve on its own port", func() bool {
 		if exited() {
-			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
+			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(ctx), dispatchOutputHeading, p.Output.String())
 			return true
 		}
 		if !listened {
@@ -2167,12 +2175,12 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 			return false
 		}
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	notListening := "no line " + strconv.Quote(listening) + " yet"
 	var failed error
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
-			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
+			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(ctx), dispatchOutputHeading, p.Output.String())
 			return withOutput[string]{}, true
 		}
 		if !strings.Contains(p.Output.String(), listening) {
@@ -2202,8 +2210,9 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 
 // exitCause is the reason a process that exited before it was healthy gives in its output: the
 // first line where Postgres refused it a connection for too many clients, with what the server
-// says of its connections now (connectionRefusalCause), or else its last exitCauseLines lines.
-func (p *dispatchProcess) exitCause() string {
+// says of its connections now, read under ctx (connectionRefusalCause), or else its last
+// exitCauseLines lines.
+func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	output := strings.TrimRight(p.Output.String(), "\n")
 	if strings.TrimSpace(output) == "" {
 		return "It wrote no output."
@@ -2211,7 +2220,7 @@ func (p *dispatchProcess) exitCause() string {
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if strings.Contains(line, tooManyConnections) {
-			return connectionRefusalCause(line, p.databaseURL, p.budget)
+			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}
 	last := lines[max(0, len(lines)-exitCauseLines):]
@@ -2277,7 +2286,13 @@ func (p *dispatchProcess) call(t *testing.T, method, path, body string, status i
 // tryCall is call for a goroutine other than the test's: it answers a transport error, or a status
 // other than status with the body, as its error, and never fails the test.
 func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
-	answer, err := p.trySend(method, path, body, asUser(dispatchTestLogin))
+	return p.tryCallWithin(context.Background(), method, path, body, status)
+}
+
+// tryCallWithin is tryCall under ctx: a wait's reading passes the wait's reading context
+// (testwait.ReadingContext) and returns the error into the reading.
+func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
+	answer, err := p.trySendWithin(ctx, method, path, body, asUser(dispatchTestLogin))
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
@@ -2309,7 +2324,14 @@ var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Tr
 // trySend sends body to path as JSON, under header, and answers whatever the process answers. It
 // never fails the test, so a goroutine may call it.
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	request, err := http.NewRequest(method, p.url(path), strings.NewReader(body))
+	return p.trySendWithin(context.Background(), method, path, body, header)
+}
+
+// trySendWithin is trySend under ctx: a wait's reading passes the wait's reading context
+// (testwait.ReadingContext), so a process that holds the request ends it there rather than holding
+// the wait past its give-up.
+func (p *dispatchProcess) trySendWithin(ctx context.Context, method, path, body string, header http.Header) (httpAnswer, error) {
+	request, err := http.NewRequestWithContext(ctx, method, p.url(path), strings.NewReader(body))
 	if err != nil {
 		return httpAnswer{}, err
 	}
@@ -2364,11 +2386,11 @@ type streamEnd struct {
 // openLiveEvents opens GET /ws/live as a signed-in tab does and subscribes it to the event feed,
 // from the head, returning once Dispatch has started the subscription (its events_start frame) with
 // the socket the feed's frames arrive on. The frame is behind the event horizon, so the wait for it
-// is the server's own stall warning rather than a deadline (live_events_wait_test.go). The socket
-// closes when the test ends.
+// is the shared wait, which no hold of any length ends early (waitEventsStart). The socket closes
+// when the test ends.
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
+	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
@@ -2386,6 +2408,25 @@ func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	return conn
 }
 
+// socketDialer is the dialer a test opens a socket of a process with: gorilla's DefaultDialer, but
+// with its handshake bounded by the shared wait's give-up (testwait.GiveUpAt), not DefaultDialer's
+// fixed 45 s, so a handshake a loaded machine answers late is not read as one that failed. A
+// deadline already used up is reported with t.Error, and the dial then fails at once.
+func socketDialer(t *testing.T) *gws.Dialer {
+	t.Helper()
+	dialer := *gws.DefaultDialer
+	dialer.HandshakeTimeout = 0
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		dialer.HandshakeTimeout = time.Until(deadline)
+		if dialer.HandshakeTimeout <= 0 {
+			t.Errorf("the shared wait's give-up for the socket's handshake has passed")
+			// Zero disables gorilla's handshake deadline; a negative timeout expires at once.
+			dialer.HandshakeTimeout = -time.Nanosecond
+		}
+	}
+	return &dialer
+}
+
 // watchAgent subscribes conn, a live socket, to session's agent view, as an agent's page does,
 // returning once Dispatch has answered whether the session is responding (the view's first frame).
 func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session string) {
@@ -2393,7 +2434,9 @@ func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session strin
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": session}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	// The zero time of a run with no deadline (-timeout 0) sets no read deadline.
+	giveUp, _ := testwait.GiveUpAt(t)
+	_ = conn.SetReadDeadline(giveUp)
 	for {
 		// An event frame's event is an object, an agent frame's a string, so it is read raw.
 		var frame struct {
@@ -2498,16 +2541,28 @@ func replaceText(t *testing.T, editor *docstest.Peer, old, replacement string) {
 	}
 }
 
-// settlementOwed reports whether the document's pending-settlement row is there.
+// settlementOwed reports whether the document's pending-settlement row is there, and fails the
+// test when it cannot read it.
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
-	).Scan(&owed); err != nil {
-		t.Fatalf("read the pending settlement: %v", err)
+	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return owed
+}
+
+// trySettlementOwed is settlementOwed under ctx, answering what kept it from reading the row as its
+// error: a wait's reading passes the wait's reading context (testwait.ReadingContext) and returns
+// the error into the reading.
+func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+	var owed bool
+	if err := database.Pool.QueryRow(ctx,
+		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
+	).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read the pending settlement: %w", err)
+	}
+	return owed, nil
 }
 
 func settlementMarkedAt(t *testing.T, database *store.Store, artifactID string) time.Time {
@@ -2534,9 +2589,14 @@ func waitForSettlementMarkedAfter(t *testing.T, database *store.Store, artifactI
 // waitForSettlementOwed waits for the document's pending-settlement row to be there, or gone.
 func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID string, owed bool) {
 	t.Helper()
-	testwait.Until(t, "the document's pending-settlement row to be "+map[bool]string{true: "there", false: "gone"}[owed], func() (bool, bool) {
-		held := settlementOwed(t, database, artifactID)
-		return held, held == owed
+	state := map[bool]string{true: "there", false: "gone"}
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
+		held, err := trySettlementOwed(reading, database, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "the row is " + state[held], held == owed
 	})
 }
 

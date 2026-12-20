@@ -1377,15 +1377,20 @@ func awaitReceived(t *testing.T, editor *docstest.Peer, marker string) {
 	})
 }
 
-// awaitNoSettlementOwed waits until the document owes no settlement (settlementOwed). A row that
+// awaitNoSettlementOwed waits until the document owes no settlement (trySettlementOwed). A row that
 // then holds doc_updates, or fails its commits, meets no settlement of the document: a settlement
 // holds the document's lock while it writes (lockDocumentRoom), so one held on doc_updates would
 // hold the room's append on that lock rather than on the table's, and one failed would fail the
 // room on its own.
 func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the document's owed settlement to commit", func() (string, bool) {
-		return "owed", !settlementOwed(t, pair.database, artifactID)
+		owed, err := trySettlementOwed(reading, pair.database, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "owed", !owed
 	})
 }
 

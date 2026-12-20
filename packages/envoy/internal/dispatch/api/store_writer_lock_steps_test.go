@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1630,9 +1631,12 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		backend := rig.callBackend(t, ctx)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
-		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
+		rig.waitQueued(t, holder, backend, done, writer.name+" held at "+step.name)
 
-		running := rig.runningStatement(t, ctx, backend)
+		running, err := rig.runningStatement(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
 		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
@@ -1765,8 +1769,12 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
 	broker := ciphertokentest.NewStubBroker(t)
+	// An issue's settlement (plainIssueWithAsk) and the cleanup's drain run until the give-up: no
+	// lock step measures their budgets, and production's 3 s and 9 s can end them on an append a
+	// loaded machine lands late.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+		issueSettleBudget: testwait.UntilGiveUp(t), shutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
@@ -1843,10 +1851,11 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 // connection (storetest.QueuedBehind). A write that answers first never waited at the step, and
 // fails naming it; the wait for one that never queues reads the statement it runs, which is
 // somewhere the step is not.
-func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, what string) {
+func (r *storeWriterRig) waitQueued(t *testing.T, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
 	var answer error
 	answered := false
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
 		select {
 		case answer = <-done:
@@ -1856,12 +1865,16 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
-			t.Fatalf("%s: %v", what, err)
+			return err.Error(), false
 		}
 		if queued {
 			return "queued", true
 		}
-		return "it runs " + r.runningStatement(t, ctx, backend), false
+		running, err := r.runningStatement(ctx, backend)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "it runs " + running, false
 	})
 	if answered {
 		t.Fatalf("%s finished without waiting there: %v", what, answer)
@@ -1879,14 +1892,13 @@ func normalizedStatement(statement string) string {
 
 // runningStatement is the statement backend runs, which for a backend queued on a lock is the
 // statement that asked for it. It reads pg_stat_activity through the pool, a fresh view each time.
-func (r *storeWriterRig) runningStatement(t *testing.T, ctx context.Context, backend uint32) string {
-	t.Helper()
+func (r *storeWriterRig) runningStatement(ctx context.Context, backend uint32) (string, error) {
 	var query string
 	if err := r.database.Pool.QueryRow(ctx,
 		`select query from pg_stat_activity where pid = $1`, backend).Scan(&query); err != nil {
-		t.Fatalf("read the statement backend %d runs: %v", backend, err)
+		return "", fmt.Errorf("read the statement backend %d runs: %w", backend, err)
 	}
-	return normalizedStatement(query)
+	return normalizedStatement(query), nil
 }
 
 // locksHeld is every table lock backend's transaction holds above a plain read's, in table and

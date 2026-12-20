@@ -369,38 +369,47 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 // openAsksUnder is the documents holding an open ask under blockID, in the test's own database.
 func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 	t.Helper()
-	rows, err := service.store.Pool.Query(context.Background(), `
+	documents, err := readOpenAsksUnder(context.Background(), service, blockID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return documents
+}
+
+// readOpenAsksUnder is openAsksUnder for a reading inside a wait: it reads under ctx, the wait's
+// reading context, and answers its error rather than fail the test.
+func readOpenAsksUnder(ctx context.Context, service *Service, blockID string) ([]string, error) {
+	rows, err := service.store.Pool.Query(ctx, `
 		select block_artifact_id::text from asks
 		where block_id = $1 and state = 'open' order by block_artifact_id
 	`, blockID)
 	if err != nil {
-		t.Fatalf("read open asks under %s: %v", blockID, err)
+		return nil, fmt.Errorf("read open asks under %s: %w", blockID, err)
 	}
 	defer rows.Close()
 	var documents []string
 	for rows.Next() {
 		var document string
 		if err := rows.Scan(&document); err != nil {
-			t.Fatalf("scan open ask under %s: %v", blockID, err)
+			return nil, fmt.Errorf("scan open ask under %s: %w", blockID, err)
 		}
 		documents = append(documents, document)
 	}
-	return documents
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read open asks under %s: %w", blockID, err)
+	}
+	return documents, nil
 }
 
 // requireOneOpenAskOn waits for the settlement a retraction arms on document: exactly one open ask
-// under blockID on the issue, on document. It waits as long as a room's own work may take
-// (roomWait), and fails naming the asks it read last.
+// under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
-	var open []string
-	if testwait.Holds(roomWait(t), 20*time.Millisecond, func() bool {
-		open = openAsksUnder(t, service, blockID)
-		return len(open) == 1 && open[0] == document
-	}) {
-		return
-	}
-	t.Fatalf("open asks under %s = %v, want one, on the copy %s", blockID, open, document)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() (readOrError[[]string], bool) {
+		open, err := readOpenAsksUnder(reading, service, blockID)
+		return readOrError[[]string]{Read: open, Err: err}, err == nil && len(open) == 1 && open[0] == document
+	})
 }
 
 // A block pasted into a second document and then cut from its first, the destination settling

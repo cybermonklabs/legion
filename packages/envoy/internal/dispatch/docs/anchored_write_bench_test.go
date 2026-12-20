@@ -152,6 +152,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 	database := storetest.Open(b)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(b, func() {
+		drainToGiveUp(b, service)
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shutdown anchored write benchmark service: %v", err)
 		}

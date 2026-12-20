@@ -83,7 +83,8 @@ type Peer struct {
 	// answer is the frames of the answer the reader is reading, which only the reader touches:
 	// the content of each update of the run, waiting for the sync step 2 that ends it.
 	answer [][]byte
-	// writes holds one write at a time: gorilla/websocket panics on two writes at once, and the
+	// writes holds one write at a time, and a change of the write deadline apart from every write:
+	// gorilla/websocket panics on two writes at once and reads the deadline as it writes, and the
 	// reader answers the room's sync step 1 while the caller sends.
 	writes sync.Mutex
 	// mu guards the fields below it.
@@ -226,6 +227,15 @@ func (p *Peer) writeFrame(kind uint64, body func(*encoding.Encoder)) error {
 	p.writes.Lock()
 	defer p.writes.Unlock()
 	return p.connection.WriteMessage(gws.BinaryMessage, frame)
+}
+
+// SetWriteDeadline sets the deadline of the peer's later writes, as net.Conn's does. A write the
+// deadline ends leaves the connection unwritable: gorilla keeps that error and returns it from
+// every later write.
+func (p *Peer) SetWriteDeadline(deadline time.Time) error {
+	p.writes.Lock()
+	defer p.writes.Unlock()
+	return p.connection.SetWriteDeadline(deadline)
 }
 
 // Send runs change in one transaction on Doc and sends the room the update it made, as a keystroke

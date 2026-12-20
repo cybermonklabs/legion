@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -347,13 +345,15 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 	repoint := func(t *testing.T, named *fakeDaemon) (*intakeRig, *fakeDaemon) {
 		t.Helper()
 		rig := newIntakeRig(t)
+		// A read the test holds at a daemon's gate must not end before the test lets it go.
+		rig.windowed(testwait.UntilGiveUp(t))
 		daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 		seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 		rig.start()
-		reads := testwait.Until(t, "INFRA's starting read to be recorded", func() ([]readRecord, bool) {
-			reads := wholeReadsOf(t, rig.database, "INFRA")
-			return reads, len(reads) >= 1
-		})
+		reads := testwait.Until(t, "INFRA's starting read to be recorded", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 1
+		}).Reads
 		requireWholeRead(t, reads[0], ReadReasonStart, true)
 		lines := testwait.Until(t, "the log line of INFRA's starting read", func() ([]map[string]any, bool) {
 			lines := rig.logRecords(wholeReadLine)
@@ -367,9 +367,9 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 			t.Fatalf("point INFRA at a second URL: %v", err)
 		}
 		rig.wakeUp()
-		testwait.Until(t, "the write's wake to read the daemon behind the second URL", func() ([]readRecord, bool) {
-			reads := wholeReadsOf(t, rig.database, "INFRA")
-			return reads, len(reads) >= 2
+		testwait.Until(t, "the write's wake to read the daemon behind the second URL", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 2
 		})
 		return rig, daemon
 	}
@@ -529,19 +529,22 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		if err := lock.Rollback(t.Context()); err != nil {
 			t.Fatalf("let INFRA's cursor go: %v", err)
 		}
-		testwait.Until(t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d while the read the burst called for waits for the daemon", last), func() (*natsgo.ConsumerInfo, bool) {
-			info := rig.consumerInfo()
-			return info, info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
+		testwait.Until(t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d while the read the burst called for waits for the daemon", last), func() (string, bool) {
+			info, err := rig.consumerInfoOn(rig.reading)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
 		})
 		testwait.Until(t, "the daemon the setting names to serve the read the burst called for after its failed starting read", func() (int, bool) {
 			served := named.served()
 			return served, served >= 2
 		})
 		release()
-		reads = testwait.Until(t, "INFRA's third whole read, the one the burst called for, to be recorded", func() ([]readRecord, bool) {
-			reads := wholeReadsOf(t, rig.database, "INFRA")
-			return reads, len(reads) >= 3
-		})
+		reads = testwait.Until(t, "INFRA's third whole read, the one the burst called for, to be recorded", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 3
+		}).Reads
 		requireWholeRead(t, reads[len(reads)-1], ReadReasonRetry, false)
 		rig.drained("INFRA")
 		if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {

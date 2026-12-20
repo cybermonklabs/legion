@@ -721,25 +721,25 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // same store behind a new URL, so that message calls for the owed read, which the project's runner
 // makes after the message is acknowledged, and it calls for no more than that one read.
 //
-// The rig's client window is readWindow (windowed), a guard for a read that must not hang. INFRA's
-// daemon stops answering after its good starting read: each read fails at its stall, moving the
-// intake's clock RequestTimeout on. A gap's message holds the owed read. After two hand-backs a
-// person writes INFRA's setting naming another daemon, which refuses each read once the test lets
-// it go at the daemon's gate (holds), and moves the intake's clock RequestTimeout on as each read
-// reaches it, as a read that waits out the production window does. That move brings the old
-// message back from its last hand-back whatever its length, so the test checks the length that
-// hand-back's line names: holdAtLeast, as every hand-back after a stalled read. The old message's
-// delivery waits behind the write's starting read on the project's runner until the test lets
-// that read go. The test reads each fact from state, none off the wall clock, which a loaded runner
-// stretches: the message is held from its second hand-back at the write, so it went back to the
-// stream from no delivery after the write, and a product that hands it back once more fails; and
-// the new daemon had served the write's own starting read alone once it was finished. The later
-// message logged no hand-back, so it was acknowledged at its first delivery, while the owed read
-// it calls for was held at the new daemon's gate and no read of INFRA had been recorded since its
-// publish; once the test lets that read go and INFRA's runner has run what was queued behind it,
-// the new daemon has served that one read more, and the intake has deferred no call
-// (Intake.startLater), whose read no barrier on the runner waits for. Each read reaches its daemon
-// once.
+// The rig's client window (windowed) is what is left before the give-up: a read the test holds at
+// a daemon's gate must not end before the test lets it go. INFRA's daemon stops answering after
+// its good starting read: each read fails at its stall, moving the intake's clock RequestTimeout
+// on. A gap's message holds the owed read. After two hand-backs a person writes INFRA's setting
+// naming another daemon, which refuses each read once the test lets it go at the daemon's gate
+// (holds), and moves the intake's clock RequestTimeout on as each read reaches it, as a read that
+// waits out the production window does. That move brings the old message back from its last
+// hand-back whatever its length, so the test checks the length that hand-back's line names:
+// holdAtLeast, as every hand-back after a stalled read. The old message's delivery waits behind
+// the write's starting read on the project's runner until the test lets that read go. The test
+// reads each fact from state, none off the wall clock, which a loaded runner stretches: the message
+// is held from its second hand-back at the write, so it went back to the stream from no delivery
+// after the write, and a product that hands it back once more fails; and the new daemon had served
+// the write's own starting read alone once it was finished. The later message logged no
+// hand-back, so it was acknowledged at its first delivery, while the owed read it calls for was
+// held at the new daemon's gate and no read of INFRA had been recorded since its publish; once the
+// test lets that read go and INFRA's runner has run what was queued behind it, the new daemon has
+// served that one read more, and the intake has deferred no call (Intake.startLater), whose read
+// no barrier on the runner waits for. Each read reaches its daemon once.
 //
 // At 3e6a6784 the old message's redelivery waits on the project's runner behind the write's
 // starting read of the new daemon, then makes the new daemon's read owed for retry
@@ -748,9 +748,8 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // once it is due, before it is acknowledged.
 func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *testing.T) {
 	t.Parallel()
-	const readWindow = 5 * time.Second
 	rig := newIntakeRig(t)
-	rig.windowed(readWindow)
+	rig.windowed(testwait.UntilGiveUp(t))
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
@@ -797,7 +796,10 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// The wait ends at the message's finish or at a hand-back of it after the write, whichever comes
 	// first, so a product that hands it back once more is told from state, not by a wait that ends.
 	testwait.Until(t, "the old daemon's held message to be finished, or to go back to the stream once more", func() (string, bool) {
-		info := rig.consumerInfo()
+		info, err := rig.consumerInfoOn(rig.reading)
+		if err != nil {
+			return err.Error(), false
+		}
 		return fmt.Sprintf("%+v", info), rig.finishedThrough(holder)() || len(rig.logRecords(heldLine)) > len(atWrite)
 	})
 	if got := rig.heldValues(holder, "delivery"); !slices.Equal(got, atWrite) {
@@ -812,7 +814,10 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// daemon's store is acknowledged unapplied at its first delivery, and the one owed read of the
 	// new daemon follows it while the new URL is unverified.
 	testwait.Until(t, "the new daemon's starting read to fail, owing INFRA's read for retry", func() (string, bool) {
-		c := cursorOf(t, rig.database, "INFRA")
+		c, err := cursorOn(rig.reading, rig.database, "INFRA")
+		if err != nil {
+			return err.Error(), false
+		}
 		return c.String(), c.readOwed
 	})
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonRetry}) || c.stateID != nil || c.readHolder != nil {
@@ -831,7 +836,11 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	later := rig.lastStreamSeq()
 	testwait.Until(t, "the later message of the old daemon's store to be finished, or to go back to the stream", func() (string, bool) {
 		handedBack := slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) })
-		return fmt.Sprintf("%+v", rig.consumerInfo()), rig.finishedThrough(later)() || handedBack
+		info, err := rig.consumerInfoOn(rig.reading)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), rig.finishedThrough(later)() || handedBack
 	})
 	if slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) }) {
 		t.Fatalf("the later message of the old daemon's store went back to the stream before it was finished, want it acknowledged at its first delivery: it waited on a read, or held one")
@@ -844,9 +853,12 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	owed()
 	// The owed read is recorded, and a barrier on INFRA's runner then runs after whatever the later
 	// message queued there: the count of the new daemon's reads is final.
-	testwait.Until(t, "the owed read the later message called for to be recorded", func() (int, bool) {
-		recorded := len(wholeReadsOf(t, rig.database, "INFRA"))
-		return recorded, recorded > reads
+	testwait.Until(t, "the owed read the later message called for to be recorded", func() (string, bool) {
+		recorded, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprint(len(recorded)), len(recorded) > reads
 	})
 	rig.drained("INFRA")
 	if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {

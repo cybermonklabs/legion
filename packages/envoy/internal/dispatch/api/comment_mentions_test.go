@@ -102,21 +102,26 @@ func waitForCommentDeliveries(
 	t *testing.T, database *store.Store, commentID, want string, done func([]model.CommentDelivery) bool,
 ) []model.CommentDelivery {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), func() ([]model.CommentDelivery, bool) {
-		rows, err := database.Pool.Query(context.Background(), `
+	type reading struct {
+		Attempts []model.CommentDelivery
+		Err      error
+	}
+	ctx := testwait.ReadingContext(t)
+	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), func() (reading, bool) {
+		rows, err := database.Pool.Query(ctx, `
 			select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
 		`, commentID)
 		if err != nil {
-			t.Fatalf("read comment %s attempts: %v", commentID, err)
+			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false
 		}
 		attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
 			return scanCommentDelivery(row)
 		})
 		if err != nil {
-			t.Fatalf("read comment %s attempts: %v", commentID, err)
+			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false
 		}
-		return attempts, done(attempts)
-	})
+		return reading{Attempts: attempts}, done(attempts)
+	}).Attempts
 }
 
 // A mention of a session the listener holds no record of fails its attempt, and the comment's

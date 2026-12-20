@@ -13,13 +13,12 @@ import (
 // just subscribed, and returns once it has arrived. events_start is the last thing a new
 // subscription sends: the relay awaits the event horizon and writes the frame only once Await has
 // returned, and every event write of the process's database holds the horizon back until it ends,
-// so no fixed deadline bounds the wait. It is on the server's own account of itself instead
-// (internal/dispatch/horizontest, which carries the
-// bounds and their measurements): while the process keeps logging events.StallWarning the wait
-// goes on, and it fails - with the process's whole output, naming the newest warning - when the
-// process never said it was held, when it stopped saying so, or when the hold is one in the
-// process's own database. Every process these tests start warns at horizontest.StallWarning
-// (startDispatchProcessWith).
+// so no fixed deadline bounds the wait. It is the shared wait (horizontest.Wait): a hold of any
+// length only delays it, and silence ends nothing. A hold that never ends fails it at the shared
+// give-up, whose last reading is the horizon's account - the newest stall warning the process
+// logged, and the database's oldest event writer, named as a client of the process's own database
+// with its transaction's age when it is one - followed by the process's whole output. Every
+// process these tests start warns at horizontest.StallWarning (startDispatchProcessWith).
 //
 // Nothing here touches the connection after this returns, because the caller reads it next
 // (socketEnd and watchAgent in shutdown_test.go, openEventFeed in multiprocess_test.go): the frame
@@ -36,8 +35,8 @@ func (p *dispatchProcess) waitEventsStart(t *testing.T, conn *gws.Conn, sub stri
 	}
 }
 
-// stallWarnings answers the stall warnings the process has written so far, oldest first: what a
-// wait on work behind its event horizon keys on (horizontest.Wait, horizontest.NewWatch).
+// stallWarnings answers the stall warnings the process has written so far, oldest first: what the
+// account of a wait behind its event horizon names (horizontest.Wait, horizontest.NewWatch).
 func (p *dispatchProcess) stallWarnings() func() []horizontest.Warning {
 	return horizontest.Lines(func() []string { return p.logLines(events.StallWarning) })
 }

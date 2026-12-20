@@ -163,6 +163,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	deps.Settle = time.Hour
 	service := New(deps)
 	testcleanup.Add(b, func() {
+		drainToGiveUp(b, service)
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shut the document service down: %v", err)
 		}

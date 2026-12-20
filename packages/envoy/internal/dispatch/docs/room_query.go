@@ -108,13 +108,13 @@ type roomAnswer struct {
 
 type roomQueries struct {
 	service *Service
-	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production; New
-	// copies Deps.RoomQueryWait into it. A test of what an answer holds sets a bound of its own:
-	// roomQueryWait is a latency budget, and on a loaded machine an answer can take longer than
-	// that to cross Postgres twice. The two bounds of the exchange that run longer than the wait
-	// in production, each answer's send (roomSyncSendTimeout, send) and a published write's loss
-	// check around its flush (publishedLossTimeout, recordPublishedLoss), take answerWait in
-	// their place where it is longer, so a test's bound is the whole exchange's.
+	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production. A test of
+	// what an answer holds sets a bound of its own: roomQueryWait is a latency budget, and on a
+	// loaded machine an answer can take longer than that to cross Postgres twice. The two bounds of
+	// the exchange that run longer than the wait in production, each answer's send
+	// (roomSyncSendTimeout, send) and a published write's loss check around its flush
+	// (publishedLossTimeout, recordPublishedLoss), take answerWait in their place where it is
+	// longer, so a test's bound is the whole exchange's.
 	wait time.Duration
 	// waitEach, where a test sets it, answers answerWait's bound in place of wait each time it is
 	// read - at each ask, at each flush this process answers and each answer's send, and at each

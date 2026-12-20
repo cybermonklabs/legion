@@ -195,6 +195,12 @@ type testServerOptions struct {
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
+	// issueSettleBudget is the docs.Deps.IssueSettleBudget the server's document service is built
+	// with; zero is production's 3 s. Only a test that does not measure the budget sets it.
+	issueSettleBudget time.Duration
+	// shutdownDrainDeadline is the docs.Deps.ShutdownDrainDeadline the server's document service is
+	// built with; zero is production's 9 s drain. Only a test that does not measure the drain sets it.
+	shutdownDrainDeadline clock.Deadline
 	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
 	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
 	// query's wait, the compaction queue's checks, an issue close's settlement budget and
@@ -609,6 +615,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		IssueSettleBudget: options.issueSettleBudget, ShutdownDrainDeadline: options.shutdownDrainDeadline,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake

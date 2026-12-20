@@ -51,8 +51,15 @@ import (
 // (watchRoomLoads), and the document the store holds at the end is the last one written.
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Settle = time.Hour
+	// A read that finds no resident room folds cold, and this test measures no bound of
+	// coldReadTimeout's: a cold fold past it is a refusal the test fails on.
+	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -794,9 +801,8 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 		Clock:    serviceClock,
 	})
 	testcleanup.Add(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := service.Shutdown(ctx); err != nil {
+		drainToGiveUp(t, service)
+		if err := service.Shutdown(testwait.Context(t)); err != nil {
 			t.Logf("shutdown document service: %v", err)
 		}
 	})

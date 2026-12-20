@@ -54,6 +54,7 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	service := New(xidDeps(traced))
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -426,6 +427,7 @@ func settlementTemplate(t *testing.T) storetest.Filled {
 		// shutdown is waited for through the shared wait, as every wait of the Fill is.
 		defer func() {
 			var shutdownErr error
+			drainToGiveUp(t, service)
 			testwait.Returns(t, "the seeding's document service to shut down", func() { shutdownErr = service.Shutdown(ctx) })
 			if shutdownErr != nil && err == nil {
 				err = fmt.Errorf("shut down the seeding's document service: %w", shutdownErr)
@@ -501,6 +503,10 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
+	// This row judges the reconciliation's xid windows, not its transactions' bounds: a batch a
+	// bound cut would retry, and each retry adds transactions to the windows the row counts.
+	past := testwait.UntilGiveUp(t)
+	service.taskProgressTest = &taskProgressTest{bounds: &taskProgressBounds{transaction: past, statement: past, lock: past, idle: past}}
 	spec, _ := xidwindowtest.XidSpec("DOC", 1)
 	const issues = 20
 	for number := 1; number <= issues; number++ {

@@ -85,11 +85,25 @@ func savedVersion(t *testing.T, database *store.Store, artifactID string) int {
 // storedMarkdown is the stored document's rendering, the one every reload of it reads.
 func storedMarkdown(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	markdown, err := renderTree(persistedProofTree(t, database, artifactID))
+	markdown, err := readStoredMarkdown(context.Background(), database, artifactID)
 	if err != nil {
-		t.Fatalf("render the stored document: %v", err)
+		t.Fatal(err)
 	}
 	return markdown
+}
+
+// readStoredMarkdown is storedMarkdown for a reading inside a wait: it reads under ctx, the wait's
+// reading context, and answers its error rather than fail the test.
+func readStoredMarkdown(ctx context.Context, database *store.Store, artifactID string) (string, error) {
+	tree, err := readPersistedProofTree(ctx, database, artifactID)
+	if err != nil {
+		return "", err
+	}
+	markdown, err := renderTree(tree)
+	if err != nil {
+		return "", fmt.Errorf("render the stored document: %w", err)
+	}
+	return markdown, nil
 }
 
 // latestVersionOf is the document's latest version: its markdown and the update cursor it records,
@@ -2059,6 +2073,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

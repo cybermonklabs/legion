@@ -1175,13 +1175,16 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		if persistence.released.CompareAndSwap(false, true) {
-			close(release)
-		}
-	})
-	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	// Registered after the shutdown, so it runs first: a test that fails with bob's append held
+	// does not leave the shutdown waiting on an append that never lands.
+	testcleanup.Add(t, func() {
+		if persistence.released.CompareAndSwap(false, true) {
+			close(release)
 		}
 	})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
