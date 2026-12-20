@@ -156,7 +156,7 @@ const backlinkHookLeaseNamespace int32 = 0x4C4F4F50
 
 // backlinkHookPool is the pool a check hands the process's count definition to make its sweep stop:
 // every statement goes to the pool beneath it, and a BeginTx fails while fail is set, so the sweep
-// stops at the first issue it compares.
+// stops at the first transaction it opens, its rank's.
 type backlinkHookPool struct {
 	refs.BacklinkPool
 	fail atomic.Bool
@@ -300,7 +300,7 @@ func (r *backlinkHookRig) sweepPeriods(t *testing.T) []string {
 // compared every issue and marked none, the counts being settled; and the lease's record of the
 // periods it served is the one the start's sweep wrote, since the hook's sweep has no period. A
 // hook that the daily period skipped would find the day served and sweep nothing. A sweep that
-// stops, its first issue's transaction refused, answers 500 TEST_HOOK_FAILED and records no end.
+// stops, its first transaction refused, answers 500 TEST_HOOK_FAILED and records no end.
 func TestTheSweepHookRunsOneWholeSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

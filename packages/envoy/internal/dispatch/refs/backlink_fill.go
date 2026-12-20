@@ -202,7 +202,7 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 }
 
 // fillRank reads the issues the definition holds no stored count of, in the fill's order
-// (backlinkFillRankSQL), with a serial plan (backlinkFillSerialSQL), and reaches backlinkFillRanked
+// (backlinkFillRankSQL), with a serial plan (backlinkSerialSQL), and reaches backlinkFillRanked
 // in that transaction once it has read them.
 func (w *BacklinkWorker) fillRank(ctx context.Context) ([]string, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -210,7 +210,7 @@ func (w *BacklinkWorker) fillRank(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("begin the rank of the issues backlink count definition %s fills: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, backlinkFillSerialSQL); err != nil {
+	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return nil, fmt.Errorf("keep the rank of backlink count definition %s serial: %w", w.Definition, err)
 	}
 	rows, err := tx.Query(ctx, backlinkFillRankSQL, w.Definition)
@@ -318,14 +318,15 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 	return counted, nil
 }
 
-// backlinkFillSerialSQL keeps a statement of the fill, its rank and each of its counts, to a
-// serial plan. The fill runs in the background beside the reads it is filling for: a parallel plan
-// would hold parallel workers and CPU through the whole fill (about 11 minutes of every parallel
-// worker on production after a deploy) and slow the live reads that run beside it.
-const backlinkFillSerialSQL = `set local max_parallel_workers_per_gather = 0`
+// backlinkSerialSQL keeps a statement of the fill or the sweep to a serial plan: the fill's rank
+// and each of its counts, the sweep's rank and each of its comparisons. Both run in the background
+// beside the reads: a parallel plan would hold parallel workers and CPU through them (the fill
+// alone, about 11 minutes of every parallel worker on production after a deploy) and slow the live
+// reads that run beside them.
+const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 
 // fillCount is one count transaction of a fill pass, REPEATABLE READ: after it keeps its plans
-// serial (backlinkFillSerialSQL, which takes no snapshot), its first query takes a free slot of the
+// serial (backlinkSerialSQL, which takes no snapshot), its first query takes a free slot of the
 // definition's slots (backlinkFillSlotSQL), which takes its snapshot; holding it,
 // it takes the next issue from cursor, skips it where the issue hold holds it or where the
 // transaction's snapshot finds it stored, and counts it through the claim, count and commit of
@@ -338,7 +339,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, backlinkFillSerialSQL); err != nil {
+	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
 	}
 	var slot int

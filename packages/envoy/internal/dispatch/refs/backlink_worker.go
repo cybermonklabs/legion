@@ -175,6 +175,11 @@ const (
 	// backlinkFillAfterSlot is a fill pass's, after the slot statement, the first of its count
 	// transaction, and before its claim of the issue it took.
 	backlinkFillAfterSlot backlinkPoint = "fill-after-slot"
+	// backlinkSweepRanked is the sweep's, once it has read the issues it compares, in their order.
+	backlinkSweepRanked backlinkPoint = "sweep-ranked"
+	// backlinkSweepAfterClaim is a sweep's comparison of an issue, once its claim of the issue holds
+	// and before it reads what the definition owes the issue.
+	backlinkSweepAfterClaim backlinkPoint = "sweep-after-claim"
 )
 
 // reach tells the test's hook, if one is set, that the pass stands at point.

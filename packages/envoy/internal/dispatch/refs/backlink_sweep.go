@@ -216,13 +216,9 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 		return swept, fmt.Errorf("record the start of the sweep of backlink count definition %s: %w", w.Definition, err)
 	}
 	w.logger().Info("dispatch: backlink count sweep started", "process", w.Process, "definition", w.Definition, "started_at", swept.started)
-	rows, err := w.Pool.Query(ctx, backlinkSweepRankSQL, w.Definition)
+	issues, err := w.sweepRank(ctx)
 	if err != nil {
-		return swept, fmt.Errorf("rank the issues backlink count definition %s sweeps: %w", w.Definition, err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return swept, fmt.Errorf("rank the issues backlink count definition %s sweeps: %w", w.Definition, err)
+		return swept, err
 	}
 	for _, issue := range issues {
 		if err := ctx.Err(); err != nil {
@@ -259,6 +255,32 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	return swept, nil
 }
 
+// sweepRank reads the issues the sweep compares, in its order (backlinkSweepRankSQL), with a serial
+// plan (backlinkSerialSQL), and reaches backlinkSweepRanked in that transaction once it has read
+// them.
+func (w *BacklinkWorker) sweepRank(ctx context.Context) ([]string, error) {
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin the rank of the issues backlink count definition %s sweeps: %w", w.Definition, err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
+		return nil, fmt.Errorf("keep the rank of the sweep of backlink count definition %s serial: %w", w.Definition, err)
+	}
+	rows, err := tx.Query(ctx, backlinkSweepRankSQL, w.Definition)
+	if err != nil {
+		return nil, fmt.Errorf("rank the issues backlink count definition %s sweeps: %w", w.Definition, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("rank the issues backlink count definition %s sweeps: %w", w.Definition, err)
+	}
+	if err := w.reach(ctx, backlinkSweepRanked, tx, ""); err != nil {
+		return nil, err
+	}
+	return issues, tx.Commit(ctx)
+}
+
 // backlinkPartText is a part's count as the line of a difference writes it, `none` for a part that
 // is not there.
 func backlinkPartText(count *int) any {
@@ -284,6 +306,9 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 		return false, 0, nil, fmt.Errorf("sweep the backlink count of %s: %w", issue, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
+		return false, 0, nil, fmt.Errorf("keep the sweep of the backlink count of %s serial: %w", issue, err)
+	}
 	differences, parts, compared, err := w.sweepIn(ctx, tx, issue)
 	if err == nil && len(differences) > 0 {
 		err = tx.Commit(ctx)
@@ -300,6 +325,9 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 // sweepIn is sweepIssue's transaction, tx, from its claim to its mark of an issue that differs.
 func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) ([]backlinkPartDifference, int, bool, error) {
 	if claimed, err := claimBacklinkIssue(ctx, tx, issue); err != nil || !claimed {
+		return nil, 0, false, err
+	}
+	if err := w.reach(ctx, backlinkSweepAfterClaim, tx, issue); err != nil {
 		return nil, 0, false, err
 	}
 	if err := w.requireCatalog(ctx, tx, issue); err != nil {

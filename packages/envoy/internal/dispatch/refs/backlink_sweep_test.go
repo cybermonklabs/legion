@@ -267,9 +267,30 @@ func TestTheSweepRecordsItsLength(t *testing.T) {
 		t.Fatalf("after a sweep that stopped the record is %+v, want both starts its start and no end", interrupted)
 	}
 
+	// The sweep's rank and each of its comparisons hold max_parallel_workers_per_gather at 0, so the
+	// sweep takes no parallel worker from the reads beside it.
+	serial := map[backlinkPoint]int{}
+	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
+		if point != backlinkSweepRanked && point != backlinkSweepAfterClaim {
+			return nil
+		}
+		var workers string
+		if err := tx.QueryRow(ctx, `select pg_catalog.current_setting('max_parallel_workers_per_gather')`).Scan(&workers); err != nil {
+			return fmt.Errorf("read the parallel workers of the sweep at %s of %q: %w", point, issue, err)
+		}
+		if workers != "0" {
+			return fmt.Errorf("the sweep at %s of %q may plan %s parallel workers a gather, want 0", point, issue, workers)
+		}
+		serial[point]++
+		return nil
+	}
 	first, err := worker.sweep(ctx)
 	if err != nil {
 		t.Fatalf("the first sweep: %v", err)
+	}
+	if serial[backlinkSweepRanked] != 1 || serial[backlinkSweepAfterClaim] == 0 {
+		t.Errorf("the first sweep reached its rank %d times and its comparisons %d times with a serial plan, want its rank once and its comparisons",
+			serial[backlinkSweepRanked], serial[backlinkSweepAfterClaim])
 	}
 	var stored int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_counts where definition_id = $1`, definition.ID).Scan(&stored); err != nil {
@@ -339,8 +360,9 @@ var backlinkSweepStart = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 // backlinkSweepPool is the pool a check hands an identity to fail or hold the transactions of its
 // sweeps: every statement goes to the pool beneath it, and each BeginTx asks begin first, whose
-// error fails it. A sweep opens one transaction for each issue it compares, in its order, so the
-// nth call of begin while it runs is the nth issue's.
+// error fails it. A sweep opens one transaction for its rank and then one for each issue it
+// compares, in its order, so while it runs the first call of begin is the rank's and the n+1th the
+// nth issue's.
 type backlinkSweepPool struct {
 	BacklinkPool
 	begin func() error
@@ -432,9 +454,10 @@ func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
 func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var refuse atomic.Bool
+	var armed atomic.Bool
+	var begins atomic.Int32
 	database, seed, process, worker := sweepingBacklinkProcess(t, func() error {
-		if refuse.CompareAndSwap(true, false) {
+		if armed.Load() && begins.Add(1) == 2 {
 			return errBacklinkStopped
 		}
 		return nil
@@ -450,7 +473,7 @@ func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing
 	}
 	before := lastMark(t, database.Pool)
 
-	refuse.Store(true)
+	armed.Store(true)
 	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
 	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
 	fake.AwaitArmedAt(t, "the sweep loop to wait to try again after its first issue failed", retryAt)
@@ -520,7 +543,7 @@ func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing
 	var begins atomic.Int32
 	moved := newBacklinkHold()
 	database, seed, process, _ := sweepingBacklinkProcess(t, func() error {
-		if armed.Load() && begins.Add(1) == 2 {
+		if armed.Load() && begins.Add(1) == 3 {
 			moved.stand()
 		}
 		return nil

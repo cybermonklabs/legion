@@ -978,6 +978,7 @@ two servers never count one issue at once, since each count takes that issue's o
   sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
   the second with its `length`.
   The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
+  Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
   After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
