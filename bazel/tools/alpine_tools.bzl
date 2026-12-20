@@ -11,10 +11,11 @@ packages' lib directories alone, so the program reads no loader, library or conf
 Git's system configuration and attributes are off, and its templates, OpenSSL's configuration,
 modules and engines, and the certificate bundle curl, Git and OpenSSL verify with are the
 packages' own (a caller's GIT_TEMPLATE_DIR, OPENSSL_CONF, CURL_CA_BUNDLE, GIT_SSL_CAINFO,
-SSL_CERT_FILE or SSL_CERT_DIR still wins). ssh alone reads a host file: /etc/ssh/ssh_config, unless
-its caller passes -F, as release-push.sh's push-tag does (-F /dev/null). exec/ is Git's exec path: a
-loader wrapper for each of Git's own programs, Git's shell commands and the shell libraries they
-source as the package holds them.
+SSL_CERT_FILE or SSL_CERT_DIR still wins). ssh alone reads host files: /etc/ssh/ssh_config, unless
+its caller passes -F, and /etc/ssh/ssh_known_hosts and /etc/ssh/ssh_known_hosts2, unless it sets
+GlobalKnownHostsFile, as release-push.sh's push-tag does both (-F /dev/null -o
+GlobalKnownHostsFile=/dev/null). exec/ is Git's exec path: a loader wrapper for each of Git's own
+programs, Git's shell commands and the shell libraries they source as the package holds them.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
