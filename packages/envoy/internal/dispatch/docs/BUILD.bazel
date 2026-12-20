@@ -90,6 +90,7 @@ go_library(
         "room_appends.go",
         "room_catch_up.go",
         "room_door.go",
+        "room_facts.go",
         "room_query.go",
         "room_server.go",
         "room_sync.go",

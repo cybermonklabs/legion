@@ -49,32 +49,50 @@ func AdmitsChild(parent, child string) bool {
 	return ruleAdmits(typ.Content, child)
 }
 
+// ChildAdmission is AdmitsChildHolding's answer for one child of a node type.
+type ChildAdmission struct {
+	// Admitted reports whether the node type admits the child.
+	Admitted bool
+	// Shape is the content element (ContentElement) of the wider rule that decides a child only a
+	// wider rule admits: the one that admits it, or, for a refused child, the narrowest that would,
+	// which this build does not create and the document does not hold. It is the zero Element where
+	// the type's own rule admits the child, or no rule does.
+	Shape Element
+	// Created reports that Shape admits the child because this build creates it, and the document
+	// does not hold it: the child brings Shape into the document.
+	Created bool
+}
+
 // AdmitsChildHolding is AdmitsChild, and also admits a child that only a wider content rule its
-// manifest declares for parent admits (content_versions), where that rule's content element e
-// is one this build creates (ContentCreatable) or one the document already holds (holds). holds is
-// asked first, about each declared wider rule that admits child, narrowest first, so a caller
-// learns of each shape a child would add even where this build creates it; it is not asked about
-// a child the type's own rule admits. Like AdmitsChild it judges membership alone: which shape
-// the block's children make in the end is the block's own rule, which only the whole block can be
-// held to.
-func AdmitsChildHolding(parent, child string, holds func(Element) bool) bool {
+// manifest declares for parent admits (content_versions), where that rule's content element is
+// one the document already holds (holds) or one this build creates (ContentCreatable); the answer
+// names the element that decides (ChildAdmission). holds is asked about each declared wider rule
+// that admits child, narrowest first, and never about a child the type's own rule admits. Like
+// AdmitsChild it judges membership alone: which shape the block's children make in the end is the
+// block's own rule, which only the whole block can be held to.
+func AdmitsChildHolding(parent, child string, holds func(Element) bool) ChildAdmission {
 	if AdmitsChild(parent, child) {
-		return true
+		return ChildAdmission{Admitted: true}
 	}
 	manifest := active.Load()
 	if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
-		return false
+		return ChildAdmission{}
 	}
+	var refused Element
 	for _, rule := range manifest.contentRules[parent] {
 		if !ruleAdmits(rule, child) {
 			continue
 		}
 		e := Element{Kind: ContentElement, Block: parent, Name: string(rule)}
-		if holds(e) || ContentCreatable(e) {
-			return true
+		held := holds(e)
+		if held || ContentCreatable(e) {
+			return ChildAdmission{Admitted: true, Shape: e, Created: !held}
+		}
+		if refused == (Element{}) {
+			refused = e
 		}
 	}
-	return false
+	return ChildAdmission{Shape: refused}
 }
 
 // ruleAdmits reports whether a block whose children keep rule can hold child in any position or

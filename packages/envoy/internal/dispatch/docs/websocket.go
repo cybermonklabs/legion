@@ -1037,12 +1037,17 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	// The origin is visible to the document's judged-origin predicate for this apply alone, with
 	// the version its page was admitted at: ygo applies the update once, and reads the peer's next
 	// frame only after the hook returns. A direct call, which passes no context, counts as a page
-	// of this build. The delete is deferred so that an apply check's panic, which ygo raises again
-	// once the commit is done, does not leave the origin, a peer with its connection, in
-	// pageApplies for the life of the process.
+	// of this build; a context that carries no admitted connection names no page version, so it
+	// counts as admitted at none, which the stale-frame step refuses in a room that requires any.
+	// The delete is deferred so that an apply check's panic, which ygo raises again once the
+	// commit is done, does not leave the origin, a peer with its connection, in pageApplies for the
+	// life of the process.
 	connection := peerConnection(info)
-	admitted := pmdoc.SchemaVersion()
-	if connection != nil && connection.admission != nil {
+	admitted := 0
+	switch {
+	case info.Context == nil:
+		admitted = pmdoc.SchemaVersion()
+	case connection != nil && connection.admission != nil:
 		admitted = connection.admission.page.version
 	}
 	s.pageApplies.Store(info.Origin, pageApply{admitted: admitted})
@@ -1064,7 +1069,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 }
 
 // peerConnection is the connection state a peer's update carries on its socket's context, nil for
-// a direct call, which passes none.
+// a direct call, which passes no context, and for a context that carries none.
 func peerConnection(info websocket.PeerUpdateInfo) *connectionState {
 	if info.Context == nil {
 		return nil

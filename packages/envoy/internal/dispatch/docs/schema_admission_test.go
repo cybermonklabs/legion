@@ -1670,10 +1670,10 @@ func TestAPageBelowAHeldContentShapeIsNeverServedTheDocument(t *testing.T) {
 		}
 		requireRefusedBelow(t, serverURL, room, belowList, "a page at 18 once the list is deleted")
 		lines := strings.Split(strings.TrimSpace(logs.Lines("dispatch: refuse a page below the document's read version")), "\n")
-		held := fmt.Sprintf("schema_version=%d room_version=%d read_floor=%d", belowList, listVersion, listVersion)
-		if len(lines) != 2 || !strings.Contains(lines[0], held) || strings.Contains(lines[1], fmt.Sprintf("room_version=%d", listVersion)) ||
-			!strings.Contains(lines[1], fmt.Sprintf("read_floor=%d", listVersion)) {
-			t.Fatalf("the refusals of the pages at %d logged %q, want one while the room holds the list (%s) and one by the floor alone", belowList, lines, held)
+		held := fmt.Sprintf("schema_version=%d content_since=%d read_floor=%d", belowList, listVersion, listVersion)
+		byFloor := fmt.Sprintf("schema_version=%d content_since=0 read_floor=%d", belowList, listVersion)
+		if len(lines) != 2 || !strings.Contains(lines[0], held) || !strings.Contains(lines[1], byFloor) {
+			t.Fatalf("the refusals of the pages at %d logged %q, want one while the room holds the list (%s) and one by the floor alone (%s)", belowList, lines, held, byFloor)
 		}
 	})
 	t.Run("below a newer attribute", func(t *testing.T) {

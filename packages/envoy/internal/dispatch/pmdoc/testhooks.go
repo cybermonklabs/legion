@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"sync/atomic"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // createStaged is whether this process creates the elements its manifest stages for the next
@@ -134,4 +136,12 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 		return nil, fmt.Errorf("encode the manifest staging the typed block %q: %w", name, err)
 	}
 	return UseManifestForTest(encoded)
+}
+
+// ReadBlockUnsharedForTest is ReadBlockForRendering of e, an element at the top level of a
+// document, with each text read as ReadUnshared reads it (readUnsharedText), for a test that holds
+// the document's lock and has no view of it, as a commit note's hook does: ReadBlockForRendering's
+// ToDelta would take that lock again. It does not validate the block.
+func ReadBlockUnsharedForTest(e *crdt.YXmlElement) (*Node, error) {
+	return readElement(e, readUnsharedText, 1, true)
 }

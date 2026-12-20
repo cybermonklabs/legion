@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1172,7 +1173,7 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 			}
 			live := copyPageDocument(t, before[0].update, 814)
 			fragment := live.GetXmlFragment(fragmentName)
-			live.SetApplyCheck(pageUpdateCheck(fragment, stubRoom{}, func(any) (int, bool) { return 0, false }, nil))
+			live.SetApplyCheck(pageCheck{fragment: fragment, room: stubRoom{}, admittedOf: func(any) (int, bool) { return 0, false }}.check)
 			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
 			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
 				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
@@ -1535,7 +1536,7 @@ func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
 				}
 				return row.admitted, origin == "page"
 			}
-			live.SetApplyCheck(pageUpdateCheck(live.GetXmlFragment(fragmentName), row.room, admittedOf, raiseFloor))
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, admittedOf: admittedOf, raiseFloor: raiseFloor}.check)
 			var err error
 			if row.landing {
 				live.SetJudgedOrigins(isGuardedLanding)
@@ -1696,6 +1697,45 @@ func TestAStaleFrameRefusalIsLoggedOnceWithItsFields(t *testing.T) {
 	}
 	if strings.Contains(lines, "connection=0 ") {
 		t.Fatalf("the stale frame's refusal names no connection: %s", lines)
+	}
+}
+
+// A frame whose context carries no connection has no page version to be admitted at, so it counts
+// as admitted at none: the stale-frame step refuses it in a room that requires any version and
+// closes it with DOC_ADMISSION_REVOKED before it has any effect. Only a direct call, which passes
+// no context, counts as a page of this build.
+func TestAFrameWhoseContextCarriesNoConnectionIsRefusedAsStale(t *testing.T) {
+	t.Parallel()
+	s, room, _, _, _ := pageCheckRoom(t, "")
+	live := s.srv.GetDoc(room)
+	if required, _, _ := roomFactsOf(t, s, room); required == 0 {
+		t.Fatal("the room requires no version, so no frame is stale in it")
+	}
+	for _, row := range []struct {
+		name    string
+		context context.Context
+		client  crdt.ClientID
+		stale   bool
+	}{
+		{name: "a context that carries no connection", context: context.Background(), client: 854, stale: true},
+		{name: "no context", client: 855},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			page := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), row.client)
+			text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
+			update := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
+			origin := &pageUpdateCheckPage{name: row.name}
+			err := s.onPeerUpdate(websocket.PeerUpdateInfo{Room: room, Doc: live, Update: update, Origin: origin, Context: row.context}, func() error {
+				return crdt.ApplyUpdateV1(live, update, origin)
+			})
+			var closed *websocket.PeerClose
+			if revoked := errors.As(err, &closed) && closed.Code == contracts.DocumentAdmissionRevokedCloseCode; revoked != row.stale || (!row.stale && err != nil) {
+				t.Errorf("the frame was answered %v, want it closed with %d %t", err, contracts.DocumentAdmissionRevokedCloseCode, row.stale)
+			}
+			if holds := pageHolds(t, live, update); holds == row.stale {
+				t.Errorf("the room holds the frame's typing %t, want %t", holds, !row.stale)
+			}
+		})
 	}
 }
 

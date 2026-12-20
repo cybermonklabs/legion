@@ -221,12 +221,11 @@ func (r *pageUpdateRefusal) Error() string {
 }
 
 // roomFacts is what the page apply check reads of the room under the document's write lock, which
-// the room's commit note keeps (roomRendering): the room's required version, whether it holds a
-// content shape, and the highest since among the content shapes it holds.
+// the room's commit note keeps (roomRendering): the room's required version, and whether it holds
+// a content shape.
 type roomFacts interface {
 	requiredVersion() int
 	holdsShape(pmdoc.Element) bool
-	contentSince() int
 }
 
 // staleFrameRefusal is the page apply check's refusal of a frame from a page admitted at admitted,
@@ -254,19 +253,12 @@ func (f floorWriteFailure) Error() string {
 
 func (f floorWriteFailure) Unwrap() error { return f.err }
 
-// pageUpdateCheck is the page apply check (pageCheck) over fragment, reading room's facts, the
-// version each page was admitted at (admittedOf) and storing the document's read floor through
-// raiseFloor, nil where nothing stores one.
-func pageUpdateCheck(fragment *crdt.YXmlFragment, room roomFacts, admittedOf func(origin any) (int, bool), raiseFloor func(version int) error) func(any, *crdt.ApplyView) error {
-	return pageCheck{fragment: fragment, room: room, admittedOf: admittedOf, raiseFloor: raiseFloor}.check
-}
-
 // pageCheck is the page apply check, which ygo runs for each judged apply under the document's
 // write lock, after the update's delete set applies and before the commit; its refusal rolls the
 // whole apply back. It is shared by live page applies and scratch reads of guarded history. Its
 // membership step reads only inserted items and their parent chains, never a block's children or
-// the whole document. judged is nil in production; a test records exactly the items the check
-// visits.
+// the whole document. raiseFloor stores the document's read floor, nil for a scratch, which stores
+// none. judged is nil in production; a test records exactly the items the check visits.
 type pageCheck struct {
 	fragment   *crdt.YXmlFragment
 	room       roomFacts
@@ -457,9 +449,9 @@ func sameAttributeValue(a, b any) bool {
 // checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
 // describes it for a refusal; the description is empty when the child is admitted. A child that
 // only a wider content rule parent's type declares admits is admitted where holds says the room
-// holds that shape, or where this build creates it (pmdoc.AdmitsChildHolding), and since is then
-// that shape's read version, which the apply introduces into a room that holds none of it; since
-// is 0 for every other child.
+// holds that rule's shape, or where this build creates it (pmdoc.AdmitsChildHolding), and since is
+// the read version of that shape where the room does not hold it, which the apply introduces;
+// since is 0 for every other child.
 func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (inserted string, rule error, since int) {
 	var child string
 	switch node := item.Type.(type) {
@@ -470,29 +462,19 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds 
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type), 0
 	}
-	held := false
-	var unheld []pmdoc.Element
-	admitted := pmdoc.AdmitsChildHolding(parent, child, func(e pmdoc.Element) bool {
-		if holds(e) {
-			held = true
-			return true
-		}
-		unheld = append(unheld, e)
-		return false
-	})
-	if !admitted {
-		if len(unheld) > 0 {
+	admission := pmdoc.AdmitsChildHolding(parent, child, holds)
+	if !admission.Admitted {
+		if admission.Shape != (pmdoc.Element{}) {
 			return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q holds child %q only as %s, which this Dispatch build reads but cannot create yet",
-				pmdoc.ErrSchema, parent, child, unheld[0]), 0
+				pmdoc.ErrSchema, parent, child, admission.Shape), 0
 		}
 		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child), 0
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
 		return fmt.Sprintf("child %q", child), err, 0
 	}
-	if !held && len(unheld) > 0 {
-		// The last shape asked about is the one this build creates, which admitted the child.
-		versions, _ := unheld[len(unheld)-1].ContentVersions()
+	if admission.Created {
+		versions, _ := admission.Shape.ContentVersions()
 		since = versions.Since
 	}
 	return "", nil, since
@@ -564,33 +546,21 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
-	facts := scratchFacts{since: pmdoc.SchemaVersion()}
+	var facts scratchFacts
 	if tree, err := pmdoc.Read(fragment); err == nil {
-		facts.since, facts.shapes = pmdoc.BlockFacts(tree)
+		_, facts = pmdoc.BlockFacts(tree)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(pageUpdateCheck(fragment, facts, func(any) (int, bool) { return 0, false }, nil))
+	doc.SetApplyCheck(pageCheck{fragment: fragment, room: facts, admittedOf: func(any) (int, bool) { return 0, false }}.check)
 	return doc.ApplyGuardedUpdateV1(guarded)
 }
 
-// scratchFacts is the roomFacts of a document no room holds, read once from its tree before the
-// guarded bytes land: its since and the content shapes it holds; for a tree that does not read,
-// this build's version and none, as a room counts a block that does not read.
-type scratchFacts struct {
-	since  int
-	shapes []pmdoc.Element
-}
+// scratchFacts is the roomFacts of a document no room holds: the content shapes its tree holds,
+// read once before the guarded bytes land, and none for a tree that does not read, as a room
+// counts a block that does not read. A scratch judges guarded landings alone, which no page sent,
+// so the check never reads its required version.
+type scratchFacts []pmdoc.Element
 
-func (f scratchFacts) requiredVersion() int { return f.since }
+func (f scratchFacts) requiredVersion() int { return 0 }
 
-func (f scratchFacts) holdsShape(e pmdoc.Element) bool { return slices.Contains(f.shapes, e) }
-
-func (f scratchFacts) contentSince() int {
-	highest := 0
-	for _, e := range f.shapes {
-		if versions, declared := e.ContentVersions(); declared {
-			highest = max(highest, versions.Since)
-		}
-	}
-	return highest
-}
+func (f scratchFacts) holdsShape(e pmdoc.Element) bool { return slices.Contains(f, e) }

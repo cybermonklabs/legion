@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -39,16 +40,6 @@ type stubRoom struct {
 func (r stubRoom) requiredVersion() int { return r.required }
 
 func (r stubRoom) holdsShape(e pmdoc.Element) bool { return r.held[e] }
-
-func (r stubRoom) contentSince() int {
-	highest := 0
-	for e := range r.held {
-		if versions, declared := e.ContentVersions(); declared {
-			highest = max(highest, versions.Since)
-		}
-	}
-	return highest
-}
 
 // listSeed is pageCheckSeed whose requirement holds a list after its paragraph: a document that
 // holds the requirement's widened shape, as a creator build writes it.
@@ -232,11 +223,16 @@ func commitListInRoom(s *Service, room, parent, text string) error {
 	return err
 }
 
-// factsFoldError says how r's facts differ from a fold over its blocks' facts, "" where they agree:
-// each count is the number of blocks of that since or holding that shape, no count stands at zero,
-// and the required version is the highest since with a count, floored at the empty document's
-// since. While the facts are unknown it says only whether the required version is below this
-// build's. The caller holds the document's lock.
+// factsFoldError says how r's facts differ from those the room's whole tree gives, read here as the
+// rebuild path reads it (rebuildFacts) and apart from anything the note wrote, "" where they agree:
+// each block's since and content shapes, each count (the number of blocks of that since or holding
+// that shape, none at zero), and the required version, the highest since with a count, floored at
+// the empty document's since. A block's facts are those of its node in the whole tree
+// (pmdoc.ReadUnshared) where that read holds one top-level element for each block; otherwise those
+// of the block read alone (pmdoc.ReadBlockUnsharedForTest) and validated, and for a block that
+// does not read, no shape and this build's version. While the facts are unknown it says only
+// whether the required version is below this build's. The caller holds the document's lock, and
+// may have no view of it, as a commit note's hook has none.
 func factsFoldError(r *roomRendering) string {
 	if r.factsUnknown {
 		if required := r.requiredVersion(); required < pmdoc.SchemaVersion() {
@@ -244,15 +240,41 @@ func factsFoldError(r *roomRendering) string {
 		}
 		return ""
 	}
+	var nodes []crdt.SharedType
+	byChild := true
+	r.fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		node, _ := child.(crdt.SharedType)
+		_, element := node.(*crdt.YXmlElement)
+		byChild = byChild && element
+		nodes = append(nodes, node)
+		return true
+	})
+	if len(nodes) != len(r.blocks) {
+		return fmt.Sprintf("the room records %d blocks and its fragment holds %d", len(r.blocks), len(nodes))
+	}
+	whole, err := pmdoc.ReadUnshared(r.fragment)
+	byChild = byChild && err == nil && len(whole.Node().Children) == len(nodes)
 	since, shapes := make(map[int]int32), make(map[pmdoc.Element]int32)
 	required := pmdoc.DocumentSince(emptyDocument)
-	for _, block := range r.blocks {
-		if block.since == 0 {
-			return fmt.Sprintf("block %q holds no facts while the room's facts are known", block.id)
+	for index, node := range nodes {
+		wantSince, wantShapes := pmdoc.SchemaVersion(), []pmdoc.Element(nil)
+		if byChild {
+			wantSince, wantShapes = pmdoc.BlockFacts(whole.Node().Children[index])
+		} else if element, ok := node.(*crdt.YXmlElement); ok {
+			if tree, err := pmdoc.ReadBlockUnsharedForTest(element); err == nil {
+				if _, err := pmdoc.ValidateReadDocument(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tree}}); err == nil {
+					wantSince, wantShapes = pmdoc.BlockFacts(tree)
+				}
+			}
 		}
-		since[block.since]++
-		required = max(required, block.since)
-		for _, e := range block.shapes {
+		block := r.blocks[index]
+		if block.node != node || block.since != wantSince || !slices.Equal(block.shapes, wantShapes) {
+			return fmt.Sprintf("block %d (%q) holds since %d and shapes %v; its tree gives since %d and shapes %v",
+				index, block.id, block.since, block.shapes, wantSince, wantShapes)
+		}
+		since[wantSince]++
+		required = max(required, wantSince)
+		for _, e := range wantShapes {
 			shapes[e]++
 		}
 	}
@@ -267,7 +289,7 @@ func factsFoldError(r *roomRendering) string {
 		}
 	}
 	if !maps.Equal(since, r.sinceCounts) || !maps.Equal(shapes, r.shapeCounts) || int(r.required.Load()) != required {
-		return fmt.Sprintf("the room counts sinces %v, shapes %v and requires %d; its blocks fold to %v, %v and %d",
+		return fmt.Sprintf("the room counts sinces %v, shapes %v and requires %d; its tree gives %v, %v and %d",
 			r.sinceCounts, r.shapeCounts, r.required.Load(), since, shapes, required)
 	}
 	return ""

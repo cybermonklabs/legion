@@ -103,8 +103,8 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 					t.Errorf("AdmitsChild(%q, %q) = %t, want %t", parent, child, got, want)
 				}
 				want = want || slices.Contains(held[parent], child)
-				if got := AdmitsChildHolding(parent, child, always); got != want {
-					t.Errorf("AdmitsChildHolding(%q, %q) holding every shape = %t, want %t", parent, child, got, want)
+				if got := AdmitsChildHolding(parent, child, always); got.Admitted != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding every shape = %+v, want admitted %t", parent, child, got, want)
 				}
 			}
 		})
@@ -112,10 +112,11 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 }
 
 // The shipped manifest's wider rule admits, under each node type that declares it, a child the
-// type's own rule does not, where this build creates that shape or the document already holds it,
-// and never otherwise; holds is asked about that shape first, so a caller learns each shape a child
-// would add even where this build creates it. A child the type's own rule admits is admitted as
-// AdmitsChild admits it, without asking.
+// type's own rule does not, where the document already holds that shape or this build creates it,
+// and never otherwise. The answer names that shape for each such child, admitted or refused, and
+// says the child brings it (Created) only where this build's creating it admits the child and the
+// document does not hold it. A child the type's own rule admits is admitted as AdmitsChild admits
+// it, by no shape and without asking holds.
 func TestAdmitsChildHolding(t *testing.T) {
 	// Not parallel: a subtest makes this process create what its manifest stages
 	// (CreateStagedForTest), which is the whole process's.
@@ -137,33 +138,37 @@ func TestAdmitsChildHolding(t *testing.T) {
 				}
 				base := child == "paragraph"
 				wider := slices.Contains(blocks, child)
-				if got := AdmitsChildHolding(typ, child, holds(false)); got != base {
-					t.Errorf("AdmitsChildHolding(%q, %q) holding no shape = %t, want %t", typ, child, got, base)
+				// by is the shape that decides a child only the wider rule admits.
+				var by Element
+				if wider && !base {
+					by = shape
+				}
+				if got, want := AdmitsChildHolding(typ, child, holds(false)), (ChildAdmission{Admitted: base, Shape: by}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding no shape = %+v, want %+v", typ, child, got, want)
 				}
 				asked = nil
-				if got := AdmitsChildHolding(typ, child, holds(true)); got != wider {
-					t.Errorf("AdmitsChildHolding(%q, %q) holding its shape = %t, want %t", typ, child, got, wider)
+				if got, want := AdmitsChildHolding(typ, child, holds(true)), (ChildAdmission{Admitted: wider, Shape: by}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding its shape = %+v, want %+v", typ, child, got, want)
 				}
-				if want := wider && !base; (len(asked) > 0) != want || (want && !slices.Equal(asked, []Element{shape})) {
+				if want := by != (Element{}); (len(asked) > 0) != want || (want && !slices.Equal(asked, []Element{shape})) {
 					t.Errorf("AdmitsChildHolding(%q, %q) asked about %v, want %v alone where only the wider rule admits the child", typ, child, asked, shape)
 				}
 				other := Element{Kind: ContentElement, Block: "callout", Name: string(BlockContentBlocks)}
-				if got := AdmitsChildHolding(typ, child, func(e Element) bool { return e == other }); got != base {
-					t.Errorf("AdmitsChildHolding(%q, %q) holding another type's shape = %t, want %t", typ, child, got, base)
+				if got, want := AdmitsChildHolding(typ, child, func(e Element) bool { return e == other }), (ChildAdmission{Admitted: base, Shape: by}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding another type's shape = %+v, want %+v", typ, child, got, want)
 				}
 			}
 			t.Run("created", func(t *testing.T) {
 				restore := CreateStagedForTest()
 				defer restore()
-				var asked []Element
-				if !AdmitsChildHolding(typ, "bullet_list", func(e Element) bool { asked = append(asked, e); return false }) {
-					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") where this process creates the shape = false, want true", typ)
+				if got, want := AdmitsChildHolding(typ, "bullet_list", func(Element) bool { return false }), (ChildAdmission{Admitted: true, Shape: shape, Created: true}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") where this process creates the shape and the document holds none = %+v, want %+v", typ, got, want)
 				}
-				if !slices.Equal(asked, []Element{shape}) {
-					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") asked about %v where this process creates the shape, want %v", typ, asked, shape)
+				if got, want := AdmitsChildHolding(typ, "bullet_list", func(e Element) bool { return e == shape }), (ChildAdmission{Admitted: true, Shape: shape}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") where this process creates the shape and the document holds it = %+v, want %+v", typ, got, want)
 				}
-				if AdmitsChildHolding(typ, "list_item", func(Element) bool { return false }) {
-					t.Errorf("AdmitsChildHolding(%q, \"list_item\") where this process creates the shape = true; a bare list item stands in no block+", typ)
+				if got := AdmitsChildHolding(typ, "list_item", func(Element) bool { return false }); got != (ChildAdmission{}) {
+					t.Errorf("AdmitsChildHolding(%q, \"list_item\") where this process creates the shape = %+v, want refused by no shape; a bare list item stands in no block+", typ, got)
 				}
 			})
 		})
@@ -171,8 +176,8 @@ func TestAdmitsChildHolding(t *testing.T) {
 	t.Run("a type with no wider rule", func(t *testing.T) {
 		for _, parent := range []string{"", "callout", "ask", "decision", "list_item", "paragraph"} {
 			for _, child := range append(slices.Clone(blocks), "list_item", "reading", "text") {
-				if got, want := AdmitsChildHolding(parent, child, func(Element) bool { return true }), AdmitsChild(parent, child); got != want {
-					t.Errorf("AdmitsChildHolding(%q, %q) = %t, want AdmitsChild's %t", parent, child, got, want)
+				if got, want := AdmitsChildHolding(parent, child, func(Element) bool { return true }), (ChildAdmission{Admitted: AdmitsChild(parent, child)}); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) = %+v, want %+v, as AdmitsChild admits it", parent, child, got, want)
 				}
 			}
 		}

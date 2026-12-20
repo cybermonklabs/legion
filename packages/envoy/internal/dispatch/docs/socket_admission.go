@@ -458,15 +458,14 @@ func (s *Service) refuseStaleAdmission(w http.ResponseWriter, r *http.Request, c
 }
 
 // belowReadVersion is admitDocument's refusal of a page whose schema version is below the
-// document's read version: the highest since among the content shapes the tree it read holds, or
-// the document's stored read floor, whichever is higher. room is the room's own version as the
-// admission read it, for the refusal's line.
+// document's read version: content, the highest since among the content shapes the tree it read
+// holds, or floor, the document's stored read floor, whichever is higher.
 type belowReadVersion struct {
-	page, room, floor int
+	page, content, floor int
 }
 
 func (b belowReadVersion) Error() string {
-	return fmt.Sprintf("a page reading schema version %d is below the document's read version: the room's version is %d and its stored read floor %d", b.page, b.room, b.floor)
+	return fmt.Sprintf("a page reading schema version %d is below the document's read version: its content shapes are read from %d and its stored read floor is %d", b.page, b.content, b.floor)
 }
 
 // refuseBelowReadVersion completes the upgrade only to close it with documentNewerContentCloseCode,
@@ -475,7 +474,7 @@ func (b belowReadVersion) Error() string {
 // connection has no id before authorize, so the line names none.
 func (s *Service) refuseBelowReadVersion(w http.ResponseWriter, r *http.Request, room string, actor model.Actor, below belowReadVersion) {
 	s.log().Info("dispatch: refuse a page below the document's read version",
-		"room", room, "actor", actor, "schema_version", below.page, "room_version", below.room, "read_floor", below.floor)
+		"room", room, "actor", actor, "schema_version", below.page, "content_since", below.content, "read_floor", below.floor)
 	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
 }
 
@@ -648,18 +647,16 @@ func (s *Service) admitDocument(ctx context.Context, room string, page int) (wit
 		return nil, 0, err
 	}
 	documentSince = pmdoc.DocumentSince(tree)
-	content := pmdoc.ContentSince(tree)
-	roomVersion := content
 	if resident != nil {
 		documentSince = max(documentSince, resident.requiredVersion())
-		roomVersion = documentSince
 	}
+	content := pmdoc.ContentSince(tree)
 	floor, err := s.persistence.ReadFloor(ctx, room)
 	if err != nil {
 		return nil, 0, err
 	}
 	if page < max(content, floor) {
-		return nil, 0, belowReadVersion{page: page, room: roomVersion, floor: floor}
+		return nil, 0, belowReadVersion{page: page, content: content, floor: floor}
 	}
 	if loaded == nil {
 		return func() {}, documentSince, nil

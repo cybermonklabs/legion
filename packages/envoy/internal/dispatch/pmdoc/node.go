@@ -350,7 +350,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 }
 
 // keepsAnyOrder reports whether the browser editor keeps a block of type name holding its
-// children in any order (proof-editor's relaxAskContentCheck): an ask, and a block of a type that
+// children in any order (proof-editor's relaxContentChecks): an ask, and a block of a type that
 // admits blocks after its own content (TypedContent: a decision, which readings close).
 // Concurrent browser edits can leave one off its content rule - an ask with two bullet lists or a
 // paragraph after its list, a decision or an ask with a paragraph landing after a reading another
