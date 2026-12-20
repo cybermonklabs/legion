@@ -20,7 +20,7 @@ import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "..
 import type { AgentStreamOptions } from "../src/agent-stream-runner"
 import { modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { readUserTurnState, type UserTurnState, userTurnState } from "../src/user-turn-state"
 import {
   CLEARED,
   conversationFrames,
@@ -104,6 +104,8 @@ interface TerminalView {
   readonly send: (messageId: string) => Promise<unknown>
   readonly writes: () => number
   readonly drawn: (session?: string) => Drawn
+  readonly state: UserTurnState
+  readonly stateFile: string
   readonly close: () => Promise<void>
 }
 
@@ -133,7 +135,8 @@ function terminalView(
     },
     warn: () => undefined,
   })
-  const state = userTurnState(join(temp(), "turns.json"), { commands: [], handled: [], rows: [] })
+  const stateFile = join(temp(), "turns.json")
+  const state = userTurnState(stateFile, { commands: [], handled: [], rows: [] })
   const stored = (id: string) => ({ body: WORDS, delivery: "steer", message_id: id })
   const router = createUserTurnRouter({
     dispatch: async () =>
@@ -175,6 +178,8 @@ function terminalView(
         message.dispatchMessageId,
       ]),
     live,
+    state,
+    stateFile,
     send: async (messageId) => {
       const rendered = renderInbound(
         personSendFrame({ body: WORDS, eventId: `evt-${messageId}`, messageId, session: SESSION }),
@@ -416,6 +421,26 @@ test.each(ENDS)(
       expect(view.drawn()).toEqual(drawn)
     }),
 )
+
+// The turn file keeps a held row as a words link of the writing Send, which says nothing of the
+// row's message: a stop of the view while the row is held draws it untagged, since the router has
+// decided nothing of it yet. Control: a link that names the row's message (`messageOf`).
+test("in a terminal session, a held row the turn file links to the writing Send by its words is drawn untagged when the view stops", () =>
+  whileWriting(async ({ sending, view, write }) => {
+    await view.live.control(SESSION, watchRequest)
+    view.live.mod.push(promptRow("row-send"))
+    await settle()
+    await view.state.idle()
+    expect((await readUserTurnState(view.stateFile)).held_links).toEqual([
+      [`${MESSAGE}#1`, "row-send"],
+    ])
+    expect(view.drawn()).toEqual([])
+    view.live.runner.stop()
+    await settle()
+    expect(view.drawn()).toEqual([["u:row-send", undefined]])
+    write.settle({ as: "prompt" })
+    expect(await sending).toBe("taken")
+  }))
 
 /** What a followed view draws of a held row and the turn's first step behind it, after the row the
  *  follower read first (`whileWritingFollowed`). */

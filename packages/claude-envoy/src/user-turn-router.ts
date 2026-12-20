@@ -644,14 +644,16 @@ interface AwaitedRow {
   readonly order: number
 }
 
-/** A row of a terminal session that came while a Send of its words wrote (`takeByWords`): its
- *  words, how many rows had been expected when it came (`expectRow`), and the end of its hold,
- *  once the router has decided which Send's the row is, if any, which the live view waits for
- *  before it draws the row (`UserTurnRouter.heldRow`). */
+/** A row of a terminal session that came while Sends of its words wrote (`takeByWords`): its
+ *  words, how many rows had been expected when it came (`expectRow`), the Sends the turn file links
+ *  it to by its words meanwhile, any of which it may be (`UserTurnState.holdRow`), and the end of
+ *  its hold, once the router has decided which Send's the row is, if any, which the live view
+ *  waits for before it draws the row (`UserTurnRouter.heldRow`). */
 interface HeldRow {
   readonly row: string
   readonly words: string
   readonly expected: number
+  readonly linked: Set<AwaitedRow>
   readonly decided: PromiseWithResolvers<void>
 }
 
@@ -1380,56 +1382,94 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
   }
 
-  /** Whether a terminal Send of the words `words` writes (`writingSends`, `wordsKey`). */
-  const writesWords = (words: string): boolean =>
-    [...writingSends].some((send) => wordsKey(send.body) === words)
+  /** The terminal Sends of the words `words` that write (`writingSends`, `wordsKey`). */
+  const writersOf = (words: string): AwaitedRow[] =>
+    [...writingSends].filter((send) => wordsKey(send.body) === words)
 
   /** Takes the row `row` of the words `words` as the first awaited terminal Send of those words
-   *  that was expected no later than `expected` (`expectRow`). Its callers ask only where no Send
-   *  of those words writes, so each such Send is one the mod answered "prompt". */
-  const takePrompted = (row: string, words: string, expected: number): void => {
+   *  that was expected no later than `expected` (`expectRow`), and answers whether one took it.
+   *  Its callers ask only where no Send of those words writes, so each such Send is one the mod
+   *  answered "prompt". */
+  const takePrompted = (row: string, words: string, expected: number): boolean => {
     const index = awaited.findIndex(
       (send) => send.uuid === undefined && send.order <= expected && wordsKey(send.body) === words,
     )
-    if (index >= 0) takeAwaited(index, row)
+    if (index < 0) return false
+    takeAwaited(index, row)
+    return true
+  }
+
+  /** Saves the held row `row` as a words link of each of the Sends `linked`
+   *  (`UserTurnState.holdRow`), so a restart before the hold ends finds them, or, with none, ends
+   *  the row's links. */
+  const linkHeld = (row: string, linked: Iterable<AwaitedRow>): void => {
+    void state
+      .holdRow(
+        row,
+        [...linked].map((send) => send.key),
+      )
+      .catch((error: unknown) => {
+        warn(`could not save the Sends the held row ${row} is linked to: ${messageFor(error)}`)
+      })
   }
 
   /** Takes a row the mod wrote in a terminal session, whose words `said` gives, read only where a
-   *  terminal Send waits or writes: the row is held while a Send of those words writes
-   *  (`writingSends`), and otherwise the first awaited Send of those words that the mod answered
+   *  terminal Send waits or writes: the row is held while Sends of those words write
+   *  (`writingSends`), linked in the turn file to each of them by its words before anything acts
+   *  on it (`linkHeld`), and otherwise the first awaited Send of those words that the mod answered
    *  "prompt" takes it. Past `AWAITED_ROWS_MAX` held rows, the oldest is no Send's, and its hold
-   *  ends. */
+   *  and its links end. */
   const takeByWords = (row: string, said: () => string): void => {
     if (writingSends.size === 0 && !awaited.some((send) => send.uuid === undefined)) return
     const words = said()
-    if (!writesWords(words)) {
+    const writers = writersOf(words)
+    if (writers.length === 0) {
       takePrompted(row, words, expectations)
       return
     }
-    held.push({ decided: Promise.withResolvers(), expected: expectations, row, words })
+    const entry = {
+      decided: Promise.withResolvers<void>(),
+      expected: expectations,
+      linked: new Set(writers),
+      row,
+      words,
+    }
+    linkHeld(row, entry.linked)
+    held.push(entry)
     for (const dropped of held.splice(0, Math.max(0, held.length - AWAITED_ROWS_MAX))) {
       options.log?.(
         `row ${dropped.row}, held while a Send of its words wrote, is no Send's: more than ${AWAITED_ROWS_MAX} rows are held`,
       )
+      linkHeld(dropped.row, [])
       dropped.decided.resolve()
     }
   }
 
   /** Ends the write of the terminal Send `send` (`writingSends`), whose answer named the row
-   *  `named`, if any, which is that Send's. Once no Send of its words writes, each row held for
-   *  those words goes, oldest first, to the first awaited Send of them that the mod answered
-   *  "prompt" and that was expected before the row came; a row recorded as a message meanwhile,
-   *  or one no such Send waits for, is no Send's by its words. The hold of each row this decides
-   *  ends then (`heldRow`). */
+   *  `named`, if any, which is that Send's. While another Send of its words writes, each row held
+   *  for those words stays held, still linked to `send` where the mod took it as a prompt, which
+   *  awaits a row of its words and may be the row's Send, and no longer linked to it where its
+   *  write ended any other way. Once none writes, each goes, oldest first, to the first awaited
+   *  Send of them that the mod answered "prompt" and that was expected before the row came; a row
+   *  recorded as a message meanwhile, or one no such Send waits for, is no Send's by its words.
+   *  The hold of each row this decides ends then (`heldRow`), and so do its links in the turn file,
+   *  which the row's record replaces (`UserTurnState.delivered`). */
   const endWrite = (send: AwaitedRow, named?: string): void => {
     writingSends.delete(send)
     const words = wordsKey(send.body)
-    const open = writesWords(words)
-    for (const entry of held.filter(
-      (entry) => entry.row === named || (!open && entry.words === words),
-    )) {
+    const open = writersOf(words).length > 0
+    for (const entry of held.filter((entry) => entry.row === named || entry.words === words)) {
+      if (entry.row !== named && open) {
+        if (!awaited.includes(send) && entry.linked.delete(send)) linkHeld(entry.row, entry.linked)
+        continue
+      }
       held.splice(held.indexOf(entry), 1)
-      if (state.messageOf(entry.row) === undefined) takePrompted(entry.row, words, entry.expected)
+      if (
+        state.messageOf(entry.row) === undefined &&
+        !takePrompted(entry.row, words, entry.expected)
+      ) {
+        linkHeld(entry.row, [])
+      }
       entry.decided.resolve()
     }
   }
@@ -1754,7 +1794,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  release links the prompt row of a Send an idle terminal session took, is no such row, since
    *  it may be another input that said the same, and it shows that such a row reached Claude Code,
    *  which the transcript may no longer hold: whether the Send reached Claude Code cannot be told
-   *  (`row`), whatever the transcript holds now. */
+   *  (`row`), whatever the transcript holds now. A frame of a Send this session holds reserved
+   *  never asks this, so `preparedTurn` applies the same test of the row's link to it. */
   const sendWords = async (
     body: string,
     createdAt: number,
@@ -3005,6 +3046,42 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (savedWrite) {
       if (confirmWrite !== undefined) void handSeenAgain(key, confirmWrite)
       return { handoff: startHandoff }
+    }
+    // This applies `sendWords`' test of a words link to a frame of a reserved Send, which the
+    // accept step never asks `sendWords` about: a row linked to the Send by its words alone, with
+    // no outcome saved for the Send (`savedSendOutcome`), as the turn file keeps a row held while
+    // the Send wrote when a restart cut that write short, leaves whether Claude Code has the Send
+    // untold ("row"), so it is handed over no second time and gets the cannot-tell reply, as a card
+    // that cannot be told does (`answerCardOrOwe`).
+    const cannotTell =
+      accept.receipt === "unwritten" &&
+      (await actOnAttempt(key, async () => {
+        if (
+          state.withdrawal(key) !== undefined ||
+          savedSendOutcome({
+            written: state.nativeWritten(key),
+            confirmed: state.receiptConfirmed(key),
+            held: holdsAttempt(key),
+          }) !== undefined ||
+          state.deliveredRowLink(turn.messageId) !== "words"
+        ) {
+          return false
+        }
+        await errorReplyRecorded(
+          delivery,
+          NATIVE_WRITE_UNKNOWN_REPLY,
+          recordReply,
+          "transcript_unread",
+        )
+        return true
+      }))
+    if (cannotTell) {
+      return {
+        handoff: (): Promise<PersonWriteOutcome> => {
+          startHandoff()
+          return Promise.resolve("refused")
+        },
+      }
     }
     // Such an answer shows Dispatch serves the handoff route (`handoffRouteRefusedSince`). It is
     // saved before the bridge has the line, whose handoff record it may ask for after a restart.

@@ -106,7 +106,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Any other such frame no read can decide keeps its card, which shows the Send once.
 
 - In a terminal session, where the mod writes a person's Send and the row it becomes carries no line's id, a row is the Send's by its words only for a Send the mod answered "prompt", whose answer names no row, and only for a row that came after that Send was handed over (`src/user-turn-router.ts`).
-  While a Send of a row's words still writes, the row may be that Send's own, which only the write's answer can tell, so the router holds the row until that write ends: an answer that names the row makes it that Send's, and at the write's end the row goes to a Send of its words the mod answered "prompt", or to none.
+  While a Send of a row's words still writes, the row may be that Send's own, which only the write's answer can tell, so the router holds the row until that write ends: an answer that names the row makes it that Send's, and once no Send of its words writes, the row goes to a Send of its words the mod answered "prompt", or to none.
+  Before anything acts on a held row, the turn file records it as a link by its words to each Send of its words that writes then (`held_links`, `src/user-turn-state.ts`), any of which the row may be.
+  A Send's link stays while it writes and, once the mod takes it as a prompt, while the row is held, and goes where its write ends any other way: rejected, refused, withdrawn, or answered with another row.
+  The links tag no row and are no take, and the row's record, or the end of the hold with the row no Send's, ends them.
+  A restart that finds such a link cannot tell whether Claude Code has the Send, so the Send's frame hands it over no second time and posts the cannot-tell reply, and no Stop withdraws it (`src/envoy-channel-server.ts`); a death before the link is saved still hands the Send over again.
   The live view draws a held row only once the router has decided it: once, with the message decided, and before every later frame (`src/agent-stream-runner.ts`).
   No read of the transcript draws the held row or any row after it meanwhile (`src/claude-transcript.ts`).
   The write's own bound caps the hold, and a stop of the view, the end of the mod's events or the end of the conversation draws what waits then, with the message the router has decided by then, if any.

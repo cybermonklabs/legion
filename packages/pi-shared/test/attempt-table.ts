@@ -1706,7 +1706,8 @@ type StoredOutcome =
   | "not-sent"
   | "unknown"
   | "refused"
-  | "answered";
+  | "answered"
+  | "cannot-tell";
 interface ModelRequest {
   id: OrderRequestID;
   committed: boolean;
@@ -1771,6 +1772,14 @@ export interface AttemptModel {
   frameFlushes: boolean;
   /** The session showed a frame of the attempt as a card. */
   card: boolean;
+  /** Claude Code's mod-prompt: the Send's row came before the mod's answer to its write, and the
+   *  router holds it, linked in the turn file to the Send by its words, until that answer
+   *  (`takeByWords`), which posts the write receipt. */
+  rowHeld: boolean;
+  /** A restart found the held row's link (`rowHeld`): whether Claude Code has the Send cannot be
+   *  told, so a frame of it posts the cannot-tell reply in place of the write receipt and hands
+   *  nothing over, and a pass confirms nothing. */
+  cannotTell: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -1840,6 +1849,8 @@ function initialAttempt(): AttemptModel {
     frameWaits: false,
     frameFlushes: false,
     card: false,
+    rowHeld: false,
+    cannotTell: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2168,8 +2179,9 @@ function acceptAnswer(
   }
   if (request.snapshotSettled) {
     // A written Send that Dispatch holds an answer of still gets its write receipt
-    // (`settleReservation`): the agent's reply settles a turn the host wrote.
-    if (attempt.written && !attempt.receipt && attempt.stored !== "none") {
+    // (`settleReservation`): the agent's reply settles a turn the host wrote. One whose write
+    // cannot be told holds no write to confirm.
+    if (attempt.written && !attempt.cannotTell && !attempt.receipt && attempt.stored !== "none") {
       addRequest(state, attempt, "written", "receipt", "written");
       codexPreparationEnds(state, attempt, request, variant);
       return;
@@ -2182,6 +2194,13 @@ function acceptAnswer(
     if (attempt.stopDue && attempt.stored === "none")
       addRequest(state, attempt, "reply", "receipt", "stop-error");
     else attempt.hostHandoffComplete = true;
+    return;
+  }
+  if (attempt.cannotTell) {
+    // Claude Code's frame finds the held row's link (`sendWords`' "row"): it posts the cannot-tell
+    // reply inside its own owned action and hands nothing over, and a pass, which hands nothing
+    // over either, leaves the attempt to its frame.
+    if (request.entry === "frame") addRequest(state, attempt, "reply", "receipt", "cannot-tell");
     return;
   }
   if (attempt.written) {
@@ -2546,8 +2565,10 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
   // guarded bridge writes that row under the attempt's exact UUID (`inboxAttemptUUID`), which
   // proves that attempt's write alone, and Oh My Pi tags the message with its message id. A bound,
   // not an impossibility claim: a Claude Code terminal prompt's row carries Claude Code's own uuid
-  // and no tag, so nothing restored reads that write back, and Codex reads its marked row by a
-  // rule of its own (`hostWrote`, `packages/claude-envoy/src/codex/`).
+  // and no tag, so nothing restored reads that write back from the transcript, only from the turn
+  // file's link of a row held before the mod's answer, which a death before its save loses too
+  // (`restartAttempt`), and Codex reads its marked row by a rule of its own (`hostWrote`,
+  // `packages/claude-envoy/src/codex/`).
   if (
     generation === 0 &&
     (state.used & gateBits.write) === 0 &&
@@ -2614,6 +2635,11 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
   attempt.frameOwns = false;
   attempt.frameWaits = false;
   attempt.frameFlushes = false;
+  // Claude Code's turn file kept the held row's link, which the restored process reads
+  // (`deliveredRowLink`); the remaining window, a death before that link's save, is the
+  // terminal prompt's unsaved write that `nextOrderSteps` bounds.
+  if (attempt.rowHeld) attempt.cannotTell = true;
+  attempt.rowHeld = false;
   // A withdrawal's Stop answer is owed once Dispatch can no longer record that answer. Claude Code
   // saves when it recorded each withdrawal its Stop's answer names (`withdrawn_recorded_at`), and
   // each withdrawal a Stop makes here is named, so a restarted process waits out that same window
@@ -2785,7 +2811,11 @@ export function advanceOrderState(
       const held = heldAttempt(state);
       if (held.ready && !held.withdrawn && !held.written) {
         held.written = true;
-        held.queue.push("written");
+        // Claude Code's router holds a prompt's row that comes before the mod answers the write,
+        // and its receipt posts only at the answer "prompt" (`handoff-complete`).
+        if (variant.host === "claude" && variant.mode === "mod-prompt" && !held.hostHandoffComplete)
+          held.rowHeld = true;
+        else held.queue.push("written");
       }
       break;
     }
@@ -2804,6 +2834,10 @@ export function advanceOrderState(
       const held = heldAttempt(state);
       held.frameHolds = false;
       held.hostHandoffComplete = true;
+      if (held.rowHeld) {
+        held.rowHeld = false;
+        held.queue.push("written");
+      }
       // A recovery handoff has no separate HTTP answer holding the owner.
       if (
         !state.requests.some(
@@ -2912,10 +2946,13 @@ export interface OrderSettlementStep {
   readonly settled: boolean;
 }
 /** Whether settlement has nothing left to do for `attempt`: Dispatch refused it for good, holds
- *  the write receipt of a plain Send the host wrote, or holds the outcome of any other. */
+ *  the write receipt of a plain Send the host wrote and can tell it wrote, or holds the outcome of
+ *  any other. */
 function attemptSettled(attempt: AttemptModel, variant: OrderVariant): boolean {
   if (attempt.refused) return true;
-  return variant.kind === "plain" && attempt.written ? attempt.receipt : attempt.stored !== "none";
+  return variant.kind === "plain" && attempt.written && !attempt.cannotTell
+    ? attempt.receipt
+    : attempt.stored !== "none";
 }
 /** Whether settlement leaves nothing for `attempt` (`attemptSettled`), and the host's heartbeat
  *  nothing either. Claude Code's walks a retry a Stop withdrew before its frame's prepare, whose
@@ -3306,12 +3343,12 @@ const effects: Record<OrderEvent, string> = {
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
   pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer. A Codex pass asks nothing of a Send this process queued to Codex until Codex writes it.",
   restart:
-    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass.",
+    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame posts the cannot-tell reply and hands nothing over, and no Stop withdraws it.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
   "stop-answer":
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",
   write:
-    "Attempt native progress even after Stop; never write a withdrawn Send, and write every other plain Send once.",
+    "Attempt native progress even after Stop; never write a withdrawn Send, and write every other plain Send once. A Claude Code terminal prompt's row that comes before the mod's answer is held, and its write receipt posts at that answer.",
   "unsaved-write":
     "Read the Send's tagged row back from the host's own transcript at the restore, before any Stop: the Send counts as written, no Stop withdraws or names it, no frame hands it over again, and recovery confirms its write.",
   "handoff-complete":
@@ -4027,7 +4064,9 @@ function attemptOutcome(attempt: AttemptModel): AttemptOutcomeExpectation {
   const stored = attempt.stored;
   let sees: AttemptSees = "delivered";
   if (stored === "withdrawn") sees = "not-run";
-  else if (stored === "stop-error") sees = "stop-failed";
+  // Dispatch keeps the cannot-tell reply as the attempt's error, as it keeps the Stop's, and the
+  // runner reads every error it holds alike (`runOrder`'s `seen`).
+  else if (stored === "stop-error" || stored === "cannot-tell") sees = "stop-failed";
   else if (stored === "refused") sees = "refused";
   else if (stored === "unknown") sees = "result-unknown";
   else if (stored === "ran" || stored === "not-sent") sees = "command-answered";
@@ -4042,7 +4081,9 @@ function attemptOutcome(attempt: AttemptModel): AttemptOutcomeExpectation {
           ? "reply"
           : stored === "refused"
             ? "refusal"
-            : stored,
+            : stored === "cannot-tell"
+              ? "stop-error"
+              : stored,
       commandOutcome:
         stored === "ran"
           ? "ran"
@@ -4108,9 +4149,11 @@ const outcomeCells: Record<StoredOutcome, readonly string[]> = {
   "not-sent": ["accepted/restart/order"],
   unknown: ["command-started/restart/order"],
   answered: ["retried-after-withdrawal/agent-reply/order"],
+  "cannot-tell": ["written/restart/order"],
 };
-/** One settled attempt of a retried order: what Dispatch stored, and whether it accepted it. */
-type SettledAttempt = readonly [StoredOutcome, boolean];
+/** One settled attempt of a retried order: what Dispatch stored, whether it accepted it, and
+ *  `cannot-tell` where its write cannot be told (`cannotTell`) and another answer settled it. */
+type SettledAttempt = readonly [StoredOutcome, boolean, "cannot-tell"?];
 /** A retried order's settled outcomes: attempt 1, attempt 2, and each pair of the number of
  *  attempts shown as a card and of reply posts the orders settle with beside them. */
 type RetryOutcomes = readonly [
@@ -4174,6 +4217,17 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [["withdrawn", true], ["withdrawn", false], [[0, 0]]],
   ],
   "claude/plain/mod-prompt": [
+    [["cannot-tell", true], ["none", false], [[1, 1]]],
+    [["cannot-tell", true], ["stop-error", false], [[0, 2]]],
+    [["cannot-tell", true], ["withdrawn", false], [[0, 1]]],
+    [
+      ["none", false],
+      ["cannot-tell", true],
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ],
     [
       ["none", false],
       ["none", true],
@@ -4219,6 +4273,8 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     ],
     [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
+    [["withdrawn", false], ["answered", true, "cannot-tell"], [[0, 1]]],
+    [["withdrawn", false], ["cannot-tell", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
@@ -4472,28 +4528,45 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
   ],
 };
 /** A settled sample of `stored`, `accepted` for a variant's attempt, for an outcome row's
- *  expectation: an accepted plain attempt with no withdrawal or error is written. */
+ *  expectation: an accepted plain attempt with no withdrawal or error is written, and so is one
+ *  whose write cannot be told, whose write receipt never posts. */
 function settledSample(
   attempt: AttemptModel,
   kind: AttemptKind,
-  [stored, accepted]: SettledAttempt
+  [stored, accepted, untold]: SettledAttempt
 ): void {
   attempt.accepted = accepted;
   attempt.stored = stored;
-  attempt.written = kind === "plain" && accepted && (stored === "none" || stored === "answered");
-  attempt.receipt = attempt.written;
+  attempt.cannotTell = stored === "cannot-tell" || untold === "cannot-tell";
+  attempt.written =
+    kind === "plain" &&
+    accepted &&
+    (stored === "none" || stored === "answered" || stored === "cannot-tell");
+  attempt.receipt = attempt.written && !attempt.cannotTell;
 }
 /** One stored outcome and exact post count per row; no first-match/default escape hatch. */
 export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((host) =>
   ATTEMPT_KINDS.flatMap((kind) =>
     handoffModesFor(host).flatMap((mode) => [
-      ...(["none", "withdrawn", "stop-error", "ran", "not-sent", "unknown", "refused"] as const)
+      ...(
+        [
+          "none",
+          "withdrawn",
+          "stop-error",
+          "ran",
+          "not-sent",
+          "unknown",
+          "refused",
+          "cannot-tell",
+        ] as const
+      )
         .filter((stored) =>
           host === "codex"
             ? stored === (kind === "plain" ? "none" : "refused")
             : kind === "plain"
-              ? ["none", "withdrawn", "stop-error"].includes(stored)
-              : stored !== "none" && stored !== "refused"
+              ? ["none", "withdrawn", "stop-error"].includes(stored) ||
+                (stored === "cannot-tell" && host === "claude" && mode === "mod-prompt")
+              : !["none", "refused", "cannot-tell"].includes(stored)
         )
         .flatMap((stored) =>
           Array.from(
@@ -4540,6 +4613,7 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
           )
             ? 1
             : 0;
+          const untold = [sample.cannotTell, sample.retry.cannotTell] as const;
           return {
             key: `${host}/${kind}/${mode}/retry/${first.join("-")}/${second.join("-")}/${cards}/${replyPosts}`,
             cells: [...outcomeCells[first[0]], ...outcomeCells[second[0]]],
@@ -4550,8 +4624,10 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
               final.retry !== null &&
               final.stored === first[0] &&
               final.accepted === first[1] &&
+              final.cannotTell === untold[0] &&
               final.retry.stored === second[0] &&
               final.retry.accepted === second[1] &&
+              final.retry.cannotTell === untold[1] &&
               [final.card, final.retry.card].filter(Boolean).length === cards &&
               final.replyPosts === replyPosts,
             expect: modelExpectation(sample, kind),

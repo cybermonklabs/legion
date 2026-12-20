@@ -561,6 +561,7 @@ test("a recovery answer captured before the dead process's /written committed ma
               "frame@0.1",
               "accept(0/accept/1)",
               "answer(0/accept/1)",
+              ...(mode === "mod-prompt" ? ["handoff-complete@0.1"] : []),
               "write@0.1",
               "restart@0.1",
               "pass@1.1",
@@ -736,6 +737,10 @@ test("a recovering frame posts its own confirmation of a saved write before it r
   for (const host of ATTEMPT_HOSTS) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind: "plain", mode } as const;
+      const prefix =
+        mode === "mod-prompt"
+          ? [...saved.slice(0, 3), "handoff-complete@0.1", ...saved.slice(3)]
+          : saved;
       // Oh My Pi's startup recovery confirms the saved write at the restart, before the frame's
       // turn comes: its frame recovers nothing, and the frame and the pass both wait behind that
       // confirmation.
@@ -743,7 +748,7 @@ test("a recovering frame posts its own confirmation of a saved write before it r
       const recovery = host === "pi" ? [] : ["1/recover/1"];
       const cases: [readonly string[], readonly string[]][] = [
         [
-          [...saved, ...recovered],
+          [...prefix, ...recovered],
           ["0/accept/1", "0/written/1", ...recovery, "1/written/1"],
         ],
       ];
@@ -751,7 +756,7 @@ test("a recovering frame posts its own confirmation of a saved write before it r
       if (host !== "codex")
         cases.push([
           [
-            ...saved,
+            ...prefix,
             "stop@1.1",
             "stop-answer@1.1",
             "reply(0/written/1)",
@@ -819,9 +824,13 @@ test("a recovery pass confirms a saved write inside its own step before it relea
   for (const host of ATTEMPT_HOSTS) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind: "plain", mode } as const;
+      const prefix =
+        mode === "mod-prompt"
+          ? [...saved.slice(0, 3), "handoff-complete@0.1", ...saved.slice(3)]
+          : saved;
       // Oh My Pi's restart confirms the saved write in its startup recovery's step, which the
       // pass coalesces into: no recovery read, and the frame waits behind that confirmation.
-      const labels = host === "pi" ? saved : [...saved, "recover(1/recover/1)"];
+      const labels = host === "pi" ? saved : [...prefix, "recover(1/recover/1)"];
       const arrivals =
         host === "pi"
           ? ["0/accept/1", "0/written/1", "1/written/1"]

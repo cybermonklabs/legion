@@ -97,6 +97,11 @@ function requestBody(
       return { body: "the command was refused", command_outcome: "refused" };
     case "unknown":
       return { body: "the command was interrupted" };
+    case "cannot-tell":
+      return {
+        error: "Claude Code cannot tell whether this message reached the session.",
+        reason: "transcript_unread",
+      };
     default:
       throw new Error(`No reply posts the outcome ${purpose}`);
   }
