@@ -1,4 +1,4 @@
-# ReviewA2's failed compaction run. The window is full while the model is called; no method
+# A failed compaction. The window is full while the model is called; no method
 # produces a checkpoint, so the driver writes compaction_failed and the turn ends
 # context_overflow. A failed compaction writes no newer checkpoint, so the next holder replays this
 # turn, and must not call the model for it again.

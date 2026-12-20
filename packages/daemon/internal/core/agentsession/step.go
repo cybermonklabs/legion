@@ -337,12 +337,20 @@ func endSessionClosed(s State) (State, []Effect) {
 	return s, []Effect{EndSession{Code: CodeClosed}}
 }
 
-// limitReached stops the turn that reached its cost limit, with cost_limit.
+// limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
+// stop's records (ApplyCancel with cost_limit, and KillTool for each call that may have a process)
+// and changes no state. The stop applies at its cancel_applied, as a replay applies it, so an
+// executor result that commits between the two applies alike for the holder and a replay.
 func limitReached(s State, turn int64) (State, []Effect) {
-	if turn != s.Turn {
+	if turn != s.Turn || (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
 	}
-	return stopTurn(s, CodeCostLimit)
+	kill := killList(s.Calls)
+	effects := []Effect{ApplyCancel{Turn: s.Turn, Kill: kill, Code: CodeCostLimit}}
+	for _, id := range kill {
+		effects = append(effects, KillTool{Call: id})
+	}
+	return s, effects
 }
 
 // closeUnstarted closes each call that never started, at seq.

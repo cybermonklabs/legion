@@ -71,7 +71,17 @@
 // writes cancel_applied with the code and lists the calls that may have a process, KillTool kills
 // each, and the turn ends with the code once no call is open. No call of that turn runs after it:
 // the log refuses a later tool_started of the turn. A cancel_applied sets the turn's code and closes
-// each call of the turn that never started; a started one closes with its own result.
+// each call of the turn that never started; a started one closes with its own result. A cancel and
+// a failed compaction stop the turn at their own record (cancel_requested, compaction_failed). A
+// limit has none, so LimitReached only emits the stop's records and changes no state: the stop
+// applies at its cancel_applied, as a replay applies it, and a tool's result that commits between
+// the two applies alike. Until then Step may still emit RunTool (a tool_planned in that window; the
+// log refuses its tool_started, as ApplyCancel is carried out first) and CallModel (the last result
+// in that window): the driver drops or aborts a CallModel once the state no longer calls and writes
+// no model_reply for it, as for a cancel. The driver feeds LimitReached once per turn; a second one
+// before the cancel_applied writes a second cancel_applied, which Step ignores. A crash between
+// LimitReached and its cancel_applied loses the limit, which has no record yet: the new holder must
+// detect it again.
 //
 // Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
 // seq that splits no call: no CoversTo lies between the reply that made a call (the last Reply
@@ -91,6 +101,6 @@
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
 // (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes
 // and ParseSchedule reads): the simulation tests write the events their driver fed to Step there,
-// TestStepAgreesWithLean runs each against the Lean copy, and TestAcquireResumesNoEndedTurn
-// replays ReviewA2's limit and failed-compaction runs.
+// TestStepAgreesWithLean runs each against the Lean copy, and the replay tests rebuild the saved
+// runs of a limit, a limit fed while a call runs, and a failed compaction.
 package agentsession

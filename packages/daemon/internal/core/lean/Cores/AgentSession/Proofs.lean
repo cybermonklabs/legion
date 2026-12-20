@@ -204,7 +204,11 @@ private theorem limitReached_mem (s : State) (t : Int64) :
     ∀ x ∈ (limitReached s t).2, x.benign = true ∨ ∃ k, x = .killTool k := by
   unfold limitReached
   split
-  · exact stopTurn_mem _ _
+  · intro x hx
+    simp only [List.mem_cons, List.mem_map] at hx
+    rcases hx with rfl | ⟨k, -, rfl⟩
+    · exact Or.inl rfl
+    · exact Or.inr ⟨k, rfl⟩
   · simp
 
 private theorem compactFailed_mem (s : State) :
@@ -624,10 +628,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
         | (rw [stopTurn_calls]; exact keeps_refl _)
     | limitReached t =>
       simp only [limitReached]
-      split
-      · rw [stopTurn_calls]
-        exact keeps_refl _
-      · exact keeps_refl _
+      split <;> exact keeps_refl _
 
 private theorem known_iff (cs : List Call) (id : String) : known cs id = true ↔ ∃ c ∈ cs, c.id = id := by
   simp [known]
@@ -904,9 +905,7 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
           | exact Or.inl (stopTurn_cancel_ne _ _ hc)
       | limitReached t =>
         simp only [limitReached]
-        split
-        · exact Or.inl (stopTurn_cancel_ne _ _ hc)
-        · exact Or.inl hc
+        split <;> exact Or.inl hc
       | opened p => exact Or.inl hc
       | leaseLost => exact Or.inl hc
       | compactFailed =>
@@ -985,25 +984,59 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
 
 /-! ## limitKillsRunning -/
 
+private theorem closeUnstarted_done (cs : List Call) (q : Int64)
+    (h : ∀ c ∈ cs, c.status ≠ .started ∧ c.status ≠ .marking) :
+    anyOpen (closeUnstarted cs q) = false := by
+  simp only [anyOpen, closeUnstarted, List.any_map, List.any_eq_false, Function.comp_apply]
+  intro c hc
+  obtain ⟨h1, h2⟩ := h c hc
+  split <;> cases hs : c.status <;> simp_all
+
 theorem limitKillsRunning : LimitKillsRunning step := by
-  intro s e code hstop hl hp hcan
-  cases e with
-  | limitReached t =>
-    simp only [StopsWith] at hstop
-    obtain ⟨rfl, rfl⟩ := hstop
-    have hs : step s (.limitReached s.turn) = stopTurn s .costLimit := by
-      simp [step, hl, limitReached]
+  refine ⟨?_, ?_, ?_⟩
+  · intro s hl hp hcan
+    have hkill : ∀ c ∈ s.calls, mayHaveProcess c = true → c.id ∈ killList s.calls := by
+      intro c hc' hm
+      simp only [killList, List.mem_map, List.mem_filter]
+      exact ⟨c, ⟨hc', by simpa [mayHaveProcess] using hm⟩, rfl⟩
+    have hcond : (s.turn == s.turn && (s.phase == .starting || s.phase == .running) &&
+        s.cancel == .none) = true := by
+      rcases hp with hp | hp <;> simp [hp, hcan]
+    have hs : step s (.limitReached s.turn) =
+        (s, Effect.applyCancel s.turn (killList s.calls) .costLimit ::
+          (killList s.calls).map .killTool) := by
+      simp only [step, hl, Bool.false_eq_true, ite_false, limitReached]
+      rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
     rw [hs]
-    exact stopTurn_spec s _ hp hcan
-  | compactFailed =>
-    simp only [StopsWith] at hstop
-    subst hstop
+    refine ⟨⟨killList s.calls, by simp⟩, fun c hc' hm => ?_, fun id => by simp, rfl⟩
+    simp only [List.mem_cons, List.mem_map]
+    exact Or.inr ⟨c.id, hkill c hc' hm, rfl⟩
+  · intro s hl hp hcan
     have hs : step s .compactFailed =
         stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow := by
       simp [step, hl, compactFailed]
     rw [hs]
     exact stopTurn_spec _ _ hp hcan
-  | _ => simp [StopsWith] at hstop
+  · intro s q code hl hq hp hc
+    have hcond : (s.phase != .idle && s.cancel != .cancelled && s.turn == s.turn) = true := by
+      simp [hp, hc]
+    have hs : step s (.cancelApplied q s.turn code) = afterClose
+        { s with
+          seq := q, cancel := .cancelled, code := code, calling := false,
+          calls := closeUnstarted s.calls q } := by
+      simp only [step, hl, Bool.false_eq_true, ite_false, seqOfFresh, hq, ite_true, cancelApplied]
+      rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
+    rw [hs]
+    refine ⟨by rw [(afterClose_fields _).2], ?_, fun id hx => ?_, fun hr hns => ?_⟩
+    · unfold afterClose
+      split <;> simp [endTurn]
+    · have := afterClose_benign _ _ hx
+      simp [Effect.benign] at this
+    · have hno : anyOpen (closeUnstarted s.calls q) = false := closeUnstarted_done _ _ hns
+      unfold afterClose
+      rw [ite_eq_left_of_eq_true _ _ (eq_true (by simp [hr, hno])),
+        ite_eq_left_of_eq_true _ _ (eq_true (by simp))]
+      exact ⟨s.taken, by simp [endTurn]⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
