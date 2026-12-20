@@ -32,8 +32,9 @@ type state struct {
 func (c *checker) matrix(inventory map[string][]rule, reaches map[string]reach) []finding {
 	states, cases, findings, declared := c.matrixSource()
 	if !declared {
-		return append(findings, finding{message: "no test file of package api declares a capabilityMatrixStates literal, so the census cannot hold its rules to the verdict matrix: " +
-			"declare each family's states as var _ = capabilityMatrixStates{...}"})
+		return append(findings, finding{check: checkMatrix, subject: "capabilityMatrixStates",
+			message: "no test file of package api declares a capabilityMatrixStates literal, so the census cannot hold its rules to the verdict matrix: " +
+				"declare each family's states as var _ = capabilityMatrixStates{...}"})
 	}
 	bindings, _ := c.bindings()
 	bound := map[string][]string{}
@@ -55,17 +56,18 @@ func (c *checker) matrix(inventory map[string][]rule, reaches map[string]reach) 
 			})
 			switch {
 			case !ok:
-				findings = append(findings, c.findingAt(found.node, route+": "+found.node.name+" has no state in a capabilityMatrixStates literal: "+matrixAdvice))
+				findings = append(findings, c.findingAt(found.node, checkMatrix, route+": "+found.node.name+" has no state in a capabilityMatrixStates literal: "+matrixAdvice))
 			case held.noFixture == "" && held.noInput == "" && !asks:
-				findings = append(findings, finding{at: held.entry, message: route + ": the states of " + found.node.name + " (" + strings.Join(held.cases, ", ") +
-					") ask no tool bound to this route: " + matrixAdvice})
+				findings = append(findings, finding{at: held.entry, check: checkMatrix, subject: found.node.function(), message: route + ": the states of " + found.node.name +
+					" (" + strings.Join(held.cases, ", ") + ") ask no tool bound to this route: " + matrixAdvice})
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(states)) {
 		for index, named := range states[name].cases {
 			if !cases[named] {
-				findings = append(findings, finding{at: states[name].at[index], message: "the state of " + name + " names " + named + ", which no capabilityMatrixCase literal declares"})
+				findings = append(findings, finding{at: states[name].at[index], check: checkMatrix, subject: name[strings.LastIndex(name, " ")+1:],
+					message: "the state of " + name + " names " + named + ", which no capabilityMatrixCase literal declares"})
 			}
 		}
 	}
@@ -81,15 +83,15 @@ const matrixAdvice = "give it a case whose state makes it refuse, in its family'
 // whether any test file declares a capabilityMatrixStates literal.
 func (c *checker) matrixSource() (states map[string]state, cases map[string]bool, faults []finding, declared bool) {
 	states, cases = map[string]state{}, map[string]bool{}
-	unread := func(node ast.Node, what string) {
-		faults = append(faults, finding{at: node.Pos(), message: what + ", which the census reads only as a constant string"})
+	unread := func(node ast.Node, literal, what string) {
+		faults = append(faults, finding{at: node.Pos(), check: checkMatrix, subject: literal, message: what + ", which the census reads only as a constant string"})
 	}
 	readCase := func(literal *ast.CompositeLit) {
 		fields := literalFields(literal)
 		tool, toolRead := c.stringOf(fields["tool"])
 		named, stateRead := c.stringOf(fields["state"])
 		if !toolRead || !stateRead {
-			unread(literal, "a capabilityMatrixCase whose tool or state is not written")
+			unread(literal, "capabilityMatrixCase", "a capabilityMatrixCase whose tool or state is not written")
 			return
 		}
 		cases[tool+"/"+named] = true
@@ -124,7 +126,7 @@ func (c *checker) matrixSource() (states map[string]state, cases map[string]bool
 						name, named = c.stringOf(pair.Key)
 					}
 					if !named || value == nil {
-						unread(element, "a capabilityMatrixStates entry whose rule or state is not written")
+						unread(element, "capabilityMatrixStates", "a capabilityMatrixStates entry whose rule or state is not written")
 						continue
 					}
 					fields := literalFields(value)
@@ -136,7 +138,7 @@ func (c *checker) matrixSource() (states map[string]state, cases map[string]bool
 						for _, each := range listed.Elts {
 							text, read := c.stringOf(each)
 							if !read {
-								unread(each, "a case of "+name+" that is not written")
+								unread(each, "capabilityMatrixStates", "a case of "+name+" that is not written")
 								continue
 							}
 							held.cases = append(held.cases, text)
@@ -149,7 +151,7 @@ func (c *checker) matrixSource() (states map[string]state, cases map[string]bool
 						}
 						text, read := c.stringOf(fields[field])
 						if !read {
-							unread(fields[field], "a "+field+" of "+name+" that is not written")
+							unread(fields[field], "capabilityMatrixStates", "a "+field+" of "+name+" that is not written")
 							continue
 						}
 						*reason = text

@@ -37,6 +37,9 @@ const (
 	apiErrorName         = apiPath + ".apiError"
 	notFoundName         = "github.com/jackc/pgx/v5.ErrNoRows"
 	writeJSONName        = "api.WriteJSON"
+	goingRoutesName      = "api.goingToolRoutesV2"
+	// unreadRoutes is the subject of a fault of a route declaration the census reads no route off.
+	unreadRoutes = "routes"
 	// errgroupPath is the package whose Group runs each function its Go is given on a goroutine
 	// its caller waits for (Wait): the caller can answer with that function's error, through Wait
 	// or through what the function leaves in the caller's state, so the walk runs it as the
@@ -231,7 +234,7 @@ type reader struct {
 	mappedVars   map[string][]code
 	refusalVars  map[string][]code
 	errorWriters []string
-	problems     []string
+	problems     []finding
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *reader {
@@ -576,7 +579,8 @@ func (r *reader) readCodes() {
 		}
 	}
 	if len(r.codes) == 0 {
-		r.problems = append(r.problems, "the census reads no code off package apicode: point it at the functions that declare a code (both, renamed, v2Only, v1Only, statusFromCall)")
+		r.problems = append(r.problems, finding{check: checkInput, subject: "apicode",
+			message: "the census reads no code off package apicode: point it at the functions that declare a code (both, renamed, v2Only, v1Only, statusFromCall)"})
 	}
 }
 
@@ -615,7 +619,8 @@ func (r *reader) readErrorWriters(files []*ast.File) {
 		}
 	}
 	if !slices.Contains(r.errorWriters, handlerErrorName) {
-		r.problems = append(r.problems, "the census reads no "+handlerErrorName+" off the list "+writerListName+": point it at the list that names writeHandlerError and its forwarding writers")
+		r.problems = append(r.problems, finding{check: checkInput, subject: "api." + writerListName,
+			message: "the census reads no " + handlerErrorName + " off the list " + writerListName + ": point it at the list that names writeHandlerError and its forwarding writers"})
 	}
 }
 

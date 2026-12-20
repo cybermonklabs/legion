@@ -430,9 +430,12 @@ func (r *run) codesBeneath(n *node) []code {
 func (r *run) atCallFaults(w *walk) []finding {
 	var faults []finding
 	for _, at := range w.atCalls {
-		where := at.in.name
+		lead := ""
+		if at.in.lit != nil {
+			lead = at.in.name + " "
+		}
 		fault := func(format string, args ...any) {
-			faults = append(faults, finding{at: at.expr.Pos(), message: where + " " + fmt.Sprintf(format, args...)})
+			faults = append(faults, finding{at: at.expr.Pos(), check: checkAtCall, subject: at.in.function(), message: lead + fmt.Sprintf(format, args...)})
 		}
 		if len(at.rules) == 0 {
 			fault("names at-call no function the census can read: name the rule's function or method by itself")
@@ -558,8 +561,8 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 		for _, function := range slices.Sorted(maps.Keys(r.stops.route[route])) {
 			stop := r.stops.route[route][function]
 			if _, named := reaches[route].atCall[stop.AtCall]; stop.AtCall != "" && !named {
-				faults = append(faults, finding{at: judges[route].at, message: fmt.Sprintf("%s: the route stop of %s ends the step at %s, which the route's judge does not name at-call: "+
-					"name it there, or point the stop (capabilitycensus.Stops) at the at-call the step ends at", route, function, stop.AtCall)})
+				faults = append(faults, finding{at: judges[route].at, check: checkStop, subject: function, message: fmt.Sprintf("%s: the route stop ends the step at %s, "+
+					"which the route's judge does not name at-call: name it there, or point the stop (capabilitycensus.Stops) at the at-call the step ends at", route, stop.AtCall)})
 			}
 		}
 	}
@@ -592,7 +595,7 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 	for _, route := range slices.Sorted(maps.Keys(inventory)) {
 		judged, held := reaches[route]
 		if !held {
-			findings = append(findings, finding{at: declared[route], message: route + ": no declareCapabilityJudge names this route, which a step can be planned for: " +
+			findings = append(findings, finding{at: declared[route], check: checkRoute, subject: route, message: "no declareCapabilityJudge names this route, which a step can be planned for: " +
 				"declare its judge (declareCapabilityJudge), which judges a step of it as its write does"})
 		}
 		layers := reaches[""].layers
@@ -606,7 +609,7 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 				if found.inline {
 					message += "; the handler makes it inline, so it fails until it moves into a predicate that the handler and the judge both call"
 				}
-				findings = append(findings, r.c.findingAt(found.node, message+". "+ruleAdvice))
+				findings = append(findings, r.c.findingAt(found.node, checkRule, message+". "+ruleAdvice))
 			case found.origin == fromLayers && !layers[found.node.name]:
 				unreached[found.node] = append(unreached[found.node], route)
 				layerRules[found.node] = found
@@ -616,16 +619,17 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 	for n, routes := range unreached {
 		text := layerRules[n].String(r.c)
 		if len(routes) == len(inventory) {
-			findings = append(findings, r.c.findingAt(n, fmt.Sprintf("each covered route: %s, from routeLayers, is not reached from judgeStep. %s", text, layerAdvice)))
+			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("each covered route: %s, from routeLayers, is not reached from judgeStep. %s", text, layerAdvice)))
 			continue
 		}
 		for _, route := range routes {
-			findings = append(findings, r.c.findingAt(n, fmt.Sprintf("%s: %s, from routeLayers, is not reached from judgeStep. %s", route, text, layerAdvice)))
+			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("%s: %s, from routeLayers, is not reached from judgeStep. %s", route, text, layerAdvice)))
 		}
 	}
 	for route, held := range judges {
 		if _, covered := inventory[route]; !covered {
-			findings = append(findings, finding{at: held.at, message: route + ": declareCapabilityJudge names this route, which the going catalogue does not map and no mounted non-GET /api/v2 row binds with CLI"})
+			findings = append(findings, finding{at: held.at, check: checkRoute, subject: route,
+				message: "declareCapabilityJudge names this route, which the going catalogue does not map and no mounted non-GET /api/v2 row binds with CLI"})
 		}
 	}
 	return findings
@@ -644,21 +648,21 @@ func (r *run) unknown(inventory map[string][]rule) []finding {
 	held := func(name string) bool { return len(r.c.named[name]) > 0 }
 	for _, name := range slices.Sorted(maps.Keys(r.stops.walk)) {
 		if !held(name) {
-			findings = append(findings, r.c.staleAt(name, "the walk stop of "+name+" names no function: point it at the function it stops at"))
+			findings = append(findings, r.c.staleAt(name, checkStop, "the walk stop names no function: point it at the function it stops at"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.stops.site)) {
 		if !held(name) {
-			findings = append(findings, r.c.staleAt(name, "the site stop of "+name+" names no function: point it at the function that makes the refusal"))
+			findings = append(findings, r.c.staleAt(name, checkStop, "the site stop names no function: point it at the function that makes the refusal"))
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(r.stops.route)) {
 		if _, covered := inventory[route]; !covered {
-			findings = append(findings, r.c.staleAt("", "a route stop names "+route+", a route the census does not cover"))
+			findings = append(findings, finding{check: checkStop, subject: route, message: "a route stop names this route, which the census does not cover"})
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.stops.route[route])) {
 			if !held(name) {
-				findings = append(findings, r.c.staleAt(name, route+": the route stop of "+name+" names no function"))
+				findings = append(findings, r.c.staleAt(name, checkStop, route+": the route stop names no function"))
 			}
 		}
 	}

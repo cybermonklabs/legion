@@ -74,12 +74,27 @@ type checker struct {
 }
 
 // finding is one thing the rule reports: at a place of the pass's own files, or at site, a place
-// of another package's file, or at the package clause where it names neither.
+// of another package's file, or at the package clause where it names neither. Its report begins
+// "<check>: <subject>: ", the check that found it and the function it is about (a literal's, the
+// declared function that holds it), so a test can hold a report to its check and its function
+// without its words.
 type finding struct {
-	at      token.Pos
-	site    report.Site
-	message string
+	at             token.Pos
+	site           report.Site
+	check, subject string
+	message        string
 }
+
+const (
+	checkRule   = "rule"
+	checkHeld   = "held"
+	checkStop   = "stop"
+	checkRoute  = "route"
+	checkAtCall = "atcall"
+	checkDrops  = "drops"
+	checkMatrix = "matrix"
+	checkInput  = "input"
+)
 
 func judgePass(pass *analysis.Pass, table Census) error {
 	if pass.Pkg.Path() != apiPath {
@@ -120,9 +135,7 @@ const heldOutVar = "CAPABILITY_CENSUS_HELD_OUT"
 // judge is everything the rule finds under census, and what each stop holds.
 func (c *checker) judge(table Census) ([]finding, holdings) {
 	var findings []finding
-	for _, problem := range c.problems {
-		findings = append(findings, finding{message: problem})
-	}
+	findings = append(findings, c.problems...)
 	resolved, faults := c.stops(table)
 	findings = append(findings, faults...)
 	rows, unread := c.rows()
@@ -132,11 +145,13 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	r := &run{c: c, stops: resolved, beneath: map[*node][]maker{}, walks: map[string]*walk{}}
 	layers := c.apiNode(routeLayersName)
 	if layers == nil {
-		findings = append(findings, finding{message: "the census finds no " + routeLayersName + ", whose wrappers every route's request meets: point it at the function that applies them"})
+		findings = append(findings, finding{check: checkInput, subject: routeLayersName,
+			message: "the census finds no routeLayers, whose wrappers every route's request meets: point it at the function that applies them"})
 	}
 	step := c.apiNode(judgeStepName)
 	if step == nil {
-		findings = append(findings, finding{message: "the census finds no " + judgeStepName + ", which judges a step as routeLayers' wrappers judge a request: point it at the function that does"})
+		findings = append(findings, finding{check: checkInput, subject: judgeStepName,
+			message: "the census finds no judgeStep, which judges a step as routeLayers' wrappers judge a request: point it at the function that does"})
 	}
 	inventory := r.inventory(rows, layers)
 	reaches, faults := r.judgeReach(judges, step)
@@ -169,7 +184,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(codeWriters)), fixedWriters...), program.AccessPredicates...) {
 		if len(c.named[name]) == 0 && !c.declaredElsewhere(name) {
-			faults = append(faults, c.staleAt(name, name+", a function the census reads a refusal by, is gone: point the census at its replacement"))
+			faults = append(faults, c.staleAt(name, checkInput, "a function the census reads a refusal by, is gone: point the census at its replacement"))
 		}
 	}
 	walk := map[string]string{}
@@ -215,7 +230,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 			if in := c.apiNode(stop.In); in != nil {
 				at = in.at
 			}
-			faults = append(faults, finding{at: at, message: "the site stop of " + stop.In + "'s function literal that makes " + stop.Code + " names " +
+			faults = append(faults, finding{at: at, check: checkStop, subject: stop.In, message: "the site stop of its function literal that makes " + stop.Code + " names " +
 				strconv.Itoa(len(named)) + " literals, want 1: point it at the literal that makes it"})
 			continue
 		}
@@ -241,7 +256,11 @@ func (c *checker) miscounted(n *node, key string, count int) []finding {
 	if made <= count {
 		advice = overcountedAdvice
 	}
-	return []finding{c.findingAt(n, n.name+": the site stop of its refusals of "+named+" counts "+strconv.Itoa(count)+", and it makes "+strconv.Itoa(made)+": "+advice)}
+	what := "its refusals of " + named
+	if n.lit != nil {
+		what = "the refusals of " + named + " in " + n.name
+	}
+	return []finding{c.findingAt(n, checkStop, "the site stop of "+what+" counts "+strconv.Itoa(count)+", and it makes "+strconv.Itoa(made)+": "+advice)}
 }
 
 const (
@@ -299,29 +318,44 @@ func (c *checker) declaredElsewhere(name string) bool {
 	return search(c.pass.Pkg.Imports())
 }
 
-// staleAt is a finding of a census entry that names name, a function by its package's name and its
-// name there, at the clause of the package of that name the program holds, or at api's.
-func (c *checker) staleAt(name, message string) finding {
+// staleAt is a finding of check about a census entry that names name, a function by its package's
+// name and its name there, at the clause of the package of that name the program holds, or at
+// api's.
+func (c *checker) staleAt(name, check, message string) finding {
 	pkg, _, _ := strings.Cut(name, ".")
 	if pkg != "" && pkg != c.pass.Pkg.Name() {
 		for _, held := range c.prog.Packages {
 			if held.Name == pkg {
-				return finding{site: held.Site(held.Clause), message: message}
+				return finding{site: held.Site(held.Clause), check: check, subject: name, message: message}
 			}
 		}
 	}
-	return finding{message: message}
+	return finding{check: check, subject: name, message: message}
 }
 
-// findingAt is a finding at n's declaration.
-func (c *checker) findingAt(n *node, message string) finding {
+// findingAt is a finding of check about n, at n's declaration.
+func (c *checker) findingAt(n *node, check, message string) finding {
+	found := finding{check: check, subject: n.function(), message: message}
 	switch {
 	case n.api:
-		return finding{at: n.at, message: message}
+		found.at = n.at
 	case n.fn != nil:
-		return finding{site: n.fn.Package.Site(n.fn.Function.At), message: message}
+		found.site = n.fn.Package.Site(n.fn.Function.At)
 	}
-	return finding{message: message}
+	return found
+}
+
+// function is the declared function n is, or the one that holds n where n is a literal.
+func (n *node) function() string {
+	if n.declaring != nil {
+		return n.declaring.name
+	}
+	if rest, ok := strings.CutPrefix(n.name, "the function literal at "); ok {
+		if _, where, found := strings.Cut(rest, " in "); found {
+			return where
+		}
+	}
+	return n.name
 }
 
 // report reports each finding once, at its place.
@@ -332,13 +366,14 @@ func (c *checker) report(findings []finding) {
 			continue
 		}
 		seen[each] = true
+		message := each.check + ": " + each.subject + ": " + each.message
 		switch {
 		case each.at.IsValid():
-			report.Reportf(c.pass, each.at, "%s", each.message)
+			report.Reportf(c.pass, each.at, "%s", message)
 		case each.site != report.Site{}:
-			program.Report(c.pass, each.site, "%s", each.message)
+			program.Report(c.pass, each.site, "%s", message)
 		default:
-			report.Absence(c.pass, token.NoPos, "%s", each.message)
+			report.Absence(c.pass, token.NoPos, "%s", message)
 		}
 	}
 }
@@ -363,10 +398,12 @@ func (c *checker) rows() ([]row, []finding) {
 	var findings []finding
 	for unread := range c.read.Table.Unread(routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldVersions, routes.FieldTestHook, routes.FieldOfINFRA979) {
 		if unread.Field == "" {
-			findings = append(findings, finding{at: unread.Pos(), message: "the route reader cannot read a declaration of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
+			findings = append(findings, finding{at: unread.Pos(), check: checkRoute, subject: unreadRoutes,
+				message: "the route reader cannot read a declaration of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
 			continue
 		}
-		findings = append(findings, finding{at: unread.Pos(), message: "the route reader cannot read the " + unread.Field + " of a route of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
+		findings = append(findings, finding{at: unread.Pos(), check: checkRoute, subject: unreadRoutes,
+			message: "the route reader cannot read the " + unread.Field + " of a route of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
 	}
 	covered := map[string]token.Pos{}
 	bindings, faults := c.bindings()
@@ -384,7 +421,8 @@ func (c *checker) rows() ([]row, []finding) {
 		}
 		literal, ok := ast.Unparen(value).(*ast.CompositeLit)
 		if !ok {
-			findings = append(findings, finding{at: value.Pos(), message: "the census cannot read this route's CLI bindings: write them as a []cliBinding literal, so it can tell whether a step can be planned for the route"})
+			findings = append(findings, finding{at: value.Pos(), check: checkRoute, subject: unreadRoutes,
+				message: "the census cannot read this route's CLI bindings: write them as a []cliBinding literal, so it can tell whether a step can be planned for the route"})
 			continue
 		}
 		commands[declared.Declaration] = len(literal.Elts) > 0
@@ -415,13 +453,13 @@ func (c *checker) rows() ([]row, []finding) {
 		read[name] = true
 		handler := handlers[route.Declaration]
 		if handler == nil {
-			findings = append(findings, finding{at: calls[route.Declaration], message: "the census cannot read the handler of " + name + ", which a step can be planned for"})
+			findings = append(findings, finding{at: calls[route.Declaration], check: checkRoute, subject: name, message: "the census cannot read its handler, which a step can be planned for"})
 		}
 		rows = append(rows, row{name: name, at: calls[route.Declaration], handler: handler})
 	}
 	for _, name := range slices.Sorted(maps.Keys(covered)) {
 		if !read[name] {
-			findings = append(findings, finding{at: covered[name], message: "the census reads no row off the route table for " + name + ", which a step can be planned for"})
+			findings = append(findings, finding{at: covered[name], check: checkRoute, subject: name, message: "the census reads no row off the route table for it, which a step can be planned for"})
 		}
 	}
 	return rows, findings
@@ -438,16 +476,17 @@ type binding struct {
 func (c *checker) bindings() ([]binding, []finding) {
 	value := astread.Value(c.files, "goingToolRoutesV2")
 	if value == nil {
-		return nil, []finding{{message: "the census finds no goingToolRoutesV2, the going catalogue's /api/v2 rows: point it at the table a step is planned from"}}
+		return nil, []finding{{check: checkInput, subject: goingRoutesName, message: "the census finds no goingToolRoutesV2, the going catalogue's /api/v2 rows: point it at the table a step is planned from"}}
 	}
 	literal, ok := ast.Unparen(value).(*ast.CompositeLit)
 	if !ok {
-		return nil, []finding{{at: value.Pos(), message: "goingToolRoutesV2 is no composite literal, so the census cannot read the routes a step can be planned for"}}
+		return nil, []finding{{at: value.Pos(), check: checkInput, subject: goingRoutesName, message: "goingToolRoutesV2 is no composite literal, so the census cannot read the routes a step can be planned for"}}
 	}
 	var bindings []binding
 	var faults []finding
 	unread := func(at token.Pos, what string) {
-		faults = append(faults, finding{at: at, message: "the census cannot read " + what + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
+		faults = append(faults, finding{at: at, check: checkInput, subject: goingRoutesName,
+			message: "the census cannot read " + what + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
 	}
 	for _, element := range literal.Elts {
 		pair, ok := element.(*ast.KeyValueExpr)
@@ -510,7 +549,9 @@ func (c *checker) judges() (map[string]judge, []finding) {
 			if !ok || c.calledName(call) != judgeDeclarationName {
 				return true
 			}
-			fault := func(message string) { faults = append(faults, finding{at: call.Pos(), message: message}) }
+			fault := func(message string) {
+				faults = append(faults, finding{at: call.Pos(), check: checkInput, subject: judgeDeclarationName, message: message})
+			}
 			if len(call.Args) != 2 {
 				fault("declareCapabilityJudge takes a route and a judge")
 				return true

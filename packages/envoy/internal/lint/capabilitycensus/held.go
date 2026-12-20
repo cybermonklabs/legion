@@ -126,10 +126,11 @@ func (r *run) holdings(table Census) (holdings, []finding) {
 		if maps.Equal(items, was) {
 			continue
 		}
-		faults = append(faults, r.c.findingAt(stop.nodes[0], stop.named+" holds "+differing(was, items)+"; beneath it now "+differing(items, was)+". "+heldAdvice))
+		faults = append(faults, r.c.findingAt(stop.nodes[0], checkHeld, stop.named+" holds "+differing(was, items)+"; beneath it now "+differing(items, was)+". "+heldAdvice))
 	}
 	for _, key := range slices.Sorted(maps.Keys(pinned)) {
-		faults = append(faults, finding{message: "Census.Held pins what " + key + " holds, and the census has no such stop over a function the program holds: take its lines out"})
+		faults = append(faults, finding{check: checkHeld, subject: key[strings.LastIndex(key, " ")+1:],
+			message: "Census.Held pins what " + key + " holds, and the census has no such stop over a function the program holds: take its lines out"})
 	}
 	return held, faults
 }
@@ -166,7 +167,8 @@ func pinnedHoldings(held string) (holdings, []finding) {
 			count, err = strconv.Atoi(fields[2])
 		}
 		if len(fields) != 3 || err != nil || count <= 0 || pinned[fields[0]][fields[1]] > 0 {
-			faults = append(faults, finding{message: fmt.Sprintf("line %d of Census.Held, %q, is not one \"<stop>\\t<item>\\t<count>\" line of its item", index+1, line)})
+			faults = append(faults, finding{check: checkInput, subject: "Census.Held",
+				message: fmt.Sprintf("line %d of Census.Held, %q, is not one \"<stop>\\t<item>\\t<count>\" line of its item", index+1, line)})
 			continue
 		}
 		if pinned[fields[0]] == nil {
@@ -272,12 +274,12 @@ func (r *run) drops(table Census) []finding {
 		}
 		for _, each := range callers {
 			if !each.caller.api || each.call.expr == nil {
-				faults = append(faults, r.c.findingAt(each.caller, fmt.Sprintf("%s calls %s, whose %s says its callers drop its error, and the census cannot read "+
+				faults = append(faults, r.c.findingAt(each.caller, checkDrops, fmt.Sprintf("%s calls %s, whose %s says its callers drop its error, and the census cannot read "+
 					"what a function of another package does with it: %s", each.caller.name, name, named, dropAdvice)))
 				continue
 			}
 			if how := r.c.carried(each.caller, each.call.expr, name); how != "" {
-				faults = append(faults, finding{at: each.call.expr.Pos(), message: fmt.Sprintf("%s calls %s, whose %s says its callers drop its error, and %s: %s",
+				faults = append(faults, finding{at: each.call.expr.Pos(), check: checkDrops, subject: each.caller.function(), message: fmt.Sprintf("%s calls %s, whose %s says its callers drop its error, and %s: %s",
 					each.caller.name, name, named, how, dropAdvice)})
 			}
 		}
@@ -307,7 +309,7 @@ const dropAdvice = "log the error and go on, or take Drops off the stop (capabil
 // drops the errors of what it calls, that answers an error other than nil or a context's Err().
 func (c *checker) ownReturns(n *node, named string) []finding {
 	if !n.api || n.object == nil {
-		return []finding{c.findingAt(n, fmt.Sprintf("%s's %s says it drops the errors of what it calls, and the census cannot read the returns of a function of "+
+		return []finding{c.findingAt(n, checkDrops, fmt.Sprintf("%s's %s says it drops the errors of what it calls, and the census cannot read the returns of a function of "+
 			"another package: %s", n.name, named, dropAdvice))}
 	}
 	results := n.object.Signature().Results()
@@ -324,7 +326,7 @@ func (c *checker) ownReturns(n *node, named string) []finding {
 			if len(x.Results) == results.Len() && c.dropped(x.Results[index]) {
 				return true
 			}
-			faults = append(faults, finding{at: x.Pos(), message: fmt.Sprintf("%s's %s says it drops the errors of what it calls, and this return answers an error "+
+			faults = append(faults, finding{at: x.Pos(), check: checkDrops, subject: n.function(), message: fmt.Sprintf("%s's %s says it drops the errors of what it calls, and this return answers an error "+
 				"other than nil or its context's Err(): return nil or ctx.Err() here, or take Drops off the stop (capabilitycensus.Stops) and judge the refusals "+
 				"beneath it as rules", n.name, named)})
 		}
