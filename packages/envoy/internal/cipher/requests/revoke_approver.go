@@ -38,9 +38,10 @@ import (
 // *projectaccess.MemberKindUncheckable, with nothing written, as it refuses every other read of a
 // person's member kind. A grant on a person's session can still be ended by that person, its
 // operator, who asks Dispatch nothing (namedOnGrant); a grant on a session that acts for no person
-// (a service's pod, a person's pod BROKER_POD_OPERATORS no longer maps, or a machine's own
-// session: operatorOf) is ended through the broker by nobody but its named approver until Dispatch
-// answers. The operator's revoke asks nothing. actor is
+// (a service's pod, a person's pod that BROKER_POD_OPERATORS no longer maps or whose role
+// namespace's roster group no longer admits its person, or a machine's own session: operatorOf) is
+// ended through the broker by nobody but its named approver until Dispatch answers. The operator's
+// revoke asks nothing. actor is
 // what every row it writes records as having done it, which the caller proved: "human:<login>" for
 // a revoke Dispatch relays from its signed-in person,
 // "launcher:<credential id>" for one the operator's own machine login makes. When the operator
@@ -178,9 +179,9 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		return errGrantMovedSinceJudged
 	}
 	// The operator mayRevoke reads is the person rule's (operatorOf): a person's pod that
-	// BROKER_POD_OPERATORS no longer maps acts for no person, so its former person is not its
-	// operator here either, and ends its grant only as its approver or as anyone may, withholding
-	// nothing from the pod.
+	// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+	// its person, acts for no person, so its former person is not its operator here either, and
+	// ends its grant only as its approver or as anyone may, withholding nothing from the pod.
 	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(holder), m.Groups, standing.approves)
 	switch {
 	case !allowed && standing.restricted:
@@ -249,14 +250,17 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 //
 // That is the spelling enroll.Service.adopt's session rule (ofThisSession) matches a successor of the
 // same principal by, and narrower than the rule: it also matches the principals of paired
-// accounts and a pod's legacy rows. Those spellings are a pod's alone, and no pod that names a
-// session follows a principal and withholds too, so the narrower set misses nothing a withhold
-// needs: a service's pod, the one pod that names and carries a session, acts for no person, so
-// its revoke never withholds; and a mapped person's pod, whose operator's revoke does withhold,
+// accounts and a pod's legacy rows. Those spellings are a pod's alone, and the narrower set misses
+// nothing a withhold needs: a service's pod acts for no person, so its revoke never withholds; a
+// person's pod of an account BROKER_POD_OPERATORS maps, whose operator's revoke does withhold,
 // enrols with no session name and no carry principal (a person's pod login), so it locks and
-// withholds on itself alone and no session of it is adopted. For every holder that withholds
-// across a session, a person's session, the two sets are the same, and so is the session lock's
-// key, the session name and the carry principal, which adopt takes for the enrollment it makes.
+// withholds on itself alone and no session of it is adopted; and a person's pod of a role
+// namespace, whose operator's revoke withholds too, names its session for its pod's UID and
+// carries under that UID's principal (exchange.BoundToPod), which adopt matches with no paired
+// account and no legacy row, so the two sets are the same for it. For a person's session, the
+// other holder that withholds across a session, the two sets are the same as well, and so is the
+// session lock's key, the session name and the carry principal, which adopt takes for the
+// enrollment it makes.
 //
 // The session name and principal are read first and unlocked: both are written when the
 // enrollment is created and never changed afterwards. It takes the session's lock
@@ -276,7 +280,7 @@ func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]en
 			return nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select id, kind, operator, subject, coalesce(session_id, ''), runtime_id from enrollments e
+	rows, err := tx.Query(ctx, `select id, kind, operator, subject, issuer, `+credentialServiceOf("e")+`, coalesce(session_id, ''), runtime_id from enrollments e
 		where e.id=$1 or ($2::text <> '' and e.session_id=$2::text and e.carry_principal=$3::text and (e.revoked_at is null or e.dormant_since is not null))
 		order by e.id for no key update`, holder, name, carry)
 	if err != nil {
@@ -287,7 +291,7 @@ func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]en
 	found := false
 	for rows.Next() {
 		var r enrollmentRow
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Operator, &r.Subject, &r.SessionID, &r.RuntimeID); err != nil {
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Operator, &r.Subject, &r.Issuer, &r.Service, &r.SessionID, &r.RuntimeID); err != nil {
 			return nil, err
 		}
 		if r.ID == holder {
@@ -439,7 +443,8 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 // mayRevoke answers whether login may revoke a grant, and whether as its enrollment's operator,
 // whose revoke withholds (RevokeByApprover), rather than as its approver. operator is the person
 // the enrollment that holds the grant acts for (operatorOf), the one the person rule exempts, so a
-// former person of a person's pod BROKER_POD_OPERATORS no longer maps is not its operator to
+// former person of a person's pod that no longer acts for them (BROKER_POD_OPERATORS no longer
+// maps it, or its role namespace's roster group no longer admits them) is not its operator to
 // either. A person the grant names may (namedOnGrant), the operator first, so an operator who also
 // approved the grant revokes it as the operator. A login the grant does not name is asked it only
 // once the person rule shows it the grant (hideUnseenGrant): a grant of a private project is
@@ -507,8 +512,9 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // says nothing of Dispatch; and a grant that admits login only through record.AnyoneApprover or a
 // group is refused while Dispatch does not answer, whatever session holds it. One on a person's
 // session can still be ended by that person, its operator, asking Dispatch nothing (namedOnGrant);
-// one on a session that acts for no person (a service's pod, a person's pod BROKER_POD_OPERATORS no
-// longer maps, or a machine's own session: operatorOf) is ended through the broker by nobody until
+// one on a session that acts for no person (a service's pod, a person's pod that
+// BROKER_POD_OPERATORS no longer maps or whose role namespace's roster group no longer admits its
+// person, or a machine's own session: operatorOf) is ended through the broker by nobody until
 // Dispatch answers, and the way out meanwhile is cluster access (delete the pod). Each is the
 // *projectaccess.MemberKindUncheckable it returns. The read ends revokeReadReserve before the
 // request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
